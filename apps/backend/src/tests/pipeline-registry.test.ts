@@ -5,6 +5,7 @@ import {
 	SCHEMA_VERSION,
 } from "@ceralive/cerastream";
 import { BITRATE_MAX, BITRATE_MIN } from "@ceraui/rpc/schemas";
+import { clearCapabilitiesCache } from "../modules/streaming/capabilities.ts";
 import type {
 	PipelineHardwareType,
 	VideoSource,
@@ -88,9 +89,10 @@ describe("pipeline registry recompute on hardware switch", () => {
 	});
 
 	afterAll(async () => {
-		// Restore the default device hardware so we don't pollute other tests.
+		// Restore the hardware baseline and discard the mock engine's snapshot.
 		setMockHardware("rk3588");
 		await initPipelines(provide("rk3588"));
+		clearCapabilitiesCache();
 	});
 
 	it("reflects the new hardware's sources after a hardware switch", async () => {

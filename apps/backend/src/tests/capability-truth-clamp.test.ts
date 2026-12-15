@@ -37,6 +37,7 @@ import type {
 
 import { initMockService, stopMockService } from "../mocks/mock-service.ts";
 import { getConfig } from "../modules/config.ts";
+import { clearCapabilitiesCache } from "../modules/streaming/capabilities.ts";
 import {
 	CLAMPED_MODE_NOTIFICATION,
 	reconcilePersistedDeviceMode,
@@ -208,6 +209,7 @@ describe("persisted device-mode clamp (todo 11b)", () => {
 		stopMockService();
 		setMockHardware("rk3588");
 		await initPipelines();
+		clearCapabilitiesCache();
 		if (savedMockMode === undefined) delete process.env.MOCK_MODE;
 		else process.env.MOCK_MODE = savedMockMode;
 	});

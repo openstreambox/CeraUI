@@ -26,6 +26,7 @@ import {
 import { setMockGatewayActive } from "../mocks/providers/streaming.ts";
 import { getConfig } from "../modules/config.ts";
 import { refreshNetworkIngestInfo } from "../modules/network/network-ingest.ts";
+import { clearCapabilitiesCache } from "../modules/streaming/capabilities.ts";
 import {
 	getPipelinesMessage,
 	initPipelines,
@@ -134,6 +135,7 @@ describe("streaming.start — network-ingest gateway gate (Task 17)", () => {
 		stopMockService();
 		setMockHardware("rk3588");
 		await initPipelines();
+		clearCapabilitiesCache();
 		if (savedMockMode === undefined) delete process.env.MOCK_MODE;
 		else process.env.MOCK_MODE = savedMockMode;
 		if (savedNodeEnv === undefined) delete process.env.NODE_ENV;
