@@ -23,14 +23,27 @@
 
 import type { DeviceStats } from "@ceraui/rpc/schemas";
 import { render, within } from "@testing-library/svelte";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import {
+	afterEach,
+	beforeAll,
+	beforeEach,
+	describe,
+	expect,
+	it,
+	vi,
+} from "vitest";
 import type { LaneSignalStatus } from "$lib/components/custom/health-trace-view";
+import { HEALTH_COMPACT_QUERY } from "$lib/layout";
 import type {
 	EncoderCoreReading,
 	EncoderLoadReading,
 } from "$lib/streaming/encoder-load";
 
 import { en } from "../../tests/helpers/catalog";
+import {
+	installMediaQueries,
+	type MediaQueryControl,
+} from "../../tests/helpers/media-query";
 
 const state = {
 	temperature: {
@@ -66,6 +79,13 @@ const state = {
 	inputVoltage: null as number | null,
 	sensorsStale: false,
 	framesAdvancing: null as boolean | null,
+	lifecycle: null as "idle" | "streaming" | null,
+	lifecycleFromThisConnection: true,
+	activeEncode: null as {
+		codec: string;
+		resolution: string;
+		framerate: number;
+	} | null,
 	engineStarting: false,
 	engineUnavailable: false,
 };
@@ -93,7 +113,18 @@ vi.mock("$lib/rpc/subscriptions.svelte", () => ({
 		state.hardware === undefined
 			? undefined
 			: { hardware: state.hardware, sources: [] },
-	getStatus: () => ({}),
+	// `true` asks for a status whose stream lifecycle came over this connection.
+	getStatus: (currentLifecycleOnly = false) =>
+		currentLifecycleOnly && !state.lifecycleFromThisConnection
+			? undefined
+			: {
+					...(state.lifecycle === null
+						? {}
+						: { stream_lifecycle: state.lifecycle }),
+					...(state.activeEncode === null
+						? {}
+						: { active_encode: state.activeEncode }),
+				},
 }));
 
 vi.mock("$lib/stores/hud.svelte", () => ({
@@ -168,6 +199,9 @@ function reset(): void {
 	state.inputVoltage = null;
 	state.sensorsStale = false;
 	state.framesAdvancing = null;
+	state.lifecycle = null;
+	state.lifecycleFromThisConnection = true;
+	state.activeEncode = null;
 	state.engineStarting = false;
 	state.engineUnavailable = false;
 }
@@ -387,6 +421,64 @@ describe("encoder condition", () => {
 		open();
 		expect(byTestId("health-fact-encoder-value").textContent).toContain(
 			t.encoder.engineUnavailable,
+		);
+	});
+});
+
+describe("encoder condition on the compact panel", () => {
+	let media: MediaQueryControl;
+	beforeEach(() => {
+		media = installMediaQueries((query) => query === HEALTH_COMPACT_QUERY);
+	});
+	afterEach(() => media.restore());
+
+	it("leaves out an unknown frame verdict once the device reports an idle stream", () => {
+		state.lifecycle = "idle";
+		open();
+		const text = byTestId("health-fact-encoder").textContent ?? "";
+		expect(text).toContain(t.encoder.idle);
+		expect(text).not.toContain(t.encoder.framesUnknown);
+	});
+
+	it("keeps a stall while idle", () => {
+		state.lifecycle = "idle";
+		state.framesAdvancing = false;
+		open();
+		expect(byTestId("health-fact-encoder-value").textContent).toContain(
+			t.encoder.framesStalled,
+		);
+	});
+
+	it("keeps an unknown frame verdict while encoding", () => {
+		state.lifecycle = "streaming";
+		state.activeEncode = { codec: "h265", resolution: "1080p", framerate: 30 };
+		open();
+		expect(byTestId("health-fact-encoder-value").textContent).toContain(
+			t.encoder.framesUnknown,
+		);
+	});
+
+	it("keeps an unknown frame verdict while streaming without a reported encode", () => {
+		state.lifecycle = "streaming";
+		open();
+		expect(byTestId("health-fact-encoder-value").textContent).toContain(
+			t.encoder.framesUnknown,
+		);
+	});
+
+	it("keeps an unknown frame verdict until the device has reported its stream state", () => {
+		open();
+		expect(byTestId("health-fact-encoder-value").textContent).toContain(
+			t.encoder.framesUnknown,
+		);
+	});
+
+	it("keeps an unknown frame verdict when the idle report is from an earlier connection", () => {
+		state.lifecycle = "idle";
+		state.lifecycleFromThisConnection = false;
+		open();
+		expect(byTestId("health-fact-encoder-value").textContent).toContain(
+			t.encoder.framesUnknown,
 		);
 	});
 });
