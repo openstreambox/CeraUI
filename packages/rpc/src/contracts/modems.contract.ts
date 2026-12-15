@@ -2,11 +2,13 @@
  * Modems ORPC Contract
  */
 import { oc } from '@orpc/contract';
-
 import {
+	esimOperationInputSchema,
+	esimOperationOutputSchema,
 	modemBandsInputSchema,
 	modemBandsOutputSchema,
 	modemCapabilitiesOutputSchema,
+	modemClearUnreadableRecordInputSchema,
 	modemConfigInputSchema,
 	modemConfigOutputSchema,
 	modemCredentialsInputSchema,
@@ -49,12 +51,15 @@ import {
 	usbModeOptionsInputSchema,
 	usbModeOptionsOutputSchema,
 } from '../schemas';
+import { radioHealthListSchema } from '../schemas/radio-health.schema';
 
 export const modemsContract = oc.router({
 	/**
 	 * Get all modems status
 	 */
 	getAll: oc.output(modemListSchema),
+	getRadioHealth: oc.output(radioHealthListSchema),
+	esimOperation: oc.input(esimOperationInputSchema).output(esimOperationOutputSchema),
 
 	/**
 	 * Configure a modem
@@ -258,6 +263,9 @@ export const modemsContract = oc.router({
 	 * wrong" while replay is still running, so the flag rides the same read.
 	 */
 	listMutationBlocks: oc.output(modemMutationListOutputSchema),
+	clearUnreadableRecord: oc
+		.input(modemClearUnreadableRecordInputSchema)
+		.output(modemMutationAckOutputSchema),
 
 	/**
 	 * Acknowledge a failed modem mutation through ONE of the two typed paths.
