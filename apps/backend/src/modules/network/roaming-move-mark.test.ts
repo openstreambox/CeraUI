@@ -67,6 +67,8 @@ type LinkSpec = Readonly<{
 let clock = 1_000_000;
 let ticker: (() => void) | undefined;
 let ready = new Map<string, boolean>();
+/** The interfaces that have a carrier mark right now. */
+let carrierLost = new Set<string>();
 let notified = 0;
 let removeListener: () => void = () => undefined;
 
@@ -165,6 +167,7 @@ beforeEach(() => {
 	clock = 1_000_000;
 	ticker = undefined;
 	ready = new Map();
+	carrierLost = new Set();
 	notified = 0;
 	setRoamingMoveMarkDepsForTest({
 		now: () => clock,
@@ -176,6 +179,7 @@ beforeEach(() => {
 			ticker = undefined;
 		},
 		readmissionReady: (ifname) => ready.get(ifname) ?? true,
+		carrierLost: (ifname) => carrierLost.has(ifname),
 	});
 	removeListener = onRoamingMoveMarkChange(() => {
 		notified++;
@@ -325,6 +329,163 @@ describe("G19: the publication rule on the final list", () => {
 		expect(roamingMoveMarkState(MOVER.iface)).toMatchObject({
 			reason: "no-survivor",
 		});
+	});
+
+	const onlyBackupOf = (entry: { iface: string }) => ({
+		onlyBackup: (ifname: string) => ifname === entry.iface,
+	});
+
+	test("a radio with a carrier mark is no survivor, however fresh its ACK", () => {
+		noteRoamingDeliveryReport(stats([fresh(MOVER), fresh(PARTNER)]));
+		setRoamingMoveMark(MOVER.iface);
+		carrierLost.add(PARTNER.iface);
+		const decision = applyRoamingMoveMarks([MOVER, PARTNER], live);
+		expect(names(decision.entries)).toEqual(names([MOVER, PARTNER]));
+		expect(roamingMoveMarkState(MOVER.iface)).toEqual({
+			state: "ended",
+			reason: "no-survivor",
+		});
+	});
+
+	test("with a carrier-marked radio in the list, the move rests on the other survivor alone", () => {
+		noteRoamingDeliveryReport(
+			stats([fresh(MOVER), fresh(PARTNER), fresh(MODEM)]),
+		);
+		setRoamingMoveMark(MOVER.iface);
+		carrierLost.add(PARTNER.iface);
+		const decision = applyRoamingMoveMarks([MOVER, PARTNER, MODEM], live);
+		expect(names(decision.entries)).toEqual(names([PARTNER, MODEM]));
+		expect(decision.holds()).toBe(true);
+		decision.settle({ ok: true, generation: 1 });
+		// The modem stops delivering; the marked radio's ACK is as fresh as ever.
+		noteRoamingDeliveryReport(
+			stats([fresh(PARTNER), fresh(MODEM, { ackAgeMs: 4_000 })]),
+		);
+		expect(roamingMoveMarkState(MOVER.iface)).toEqual({
+			state: "ended",
+			reason: "survivor-lost",
+		});
+	});
+
+	test("a radio that gets its carrier mark between the judgement and the rename is no survivor", () => {
+		noteRoamingDeliveryReport(stats([fresh(MOVER), fresh(PARTNER)]));
+		setRoamingMoveMark(MOVER.iface);
+		const decision = applyRoamingMoveMarks([MOVER, PARTNER], live);
+		expect(names(decision.entries)).toEqual(names([PARTNER]));
+		carrierLost.add(PARTNER.iface);
+		// The list that would leave the stream on that radio is not renamed.
+		expect(decision.holds()).toBe(false);
+		expect(roamingMoveListsHold()).toBe(false);
+		tickRoamingMoveMarks();
+		expect(roamingMoveMarkState(MOVER.iface)).toEqual({
+			state: "ended",
+			reason: "survivor-lost",
+		});
+	});
+
+	test("a radio that gets its carrier mark while the link is out stops counting at once", () => {
+		markedOut();
+		// The modem has stopped delivering: the move rests on the partner.
+		noteRoamingDeliveryReport(
+			stats([fresh(PARTNER), fresh(MODEM, { ackAgeMs: 4_000 })]),
+		);
+		expect(roamingMoveMarkState(MOVER.iface)).toMatchObject({
+			state: "marked",
+		});
+		// No new list and no new report: the next check reads the mark.
+		carrierLost.add(PARTNER.iface);
+		expect(roamingMoveListsHold()).toBe(false);
+		tickRoamingMoveMarks();
+		expect(roamingMoveMarkState(MOVER.iface)).toEqual({
+			state: "ended",
+			reason: "survivor-lost",
+		});
+	});
+
+	test("a radio whose carrier mark clears while the link is out is a survivor again", () => {
+		noteRoamingDeliveryReport(
+			stats([fresh(MOVER), fresh(PARTNER), fresh(MODEM)]),
+		);
+		setRoamingMoveMark(MOVER.iface);
+		carrierLost.add(PARTNER.iface);
+		expect(publish([MOVER, PARTNER, MODEM])).toEqual(names([PARTNER, MODEM]));
+		// The partner is back on its access point; the same rows are listed.
+		carrierLost.delete(PARTNER.iface);
+		expect(publish([MOVER, PARTNER, MODEM])).toEqual(names([PARTNER, MODEM]));
+		// It delivers, the modem no longer does.
+		noteRoamingDeliveryReport(
+			stats([fresh(PARTNER), fresh(MODEM, { ackAgeMs: 4_000 })]),
+		);
+		tickRoamingMoveMarks();
+		expect(roamingMoveMarkState(MOVER.iface)).toMatchObject({
+			state: "marked",
+			withdrawal: "out",
+		});
+	});
+
+	test("a link another rule's removals rest on stays, whatever its survivors show", () => {
+		noteRoamingDeliveryReport(
+			stats([fresh(MOVER), fresh(PARTNER), fresh(MODEM)]),
+		);
+		setRoamingMoveMark(MOVER.iface);
+		const asked: string[] = [];
+		const decision = applyRoamingMoveMarks([MOVER, PARTNER, MODEM], live, {
+			onlyBackup: (ifname) => {
+				asked.push(ifname);
+				return ifname === MOVER.iface;
+			},
+		});
+		expect(names(decision.entries)).toEqual(names([MOVER, PARTNER, MODEM]));
+		expect(decision.holds()).toBe(true);
+		expect(roamingMoveMarkState(MOVER.iface)).toEqual({
+			state: "ended",
+			reason: "only-backup",
+		});
+		// Only the marked interface is asked about, and it was never out.
+		expect(asked).toEqual([MOVER.iface]);
+		expect(roamingReadmissionHold()).toBe(false);
+	});
+
+	test("another interface being the only backup does not hold the marked one", () => {
+		noteRoamingDeliveryReport(
+			stats([fresh(MOVER), fresh(PARTNER), fresh(MODEM)]),
+		);
+		setRoamingMoveMark(MOVER.iface);
+		const decision = applyRoamingMoveMarks(
+			[MOVER, PARTNER, MODEM],
+			live,
+			onlyBackupOf(PARTNER),
+		);
+		expect(names(decision.entries)).toEqual(names([PARTNER, MODEM]));
+	});
+
+	test("a link without a survivor ends for that reason, only backup or not", () => {
+		noteRoamingDeliveryReport(
+			stats([fresh(MOVER), fresh(PARTNER, { ackAgeMs: 4_000 })]),
+		);
+		setRoamingMoveMark(MOVER.iface);
+		const decision = applyRoamingMoveMarks([MOVER, PARTNER], live, {
+			onlyBackup: () => true,
+		});
+		expect(names(decision.entries)).toEqual(names([MOVER, PARTNER]));
+		expect(roamingMoveMarkState(MOVER.iface)).toMatchObject({
+			reason: "no-survivor",
+		});
+	});
+
+	test("a link that is out and becomes the only backup goes back, and is tracked until it is", () => {
+		markedOut();
+		const decision = applyRoamingMoveMarks(
+			[MOVER, PARTNER, MODEM],
+			live,
+			onlyBackupOf(MOVER),
+		);
+		expect(names(decision.entries)).toEqual(names([MOVER, PARTNER, MODEM]));
+		expect(roamingMoveMarkState(MOVER.iface)).toEqual({
+			state: "ended",
+			reason: "only-backup",
+		});
+		expect(roamingReadmissionHold()).toBe(true);
 	});
 
 	test("a translator row and an ambiguous link are no survivors", () => {
