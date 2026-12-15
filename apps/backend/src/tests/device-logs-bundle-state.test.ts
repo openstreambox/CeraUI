@@ -418,6 +418,23 @@ test("a finished boot whose ending cannot be read reports unknown, not a failure
 	});
 });
 
+test("the state record keeps the handoff receipt with an unknown shutdown", async () => {
+	const state = await collectBundleState(
+		input,
+		deps({
+			classify: async () => ({
+				shutdown: "unknown",
+				evidence: ["shutdown_journal_handoff", HOSTILE.home],
+			}),
+		}),
+	);
+	expect(state.boots[1]).toMatchObject({
+		bootId: previous,
+		shutdown: "unknown",
+		evidence: ["shutdown_journal_handoff"],
+	});
+});
+
 test("the ending of a boot is read against the boot that followed it", async () => {
 	const seen: Array<[string, string | undefined]> = [];
 	await collectBundleState(
