@@ -206,6 +206,7 @@ describe("a refused radio write is never reported as saved", () => {
 			readConnectionHold: async () => "idle",
 			enforceAcrossProfiles: async () => 0,
 			disconnect: async () => true,
+			connect: async () => true,
 			setNetworkTypes: async () => setResult,
 			autoconfigSupported: () => true,
 		};

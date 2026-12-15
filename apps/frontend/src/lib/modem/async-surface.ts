@@ -63,7 +63,8 @@
  *   machines, whose windows are armed at RPC resolution and expire to an
  *   explicitly-unconfirmed phase.
  * - `async-op-ttl` — `lib/rpc/async-operation.svelte.ts`, whose sweep flips a
- *   stale `pending` to `timed_out` at `ASYNC_OP_TTL_MS`.
+ *   stale `pending` to `timed_out` at `ASYNC_OP_TTL_MS`, or at the surface's
+ *   own bound where the caller passes one (`configure`).
  * - `scan-lifecycle` — the same keyed operation store with the modem scan's
  *   device-declared 240 s work budget plus transport/broadcast grace.
  * - `ussd-session` — the dialogue's own machine, which folds the device's
@@ -195,7 +196,11 @@ export const MODEM_ASYNC_SURFACES = {
 	configure: {
 		what: "saving a modem's APN / roaming / network-type settings",
 		bound: "async-op-ttl",
-		boundMs: 15_000,
+		// The device answers a save after it has dialled the modem again, and it
+		// waits up to 10 s for that dial on top of about 4 s of writes. At 15 s
+		// the slowest honest answer, "saved, but not connected", arrived after
+		// the dialog had stopped waiting for it.
+		boundMs: 25_000,
 		terminal: ["applied", "refused", "failed", "timed-out"],
 		staleAfterMs: undefined,
 	},

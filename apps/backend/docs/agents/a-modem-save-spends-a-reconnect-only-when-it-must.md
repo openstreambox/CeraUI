@@ -77,6 +77,156 @@ Coverage: `@ceraui/rpc` `modem-apply-scope.test.ts` (the decision table),
 REAL `applyModemConfig`). Frontend half:
 `apps/frontend/src/main/dialogs/ModemConfigDialog.reconnect.test.ts`.
 
+## ...and the save dials what it took down [EXISTS]
+
+The tear-down above is `nmcli conn down`, and nothing dialled afterwards: the
+save relied on NetworkManager to bring the profile back up. It does not. A
+connection taken down by a client is a requested disconnect, and
+NetworkManager blocks autoconnect for that profile until something activates
+it again. Measured on a ROCK 5B+ with a cellular modem (NetworkManager 1.52):
+after a save that changed the APN source, the device stayed `disconnected`
+with reason 39 (`Device disconnected by user or client`) for ten minutes in
+each direction (hand-set APN to automatic, automatic to hand-set), with
+`connection.autoconnect yes` on the profile and the modem registered the whole
+time. The page showed the modem as "registered", and the reply had said
+`reconnected: true`, which only ever meant "the connection was taken down".
+A second save changed nothing (unchanged, so no reconnect), and the bond
+switch for the link had left the page with the address. `nmcli conn up` from a
+shell brought data back in about 12 s.
+
+Nothing else in the backend covers this either. The redial after a drop acts
+only on profiles the preparation owns (`connection.autoconnect no` plus the
+grant), and the first-activation dial runs once per ModemManager object.
+
+`applyModemConfig` now dials the profile itself (`ModemApplyDeps.connect`,
+`nmcli -w 10 conn up`) after the writes, in two cases:
+
+- **it took the connection down**, and
+- **the profile is idle on a registered modem**. This is what makes Save the
+  retry: a modem a previous dial left down comes back by saving again, with or
+  without an edit. A modem that is not registered is left alone, as is one
+  whose save restarted it for a network type.
+
+The second case is decided on two reads taken right before the dial, after the
+network type is written: the profile's `GENERAL.STATE` in NetworkManager
+(`ModemApplyDeps.readActivation`) and, only when that reads idle, the modem's
+state in ModemManager (`ModemApplyDeps.readRegistered`, true for `registered`
+alone). The status row plays no part. It can be half a minute old, so a modem
+it still shows connected can be off the network, and one it shows registered
+can have lost its registration. Each read is given 3 s, and a state that could
+not be read dials nothing. Because the read of the modem takes time, the
+profile is read once more after it, and only a profile that is still idle is
+dialled; one NetworkManager has started on by then is watched. An unchanged
+save on a connected modem costs the one `nmcli` read.
+
+The reads come that late because NetworkManager dials a changed profile by
+itself as soon as it is written, so an earlier read can say idle about a
+profile that is activating by then. A profile NetworkManager is working on is
+never dialled, because an Up would restart that activation. The save waits for
+it instead (`ModemApplyDeps.watch`) and reports what came of it.
+
+The dial is stamped on the per-modem dial clock (`noteModemDial`) and runs
+inside the save's `inhibit`, so the redial of a profile the device owns and the
+first activation neither run during it nor dial on top of it. A dial that ended
+connected is marked as one (`noteModemDialConnected`), so the next registration
+of that modem waits the short return delay and not the five minutes that follow
+a failed dial. If the save's dial fails, what retries afterwards is unchanged:
+the device's redial for a profile it owns, NetworkManager's autoconnect for a
+hand-set one (an explicit `conn up` lifts the block the `conn down` set).
+
+The reply reports the profile's state in NetworkManager after the dial
+(`modules/modems/save-dial.ts`), not the exit code of `nmcli conn up`. The two
+disagree when an Up is refused while NetworkManager's own dial brings the
+profile up, when `nmcli -w` gives up while the activation carries on, and when
+a connection drops right after it came up. `GENERAL.STATE` of the profile is
+read once the Up has returned and then every 0.5 s while NetworkManager is
+still working on it, until 10 s after the start of the dial; the last read is
+taken when that wait ends. Each of those reads is cut off at the time left of
+the wait, and at 1 s at least, so the reply does not hang on an `nmcli` that
+waits for NetworkManager. The Up itself is cut off 2 s after the wait
+(`upProfileWithin`): `nmcli -w 10` counts only from the moment NetworkManager
+has accepted the request, and one that never answers it would hold the save
+until the 30 s process limit. The `nmcli` is left to end by itself and the
+profile is read as after any Up. `reconnected:
+true` means the profile read `activated`. `disconnected: true` means it did
+not: it read idle twice in a row (one idle read can fall between two of
+NetworkManager's own attempts), or it was still activating when the wait ran
+out, so `disconnected` can mean "not connected yet". When the state cannot be
+read, or not in time, nmcli's answer stands for a dial the save started (an Up
+that was cut off counts as failed), and a watched dial reports nothing. A save that restarts the modem for a network type
+answers `reconnected: false` with `restarting`.
+
+Four things stay open.
+
+- NetworkManager can start its own dial after the save's last read of the
+  profile and before it has accepted the save's Up: the start of `nmcli`, its
+  call over D-Bus and NetworkManager's authorization of it. The save does no
+  work of its own in that time. The Up then restarts that activation, which
+  costs one more dial, however long a dial takes on that modem (about 0.3 s on
+  the one this was measured with). `nmcli` offers no Up that is refused when an
+  activation is already running, so this cannot be closed from here.
+- A save that takes the connection down sends its Up without looking again.
+  A Down that worked blocks NetworkManager's own dial for that profile. A Down
+  that failed does not, and a network type written between the Down and the Up
+  takes seconds. A dial NetworkManager began in that time is restarted by the
+  Up, at the same cost. Reading the profile once more before that Up would
+  close it and is not done here.
+- The reply is the state the profile ends in only when that state can be read.
+  When it cannot, the reply is what `nmcli` answered to the Up.
+- `disconnected` is not carried on a save that is refused or fails after the
+  dial (a refused network type, a failed usage policy write): the dialog shows
+  that refusal.
+
+The writes before the dial are not bounded by any of this. Each is one `nmcli`
+or `mmcli` with the 30 s process limit it had before.
+
+The dialog holds a save pending for 25 s (`configure` in
+`lib/modem/async-surface.ts`). A save whose dial does not finish uses, after
+its writes (about 4 s on a board): 10 s of wait, or 12 s when the Up does not
+return, a last read of 1 s at most, and the status read of about 3 s at most.
+That is 14 to 16 s, so 18 to 20 s with the writes. The reads before the dial
+(up to three, 3 s each at most) answer in well under a second on a board; if
+each used its 3 s, the answer would come after the 25 s, which the dialog
+handles as described next. The call itself can stay open until its own 30 s
+timeout. The dialog never closes on the echo of the stored settings while
+the call is open, neither before the 25 s are over nor after: an answer that
+comes late can still be a refusal or a failed dial. Past the 25 s with the
+settings shown stored it stays open and busy until the call has ended, also
+once the operation registry has dropped the timed-out save (4 s later) and
+reads `idle` again. When the
+call fails (the connection dropped, the call timed out) and the device has
+shown the settings stored, it closes as it did before it waited for the reply,
+whether the echo came before the failure or after the "not confirmed" band was
+up; without that echo it shows "not confirmed". On `disconnected` it stays open
+on an amber band (`modem-save-disconnected`) that says the settings were saved,
+the modem is not connected, and to check the APN and save again. The band is
+the device's answer about that save and the row is a reading that can be half a
+minute old, so a row that still reads connected does not hide it. It goes away
+once the row has shown the modem not connected and then connected, and a later
+drop does not bring it back. Otherwise only the next save or closing the dialog
+clears it. A row is not dated and the device sends it again from its memory on
+many occasions, so neither elapsed time nor the number of updates shows a
+reading newer than the answer.
+
+So that the row does show the modem down, the configure procedure reads it
+again before it answers `disconnected` (`refreshModemStatus`, given 3 s) and
+sends it the way a poll does. A failure of that read is not counted towards
+"not responding" (`failureCounts: false`): it gets less time than a poll's
+read, and that label switches the row's Configure control off. The read comes after the reply's `applied` is
+taken, because it also replaces the network type that names. A dial that needed
+more than the 10 s then clears the band at the first poll after the modem is
+up. The band stays up until the next save or the close only when that read
+failed, or when it already showed the modem connected: it connected between
+the save's last look at the profile and that read, or NetworkManager was not
+finished with a connection the modem already had.
+
+Coverage: `tests/modem-save-dial.test.ts` (the verdict from the profile's
+state), `tests/modem-config-reconnect-scope.test.ts` (the dial after a
+tear-down, the idle-profile dial, the watched dial, the cases that must not
+dial), `tests/modems-configure-dial.test.ts` (the reply through the real
+procedure and the `nmcli` argv), `ModemConfigDialog.saveDial.test.ts` (the
+dialog).
+
 ## Applied configuration receipts [EXISTS]
 
 `modules/modems/modem-nm-config.ts` owns the shared NM normalization used for
