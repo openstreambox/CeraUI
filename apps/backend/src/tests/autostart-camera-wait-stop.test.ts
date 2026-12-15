@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { afterEach, describe, expect, jest, spyOn, test } from "bun:test";
 
 // The Start at boot on a box whose camera is not there yet, and an operator
 // Stop. Autostart carries the operator's intent from before the control server
@@ -7,9 +7,12 @@ import { afterEach, describe, expect, spyOn, test } from "bun:test";
 // the real reconnect window; only the engine launch, the config validation and
 // what the gateway's log says about the input are stood in for.
 
+import { getConfig } from "../modules/config.ts";
+import * as events from "../modules/events/emit.ts";
 import * as recovery from "../modules/streaming/network-input-recovery.ts";
 import { noteOperatorStopIntent } from "../modules/streaming/operator-stop-intent.ts";
 import * as srtla from "../modules/streaming/srtla.ts";
+import { reconnectSettings } from "../modules/streaming/stream-reconnect.ts";
 import * as wiring from "../modules/streaming/stream-reconnect-wiring.ts";
 import * as orchestrator from "../modules/streaming/stream-session-orchestrator.ts";
 import * as streaming from "../modules/streaming/streaming.ts";
@@ -17,6 +20,7 @@ import { autoStartStream } from "../modules/streaming/streamloop/autostart.ts";
 import * as streamloop from "../modules/streaming/streamloop/session.ts";
 import * as preparation from "../modules/streaming/streamloop/srtla-ip-preparation.ts";
 import * as launcher from "../modules/streaming/streamloop/start-stream.ts";
+import * as notifications from "../modules/ui/notifications.ts";
 
 type Session = ReturnType<typeof orchestrator.createStreamSessionOrchestrator>;
 type StartRequest = Parameters<Session["start"]>[0];
@@ -123,6 +127,69 @@ describe("the Start at boot before the camera, and an operator Stop", () => {
 		expect(wiring.getStreamReconnectStatus()).toMatchObject({
 			state: "reconnecting",
 		});
+	});
+
+	test("the wait is the boot Start's own: nothing is told while it is open, and its end is told once, as that Start's", async () => {
+		jest.useFakeTimers();
+		jest.setSystemTime(1_000_000);
+		const told: string[] = [];
+		const broadcast = notifications.notificationBroadcast;
+		const notice = spyOn(
+			notifications,
+			"notificationBroadcast",
+		).mockImplementation((...args) => {
+			told.push(args[0]);
+			return broadcast(...args);
+		});
+		const emit = spyOn(events, "emitEvent").mockImplementation(() => {});
+		const box = bootedBeforeTheCamera((session, request) =>
+			session.start(request),
+		);
+		restore = () => {
+			box.restore();
+			notice.mockRestore();
+			emit.mockRestore();
+			notifications.notificationRemove("stream_autostart_failed");
+			jest.useRealTimers();
+		};
+		box.validated();
+
+		await autoStartStream();
+
+		// No start failure flashes, and the box has not failed to start yet.
+		expect(told).toEqual([]);
+		expect(wiring.getStreamReconnectStatus()).toMatchObject({
+			state: "reconnecting",
+			first_start: true,
+			input: "rtmp",
+		});
+		const autostartEvents = () =>
+			emit.mock.calls.filter(([code]) => code === "stream_autostart_failed");
+		expect(autostartEvents()).toEqual([]);
+
+		// The window runs out with the camera still away.
+		const windowMs = reconnectSettings(getConfig()).maxMs;
+		for (let done = 0; done < windowMs + 5_000; done += 1_000) {
+			jest.advanceTimersByTime(1_000);
+			for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+		}
+		expect(wiring.getStreamReconnectStatus()).toMatchObject({
+			state: "expired",
+		});
+		expect(told).toEqual(["stream_autostart_failed"]);
+		expect(
+			notifications.notificationExists("stream_autostart_failed"),
+		).toMatchObject({
+			isPersistent: true,
+			key: "notifications.streamAutostartFailed",
+			params: { wait: "no_input", protocol: "RTMP", resumes: true },
+		});
+		expect(
+			notifications.notificationExists("connection_restart_failed"),
+		).toBeUndefined();
+		expect(autostartEvents()).toEqual([
+			["stream_autostart_failed", { reason: "wait_ended_no_input" }],
+		]);
 	});
 
 	test("a Stop while the wait is open ends it, and the camera's arrival starts nothing", async () => {
