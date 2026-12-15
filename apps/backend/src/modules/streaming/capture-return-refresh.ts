@@ -44,9 +44,17 @@
   supervised Start, then the reconnect window when it failed. A local
   deadline or a lost reply reads as a failed rollback too, while the stream
   may still run, so nothing starts without the release. Nothing starts either
-  when the saved settings would launch another stream, when the release comes
-  too late, or when another stream took over, and an operator Stop ends the
-  wait at once. The session's own state changes decide this, nothing polls.
+  when the saved settings would launch another stream or when the release
+  comes too late.
+
+  THE WAIT ENDS FOR GOOD once the session is live again (the reply was lost,
+  the stream was not), once another Stop or Start has it, or on an operator
+  Stop: whatever ends the stream after that belongs to whoever ended it. A
+  Stop that hands the session to a successor is no release either. The Start's
+  admission asks once more that no other Start came since the refresh, by the
+  session's own generation. The session's state changes decide this from the
+  moment the refresh goes out, nothing polls, and it lives in memory only: a
+  backend restart ends it.
   After a failed rollback the refresh leaves the ended stream's restoration
   marker as the session left it. An engine cancellation is final.
 
@@ -89,8 +97,23 @@ export const RELEASE_WAIT_MS = 20_000;
 const CAUSE_RETURN = "source-changed";
 const CAUSE_LOSS = "no_signal";
 
-/** Where a failed rollback's session went: Idle, live again, or another stream's. */
-type RollbackOutcome = "released" | "replaced" | "stopped";
+/**
+ * Where a refreshed stream's session went: Idle, live again, to another Stop or
+ * Start, to another stream, or an operator Stop.
+ */
+type SessionOutcome =
+	| "released"
+	| "recovered"
+	| "taken"
+	| "replaced"
+	| "stopped";
+
+/** Why a session that went elsewhere is not started again, for the log. */
+const NOT_STARTED_AGAIN: Partial<Record<SessionOutcome, string>> = {
+	recovered: "the stream runs again",
+	taken: "the session was taken over",
+	replaced: "another stream took over",
+};
 
 export type RefreshResult =
 	| "applied"
@@ -130,14 +153,13 @@ export type CaptureReturnRefreshDeps = {
 	) => "restarting" | "held" | "not_current";
 	/** The operator's Stop intent as it is now: false once they stopped. */
 	readonly captureStopIntent: () => () => boolean;
-	/** Has the engine released the session a failed rollback ended? */
-	readonly released: () => boolean;
 	/**
-	 * Is the session confirmed streaming, not reconciling or ending? A local
-	 * deadline or a lost reply leaves it so once the read of the engine finds
-	 * the stream; a failed rollback the engine reported never does.
+	 * Has the engine released the session a failed rollback ended, to this
+	 * process? False after a Stop that handed the session to a successor.
 	 */
-	readonly sessionLive: () => boolean;
+	readonly released: () => boolean;
+	/** The session's own generation: goes up with every admitted Start. */
+	readonly sessionGeneration?: () => number;
 	/**
 	 * Calls `listener` with each lifecycle state the session commits, as it
 	 * commits it: Idle once the session confirmed the stream released.
@@ -150,9 +172,13 @@ export type CaptureReturnRefreshDeps = {
 	readonly onOperatorStop: (listener: () => void) => () => void;
 	/**
 	 * A supervised Start from the saved settings, asking `stillWanted` at
-	 * admission and right before the launch. Never rejects.
+	 * admission and `launchWanted` right before the launch, when the Start has
+	 * a session generation of its own. Never rejects.
 	 */
-	readonly startAgain: (stillWanted: () => boolean) => Promise<string>;
+	readonly startAgain: (
+		stillWanted: () => boolean,
+		launchWanted: () => boolean,
+	) => Promise<string>;
 	/** The reconnect window after a failed Start, asking `stillWanted` before every attempt. Never rejects. */
 	readonly reconnect: (stillWanted: () => boolean) => Promise<void>;
 	/** Raises the connection-restarting flag; returns its end. */
@@ -222,55 +248,55 @@ export function createCaptureReturnRefresh(deps: CaptureReturnRefreshDeps) {
 	};
 
 	/**
-	 * Has another stream taken over from this one? A missing generation is
-	 * not one: cleanup clears it while the old session still ends.
+	 * Follows the session from right before a refresh goes out, so nothing it
+	 * does while the answer is on its way is missed. The first of these ends it:
+	 * the session is live again, another Stop or Start has it, it commits Idle,
+	 * or the operator stops. Any end but Idle is final: whatever ends the stream
+	 * later is no failed rollback. Nothing polls; `end` drops the listeners.
 	 */
-	const replaced = (generation: number): boolean => {
-		const current = deps.generation();
-		return (
-			current !== undefined &&
-			current !== generation &&
-			(deps.isStreaming() || deps.sessionLive())
-		);
-	};
-
-	/**
-	 * Follows the session a failed rollback reported and calls `then` once:
-	 * "released" when it commits Idle, "replaced" when another stream took
-	 * over, "stopped" on an operator Stop or when the returned function ends
-	 * the wait. A stream this process launches commits Idle first, so a live
-	 * session without Idle in between is the same stream back, unless another
-	 * generation is on air. Nothing polls; settling ends every listener.
-	 */
-	const followSession = (
-		generation: number,
-		stillWanted: () => boolean,
-		then: (outcome: RollbackOutcome) => void,
-	): (() => void) => {
-		let outcome: RollbackOutcome | undefined;
+	const followSession = (generation: number, stillWanted: () => boolean) => {
+		let outcome: SessionOutcome | undefined;
+		let notify: ((outcome: SessionOutcome) => void) | undefined;
 		const ends: (() => void)[] = [];
-		const finish = (next: RollbackOutcome) => {
+		const end = () => {
+			for (const stop of ends.splice(0)) stop();
+		};
+		const finish = (next: SessionOutcome) => {
 			if (outcome !== undefined) return;
 			outcome = next;
-			for (const end of ends.splice(0)) end();
-			if (next === "replaced")
-				deps.log("another stream took over", { generation });
-			then(next);
+			end();
+			notify?.(next);
 		};
-		if (!stillWanted()) finish("stopped");
-		else if (deps.released()) finish("released");
-		else if (replaced(generation)) finish("replaced");
-		if (outcome === undefined)
-			ends.push(
-				deps.onSessionTransition((state) => {
-					if (!stillWanted()) finish("stopped");
-					else if (state === "idle") finish("released");
-					else if (state === "streaming" && replaced(generation))
-						finish("replaced");
-				}),
-				deps.onOperatorStop(() => finish("stopped")),
-			);
-		return () => finish("stopped");
+		ends.push(
+			deps.onSessionTransition((state) => {
+				if (!stillWanted()) finish("stopped");
+				else if (state === "idle") finish("released");
+				else if (state === "streaming") {
+					const current = deps.generation();
+					finish(
+						current === undefined || current === generation
+							? "recovered"
+							: "replaced",
+					);
+				} else if (
+					state === "starting" ||
+					state === "stopping" ||
+					state === "stop_failed"
+				)
+					finish("taken");
+			}),
+			deps.onOperatorStop(() => finish("stopped")),
+		);
+		return {
+			end,
+			/** Calls `then` once, now when the outcome is already known. */
+			settled: (then: (outcome: SessionOutcome) => void): void => {
+				notify = then;
+				if (outcome !== undefined) then(outcome);
+				else if (!stillWanted()) finish("stopped");
+				else if (deps.released()) finish("released");
+			},
+		};
 	};
 
 	/**
@@ -281,22 +307,18 @@ export function createCaptureReturnRefresh(deps: CaptureReturnRefreshDeps) {
 	 */
 	const awaitRelease = (
 		generation: number,
-		stillWanted: () => boolean,
+		session: ReturnType<typeof followSession>,
 	): Promise<boolean> =>
 		new Promise((resolve) => {
-			let waiting = true;
-			let stop: (() => void) | undefined;
 			const timer = deps.setTimer(() => {
-				if (!waiting) return;
-				waiting = false;
+				session.end();
 				deps.log("release not confirmed", { generation });
-				stop?.();
 				resolve(false);
 			}, RELEASE_WAIT_MS);
-			stop = followSession(generation, stillWanted, (outcome) => {
-				if (!waiting) return;
-				waiting = false;
+			session.settled((outcome) => {
 				deps.clearTimer(timer);
+				const why = NOT_STARTED_AGAIN[outcome];
+				if (why !== undefined) deps.log(why, { generation });
 				resolve(outcome === "released");
 			});
 		});
@@ -304,12 +326,16 @@ export function createCaptureReturnRefresh(deps: CaptureReturnRefreshDeps) {
 	/** The stream a failed rollback ended: wait for its release, then start it. */
 	const startEnded = async (
 		generation: number,
+		session: ReturnType<typeof followSession>,
 		stillWanted: () => boolean,
 		unchanged: () => boolean,
+		current: () => boolean,
 	) => {
-		if (!(await awaitRelease(generation, stillWanted))) return;
+		if (!(await awaitRelease(generation, session))) return;
 		// The Start and the window ask both, up to the launch itself.
 		const launchWanted = () => stillWanted() && unchanged();
+		// Until its admission also that no other Start came first.
+		const startWanted = () => launchWanted() && current();
 		let started = "cancelled";
 		for (let attempt = 0; attempt <= BUSY_RETRIES; attempt++) {
 			if (!stillWanted()) return;
@@ -317,7 +343,12 @@ export function createCaptureReturnRefresh(deps: CaptureReturnRefreshDeps) {
 				deps.log("launch changed since the refresh", { generation });
 				return;
 			}
-			started = await deps.startAgain(launchWanted);
+			// Another Start came, or another Stop handed the session on.
+			if (!current() || !deps.released()) {
+				deps.log("the session was taken over", { generation });
+				return;
+			}
+			started = await deps.startAgain(startWanted, launchWanted);
 			if (started !== "busy") break;
 			if (attempt < BUSY_RETRIES) await sleep(SETTLE_MS);
 		}
@@ -335,9 +366,15 @@ export function createCaptureReturnRefresh(deps: CaptureReturnRefreshDeps) {
 		const relaunchable = deps.savedIsRunning();
 		const intent = deps.relaunchIntent();
 		const unchanged = () => deps.relaunchIntent() === intent;
+		// Every admitted Start raises it, so an equal one is the refreshed stream's.
+		const own = deps.sessionGeneration?.();
+		const current = () => deps.sessionGeneration?.() === own;
 		const startedAt = deps.now();
+		let session: ReturnType<typeof followSession> | undefined;
 		/** The floor runs from a change the engine took; a busy one leaves it. */
 		const dispatch = async () => {
+			session?.end();
+			session = followSession(generation, stillWanted);
 			const before = lastRefreshAt;
 			lastRefreshAt = deps.now();
 			const answer = await deps.refresh(pipeline);
@@ -380,14 +417,14 @@ export function createCaptureReturnRefresh(deps: CaptureReturnRefreshDeps) {
 			});
 			if (result === "applied" || result === "busy") return;
 			if (result === "rollback_failed") {
-				if (!stillWanted()) return;
+				if (!stillWanted() || session === undefined) return;
 				if (!relaunchable) {
 					deps.log("saved settings differ from the stream that ran", {
 						generation,
 					});
 					return;
 				}
-				await startEnded(generation, stillWanted, unchanged);
+				await startEnded(generation, session, stillWanted, unchanged, current);
 				return;
 			}
 			// Refused or reverted: the stream runs as it was, still silent.
@@ -409,6 +446,7 @@ export function createCaptureReturnRefresh(deps: CaptureReturnRefreshDeps) {
 		} catch (error) {
 			deps.log("refresh failed", { generation, error: String(error) });
 		} finally {
+			session?.end();
 			end();
 			running = false;
 			// A return seen while this one ran.
@@ -595,7 +633,7 @@ async function build(): Promise<CaptureReturnRefresh | undefined> {
 		{ isHdmiAudioCardKey },
 		{ getAudioDevices, NO_AUDIO_ID },
 		{ changeStreamSessionConfig, getStreamSessionSnapshot, streamLiveness },
-		{ onStreamLifecycleState },
+		{ onStreamLifecycleState, streamStopRestartStatus },
 		{ savedSettingsMatchActiveStream },
 		{ autoRestart, connectionRestartDeps, restartStart },
 		{ captureOperatorStopIntent, onOperatorStopIntent },
@@ -680,15 +718,16 @@ async function build(): Promise<CaptureReturnRefresh | undefined> {
 			return asked.result;
 		},
 		captureStopIntent: captureOperatorStopIntent,
-		sessionLive: () => getStreamSessionSnapshot().state === "streaming",
 		released: () =>
 			!getIsStreaming() &&
 			getStreamSessionSnapshot().state === "idle" &&
-			streamLiveness() === "idle",
+			streamLiveness() === "idle" &&
+			!streamStopRestartStatus().stop_restart_recovered,
+		sessionGeneration: () => getStreamSessionSnapshot().generation,
 		onSessionTransition: onStreamLifecycleState,
 		onOperatorStop: onOperatorStopIntent,
-		startAgain: async (stillWanted) =>
-			(await restartStart(stillWanted, "link-recovery", stillWanted)).result,
+		startAgain: async (stillWanted, launchWanted) =>
+			(await restartStart(stillWanted, "link-recovery", launchWanted)).result,
 		reconnect: (stillWanted) =>
 			reconnectAfterRestartFailure(
 				{ totalLoss: false, inputReturned: true, launchCurrent: stillWanted },

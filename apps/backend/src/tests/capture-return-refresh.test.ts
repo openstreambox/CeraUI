@@ -24,6 +24,11 @@ import {
 	captureOperatorStopIntent,
 	onOperatorStopIntent,
 } from "../modules/streaming/operator-stop-intent.ts";
+import {
+	clearStreamStopOutcome,
+	noteStreamStopHandback,
+	streamStopRestartStatus,
+} from "../modules/streaming/stream-lifecycle-status.ts";
 import { createStreamSessionOrchestrator } from "../modules/streaming/stream-session-orchestrator.ts";
 
 /** Time passing while the session settles. */
@@ -46,9 +51,9 @@ function fixture(overrides: Partial<CaptureReturnRefreshDeps> = {}) {
 		released: true,
 		/** A failed rollback ends the stream, as the session reports it. */
 		rollbackEnds: true,
-		/** The session snapshot reads streaming; follows `streaming` when unset. */
-		live: undefined as boolean | undefined,
 		startResults: [] as string[],
+		/** The session's own generation: one more for every admitted Start. */
+		sessionGeneration: 1,
 		/** Runs inside each refresh call, as the engine works. */
 		duringRefresh: () => {},
 		/** Runs inside each Start before its admission asks again. */
@@ -103,7 +108,7 @@ function fixture(overrides: Partial<CaptureReturnRefreshDeps> = {}) {
 			return () => state.stops === captured;
 		},
 		released: () => state.released,
-		sessionLive: () => state.live ?? state.streaming,
+		sessionGeneration: () => state.sessionGeneration,
 		onSessionTransition: (listener) => {
 			transitions.add(listener);
 			return () => {
@@ -171,7 +176,6 @@ function fixture(overrides: Partial<CaptureReturnRefreshDeps> = {}) {
 	/** The session settles into `next`: its flags follow, then the transition. */
 	const session = (next: "idle" | "streaming") => {
 		state.streaming = next === "streaming";
-		state.live = next === "streaming";
 		state.released = next === "idle";
 		publish(next);
 	};
@@ -416,7 +420,6 @@ describe("capture return refresh", () => {
 		const f = fixture();
 		f.state.results = ["rollback_failed"];
 		f.state.rollbackEnds = false;
-		f.state.live = false;
 		f.state.released = false;
 		f.sourceReturns();
 		await f.advance(SETTLE_MS + MOMENT_MS);
@@ -432,7 +435,6 @@ describe("capture return refresh", () => {
 		const f = fixture();
 		f.state.results = ["rollback_failed"];
 		f.state.rollbackEnds = false;
-		f.state.live = false;
 		f.state.released = false;
 		f.sourceReturns();
 		await f.advance(SETTLE_MS + MOMENT_MS);
@@ -447,11 +449,76 @@ describe("capture return refresh", () => {
 		expect(f.timers()).toBe(0);
 	});
 
+	for (const [next, why] of [
+		["streaming", "live again"],
+		["starting", "another Start"],
+		["stopping", "another Stop"],
+		["stop_failed", "a Stop that failed"],
+	] as const)
+		test(`a failed rollback followed by ${why}: a later release starts nothing`, async () => {
+			const f = fixture();
+			f.state.results = ["rollback_failed"];
+			f.state.rollbackEnds = false;
+			f.state.released = false;
+			f.sourceReturns();
+			await f.advance(SETTLE_MS + MOMENT_MS);
+			f.publish(next);
+			await f.advance(0);
+			expect(f.calls).toEqual(["begin", "refresh:hdmi", "end"]);
+			expect(f.observers()).toBe(0);
+			expect(f.timers()).toBe(0);
+			f.session("idle");
+			await f.advance(0);
+			expect(f.calls).toEqual(["begin", "refresh:hdmi", "end"]);
+		});
+
+	test("live again and stopped before the failed rollback's answer arrives: nothing starts", async () => {
+		const f = fixture();
+		f.state.results = ["rollback_failed"];
+		f.state.duringRefresh = () => {
+			f.session("streaming");
+			f.publish("stopping");
+			f.session("idle");
+		};
+		f.sourceReturns();
+		await f.advance(SETTLE_MS);
+		expect(f.calls).toEqual(["begin", "refresh:hdmi", "end"]);
+		expect(f.observers()).toBe(0);
+	});
+
+	test("another Start admitted while the ended stream's Start waits for admission keeps it off air", async () => {
+		const f = fixture();
+		f.state.results = ["rollback_failed"];
+		f.state.duringStart = () => {
+			f.state.sessionGeneration++;
+		};
+		f.sourceReturns();
+		await f.advance(SETTLE_MS);
+		expect(f.calls).toEqual([
+			"begin",
+			"refresh:hdmi",
+			"start:true",
+			"refused at admission",
+			"end",
+		]);
+	});
+
+	test("a busy Start is not asked again once the session is no longer released", async () => {
+		const f = fixture();
+		f.state.results = ["rollback_failed"];
+		f.state.startResults = ["busy", "started"];
+		f.state.afterStart = () => {
+			f.state.released = false;
+		};
+		f.sourceReturns();
+		await f.advance(SETTLE_MS * 4);
+		expect(f.calls).toEqual(["begin", "refresh:hdmi", "start:true", "end"]);
+	});
+
 	test("a release past the Start's wait starts nothing, then or later", async () => {
 		const f = fixture();
 		f.state.results = ["rollback_failed"];
 		f.state.rollbackEnds = false;
-		f.state.live = false;
 		f.state.released = false;
 		f.sourceReturns();
 		await f.advance(SETTLE_MS + RELEASE_WAIT_MS + MOMENT_MS);
@@ -469,7 +536,6 @@ describe("capture return refresh", () => {
 		const f = fixture();
 		f.state.results = ["rollback_failed"];
 		f.state.rollbackEnds = false;
-		f.state.live = false;
 		f.state.released = false;
 		f.sourceReturns();
 		await f.advance(SETTLE_MS + MOMENT_MS * 2);
@@ -846,7 +912,11 @@ describe("after a failed rollback the restoration marker stays the session's", (
 			return s;
 		};
 		/** The release watch still finds this process's own session. */
-		const controls = { owned: false };
+		const controls = {
+			owned: false,
+			/** The next Stop finds a successor and hands the session back to it. */
+			handback: false,
+		};
 		/** Restoration as a backend exit would find it at each streaming flag drop, and a microtask later. */
 		const drops: string[] = [];
 		const f = fixture({
@@ -855,8 +925,9 @@ describe("after a failed rollback the restoration marker stays the session's", (
 			released: () =>
 				!f.state.streaming &&
 				now().snapshot().state === "idle" &&
-				now().streamLiveness() === "idle",
-			sessionLive: () => now().snapshot().state === "streaming",
+				now().streamLiveness() === "idle" &&
+				!streamStopRestartStatus().stop_restart_recovered,
+			sessionGeneration: () => now().snapshot().generation,
 		});
 		s = createStreamSessionOrchestrator({
 			createAttemptId: () => crypto.randomUUID(),
@@ -873,6 +944,10 @@ describe("after a failed rollback the restoration marker stays the session's", (
 			streamAuthority: () => true,
 			ownedSessionRemains: () => controls.owned,
 			stopRuntime: async (_generation, _cause, request) => {
+				if (controls.handback) {
+					request?.noteAdmissionHandback?.();
+					return;
+				}
 				if (!request?.observeOnly)
 					throw new Error("expected a passive release");
 				if (engine.unproven) throw new Error("release_unproven");
@@ -881,6 +956,8 @@ describe("after a failed rollback the restoration marker stays the session's", (
 			onStreamStopped: (cause) => noteStreamStopped(cause, io),
 			holdRestoration: () => holdArmedStreamMarker(io),
 			setLifecycleState: (state) => f.publish(state),
+			noteStopHandback: noteStreamStopHandback,
+			clearStopOutcome: clearStreamStopOutcome,
 			changeRuntimeConfig: async () => {
 				// The engine's own verdict, or a reply lost on the way.
 				if (origin === "local") throw new Error("control socket closed");
@@ -996,11 +1073,13 @@ describe("after a failed rollback the restoration marker stays the session's", (
 			t.engine.state = "streaming";
 			await t.s.reconcile();
 			expect(t.s.snapshot().state).toBe("streaming");
-			await t.f.advance(RELEASE_WAIT_MS);
-			expect(t.f.logs.some((l) => l.event === "release not confirmed")).toBe(
+			await t.f.advance(0);
+			expect(t.f.logs.some((l) => l.event === "the stream runs again")).toBe(
 				true,
 			);
 			expect(t.f.restarting()).toBe(0);
+			expect(t.f.observers()).toBe(0);
+			expect(t.f.timers()).toBe(0);
 			await t.f.advance(liveMs);
 			await t.s.retireLostSession();
 			t.f.state.generation = undefined;
@@ -1010,6 +1089,26 @@ describe("after a failed rollback the restoration marker stays the session's", (
 			expect(t.restoration()).toBe("restore");
 			expect(t.f.calls.some((call) => call.startsWith("start:"))).toBe(false);
 			expect(t.f.observers()).toBe(0);
+		});
+
+	for (const before of ["live again", "still reconciling"] as const)
+		test(`another Stop hands the session to a successor, ${before}: nothing starts`, async () => {
+			const t = await session("local");
+			t.f.state.savedIsRunning = true;
+			t.engine.unproven = true;
+			await t.failRollback();
+			if (before === "live again") {
+				t.engine.state = "streaming";
+				await t.s.reconcile();
+				expect(t.s.snapshot().state).toBe("streaming");
+			}
+			t.controls.handback = true;
+			await t.s.stop("reconfigure");
+			await t.f.advance(SETTLE_MS * 4);
+			expect(t.s.snapshot().state).toBe("idle");
+			expect(t.f.calls).toEqual(["begin", "refresh:hdmi", "end"]);
+			expect(t.f.observers()).toBe(0);
+			expect(t.f.timers()).toBe(0);
 		});
 
 	test("a refusal that the session follows with Idle keeps the restoration", async () => {
