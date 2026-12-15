@@ -44,17 +44,16 @@ import { rpc } from '$lib/rpc/client';
 import { getStreamingAttemptGeneration, type StreamingOptimismState, supersedeStartingOptimism } from '$lib/rpc/streaming-optimism.svelte';
 import { sendSessionTransition } from '$lib/streaming/compositionWrites.svelte';
 import {
-	showUnconfirmedStreamStop,
 	stopConfirmedByDevice,
 	UNCONFIRMED_STOP_OPERATION,
 } from '$lib/streaming/unconfirmed-stream';
+import { unconfirmedStreamBandShown } from '$lib/streaming/unconfirmed-stream-band.svelte';
 import {
 	claimOperatorStop,
 	latestStopOwner,
 	lifecycleSinceStopClaim,
 	operatorStopUnresolved,
 	settleOperatorStop,
-	startRecoveryUnknown,
 	stopHandbackForClaim,
 } from '$lib/streaming/unresolved-stream-actions.svelte';
 
@@ -74,15 +73,10 @@ const phase = $derived(getOperationPhase(UNCONFIRMED_STOP_OPERATION));
 const pending = $derived(phase === 'pending');
 let confirmation = $state<'unconfirmed' | undefined>();
 const unresolved = $derived(operatorStopUnresolved());
+// LiveView's busy-refusal toast reads the same answer; the Start bar follows the same
+// evidence through assessStart's `unconfirmed` decision (StartPreflight).
 const visible = $derived(
-	!stopRestartRequired && showUnconfirmedStreamStop({
-		lifecycle,
-		isStreaming,
-		optimismState,
-		stopPending: pending,
-		stopUnresolved: unresolved,
-		startRecoveryUnknown: startRecoveryUnknown(getStreamingAttemptGeneration()),
-	}),
+	!stopRestartRequired && unconfirmedStreamBandShown({ lifecycle, isStreaming, optimismState }),
 );
 
 // Only the device's idle commit confirms the Stop. Not the band leaving the
