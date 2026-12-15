@@ -28,6 +28,7 @@ import {
 	initHotspotCredentials,
 	PREVIOUS_CONNS_LIMIT,
 	rememberHotspotCredentials,
+	rememberHotspotCredentialsChecked,
 	resetHotspotCredentialsForTest,
 } from "../modules/wifi/hotspot-credentials.ts";
 import {
@@ -142,6 +143,10 @@ function makeRecorder(over: Partial<HotspotActivationDeps> = {}): Recorder {
 			get: (mac) => store.get(mac),
 			remember: (mac, creds) => {
 				store.set(mac, { ...creds });
+			},
+			rememberChecked: (mac, creds) => {
+				store.set(mac, { ...creds });
+				return true;
 			},
 		},
 		findHotspotConn: async () => undefined,
@@ -555,6 +560,209 @@ describe("hotspot prepare — credentials before activation", () => {
 		expect(rec.created).toEqual([{ ssid: "Rig Cam", password: "my own pass" }]);
 	});
 
+	test("a chosen pair with no profile is stored durably and starts nothing", async () => {
+		const rec = makeRecorder();
+		const checked: string[] = [];
+		const remember = rec.deps.credentials.rememberChecked;
+		rec.deps.credentials = {
+			...rec.deps.credentials,
+			rememberChecked: (mac, creds) => {
+				checked.push(creds.ssid);
+				return remember?.(mac, creds) ?? false;
+			},
+		};
+		const iface = makeHotspotIface();
+		const result = await prepareHotspotForInterface(
+			PERM_MAC,
+			iface,
+			{ name: "Rig Cam", password: "my own pass" },
+			rec.deps,
+		);
+
+		expect(result).toEqual({
+			success: true,
+			name: "Rig Cam",
+			password: "my own pass",
+			firstTime: true,
+		});
+		expect(checked).toEqual(["Rig Cam"]);
+		expect(rec.store.get(PERM_MAC)).toMatchObject({
+			ssid: "Rig Cam",
+			password: "my own pass",
+		});
+		expect(rec.created).toHaveLength(0);
+		expect(rec.activated).toHaveLength(0);
+		expect(rec.setFields).toHaveLength(0);
+	});
+
+	test("a chosen pair with no profile fails when the store write fails", async () => {
+		const rec = makeRecorder();
+		rec.deps.credentials = {
+			...rec.deps.credentials,
+			rememberChecked: () => false,
+		};
+		const iface = makeHotspotIface();
+		const result = await prepareHotspotForInterface(
+			PERM_MAC,
+			iface,
+			{ name: "Rig Cam", password: "my own pass" },
+			rec.deps,
+		);
+
+		expect(result).toEqual({
+			success: false,
+			error: "activation-failed",
+			reason: "credential-store-unwritten",
+		});
+		expect(iface.hotspot.name).not.toBe("Rig Cam");
+		expect(iface.hotspot.password).not.toBe("my own pass");
+		expect(rec.store.get(PERM_MAC)?.ssid).not.toBe("Rig Cam");
+		expect(rec.created).toHaveLength(0);
+		expect(rec.activated).toHaveLength(0);
+	});
+
+	test("a store without a checked write refuses a store-only save", async () => {
+		const rec = makeRecorder();
+		const { rememberChecked: _unused, ...bestEffort } = rec.deps.credentials;
+		rec.deps.credentials = bestEffort;
+		const result = await prepareHotspotForInterface(
+			PERM_MAC,
+			makeHotspotIface(),
+			{ name: "Rig Cam", password: "my own pass" },
+			rec.deps,
+		);
+
+		expect(result.success).toBe(false);
+	});
+
+	test("an existing profile is modified, and the reply waits for the durable store write", async () => {
+		const rec = makeRecorder({
+			findHotspotConn: async () => ({
+				uuid: "profile-uuid",
+				ssid: "CERALIVE_791c",
+				password: "old-secret",
+				channel: "auto",
+			}),
+		});
+		// Upstream adopts only a profile the store records as this radio's.
+		rec.store.set(PERM_MAC, {
+			ssid: "CERALIVE_791c",
+			password: "old-secret",
+			conn: "profile-uuid",
+		});
+		const checked: Array<string | undefined> = [];
+		const remember = rec.deps.credentials.rememberChecked;
+		rec.deps.credentials = {
+			...rec.deps.credentials,
+			rememberChecked: (mac, creds) => {
+				checked.push(creds.conn);
+				return remember?.(mac, creds) ?? false;
+			},
+		};
+		const result = await prepareHotspotForInterface(
+			PERM_MAC,
+			makeHotspotIface(),
+			{ name: "Rig Cam", password: "my own pass" },
+			rec.deps,
+		);
+
+		expect(result).toEqual({
+			success: true,
+			name: "Rig Cam",
+			password: "my own pass",
+		});
+		expect(rec.setFields.map(([uuid]) => uuid)).toEqual(["profile-uuid"]);
+		expect(checked).toEqual(["profile-uuid"]);
+		expect(rec.activated).toHaveLength(0);
+	});
+
+	test("a modified profile whose store write fails is reported, and memory follows the profile", async () => {
+		const rec = makeRecorder({
+			findHotspotConn: async () => ({
+				uuid: "profile-uuid",
+				ssid: "CERALIVE_791c",
+				password: "old-secret",
+				channel: "auto",
+			}),
+		});
+		// Upstream adopts only a profile the store records as this radio's.
+		rec.store.set(PERM_MAC, {
+			ssid: "CERALIVE_791c",
+			password: "old-secret",
+			conn: "profile-uuid",
+		});
+		rec.deps.credentials = {
+			...rec.deps.credentials,
+			rememberChecked: () => false,
+		};
+		const iface = makeHotspotIface();
+		const result = await prepareHotspotForInterface(
+			PERM_MAC,
+			iface,
+			{ name: "Rig Cam", password: "my own pass" },
+			rec.deps,
+		);
+
+		expect(result).toEqual({
+			success: false,
+			error: "activation-failed",
+			reason: "credential-store-unwritten",
+		});
+		expect(rec.setFields.map(([uuid]) => uuid)).toEqual(["profile-uuid"]);
+		expect(iface.hotspot.name).toBe("Rig Cam");
+	});
+
+	test("an unchanged explicit pair is acknowledged only after a durable write", async () => {
+		const rec = makeRecorder();
+		const iface = makeHotspotIface();
+		const shown = await prepareHotspotForInterface(
+			PERM_MAC,
+			iface,
+			{},
+			rec.deps,
+		);
+		if (!shown.success) throw new Error("prepare failed");
+		let durable = false;
+		rec.deps.credentials = {
+			...rec.deps.credentials,
+			rememberChecked: () => durable,
+		};
+		const pair = { name: shown.name, password: shown.password };
+
+		expect(
+			await prepareHotspotForInterface(PERM_MAC, iface, pair, rec.deps),
+		).toEqual({
+			success: false,
+			error: "activation-failed",
+			reason: "credential-store-unwritten",
+		});
+		durable = true;
+		expect(
+			await prepareHotspotForInterface(PERM_MAC, iface, pair, rec.deps),
+		).toMatchObject({ success: true, ...pair });
+		expect(rec.setFields).toHaveLength(0);
+	});
+
+	test("an explicit pair is refused while the real store is not initialized", async () => {
+		const rec = makeRecorder();
+		rec.deps.credentials = {
+			...rec.deps.credentials,
+			rememberChecked: rememberHotspotCredentialsChecked,
+		};
+		const result = await prepareHotspotForInterface(
+			PERM_MAC,
+			makeHotspotIface(),
+			{ name: "Rig Cam", password: "my own pass" },
+			rec.deps,
+		);
+
+		expect(result).toEqual({
+			success: false,
+			error: "activation-failed",
+			reason: "credential-store-unwritten",
+		});
+	});
+
 	test("a live AP answers with its credentials and accepts no change here", async () => {
 		const rec = makeRecorder();
 		rec.store.set(PERM_MAC, {
@@ -783,6 +991,89 @@ describe("hotspot credentials store", () => {
 
 		expect(getHotspotCredentials(PERM_MAC)?.ssid).toBe("a");
 		expect(getHotspotCredentials(SECOND_PERM_MAC)?.ssid).toBe("b");
+	});
+});
+
+describe("hotspot credentials store — checked write", () => {
+	let dir: string;
+	let file: string;
+
+	beforeEach(async () => {
+		dir = fs.mkdtempSync(path.join(os.tmpdir(), "hotspot-checked-"));
+		file = path.join(dir, "hotspot_credentials.json");
+		await initHotspotCredentials(file);
+	});
+
+	afterEach(() => {
+		resetHotspotCredentialsForTest();
+		fs.rmSync(dir, { recursive: true, force: true });
+	});
+
+	test("reports success only once the entry is on disk, owner-only", () => {
+		expect(
+			rememberHotspotCredentialsChecked(PERM_MAC, {
+				ssid: "Rig Cam",
+				password: "my own pass",
+			}),
+		).toBe(true);
+		const key = normalizeMacAddress(PERM_MAC) ?? PERM_MAC;
+		const written = JSON.parse(fs.readFileSync(file, "utf8"));
+		expect(written.adapters[key]).toMatchObject({
+			ssid: "Rig Cam",
+			password: "my own pass",
+		});
+		expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+	});
+
+	test("rewrites an unchanged entry an earlier best-effort write lost", () => {
+		fs.mkdirSync(file);
+		rememberHotspotCredentials(PERM_MAC, { ssid: "a", password: "pa" });
+		expect(getHotspotCredentials(PERM_MAC)?.ssid).toBe("a");
+		fs.rmdirSync(file);
+
+		expect(
+			rememberHotspotCredentialsChecked(PERM_MAC, {
+				ssid: "a",
+				password: "pa",
+			}),
+		).toBe(true);
+		const key = normalizeMacAddress(PERM_MAC) ?? PERM_MAC;
+		expect(JSON.parse(fs.readFileSync(file, "utf8")).adapters[key].ssid).toBe(
+			"a",
+		);
+	});
+
+	test("refuses before the store is initialized and leaves memory unchanged", () => {
+		resetHotspotCredentialsForTest();
+		expect(
+			rememberHotspotCredentialsChecked(PERM_MAC, {
+				ssid: "Rig Cam",
+				password: "my own pass",
+			}),
+		).toBe(false);
+		expect(getHotspotCredentials(PERM_MAC)).toBeUndefined();
+	});
+
+	test("a failed write returns false and leaves memory unchanged", () => {
+		rememberHotspotCredentials(PERM_MAC, { ssid: "old", password: "old-pass" });
+		fs.rmSync(file);
+		fs.mkdirSync(file);
+
+		expect(
+			rememberHotspotCredentialsChecked(PERM_MAC, {
+				ssid: "Rig Cam",
+				password: "my own pass",
+			}),
+		).toBe(false);
+		expect(getHotspotCredentials(PERM_MAC)?.ssid).toBe("old");
+	});
+
+	test("ordinary remembering still logs and continues on a failed write", () => {
+		fs.mkdirSync(file);
+		expect(() =>
+			rememberHotspotCredentials(PERM_MAC, { ssid: "a", password: "pa" }),
+		).not.toThrow();
+		expect(getHotspotCredentials(PERM_MAC)?.ssid).toBe("a");
 	});
 });
 
@@ -1197,6 +1488,9 @@ describe("hotspot deletion reservation", () => {
 					"802-11-wireless-security.pmf": "1",
 					"connection.interface-name": "",
 					"802-11-wireless.mac-address": SECOND_PERM_MAC,
+					// Read in the same call to recognise the device image's setup AP.
+					"connection.id": "Hotspot",
+					"802-11-wireless.mode": "ap",
 				};
 				const read = spyOn(runner, "run").mockImplementation(
 					async (bin, args) => {
@@ -1327,6 +1621,8 @@ describe("hotspot deletion reservation", () => {
 				"802-11-wireless-security.pmf": "1",
 				"connection.interface-name": "",
 				"802-11-wireless.mac-address": p.mac,
+				"connection.id": "Hotspot",
+				"802-11-wireless.mode": "ap",
 			};
 			const snapshot = nmcliFieldOutput(args, (field) => {
 				if (!(field in fields)) throw new Error(`Unexpected field ${field}`);
@@ -1450,6 +1746,8 @@ describe("hotspot deletion reservation", () => {
 				"802-11-wireless-security.pmf": "1",
 				"connection.interface-name": "",
 				"802-11-wireless.mac-address": p.mac,
+				"connection.id": "Hotspot",
+				"802-11-wireless.mode": "ap",
 			};
 			return nmcliFieldOutput(args, (field) => {
 				if (!(field in fields)) throw new Error(`Unexpected field ${field}`);
