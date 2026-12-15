@@ -539,7 +539,7 @@ export function resetWifiInterfaceDiscoveryForTest(): void {
 /*
   Saved profiles bound by interface name belong to the old name, so a row that
   takes another name drops its saved list. The flag makes discovery rebuild the
-  lists, and stays set when that run is superseded before it can.
+  lists, and stays set until a rebuild has read every profile and committed.
 */
 let savedListsStale = false;
 
@@ -1790,13 +1790,14 @@ async function discoverWifiDevices() {
 	if (newDevices || savedListsStale) {
 		await wifiUpdateSavedConns(
 			signal,
-			undefined,
+			() => {
+				savedListsStale = false;
+			},
 			undefined,
 			readInventory,
 			admitted,
 		);
 		if (signal.aborted) return;
-		savedListsStale = false;
 		withdrawStaleRows();
 		wifiScheduleScanRefresh();
 	}

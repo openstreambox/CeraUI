@@ -522,6 +522,40 @@ for (const edge of ["unavailable", "operational MAC missing"] as const) {
 	});
 }
 
+test("a failed profile read during an unavailable rename is retried once the radio recovers", async () => {
+	let readable = true;
+	spyOn(nm, "nmConnsGet").mockImplementation(async () => [
+		"for-wlan1:802-11-wireless",
+	]);
+	spyOn(nm, "nmConnGetFields").mockImplementation((async (
+		_uuid: string,
+		fields: readonly string[],
+	) =>
+		readable
+			? fields.map(
+					(field) =>
+						({
+							"802-11-wireless.mode": "infrastructure",
+							"802-11-wireless.ssid": "Fixture network",
+							"connection.interface-name": "wlan1",
+						})[field] ?? "",
+				)
+			: undefined) as typeof nm.nmConnGetFields);
+	const saved = () =>
+		Object.values(
+			connections.getWifiInterfacesByMacAddress()[MAC]?.saved ?? {},
+		);
+	const renamed = { ...radio, ifname: "wlan1" };
+
+	await discover([radio]);
+	readable = false;
+	await discover([{ ...renamed, state: "unavailable" }]);
+	expect(saved()).toEqual([]);
+	readable = true;
+	await discover([renamed]);
+	expect(saved()).toEqual(["for-wlan1"]);
+});
+
 test("failed proof replacement still observes a live AP without fresh concurrency capability", async () => {
 	await discover([radio]);
 	const previous = connections.getWifiInterfacesByMacAddress()[MAC];
