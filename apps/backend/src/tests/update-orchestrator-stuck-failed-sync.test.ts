@@ -112,7 +112,7 @@ for (const [name, patch] of [
 	["different build", { receiptBuildId: "other" }],
 	["different OS version", { receiptImageVersion: "2026.10.68" }],
 	["invalid completion time", { receiptCompletedAt: "invalid" }],
-	["future completion time", { receiptCompletedAt: "2027-01-01T00:00:00Z" }],
+	["future completion time", { receiptCompletedAt: "2099-01-01T00:00:00Z" }],
 	["missing receipt", { receiptCompletedAt: null }],
 	["stale health boot", { bootId: "another-boot" }],
 	["unresolved slot identity", { receiptTarget: "unknown" }],
