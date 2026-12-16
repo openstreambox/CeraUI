@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { call } from "@orpc/server";
+import { heldLendingPassword, ModemLending } from "../modules/moblink/lending";
 import { MoblinkOwner } from "../modules/moblink/owner";
 import { buildControlContext } from "../modules/remote-control/control-context";
 import { createContext } from "../rpc/context";
@@ -14,7 +15,7 @@ afterEach(() => {
 	for (const dir of dirs.splice(0))
 		rmSync(dir, { recursive: true, force: true });
 });
-function fixture(authenticated = true, senderId?: string) {
+function fixture(authenticated = true, senderId?: string, installed = false) {
 	const dir = mkdtempSync(join(tmpdir(), "credential-rpc-"));
 	dirs.push(dir);
 	const owner = new MoblinkOwner({
@@ -29,7 +30,24 @@ function fixture(authenticated = true, senderId?: string) {
 		data: { isAuthenticated: authenticated, senderId },
 		remoteAddress: "127.0.0.1",
 	} as AppWebSocket);
-	return { owner, context, rpc: createMoblinkProcedures(owner) };
+	const lendingDirectory = join(dir, "moblink-lend");
+	const lending = new ModemLending({
+		directory: lendingDirectory,
+		installed: () => installed,
+		readReport: () => undefined,
+		listModems: async () => [],
+		restart: async () => {},
+		old: { handOver: (keep) => owner.handOver(keep), stop: async () => {} },
+		health: () => {},
+		now: Date.now,
+	});
+	return {
+		owner,
+		lending,
+		lendingDirectory,
+		context,
+		rpc: createMoblinkProcedures(owner, () => lending),
+	};
 }
 test("local operator may replace and clear; RPC has no readable credential", async () => {
 	const f = fixture();
@@ -46,8 +64,10 @@ test("local operator may replace and clear; RPC has no readable credential", asy
 	expect(replies[1]).toEqual({ available: true, configured: true });
 	expect(Object.keys(f.rpc).sort()).toEqual([
 		"clearCredential",
+		"getLending",
 		"getStatus",
 		"setCredential",
+		"setLending",
 	]);
 	expect(
 		await call(f.rpc.clearCredential, undefined, { context: f.context }),
@@ -70,7 +90,89 @@ test("anonymous, relay and control-channel contexts cannot read or mutate", asyn
 			call(f.rpc.getStatus, undefined, { context }),
 		).rejects.toThrow();
 		expect(f.owner.status().configured).toBe(false);
+
+		const lent = fixture(true, undefined, true);
+		await expect(
+			call(
+				lent.rpc.setLending,
+				{
+					enabled: true,
+					password: "never-stored",
+					streams: "auto",
+					modems: "all",
+				},
+				{ context },
+			),
+		).rejects.toThrow();
+		await expect(
+			call(lent.rpc.getLending, undefined, { context }),
+		).rejects.toThrow();
+		expect(lent.lending.credentialStatus().configured).toBe(false);
 	}
+});
+
+test("with the lending service installed every call goes to it", async () => {
+	const f = fixture(true, undefined, true);
+	const secret = "lending-rpc-sentinel";
+	const replies = [
+		await call(
+			f.rpc.setLending,
+			{
+				enabled: true,
+				password: ` ${secret} `,
+				streams: ["ws://192.0.2.10:7777"],
+				modems: "all",
+			},
+			{ context: f.context },
+		),
+		await call(f.rpc.getLending, undefined, { context: f.context }),
+		await call(f.rpc.getStatus, undefined, { context: f.context }),
+	];
+	expect(JSON.stringify(replies)).not.toContain(secret);
+	expect(replies[0]).toEqual({ success: true });
+	expect(replies[1]).toMatchObject({
+		installed: true,
+		settings: { enabled: true, password_set: true, streams: ["192.0.2.10"] },
+	});
+	expect(replies[2]).toEqual({ available: true, configured: true });
+
+	expect(
+		await call(
+			f.rpc.setCredential,
+			{ password: "replaced" },
+			{ context: f.context },
+		),
+	).toEqual({ success: true });
+	expect(heldLendingPassword(f.lendingDirectory)).toBe("replaced");
+	expect(
+		await call(f.rpc.clearCredential, undefined, { context: f.context }),
+	).toEqual({ success: true });
+	expect(heldLendingPassword(f.lendingDirectory)).toBeUndefined();
+	// The relay this backend could run itself was never asked.
+	expect(f.owner.status().configured).toBe(false);
+});
+
+test("a setting that would break the service's file is refused at the door", async () => {
+	const f = fixture(true, undefined, true);
+	for (const change of [
+		{ password: "one\nLEND=on" },
+		{ streams: ["phone.local"] },
+		{ modems: ["usb0 usb1"] },
+	])
+		await expect(
+			call(
+				f.rpc.setLending,
+				{
+					enabled: true,
+					password: "ok",
+					streams: "auto",
+					modems: "all",
+					...change,
+				},
+				{ context: f.context },
+			),
+		).rejects.toThrow();
+	expect(f.lending.credentialStatus().configured).toBe(false);
 });
 
 test("status schemas and phone remote fan-out strip planted credential fields", async () => {

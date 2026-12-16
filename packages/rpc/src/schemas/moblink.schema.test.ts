@@ -1,0 +1,96 @@
+import { describe, expect, test } from 'bun:test';
+import {
+	lendingPasswordProblem,
+	moblinkLendingInputSchema,
+	moblinkLendingSchema,
+	normaliseLendingStream,
+} from './moblink.schema';
+
+describe('stream addresses', () => {
+	test('every accepted spelling becomes the one the service gets', () => {
+		for (const [typed, stored] of [
+			['192.0.2.10', '192.0.2.10'],
+			[' 192.0.2.10 ', '192.0.2.10'],
+			['192.0.2.10:7777', '192.0.2.10'],
+			['ws://192.0.2.10:7777', '192.0.2.10'],
+			['WS://192.0.2.10:7800/', '192.0.2.10:7800'],
+		] as const)
+			expect(normaliseLendingStream(typed)).toBe(stored);
+	});
+
+	test('host names, other schemes and impossible numbers are refused', () => {
+		for (const typed of [
+			'',
+			'phone.local',
+			'256.0.2.10',
+			'192.0.2',
+			'192.0.2.10:0',
+			'192.0.2.10:70000',
+			'wss://192.0.2.10',
+			'192.0.2.10 192.0.2.11',
+			'192.0.2.10\nLEND=on',
+		])
+			expect(normaliseLendingStream(typed)).toBeNull();
+	});
+});
+
+test('a password is judged after trimming, and may not hold control characters', () => {
+	expect(lendingPasswordProblem(' secret ')).toBeUndefined();
+	expect(lendingPasswordProblem('a'.repeat(128))).toBeUndefined();
+	expect(lendingPasswordProblem('   ')).toBe('empty');
+	expect(lendingPasswordProblem('a'.repeat(129))).toBe('long');
+	expect(lendingPasswordProblem('one\ntwo')).toBe('characters');
+	expect(lendingPasswordProblem('one\ttwo')).toBe('characters');
+});
+
+describe('lending input', () => {
+	const base = { enabled: true, streams: 'auto', modems: 'all' } as const;
+
+	test('normalises and removes repeated entries', () => {
+		expect(
+			moblinkLendingInputSchema.parse({
+				enabled: true,
+				password: ' secret ',
+				streams: ['192.0.2.10', 'ws://192.0.2.10:7777', '192.0.2.11'],
+				modems: ['3-1.1', '3-1.1'],
+			}),
+		).toEqual({
+			enabled: true,
+			password: 'secret',
+			streams: ['192.0.2.10', '192.0.2.11'],
+			modems: ['3-1.1'],
+		});
+	});
+
+	test('an absent password is allowed, an unusable one is not', () => {
+		expect(moblinkLendingInputSchema.parse(base)).toEqual({ ...base });
+		for (const password of ['', 'a\nPASSWORD=b', 'a'.repeat(129)])
+			expect(moblinkLendingInputSchema.safeParse({ ...base, password }).success).toBe(false);
+	});
+
+	test('empty lists, too many entries and names that break the file are refused', () => {
+		for (const change of [
+			{ streams: [] },
+			{ modems: [] },
+			{ streams: Array.from({ length: 9 }, (_, index) => `192.0.2.${index + 1}`) },
+			{ modems: ['usb0 usb1'] },
+			{ modems: ['usb0\nLEND=on'] },
+		])
+			expect(moblinkLendingInputSchema.safeParse({ ...base, ...change }).success).toBe(false);
+	});
+});
+
+test('an answer has no room for a password', () => {
+	const parsed = moblinkLendingSchema.parse({
+		installed: true,
+		password: 'never-shown',
+		settings: {
+			enabled: true,
+			password: 'never-shown',
+			password_set: true,
+			streams: 'auto',
+			modems: 'all',
+		},
+	});
+	expect(JSON.stringify(parsed)).not.toContain('never-shown');
+});

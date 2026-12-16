@@ -1,5 +1,83 @@
 # Managed Moblink credential
 
+There are two ways a device can lend its modems to a Moblin streamer, and only
+one is ever in charge:
+
+- Where the `moblink-lend` package is installed, its systemd unit owns the relay
+  and the credential. See [Modem lending service](#modem-lending-service).
+- Everywhere else the backend can own a relay child process. The sections after
+  that one describe it.
+
+## Modem lending service
+
+`moblink-lend.service` runs the relays, picks the routes, pauses while this
+device streams and resumes by itself. The backend never starts, signals or
+supervises a relay where it is installed, whatever
+`/etc/ceralive/moblink-managed` says. It does three things:
+
+- It writes `/data/moblink-lend/settings` (root, 0600, in a 0700 directory,
+  replaced atomically) and then runs `systemctl restart moblink-lend.service`,
+  also when lending is switched off.
+- It reads `/run/moblink-lend/status.json`. A report older than 10 s counts as
+  "not reporting", not as lending.
+- It asks `moblink-lend modems --json` which modems can be chosen.
+
+Settings > Lend modems appears only on an image that has both the command and
+the unit, and not on a phone-only device, which keeps its single password
+field. On an image with the service that field writes the same settings file.
+
+Saving in the page replaces the settings file, so comments and unknown lines in
+a hand-edited file are lost. The page shows what it could read and says when the
+file does not fit.
+
+| RPC | Answer |
+|---|---|
+| `moblink.getLending` | Settings without the password (`password_set` only), overall state, one row per modem, one row per configured streamer |
+| `moblink.setLending` | `success`, or `unavailable`, `password-required`, `failed` (nothing saved) or `restart-failed` (saved, service did not restart) |
+
+Both are refused for relay senders and the control channel, like the rest of the
+namespace. Leaving the password out of `setLending` keeps the stored one.
+
+### What the modem states mean
+
+A connected relay proves only that the password fits and the WebSocket is open.
+The page says a modem is in use when replies from the streamer came back through
+it and it sends at a real rate; with replies but little traffic it is ready. If
+data goes out and nothing comes back, the page says so and names the
+likely cause: the network blocks UDP, or the route leads elsewhere. If nothing
+has been sent through a connected modem for a minute, the page says that too.
+
+### Taking over an earlier password
+
+At the first start with the service installed, a credential saved by the backend
+owner moves into the service's settings: lending on, streamers found
+automatically, every modem. The old file is deleted only after the new one is
+written. Settings that already exist win, and the old file then stays unless it
+holds the same password. A password the service cannot use (longer than 128
+characters, or with leading or trailing spaces or control characters) also stays
+where it is, with a warning in the log at each start. Saving a password in the
+page removes the old file.
+
+An older image does not read the new settings. After a rollback lending is off
+there, and the password has to be entered again.
+
+### Where the password goes
+
+Into the settings file and nowhere else: not into an RPC answer, a status
+broadcast, a command line, an environment variable or a log line. Support
+downloads treat it as a held secret and mask it. A password shorter than eight
+characters is not used for that masking, because a value such as `1234` would
+blank ordinary numbers in every line; the service never logs it.
+
+### Trying it without the package
+
+`CERAUI_MOCK_MODEM_LENDING=1` in mock mode emulates the service. The password
+chooses what happens: one containing `wrong` is refused, `silent` connects but
+never sends, `blocked` gets no reply, `unplugged` loses the second modem, and
+anything else lends.
+
+## Backend-owned relay
+
 The backend owns `/data/moblink` (0700) and `credential` (0600), using its service
 UID. Set/replace uses an exclusive temporary file, fsync and rename; clear
 unlinks and fsyncs; an absent directory is already clear and is never created.
@@ -44,8 +122,9 @@ source and qualify the exact artifact.
 
 A dedicated non-root relay UID is REQUIRED before any release image enables
 this feature. The root backend unit is not a relay unit: it retains hardware
-privileges. There is no relay systemd unit in this repository to convert.
-Image provisioning must supply a separate dedicated-UID relay unit or a verified
+privileges. This repository contains no relay systemd unit; the `moblink-lend`
+package brings its own and replaces this owner.
+For the backend-owned relay, image provisioning must supply a separate dedicated-UID relay unit or a verified
 privilege-dropping child launcher, migrate private storage ownership and backend owner validation to that UID,
 retain the relay's own-UID file checks, and prove restart/clear and negative
 cross-UID access before installing the managed marker. Until then this topic

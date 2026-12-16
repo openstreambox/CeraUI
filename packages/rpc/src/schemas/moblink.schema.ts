@@ -9,3 +9,177 @@ export const moblinkResultSchema = z.object({
 
 export type MoblinkStatus = z.infer<typeof moblinkStatusSchema>;
 export type MoblinkResult = z.infer<typeof moblinkResultSchema>;
+
+// ── Modem lending ───────────────────────────────────────────────────────────
+// The limits are those of the moblink-lend settings file.
+
+export const LENDING_PASSWORD_MAX = 128;
+export const LENDING_STREAMS_MAX = 8;
+export const LENDING_MODEMS_MAX = 32;
+export const LENDING_DEFAULT_PORT = 7777;
+
+const IPV4_OCTET = '(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)';
+const LENDING_STREAM_RE = new RegExp(
+	`^(?:ws://)?(${IPV4_OCTET}(?:\\.${IPV4_OCTET}){3})(?::(\\d{1,5}))?/?$`,
+	'i',
+);
+/** A USB port such as `3-1.1.3`, or an interface name from a hand-written file. */
+export const LENDING_MODEM_RE: RegExp = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,31}$/;
+const CONTROL_CHARACTER_RE = /\p{Cc}/u;
+
+/**
+ * One stream address in the one spelling the settings file gets:
+ * `192.0.2.10` or `192.0.2.10:7778`. Null when it is not an IPv4 address with
+ * an optional port; host names are not supported by the service.
+ */
+export function normaliseLendingStream(value: string): string | null {
+	const match = LENDING_STREAM_RE.exec(value.trim());
+	if (!match?.[1]) return null;
+	if (match[2] === undefined) return match[1];
+	const port = Number(match[2]);
+	if (port < 1 || port > 65_535) return null;
+	return port === LENDING_DEFAULT_PORT ? match[1] : `${match[1]}:${port}`;
+}
+
+/** Why a typed password cannot be stored, or undefined when it can. */
+export function lendingPasswordProblem(value: string): 'empty' | 'long' | 'characters' | undefined {
+	const password = value.trim();
+	if (password === '') return 'empty';
+	if (password.length > LENDING_PASSWORD_MAX) return 'long';
+	return CONTROL_CHARACTER_RE.test(password) ? 'characters' : undefined;
+}
+
+const lendingStreamsSchema = z.union([
+	z.literal('auto'),
+	z
+		.array(
+			z.string().transform((value, context) => {
+				const address = normaliseLendingStream(value);
+				if (address !== null) return address;
+				context.addIssue({ code: 'custom', message: 'not an IPv4 address' });
+				return z.NEVER;
+			}),
+		)
+		.min(1)
+		.max(LENDING_STREAMS_MAX)
+		.transform((list) => [...new Set(list)]),
+]);
+const lendingModemsSchema = z.union([
+	z.literal('all'),
+	z
+		.array(z.string().regex(LENDING_MODEM_RE))
+		.min(1)
+		.max(LENDING_MODEMS_MAX)
+		.transform((list) => [...new Set(list)]),
+]);
+
+/** An absent password keeps the stored one. It is never sent back. */
+export const moblinkLendingInputSchema = z.object({
+	enabled: z.boolean(),
+	password: z
+		.string()
+		.refine((value) => lendingPasswordProblem(value) === undefined)
+		.transform((value) => value.trim())
+		.optional(),
+	streams: lendingStreamsSchema,
+	modems: lendingModemsSchema,
+});
+export type MoblinkLendingInput = z.input<typeof moblinkLendingInputSchema>;
+export type MoblinkLendingSettings = z.output<typeof moblinkLendingInputSchema>;
+
+/**
+ * What one modem does for one stream. Being logged in says nothing about the
+ * way back, so only `standby` and `carrying` mean that data really came through.
+ */
+export const lendingLinkStateSchema = z.enum([
+	'connecting',
+	'wrong-password',
+	'connected',
+	'no-reply',
+	'standby',
+	'carrying',
+	'unknown',
+]);
+export type LendingLinkState = z.infer<typeof lendingLinkStateSchema>;
+
+export const lendingModemStateSchema = z.enum([
+	...lendingLinkStateSchema.options,
+	'absent',
+	'no-address',
+	'no-route',
+]);
+export type LendingModemState = z.infer<typeof lendingModemStateSchema>;
+
+/**
+ * `not-reporting`: lending is on, but the service has written nothing recent.
+ * Normal for a few seconds after saving.
+ */
+export const lendingStateSchema = z.enum([
+	'off',
+	'error',
+	'paused',
+	'waiting',
+	'lending',
+	'not-reporting',
+]);
+export type LendingState = z.infer<typeof lendingStateSchema>;
+
+export const lendingModemSchema = z.object({
+	/** The name the settings use: the USB port, or a hand-written interface. */
+	port: z.string(),
+	interface: z.string().nullable(),
+	label: z.string().nullable(),
+	/** Chosen in the settings, and known not to be plugged in. */
+	absent: z.boolean(),
+	/** Absent while the service reports nothing for this modem. */
+	state: lendingModemStateSchema.optional(),
+	/** Seconds the login has stood without the stream sending anything. */
+	silent_seconds: z.number().nonnegative().optional(),
+	up_kbps: z.number().nonnegative().optional(),
+	down_kbps: z.number().nonnegative().optional(),
+});
+export type LendingModem = z.infer<typeof lendingModemSchema>;
+
+export const lendingStreamSchema = z.object({
+	address: z.string(),
+	/** Best state over all lent modems; absent when no modem reports this stream. */
+	state: lendingLinkStateSchema.optional(),
+	/** The box has no way to this address except through a modem. */
+	no_local_route: z.boolean(),
+});
+export type LendingStream = z.infer<typeof lendingStreamSchema>;
+
+export const moblinkLendingSchema = z.object({
+	/** False on images without the service; everything else is absent then. */
+	installed: z.boolean(),
+	settings: z
+		.object({
+			enabled: z.boolean(),
+			password_set: z.boolean(),
+			streams: z.union([z.literal('auto'), z.array(z.string())]),
+			modems: z.union([z.literal('all'), z.array(z.string())]),
+		})
+		.optional(),
+	/** The stored file cannot be used as it is; saving replaces it. */
+	settings_invalid: z.boolean().optional(),
+	state: lendingStateSchema.optional(),
+	/** The service's own one-line reason, only with `error`. */
+	message: z.string().optional(),
+	modems: z.array(lendingModemSchema).optional(),
+	streams: z.array(lendingStreamSchema).optional(),
+});
+export type MoblinkLending = z.infer<typeof moblinkLendingSchema>;
+
+export const moblinkLendingResultSchema = z.object({
+	success: z.boolean(),
+	error: z
+		.enum([
+			'unavailable',
+			'password-required',
+			'failed',
+			/** Stored, but the service did not restart. */
+			'restart-failed',
+		])
+		.optional(),
+});
+export type MoblinkLendingResult = z.infer<typeof moblinkLendingResultSchema>;

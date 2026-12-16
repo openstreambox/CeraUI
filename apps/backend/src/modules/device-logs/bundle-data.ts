@@ -3,6 +3,7 @@ import { secretVariants } from "../../helpers/secret-variants.ts";
 import { getPasswordHash } from "../../rpc/state/password.ts";
 import { getConfig } from "../config.ts";
 import { readBoots, readEvents } from "../events/store.ts";
+import { heldLendingPassword } from "../moblink/lending.ts";
 import { getStoredModemCredentials } from "../modems/modem-credentials.ts";
 import { getModems } from "../modems/modems-state.ts";
 import { getRouterCellularMarkers } from "../network/router-cellular-scan.ts";
@@ -69,6 +70,8 @@ export const SHORT_VALUE_EXPORT_KINDS: ReadonlySet<string> = new Set([
 	"serial",
 ]);
 
+const LENDING_PASSWORD_HELD_MIN = 8;
+
 /**
  * Credentials the backend holds now, as redaction input only; the export and
  * bundle never write these values themselves.
@@ -116,6 +119,11 @@ export function collectHeldSecrets(): HeldSecret[] {
 		add("relay", account.ingest_key);
 	for (const hotspot of getAllHotspotCredentials())
 		add("hotspot", hotspot.password);
+	// The lending service never logs its password. A short one such as 1234 would
+	// mask ordinary numbers in every line and could stop the download.
+	const lending = heldLendingPassword();
+	if (lending !== undefined && lending.length >= LENDING_PASSWORD_HELD_MIN)
+		add("lending", lending);
 	for (const modem of Object.values(getModems())) {
 		add("apn_user", modem.config?.username);
 		add("apn_password", modem.config?.password);

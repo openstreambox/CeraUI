@@ -2,13 +2,24 @@ import fs from "node:fs";
 import { shouldUseMocks } from "../../mocks/mock-service";
 import { getCarryingLiveness } from "../system/carrying";
 import { clearBootDegraded, markBootDegraded } from "../system/readiness";
-import { isStreamConfirmedIdle } from "../system/stream-liveness-source";
+import {
+	getStreamLiveness,
+	isStreamConfirmedIdle,
+} from "../system/stream-liveness-source";
+import { ModemLending } from "./lending";
+import { createMockLendingDeps } from "./lending-mock";
+import { lendingInstalled, lendingService } from "./lending-service";
 import { MoblinkOwner } from "./owner";
 import { createRelayRunner } from "./relay-runner";
 
-/** Provisioning asserts this backend is the sole relay supervisor. */
+const lendingOwnsRelay = () => !shouldUseMocks() && lendingInstalled();
+
+/**
+ * Provisioning asserts this backend is the sole relay supervisor. With the
+ * lending service installed that one lends, and this never starts a relay.
+ */
 function available() {
-	if (shouldUseMocks()) return false;
+	if (shouldUseMocks() || lendingInstalled()) return false;
 	try {
 		for (const file of [
 			"/etc/ceralive/moblink-managed",
@@ -45,3 +56,34 @@ export const moblinkOwner = new MoblinkOwner({
 	stop: relay.stop,
 });
 export const stopMoblinkRelay = () => relay.stop().catch(() => undefined);
+
+function createLending(): ModemLending {
+	if (shouldUseMocks() && process.env.CERAUI_MOCK_MODEM_LENDING === "1")
+		return new ModemLending({
+			...createMockLendingDeps(() => getStreamLiveness() === "streaming"),
+			health,
+		});
+	return new ModemLending({
+		...lendingService,
+		installed: lendingOwnsRelay,
+		old: {
+			handOver: (keep) => moblinkOwner.handOver(keep),
+			stop: () => relay.stop(),
+		},
+		health,
+		now: Date.now,
+	});
+}
+
+let lending: ModemLending | undefined;
+/** Created on first use: whether mocks are on is only known after boot. */
+export const modemLending = (): ModemLending => {
+	lending ??= createLending();
+	return lending;
+};
+
+/** One owner: the lending service where it is installed, else this backend. */
+export async function restoreMoblink(): Promise<void> {
+	if (modemLending().installed()) await modemLending().adopt();
+	else await moblinkOwner.restore();
+}
