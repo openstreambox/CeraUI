@@ -8,7 +8,11 @@ import {
 } from "../system/stream-liveness-source";
 import { ModemLending } from "./lending";
 import { createMockLendingDeps } from "./lending-mock";
-import { lendingInstalled, lendingService } from "./lending-service";
+import {
+	hasEncoder,
+	lendingInstalled,
+	lendingService,
+} from "./lending-service";
 import { MoblinkOwner } from "./owner";
 import { createRelayRunner } from "./relay-runner";
 
@@ -42,6 +46,7 @@ function available() {
 }
 const health = (bad: boolean) =>
 	bad ? markBootDegraded("moblink") : clearBootDegraded("moblink");
+const idle = () => getCarryingLiveness() === "idle" && isStreamConfirmedIdle();
 const relay = createRelayRunner(
 	(args, options) => Bun.spawn(args, options),
 	health,
@@ -50,7 +55,7 @@ export const moblinkOwner = new MoblinkOwner({
 	directory: "/data/moblink",
 	available,
 	running: relay.running,
-	idle: () => getCarryingLiveness() === "idle" && isStreamConfirmedIdle(),
+	idle,
 	health,
 	start: relay.start,
 	stop: relay.stop,
@@ -61,11 +66,15 @@ function createLending(): ModemLending {
 	if (shouldUseMocks() && process.env.CERAUI_MOCK_MODEM_LENDING === "1")
 		return new ModemLending({
 			...createMockLendingDeps(() => getStreamLiveness() === "streaming"),
+			encoder: hasEncoder,
+			idle,
 			health,
 		});
 	return new ModemLending({
 		...lendingService,
 		installed: lendingOwnsRelay,
+		encoder: hasEncoder,
+		idle,
 		old: {
 			handOver: (keep) => moblinkOwner.handOver(keep),
 			stop: () => relay.stop(),

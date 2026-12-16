@@ -201,6 +201,8 @@ function modemLine(modem: LendingModem): string {
 
 function hintText(hint: LendingHint): string {
 	switch (hint.kind) {
+		case 'not-applied':
+			return m['settings.lending.error.restart']();
 		case 'silent':
 			return m['settings.lending.hint.silent']();
 		case 'no-reply':
@@ -248,22 +250,23 @@ const input = $derived<MoblinkLendingInput | undefined>(
 					modems: all ? 'all' : chosen,
 				}
 			: // The fields are hidden while this is off, so only the switch is saved.
-				{ enabled, streams: settings.streams, modems: settings.modems },
+				{ enabled },
 );
 
-const sameSet = (left: string | string[], right: string | string[]) =>
-	String([left].flat().sort()) === String([right].flat().sort());
+const changed = (wish: string | string[] | undefined, stored: string | string[]) =>
+	wish !== undefined && String([wish].flat().sort()) !== String([stored].flat().sort());
 const dirty = $derived(
 	input !== undefined &&
 		settings !== undefined &&
 		(input.enabled !== settings.enabled ||
 			input.password !== undefined ||
-			!sameSet(input.streams, settings.streams) ||
-			!sameSet(input.modems, settings.modems)),
+			changed(input.streams, settings.streams) ||
+			changed(input.modems, settings.modems)),
 );
 // Saving unchanged settings restarts the service, the way out of these.
 const repairable = $derived(
 	lending?.settings_invalid === true ||
+		lending?.not_applied === true ||
 		headline === 'error' ||
 		(headline === 'not-reporting' && !isStarting),
 );
@@ -284,10 +287,14 @@ const valid = $derived(
 const busy = $derived(getOperationPhase(SAVE_KEY) === 'pending');
 const canSave = $derived(input !== undefined && !unreachable && valid && (dirty || repairable) && !busy);
 const note = $derived(
-	busy || !dirty
+	busy || !(dirty || repairable)
 		? undefined
 		: (missing ??
-			(headline === 'lending' ? m['settings.lending.unsavedInterrupts']() : m['settings.lending.unsaved']())),
+			(!dirty
+				? undefined
+				: headline === 'lending'
+					? m['settings.lending.unsavedInterrupts']()
+					: m['settings.lending.unsaved']())),
 );
 
 function toggleModem(port: string, lend: boolean) {
@@ -308,6 +315,7 @@ function failure(result: MoblinkLendingResult | undefined): string {
 async function save() {
 	if (!canSave || input === undefined) return;
 	const request = $state.snapshot(input) as MoblinkLendingInput;
+	const sent = $state.snapshot(edits) as Edits;
 	// Not kept on screen or in component state while the device works.
 	password = '';
 	const result = await osCommand({
@@ -327,8 +335,11 @@ async function save() {
 		startingTimer = setTimeout(() => (starting = false), STARTING_MS);
 	}
 	await refresh();
-	// Unanswered, the edits stay until a later report matches them.
-	if (!unreachable) edits = {};
+	// Unanswered, the edits stay until a later report matches them. What was
+	// changed again since the save always stays.
+	if (!unreachable)
+		for (const key of Object.keys(sent) as (keyof Edits)[])
+			if (String(edits[key]) === String(sent[key])) delete edits[key];
 	// On a phone, Save is pressed with the status scrolled out of sight.
 	statusCard?.scrollIntoView?.({ block: 'nearest' });
 }

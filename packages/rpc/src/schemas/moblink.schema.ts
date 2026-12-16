@@ -73,7 +73,7 @@ const lendingModemsSchema = z.union([
 		.transform((list) => [...new Set(list)]),
 ]);
 
-/** An absent password keeps the stored one. It is never sent back. */
+/** An absent field keeps what is stored. The password is never sent back. */
 export const moblinkLendingInputSchema = z.object({
 	enabled: z.boolean(),
 	password: z
@@ -81,8 +81,8 @@ export const moblinkLendingInputSchema = z.object({
 		.refine((value) => lendingPasswordProblem(value) === undefined)
 		.transform((value) => value.trim())
 		.optional(),
-	streams: lendingStreamsSchema,
-	modems: lendingModemsSchema,
+	streams: lendingStreamsSchema.optional(),
+	modems: lendingModemsSchema.optional(),
 });
 export type MoblinkLendingInput = z.input<typeof moblinkLendingInputSchema>;
 export type MoblinkLendingSettings = z.output<typeof moblinkLendingInputSchema>;
@@ -156,12 +156,15 @@ export const moblinkLendingSchema = z.object({
 		.object({
 			enabled: z.boolean(),
 			password_set: z.boolean(),
+			/** An empty list: the stored file names none that can be used. */
 			streams: z.union([z.literal('auto'), z.array(z.string())]),
 			modems: z.union([z.literal('all'), z.array(z.string())]),
 		})
 		.optional(),
 	/** The stored file cannot be used as it is; saving replaces it. */
 	settings_invalid: z.boolean().optional(),
+	/** Stored, but the service may still follow the settings before: it has not restarted. */
+	not_applied: z.boolean().optional(),
 	state: lendingStateSchema.optional(),
 	/** The service's own one-line reason, only with `error`. */
 	message: z.string().optional(),

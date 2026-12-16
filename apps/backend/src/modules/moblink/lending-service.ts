@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { run } from "../../helpers/run";
+import { setup } from "../setup";
 import { LENDING_DIRECTORY, type LendingDeps } from "./lending";
 
 const UNIT = "moblink-lend.service";
@@ -15,6 +16,9 @@ export function lendingInstalled(): boolean {
 			.some((file) => fs.existsSync(file))
 	);
 }
+
+/** A box without one has the single-password screen instead of the page. */
+export const hasEncoder = () => setup.engine !== "none";
 
 /** The lending service as its package installs it. */
 export const lendingService = {

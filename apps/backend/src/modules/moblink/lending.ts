@@ -6,6 +6,7 @@ import {
 	LENDING_STREAMS_MAX,
 	type LendingLinkState,
 	type LendingModem,
+	type LendingModemState,
 	type LendingStream,
 	lendingLinkStateSchema,
 	lendingModemStateSchema,
@@ -18,7 +19,10 @@ import {
 	normaliseLendingStream,
 } from "@ceraui/rpc/schemas";
 import { z } from "zod";
-import { writeFileAtomicSync } from "../../helpers/config-loader";
+import {
+	syncParentDirectory,
+	writeFileAtomicSync,
+} from "../../helpers/config-loader";
 import { logger } from "../../helpers/logger";
 
 export const LENDING_DIRECTORY = "/data/moblink-lend";
@@ -32,6 +36,10 @@ export interface LendingDeps {
 	/** Holds the `settings` file the service reads. */
 	directory: string;
 	installed: () => boolean;
+	/** False on a box that only passes on others' traffic: it has no such page. */
+	encoder: () => boolean;
+	/** Nobody's stream would notice a restart of the service. */
+	idle: () => boolean;
 	/** The service's status file, parsed; undefined without one. */
 	readReport: () => unknown;
 	/** The service's own list of modems it could lend, parsed. */
@@ -48,9 +56,13 @@ export interface LendingDeps {
 	now: () => number;
 }
 
-type Settings = Omit<MoblinkLendingSettings, "password"> & {
+/** An empty list names nothing usable. It never stands for "any" or "every". */
+interface Settings {
+	enabled: boolean;
 	password: string | undefined;
-};
+	streams: "auto" | string[];
+	modems: "all" | string[];
+}
 interface StoredSettings extends Settings {
 	/** Something in the file does not fit; the rest is still as written. */
 	invalid: boolean;
@@ -81,18 +93,18 @@ export function parseLendingSettings(text: string): StoredSettings {
 		}
 		values.set(key, line.slice(at + 1).trim());
 	}
-	const list = (
+	const list = <Any extends string>(
 		key: string,
-		none: string,
+		any: Any,
 		max: number,
 		read: (value: string) => string | null,
-	): string[] | undefined => {
-		const value = values.get(key) ?? "";
-		if (value === "" || value === none) return undefined;
+	): Any | string[] => {
+		const value = values.get(key) ?? any;
+		if (value === any) return any;
 		const names = value.split(/\s+/).map(read);
 		const usable = names.filter((name) => name !== null);
 		if (usable.length < names.length || usable.length > max) invalid = true;
-		return usable.length > 0 ? usable.slice(0, max) : undefined;
+		return usable.slice(0, max);
 	};
 	const lend = values.get("LEND") ?? "off";
 	if (lend !== "on" && lend !== "off") invalid = true;
@@ -111,13 +123,7 @@ export function parseLendingSettings(text: string): StoredSettings {
 	const modems = list("MODEMS", "all", LENDING_MODEMS_MAX, (name) =>
 		LENDING_MODEM_RE.test(name) ? name : null,
 	);
-	return {
-		enabled: lend === "on",
-		password,
-		streams: streams ?? "auto",
-		modems: modems ?? "all",
-		invalid,
-	};
+	return { enabled: lend === "on", password, streams, modems, invalid };
 }
 
 export function formatLendingSettings(settings: Settings): string {
@@ -172,7 +178,9 @@ export function heldLendingPassword(
 }
 
 const optionalText = z.string().nullable().catch(null);
-const rate = z.number().nonnegative().catch(0);
+const rate = z.number().nonnegative().optional().catch(undefined);
+/** When something last came back; null if never, or if the report lacks it. */
+const lastReply = z.number().nullable().catch(null);
 // Anything the service adds or renames must not take the whole page down.
 const reportSchema = z.object({
 	updated: z.number(),
@@ -188,6 +196,7 @@ const reportSchema = z.object({
 				interface: optionalText,
 				label: optionalText,
 				state: lendingModemStateSchema.catch("unknown"),
+				last_reply: lastReply,
 				up_kbps: rate,
 				down_kbps: rate,
 				links: z
@@ -196,6 +205,7 @@ const reportSchema = z.object({
 							stream: z.string(),
 							state: lendingLinkStateSchema.catch("unknown"),
 							connected_since: z.number().nullable().catch(null),
+							last_reply: lastReply,
 						}),
 					)
 					.catch([]),
@@ -204,6 +214,17 @@ const reportSchema = z.object({
 		.catch([]),
 });
 type Report = z.infer<typeof reportSchema>;
+
+/** `carrying` and `standby` claim a working way back: not without a reply. */
+function proven<State extends LendingModemState>(row: {
+	state: State;
+	last_reply: number | null;
+}): State | "unknown" {
+	return (row.state === "carrying" || row.state === "standby") &&
+		row.last_reply === null
+		? "unknown"
+		: row.state;
+}
 
 const modemListSchema = z.array(
 	z.object({
@@ -241,9 +262,7 @@ function silentSeconds(
 function streamRows(report: Report): LendingStream[] {
 	return report.streams.map(({ address, problem }) => {
 		const states = report.modems.flatMap((modem) =>
-			modem.links
-				.filter((link) => link.stream === address)
-				.map((link) => link.state),
+			modem.links.filter((link) => link.stream === address).map(proven),
 		);
 		const state = LINK_RANK.find((candidate) => states.includes(candidate));
 		return {
@@ -261,6 +280,7 @@ function streamRows(report: Report): LendingStream[] {
  */
 export class ModemLending {
 	private tail: Promise<unknown> = Promise.resolve();
+	private changing = false;
 	private list: { at: number; modems: Promise<ModemList | undefined> } | null =
 		null;
 
@@ -270,28 +290,65 @@ export class ModemLending {
 		return path.join(this.deps.directory, "settings");
 	}
 
+	/** Exists from before a change is stored until the service has restarted. */
+	private get marker() {
+		return path.join(this.deps.directory, ".not-applied");
+	}
+
 	private stored() {
 		return readStored(this.file);
 	}
 
+	private unapplied(): boolean {
+		return fs.existsSync(this.marker);
+	}
+
+	private checkDirectory() {
+		const found = fs.lstatSync(this.deps.directory);
+		if (!found.isDirectory() || found.uid !== process.getuid?.())
+			throw new Error("Unsafe settings directory");
+	}
+
 	private write(settings: Settings) {
 		const { directory } = this.deps;
-		const existing = fs.lstatSync(directory, { throwIfNoEntry: false });
-		if (existing === undefined) {
+		if (!fs.lstatSync(directory, { throwIfNoEntry: false })) {
 			fs.mkdirSync(directory, { mode: 0o700 });
-			const parent = fs.openSync(path.dirname(directory), "r");
-			try {
-				fs.fsyncSync(parent);
-			} finally {
-				fs.closeSync(parent);
-			}
-		} else if (!existing.isDirectory() || existing.uid !== process.getuid?.()) {
-			throw new Error("Unsafe settings directory");
+			syncParentDirectory(directory);
 		}
+		this.checkDirectory();
 		fs.chmodSync(directory, 0o700);
-		writeFileAtomicSync(this.file, formatLendingSettings(settings), {
-			mode: 0o600,
-		});
+		const pending = this.unapplied();
+		writeFileAtomicSync(this.marker, "", { mode: 0o600 });
+		try {
+			writeFileAtomicSync(this.file, formatLendingSettings(settings), {
+				mode: 0o600,
+			});
+		} catch (error) {
+			if (!pending) fs.rmSync(this.marker, { force: true });
+			throw error;
+		}
+	}
+
+	/**
+	 * Throws unless the settings are a file of ours, in a directory of ours, that
+	 * survives a power cut. Nothing else that holds the password goes before.
+	 */
+	private secure() {
+		this.checkDirectory();
+		const fd = fs.openSync(
+			this.file,
+			fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK,
+		);
+		try {
+			const found = fs.fstatSync(fd);
+			if (!found.isFile() || found.uid !== process.getuid?.())
+				throw new Error("Unsafe settings file");
+			fs.fsyncSync(fd);
+		} finally {
+			fs.closeSync(fd);
+		}
+		syncParentDirectory(this.file);
+		syncParentDirectory(this.deps.directory);
 	}
 
 	private report(): Report | undefined {
@@ -351,7 +408,7 @@ export class ModemLending {
 				interface: modem.interface,
 				label: modem.label,
 				absent: modem.state === "absent",
-				state: modem.state,
+				state: proven(modem),
 				...(silent === undefined ? {} : { silent_seconds: silent }),
 				up_kbps: modem.up_kbps,
 				down_kbps: modem.down_kbps,
@@ -375,6 +432,7 @@ export class ModemLending {
 				modems: chosen,
 			},
 			...(settings.invalid ? { settings_invalid: true } : {}),
+			...(!this.changing && this.unapplied() ? { not_applied: true } : {}),
 			state:
 				fresh?.state ??
 				(failed || settings.invalid
@@ -390,11 +448,28 @@ export class ModemLending {
 		};
 	}
 
-	set(input: MoblinkLendingSettings): Promise<MoblinkLendingResult> {
+	async set(input: MoblinkLendingSettings): Promise<MoblinkLendingResult> {
+		if (!this.deps.encoder()) return { success: false, error: "unavailable" };
 		return this.change((current) => ({
-			...input,
+			enabled: input.enabled,
 			password: input.password ?? current.password,
+			streams: input.streams ?? current.streams,
+			modems: input.modems ?? current.modems,
 		}));
+	}
+
+	/** One change at a time, told apart from one that was never finished. */
+	private exclusive<T>(work: () => Promise<T>): Promise<T> {
+		const operation = this.tail.then(async () => {
+			this.changing = true;
+			try {
+				return await work();
+			} finally {
+				this.changing = false;
+			}
+		});
+		this.tail = operation.catch(() => undefined);
+		return operation;
 	}
 
 	/** `forgetOld` also drops a credential that was never taken over. */
@@ -402,7 +477,7 @@ export class ModemLending {
 		next: (current: Settings) => Settings,
 		forgetOld = false,
 	): Promise<MoblinkLendingResult> {
-		const operation = this.tail.then(async () => {
+		return this.exclusive(async () => {
 			if (!this.deps.installed())
 				return { success: false, error: "unavailable" as const };
 			let settings: Settings;
@@ -410,6 +485,12 @@ export class ModemLending {
 				settings = next(this.stored()?.settings ?? DEFAULTS);
 				if (settings.enabled && settings.password === undefined)
 					return { success: false, error: "password-required" as const };
+				const { streams, modems } = settings;
+				if (settings.enabled && (!streams.length || !modems.length))
+					throw new Error("no usable stream or modem is chosen");
+				// The service refuses an empty list even while lending is off.
+				if (!streams.length) settings.streams = DEFAULTS.streams;
+				if (!modems.length) settings.modems = DEFAULTS.modems;
 				await this.deps.old.stop();
 				this.write(settings);
 			} catch (error) {
@@ -418,7 +499,10 @@ export class ModemLending {
 			}
 			if (forgetOld || settings.password !== undefined) {
 				try {
-					await this.deps.old.handOver(() => true);
+					await this.deps.old.handOver(() => {
+						this.secure();
+						return true;
+					});
 				} catch (error) {
 					logger.error(
 						`modem lending: the earlier password file was not removed: ${error}`,
@@ -427,13 +511,12 @@ export class ModemLending {
 			}
 			return this.restart();
 		});
-		this.tail = operation.catch(() => undefined);
-		return operation;
 	}
 
 	private async restart(): Promise<MoblinkLendingResult> {
 		try {
 			await this.deps.restart();
+			fs.rmSync(this.marker, { force: true });
 			this.deps.health(false);
 			return { success: true };
 		} catch (error) {
@@ -446,16 +529,20 @@ export class ModemLending {
 	/**
 	 * Moves a credential saved before this service existed into its settings. A
 	 * saved credential meant lending was on, to any announced stream, over every
-	 * modem. Settings that already exist win.
+	 * modem. Settings that already exist win. Also finishes a change the service
+	 * never restarted for.
 	 */
 	adopt(): Promise<void> {
-		const operation = this.tail.then(async () => {
-			let moved = false;
+		return this.exclusive(async () => {
 			try {
 				await this.deps.old.handOver((file) => {
 					const password = fs.readFileSync(file, "utf8");
 					const current = this.stored();
-					if (current) return current.settings.password === password;
+					if (current) {
+						if (current.settings.password !== password) return false;
+						this.secure();
+						return true;
+					}
 					if (
 						password !== password.trim() ||
 						lendingPasswordProblem(password) !== undefined
@@ -466,7 +553,7 @@ export class ModemLending {
 						return false;
 					}
 					this.write({ ...DEFAULTS, enabled: true, password });
-					moved = true;
+					this.secure();
 					return true;
 				});
 			} catch (error) {
@@ -474,10 +561,8 @@ export class ModemLending {
 					`modem lending: the saved password was not taken over: ${error}`,
 				);
 			}
-			if (moved) await this.restart();
+			if (this.unapplied()) await this.restart();
 		});
-		this.tail = operation.catch(() => undefined);
-		return operation;
 	}
 
 	// The single-password screen of boxes without an encoder.
@@ -511,6 +596,7 @@ export class ModemLending {
 		next: (current: Settings) => Settings,
 		forgetOld = false,
 	): Promise<MoblinkResult> {
+		if (!this.deps.idle()) return { success: false, error: "busy" };
 		const { success, error } = await this.change(next, forgetOld);
 		if (success) return { success };
 		return {

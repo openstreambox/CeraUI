@@ -17,18 +17,28 @@ supervises a relay where it is installed, whatever
 
 - It writes `/data/moblink-lend/settings` (root, 0600, in a 0700 directory,
   replaced atomically) and then runs `systemctl restart moblink-lend.service`,
-  also when lending is switched off.
+  also when lending is switched off. A `.not-applied` file beside the settings
+  exists from before they are written until that restart succeeds.
 - It reads `/run/moblink-lend/status.json`. A report older than 10 s counts as
   "not reporting", not as lending.
 - It asks `moblink-lend modems --json` which modems can be chosen.
 
 Settings > Lend modems appears only on an image that has both the command and
 the unit, and not on a phone-only device, which keeps its single password
-field. On an image with the service that field writes the same settings file.
+field. On an image with the service that field writes the same settings file,
+and is refused as `busy` unless the device is confirmed idle: its stream may run
+through the relay a restart would stop. `setLending` is refused there.
 
 Saving in the page replaces the settings file, so comments and unknown lines in
 a hand-edited file are lost. The page shows what it could read and says when the
-file does not fit.
+file does not fit. An empty `MODEMS=` or `STREAMS=`, or one with no usable name,
+is shown as no choice, never as "all" or "automatic": lending cannot be saved as
+on until something is chosen.
+
+If the restart fails, or the backend dies before it, the service may still lend
+by the settings before. The page then shows what the service really does, says
+that the change is not in effect and offers Save again. The backend also
+restarts the service once at its next start.
 
 | RPC | Answer |
 |---|---|
@@ -36,7 +46,8 @@ file does not fit.
 | `moblink.setLending` | `success`, or `unavailable`, `password-required`, `failed` (nothing saved) or `restart-failed` (saved, service did not restart) |
 
 Both are refused for relay senders and the control channel, like the rest of the
-namespace. Leaving the password out of `setLending` keeps the stored one.
+namespace. Any field left out of `setLending` keeps what is stored; the page
+turns lending off with `enabled: false` alone.
 
 ### What the modem states mean
 
@@ -46,14 +57,17 @@ it and it sends at a real rate; with replies but little traffic it is ready. If
 data goes out and nothing comes back, the page says so and names the
 likely cause: the network blocks UDP, or the route leads elsewhere. If nothing
 has been sent through a connected modem for a minute, the page says that too.
+A `carrying` or `standby` without a `last_reply` is shown as unknown.
 
 ### Taking over an earlier password
 
 At the first start with the service installed, a credential saved by the backend
 owner moves into the service's settings: lending on, streamers found
-automatically, every modem. The old file is deleted only after the new one is
-written. Settings that already exist win, and the old file then stays unless it
-holds the same password. A password the service cannot use (longer than 128
+automatically, every modem. The old file is deleted only once the new one is a
+regular file of the backend's user in a real directory of its own, and file and
+directories are synced to storage; if any of that fails it stays, and the next
+start tries again. Settings that already exist win, and the old file then stays
+unless they hold the same password. A password the service cannot use (longer than 128
 characters, or with leading or trailing spaces or control characters) also stays
 where it is, with a warning in the log at each start. Saving a password in the
 page removes the old file.

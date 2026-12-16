@@ -34,6 +34,8 @@ function fixture(authenticated = true, senderId?: string, installed = false) {
 	const lending = new ModemLending({
 		directory: lendingDirectory,
 		installed: () => installed,
+		encoder: () => true,
+		idle: () => true,
 		readReport: () => undefined,
 		listModems: async () => [],
 		restart: async () => {},

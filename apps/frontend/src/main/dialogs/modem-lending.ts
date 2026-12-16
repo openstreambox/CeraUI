@@ -24,7 +24,8 @@ export type LendingHeadline =
 	| "connected"
 	| "no-reply"
 	| "ready"
-	| "lending";
+	| "lending"
+	| "unknown";
 
 /** Logged in for this long without any data is worth a word about the cause. */
 export const SILENT_AFTER_S = 60;
@@ -41,6 +42,7 @@ const BY_STATE: readonly [LendingModemState, LendingHeadline][] = [
 	["no-reply", "no-reply"],
 	["connected", "connected"],
 	["wrong-password", "wrong-password"],
+	["unknown", "unknown"],
 ];
 
 export function lendingHeadline(lending: MoblinkLending): LendingHeadline {
@@ -69,6 +71,7 @@ const LABELS: Record<LendingHeadline, () => string> = {
 	"no-reply": () => m["settings.lending.state.noReply"](),
 	ready: () => m["settings.lending.state.ready"](),
 	lending: () => m["settings.lending.state.lending"](),
+	unknown: () => m["settings.lending.state.unknown"](),
 };
 
 export function lendingLabel(headline: LendingHeadline): string {
@@ -83,15 +86,17 @@ export function isSilent(modem: LendingModem): boolean {
 
 /** Something the owner can check or fix; `address` names the stream it is about. */
 export type LendingHint =
-	| { kind: "silent" | "no-reply" | "none-found" }
+	| { kind: "not-applied" | "silent" | "no-reply" | "none-found" }
 	| {
 			kind: "wrong-password" | "no-answer" | "no-local-route";
 			address: string;
 	  };
 
 export function lendingHints(lending: MoblinkLending): LendingHint[] {
-	if (lending.state !== "waiting" && lending.state !== "lending") return [];
-	const hints: LendingHint[] = [];
+	const hints: LendingHint[] = lending.not_applied
+		? [{ kind: "not-applied" }]
+		: [];
+	if (lending.state !== "waiting" && lending.state !== "lending") return hints;
 	const modems = lending.modems ?? [];
 	const streams = lending.streams ?? [];
 	const anyModem = lendingHeadline(lending) !== "no-modem";

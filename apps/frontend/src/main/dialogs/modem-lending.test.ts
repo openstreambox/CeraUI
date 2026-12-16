@@ -37,7 +37,7 @@ describe("lendingHeadline", () => {
 		["connected", "connected"],
 		["wrong-password", "wrong-password"],
 		["connecting", "waiting"],
-		["unknown", "waiting"],
+		["unknown", "unknown"],
 		["absent", "no-modem"],
 		["no-address", "no-modem"],
 		["no-route", "no-modem"],
@@ -134,6 +134,20 @@ describe("lendingHints", () => {
 			}),
 		).toEqual([]);
 	});
+
+	it.each(["off", "error", "paused", "lending"] as const)(
+		"says that a change isn't in effect yet while %s",
+		(state) => {
+			expect(
+				kinds({
+					state,
+					not_applied: true,
+					modems: [modem("carrying")],
+					streams: [{ ...stream, state: "carrying" }],
+				}),
+			).toEqual(["not-applied"]);
+		},
+	);
 
 	it("explains what automatic can find", () => {
 		expect(kinds({ state: "waiting", modems: [modem("connecting")] })).toEqual([

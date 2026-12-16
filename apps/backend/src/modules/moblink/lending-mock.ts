@@ -14,7 +14,7 @@ import { type LendingDeps, parseLendingSettings } from "./lending";
  */
 export function createMockLendingDeps(
 	isStreaming: () => boolean,
-): Omit<LendingDeps, "health"> {
+): Omit<LendingDeps, "encoder" | "idle" | "health"> {
 	const data = process.env.CERALIVE_DATA_DIR?.trim();
 	const directory = path.join(
 		data || fs.mkdtempSync(path.join(os.tmpdir(), "ceraui-mock-lending-")),
@@ -75,15 +75,19 @@ export function createMockLendingDeps(
 					if (!plugged().includes(modem))
 						return { ...modem, interface: null, label: null, state: "absent" };
 					const carrying = state(index) === "carrying";
+					const last_reply =
+						carrying || state(index) === "standby" ? updated : null;
 					return {
 						...modem,
 						state: state(index),
+						last_reply,
 						up_kbps: carrying ? 4200 : 0,
 						down_kbps: carrying ? 90 : 0,
 						links: addresses.map((stream) => ({
 							stream,
 							state: state(index),
 							connected_since: updated - 120,
+							last_reply,
 						})),
 					};
 				}),

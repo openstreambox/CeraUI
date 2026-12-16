@@ -6,9 +6,10 @@
  *      lending.
  *   2. The password is sent once, is gone from the field before the answer
  *      arrives, and an empty field keeps the stored one.
- *   3. Only complete settings can be saved, and turning lending off sends the
- *      stored choices, not half-edited ones.
- *   4. A failed save and a device that stops answering are said out loud.
+ *   3. Only complete settings can be saved, turning lending off sends nothing
+ *      else, and what is typed during a save stays.
+ *   4. A failed save, settings that aren't in effect yet and a device that
+ *      stops answering are said out loud.
  */
 import { m } from "@ceraui/i18n/svelte";
 import type {
@@ -299,17 +300,74 @@ describe("form", () => {
 		expect(setLending.mock.calls[0]?.[0].modems).toEqual(["3-1.2"]);
 	});
 
-	it("turning it off sends the stored choices, not half-edited ones", async () => {
+	it("turning it off sends only that, not half-edited fields", async () => {
 		await open(answer(ON));
 		await type(screen.getByTestId("lending-addresses"), "not an address");
 		await type(passwordField(), "half typed");
 		await fireEvent.click(switchEl());
 		await fireEvent.click(saveButton());
-		expect(setLending).toHaveBeenCalledExactlyOnceWith({
-			enabled: false,
-			streams: ["192.168.1.20"],
-			modems: ["3-1.1"],
-		});
+		expect(setLending).toHaveBeenCalledExactlyOnceWith({ enabled: false });
+	});
+
+	it("says when the device hasn't switched over yet, and can try again", async () => {
+		await open(
+			answer(
+				{ ...ON, enabled: false },
+				{
+					not_applied: true,
+					state: "lending",
+					modems: [modem("3-1.1", "carrying")],
+				},
+			),
+		);
+		// It still lends, whatever the switch says.
+		expect(state()).toBe("lending");
+		expect(screen.getByTestId("lending-hint").textContent).toContain(
+			m["settings.lending.error.restart"](),
+		);
+		expect(saveButton().disabled).toBe(false);
+		await fireEvent.click(saveButton());
+		expect(setLending).toHaveBeenCalledExactlyOnceWith({ enabled: false });
+	});
+
+	it("asks for a modem when the stored choice names none", async () => {
+		await open(
+			answer(
+				{ ...ON, modems: [] },
+				{
+					state: "error",
+					settings_invalid: true,
+					modems: [modem("3-1.1", undefined)],
+				},
+			),
+		);
+		expect(
+			screen.getByTestId("lending-choose-3-1.1").getAttribute("aria-checked"),
+		).toBe("false");
+		expect(saveButton().disabled).toBe(true);
+		expect(screen.getByTestId("lending-note").textContent).toBe(
+			m["settings.lending.missingModem"](),
+		);
+		await fireEvent.click(screen.getByTestId("lending-choose-3-1.1"));
+		await fireEvent.click(saveButton());
+		expect(setLending.mock.calls[0]?.[0].modems).toEqual(["3-1.1"]);
+	});
+
+	it("keeps what is typed while the saved settings are read back", async () => {
+		await open(answer(ON));
+		await type(screen.getByTestId("lending-addresses"), "10.0.0.5");
+		let reply: (value: MoblinkLending) => void = () => {};
+		getLending.mockReturnValue(new Promise((resolve) => (reply = resolve)));
+		await fireEvent.click(saveButton());
+		await waitFor(() => expect(setLending).toHaveBeenCalledOnce());
+		await type(screen.getByTestId("lending-addresses"), "10.0.0.5\n10.0.0.6");
+		await type(passwordField(), "next-password");
+		reply(answer({ ...ON, streams: ["10.0.0.5"] }));
+		await waitFor(() => expect(saveButton().disabled).toBe(false));
+		expect(
+			(screen.getByTestId("lending-addresses") as HTMLTextAreaElement).value,
+		).toBe("10.0.0.5\n10.0.0.6");
+		expect(passwordField().value).toBe("next-password");
 	});
 
 	it("keeps the edits and says so when saving fails", async () => {
