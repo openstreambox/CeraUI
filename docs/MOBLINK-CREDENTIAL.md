@@ -33,12 +33,14 @@ Saving in the page replaces the settings file, so comments and unknown lines in
 a hand-edited file are lost. The page shows what it could read and says when the
 file does not fit. An empty `MODEMS=` or `STREAMS=`, or one with no usable name,
 is shown as no choice, never as "all" or "automatic": lending cannot be saved as
-on until something is chosen.
+on until something is chosen. Switched off in that state, the file gets the
+default, which the service needs, and a comment that keeps the choice open.
 
 If the restart fails, or the backend dies before it, the service may still lend
 by the settings before. The page then shows what the service really does, says
 that the change is not in effect and offers Save again. The backend also
-restarts the service once at its next start.
+restarts the service once at its next start, on a phone-only device as soon as
+that is confirmed idle.
 
 | RPC | Answer |
 |---|---|
@@ -64,9 +66,9 @@ A `carrying` or `standby` without a `last_reply` is shown as unknown.
 At the first start with the service installed, a credential saved by the backend
 owner moves into the service's settings: lending on, streamers found
 automatically, every modem. The old file is deleted only once the new one is a
-regular file of the backend's user in a real directory of its own, and file and
-directories are synced to storage; if any of that fails it stays, and the next
-start tries again. Settings that already exist win, and the old file then stays
+regular file of the backend's user in a real directory of its own, neither open
+to anyone else, and file and directories are synced to storage; if any of that
+fails it stays, and the next start tries again. Settings that already exist win, and the old file then stays
 unless they hold the same password. A password the service cannot use (longer than 128
 characters, or with leading or trailing spaces or control characters) also stays
 where it is, with a warning in the log at each start. Saving a password in the

@@ -2016,6 +2016,8 @@ export const SUPPORT_ERROR_TEMPLATES: readonly (readonly string[])[] = [
 	["Serial response timed out"],
 	["Service section is duplicated"],
 	["Set WITNESS_BIND and WITNESS_PORT explicitly"],
+	["Settings directory is open to others"],
+	["Settings file is open to others"],
 	["Sharing unavailable on emulated hosts"],
 	["Shutdown protection unavailable (", ")"],
 	["Singleton census requires a process uid"],

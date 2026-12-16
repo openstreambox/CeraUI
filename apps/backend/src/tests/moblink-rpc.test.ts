@@ -36,6 +36,7 @@ function fixture(authenticated = true, senderId?: string, installed = false) {
 		installed: () => installed,
 		encoder: () => true,
 		idle: () => true,
+		later: () => {},
 		readReport: () => undefined,
 		listModems: async () => [],
 		restart: async () => {},

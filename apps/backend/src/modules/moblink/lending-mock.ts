@@ -14,7 +14,7 @@ import { type LendingDeps, parseLendingSettings } from "./lending";
  */
 export function createMockLendingDeps(
 	isStreaming: () => boolean,
-): Omit<LendingDeps, "encoder" | "idle" | "health"> {
+): Omit<LendingDeps, "encoder" | "idle" | "health" | "later"> {
 	const data = process.env.CERALIVE_DATA_DIR?.trim();
 	const directory = path.join(
 		data || fs.mkdtempSync(path.join(os.tmpdir(), "ceraui-mock-lending-")),

@@ -40,6 +40,8 @@ export interface LendingDeps {
 	encoder: () => boolean;
 	/** Nobody's stream would notice a restart of the service. */
 	idle: () => boolean;
+	/** Runs `work` a little later, outside any request. */
+	later: (work: () => void) => void;
 	/** The service's status file, parsed; undefined without one. */
 	readReport: () => unknown;
 	/** The service's own list of modems it could lend, parsed. */
@@ -75,12 +77,20 @@ const DEFAULTS: Settings = {
 	modems: "all",
 };
 
+/**
+ * The service refuses an empty list even while lending is off. Turned off
+ * without a usable one, this comment keeps "nothing chosen" for turning on.
+ */
+const unchosen = (key: "STREAMS" | "MODEMS") => `# ${key}: to be chosen again`;
+
 /** Reads the service's `KEY=value` settings as far as they make sense. */
 export function parseLendingSettings(text: string): StoredSettings {
 	const values = new Map<string, string>();
+	const comments = new Set<string>();
 	let invalid = false;
 	for (const raw of text.split("\n")) {
 		const line = raw.trim();
+		if (line.startsWith("#")) comments.add(line);
 		if (line === "" || line.startsWith("#")) continue;
 		const at = line.indexOf("=");
 		const key = line.slice(0, Math.max(at, 0)).trim();
@@ -93,21 +103,22 @@ export function parseLendingSettings(text: string): StoredSettings {
 		}
 		values.set(key, line.slice(at + 1).trim());
 	}
+	const lend = values.get("LEND") ?? "off";
+	if (lend !== "on" && lend !== "off") invalid = true;
 	const list = <Any extends string>(
-		key: string,
+		key: "STREAMS" | "MODEMS",
 		any: Any,
 		max: number,
 		read: (value: string) => string | null,
 	): Any | string[] => {
 		const value = values.get(key) ?? any;
-		if (value === any) return any;
+		if (value === any)
+			return lend === "off" && comments.has(unchosen(key)) ? [] : any;
 		const names = value.split(/\s+/).map(read);
 		const usable = names.filter((name) => name !== null);
 		if (usable.length < names.length || usable.length > max) invalid = true;
 		return usable.slice(0, max);
 	};
-	const lend = values.get("LEND") ?? "off";
-	if (lend !== "on" && lend !== "off") invalid = true;
 	const typed = values.get("PASSWORD") || undefined;
 	const password =
 		typed !== undefined && lendingPasswordProblem(typed) === undefined
@@ -127,16 +138,22 @@ export function parseLendingSettings(text: string): StoredSettings {
 }
 
 export function formatLendingSettings(settings: Settings): string {
-	const words = (value: string | string[]) =>
-		typeof value === "string" ? value : value.join(" ");
+	const list = (
+		key: "STREAMS" | "MODEMS",
+		any: string,
+		value: string | string[],
+	) =>
+		value.length === 0
+			? [unchosen(key), `${key}=${any}`]
+			: [`${key}=${[value].flat().join(" ")}`];
 	return [
 		"# Saving in the web interface replaces this file.",
 		`LEND=${settings.enabled ? "on" : "off"}`,
 		...(settings.password === undefined
 			? []
 			: [`PASSWORD=${settings.password}`]),
-		`STREAMS=${words(settings.streams)}`,
-		`MODEMS=${words(settings.modems)}`,
+		...list("STREAMS", "auto", settings.streams),
+		...list("MODEMS", "all", settings.modems),
 		"",
 	].join("\n");
 }
@@ -307,6 +324,7 @@ export class ModemLending {
 		const found = fs.lstatSync(this.deps.directory);
 		if (!found.isDirectory() || found.uid !== process.getuid?.())
 			throw new Error("Unsafe settings directory");
+		return found;
 	}
 
 	private write(settings: Settings) {
@@ -330,11 +348,14 @@ export class ModemLending {
 	}
 
 	/**
-	 * Throws unless the settings are a file of ours, in a directory of ours, that
-	 * survives a power cut. Nothing else that holds the password goes before.
+	 * Throws unless the settings are a file only we can read, in a directory only
+	 * we can enter, that survives a power cut. Nothing else that holds the
+	 * password goes before.
 	 */
 	private secure() {
-		this.checkDirectory();
+		const open = (found: fs.Stats) => (found.mode & 0o077) !== 0;
+		if (open(this.checkDirectory()))
+			throw new Error("Settings directory is open to others");
 		const fd = fs.openSync(
 			this.file,
 			fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK,
@@ -343,6 +364,7 @@ export class ModemLending {
 			const found = fs.fstatSync(fd);
 			if (!found.isFile() || found.uid !== process.getuid?.())
 				throw new Error("Unsafe settings file");
+			if (open(found)) throw new Error("Settings file is open to others");
 			fs.fsyncSync(fd);
 		} finally {
 			fs.closeSync(fd);
@@ -488,9 +510,6 @@ export class ModemLending {
 			const { streams, modems } = settings;
 			if (settings.enabled && (!streams.length || !modems.length))
 				throw new Error("no usable stream or modem is chosen");
-			// The service refuses an empty list even while lending is off.
-			if (!streams.length) settings.streams = DEFAULTS.streams;
-			if (!modems.length) settings.modems = DEFAULTS.modems;
 			await this.deps.old.stop();
 			this.write(settings);
 		} catch (error) {
@@ -533,6 +552,7 @@ export class ModemLending {
 	 */
 	adopt(): Promise<void> {
 		return this.exclusive(async () => {
+			let taken = false;
 			try {
 				await this.deps.old.handOver((file) => {
 					const password = fs.readFileSync(file, "utf8");
@@ -552,6 +572,7 @@ export class ModemLending {
 						return false;
 					}
 					this.write({ ...DEFAULTS, enabled: true, password });
+					taken = true;
 					this.secure();
 					return true;
 				});
@@ -560,8 +581,20 @@ export class ModemLending {
 					`modem lending: the saved password was not taken over: ${error}`,
 				);
 			}
-			if (this.unapplied()) await this.restart();
+			// Without settings until now, the service has nothing to interrupt.
+			if (taken) await this.restart();
+			else await this.finish();
 		});
+	}
+
+	/**
+	 * Restarts for a change that may never have reached the service. It may also
+	 * have, so on a box that carries someone's stream this waits for its end.
+	 */
+	private async finish(): Promise<void> {
+		if (!this.unapplied()) return;
+		if (this.deps.encoder() || this.deps.idle()) await this.restart();
+		else this.deps.later(() => void this.exclusive(() => this.finish()));
 	}
 
 	// The single-password screen of boxes without an encoder.
@@ -586,7 +619,13 @@ export class ModemLending {
 
 	clearCredential(): Promise<MoblinkResult> {
 		return this.credentialResult(
-			(current) => ({ ...current, enabled: false, password: undefined }),
+			// That screen has no lists to choose from, so none may be left open.
+			({ streams, modems }) => ({
+				enabled: false,
+				password: undefined,
+				streams: streams.length ? streams : DEFAULTS.streams,
+				modems: modems.length ? modems : DEFAULTS.modems,
+			}),
 			true,
 		);
 	}

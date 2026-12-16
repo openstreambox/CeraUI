@@ -44,6 +44,7 @@ function fixture(overrides: Partial<LendingDeps> = {}) {
 	const root = mkdtempSync(join(tmpdir(), "modem-lending-"));
 	roots.push(root);
 	const calls: string[] = [];
+	const waiting: (() => void)[] = [];
 	const state = {
 		installed: true,
 		encoder: true,
@@ -68,6 +69,7 @@ function fixture(overrides: Partial<LendingDeps> = {}) {
 		installed: () => state.installed,
 		encoder: () => state.encoder,
 		idle: () => state.idle,
+		later: (work) => void waiting.push(work),
 		readReport: () => state.report,
 		listModems: async () => {
 			calls.push("list");
@@ -98,6 +100,7 @@ function fixture(overrides: Partial<LendingDeps> = {}) {
 		old,
 		state,
 		calls,
+		waiting,
 		directory,
 		file,
 		marker,
@@ -247,13 +250,54 @@ describe("settings file", () => {
 		expect(readFileSync(f.file, "utf8")).toContain("MODEMS=\n");
 		expect(f.calls).not.toContain("restart");
 
-		expect(await f.lending.set({ enabled: false })).toEqual({ success: true });
+		// Off stays off without a choice, and turning on still asks for one. The
+		// service itself only sees values that it takes.
+		for (let save = 0; save < 2; save++) {
+			expect(await f.lending.set({ enabled: false })).toEqual({
+				success: true,
+			});
+			const text = readFileSync(f.file, "utf8");
+			expect(text).toMatch(/^LEND=off$/m);
+			expect(text).toMatch(/^MODEMS=all$/m);
+			const { state, settings, settings_invalid } = await f.lending.status();
+			expect(settings_invalid).toBeUndefined();
+			expect(state).toBe("off");
+			expect(settings).toMatchObject({ modems: [], streams: "auto" });
+		}
+		expect(await f.lending.set({ enabled: true })).toEqual({
+			success: false,
+			error: "failed",
+		});
+		const modems = ["3-1.1"];
+		expect(await f.lending.set({ enabled: true, modems })).toEqual({
+			success: true,
+		});
 		expect(parseLendingSettings(readFileSync(f.file, "utf8"))).toEqual({
-			enabled: false,
+			enabled: true,
 			password: "kept",
-			...AUTO,
+			streams: "auto",
+			modems,
 			invalid: false,
 		});
+	});
+
+	test("the same for streamers, and only while lending is off", () => {
+		const text = formatLendingSettings({
+			enabled: false,
+			password: "kept",
+			streams: [],
+			modems: "all",
+		});
+		expect(text).toMatch(/^STREAMS=auto$/m);
+		expect(parseLendingSettings(text)).toMatchObject({
+			streams: [],
+			modems: "all",
+			invalid: false,
+		});
+		// Turned on by hand, the service goes by the value, so the page does too.
+		expect(
+			parseLendingSettings(text.replace("LEND=off", "LEND=on")),
+		).toMatchObject({ streams: "auto", invalid: false });
 	});
 
 	test("an empty password field keeps the stored password, also in a damaged file", async () => {
@@ -358,6 +402,37 @@ describe("settings file", () => {
 		expect(existsSync(f.marker)).toBe(false);
 		await f.lending.adopt();
 		expect(f.calls).toHaveLength(3);
+	});
+
+	test("without an encoder that waits until no stream may depend on it", async () => {
+		const f = fixture();
+		f.byHand("LEND=on\nPASSWORD=secret\n");
+		writeFileSync(f.marker, "");
+		f.state.encoder = false;
+		f.state.idle = false;
+		const turn = async () => {
+			f.waiting.shift()?.();
+			await Bun.sleep(1);
+		};
+		await f.lending.adopt();
+		await turn();
+		expect(f.calls).toEqual([]);
+		expect(existsSync(f.marker)).toBe(true);
+		f.state.idle = true;
+		await turn();
+		expect(f.calls).toEqual(["restart", "healthy"]);
+		expect(existsSync(f.marker)).toBe(false);
+		expect(f.waiting).toEqual([]);
+	});
+
+	test("a credential taken over is put to use at once, as nothing lends yet", async () => {
+		const f = fixture();
+		await f.old.set("earlier-secret");
+		f.state.encoder = false;
+		f.state.idle = false;
+		await f.lending.adopt();
+		expect(f.calls).toEqual(["restart", "healthy"]);
+		expect(f.waiting).toEqual([]);
 	});
 
 	test("a change under way is not called unfinished", async () => {
@@ -691,6 +766,26 @@ describe("the credential saved before the service existed", () => {
 		expect(readFileSync(f.oldFile, "utf8")).toBe("earlier-secret");
 	});
 
+	test("is kept while others could read or replace the settings", async () => {
+		for (const [directory, file] of [
+			[0o777, 0o600],
+			[0o700, 0o644],
+		] as const) {
+			const f = fixture();
+			await f.old.set("earlier-secret");
+			f.byHand("LEND=on\nPASSWORD=earlier-secret\n");
+			chmodSync(f.directory, directory);
+			chmodSync(f.file, file);
+			await f.lending.adopt();
+			expect(readFileSync(f.oldFile, "utf8")).toBe("earlier-secret");
+			// Saving closes both, and only then the earlier file goes.
+			expect((await f.lending.set({ enabled: true })).success).toBe(true);
+			expect(statSync(f.directory).mode & 0o777).toBe(0o700);
+			expect(statSync(f.file).mode & 0o777).toBe(0o600);
+			expect(existsSync(f.oldFile)).toBe(false);
+		}
+	});
+
 	test("is kept when the new settings might not survive a power cut", async () => {
 		const sync = fs.fsyncSync;
 		for (const stored of [false, true]) {
@@ -791,6 +886,19 @@ describe("the single-password screen", () => {
 		expect(await first).toEqual({ success: true });
 		expect(await second).toEqual({ success: false, error: "busy" });
 		expect(heldLendingPassword(f.directory)).toBe("secret");
+	});
+
+	test("clearing leaves no choice open that this screen cannot offer", async () => {
+		const f = fixture();
+		f.byHand("LEND=on\nPASSWORD=secret\nMODEMS=\n");
+		expect(await f.lending.clearCredential()).toEqual({ success: true });
+		expect(await f.lending.setCredential("other")).toEqual({ success: true });
+		expect(parseLendingSettings(readFileSync(f.file, "utf8"))).toEqual({
+			enabled: true,
+			password: "other",
+			...AUTO,
+			invalid: false,
+		});
 	});
 
 	test("a refused restart or write is a plain failure there", async () => {

@@ -47,6 +47,7 @@ function available() {
 const health = (bad: boolean) =>
 	bad ? markBootDegraded("moblink") : clearBootDegraded("moblink");
 const idle = () => getCarryingLiveness() === "idle" && isStreamConfirmedIdle();
+const later = (work: () => void) => void setTimeout(work, 15_000).unref();
 const relay = createRelayRunner(
 	(args, options) => Bun.spawn(args, options),
 	health,
@@ -68,6 +69,7 @@ function createLending(): ModemLending {
 			...createMockLendingDeps(() => getStreamLiveness() === "streaming"),
 			encoder: hasEncoder,
 			idle,
+			later,
 			health,
 		});
 	return new ModemLending({
@@ -75,6 +77,7 @@ function createLending(): ModemLending {
 		installed: lendingOwnsRelay,
 		encoder: hasEncoder,
 		idle,
+		later,
 		old: {
 			handOver: (keep) => moblinkOwner.handOver(keep),
 			stop: () => relay.stop(),
