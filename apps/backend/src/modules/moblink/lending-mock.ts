@@ -8,8 +8,10 @@ import { type LendingDeps, parseLendingSettings } from "./lending";
  * the settings file it is given. The password picks the story:
  *  - contains `wrong`: the stream refuses it
  *  - contains `silent`: logged in for two minutes, nothing came through
- *  - contains `blocked`: the stream sends, nothing comes back
+ *  - contains `blocked`: the stream sends, nothing comes back, and it logs the
+ *    modem out and in again every 40 s
  *  - contains `unplugged`: the second modem is not plugged in
+ *  - contains `phone`: a phone is plugged in too, lent only when it is chosen
  *  - anything else: the first modem carries, the second is ready
  */
 export function createMockLendingDeps(
@@ -24,6 +26,7 @@ export function createMockLendingDeps(
 		{ port: "3-1.1", interface: "usb0", label: "Quectel RM520N-GL" },
 		{ port: "3-1.2", interface: "usb1", label: "Quectel RM520N-GL" },
 	] as const;
+	const phone = { port: "3-1.3", interface: "usb3", label: "Android phone" };
 	const settings = () => {
 		try {
 			return parseLendingSettings(
@@ -33,10 +36,11 @@ export function createMockLendingDeps(
 			return undefined;
 		}
 	};
-	const plugged = () =>
-		settings()?.password?.includes("unplugged")
-			? modems.slice(0, 1)
-			: [...modems];
+	const story = (word: string) => settings()?.password?.includes(word) === true;
+	const plugged = () => [
+		...(story("unplugged") ? modems.slice(0, 1) : modems),
+		...(story("phone") ? [{ ...phone, in_all: false }] : []),
+	];
 
 	return {
 		directory,
@@ -45,6 +49,7 @@ export function createMockLendingDeps(
 		old: { handOver: async () => undefined, stop: async () => undefined },
 		now: Date.now,
 		listModems: async () => plugged(),
+		otherName: () => undefined,
 		readReport: () => {
 			const current = settings();
 			if (!current?.enabled || current.password === undefined) return undefined;
@@ -52,14 +57,24 @@ export function createMockLendingDeps(
 			const { password } = current;
 			const addresses =
 				current.streams === "auto" ? ["192.0.2.10"] : current.streams;
+			const blocked = password.includes("blocked");
+			const sinceLogin = updated % 40;
+			const sinceSent = (sinceLogin + 10) % 40;
 			const state = (index: number) => {
 				if (password.includes("wrong")) return "wrong-password";
 				if (password.includes("silent")) return "connected";
-				if (password.includes("blocked")) return "no-reply";
+				if (blocked)
+					return sinceLogin < 10
+						? "connected"
+						: sinceLogin < 30
+							? "no-reply"
+							: "connecting";
 				return index === 0 ? "carrying" : "standby";
 			};
-			const lent = modems.filter(
-				({ port }) => current.modems === "all" || current.modems.includes(port),
+			const lent = [...modems, phone].filter(({ port }) =>
+				current.modems === "all"
+					? port !== phone.port
+					: current.modems.includes(port),
 			);
 			return {
 				version: 1,
@@ -72,7 +87,7 @@ export function createMockLendingDeps(
 				message: null,
 				streams: addresses.map((address) => ({ address, problem: null })),
 				modems: lent.map((modem, index) => {
-					if (!plugged().includes(modem))
+					if (!plugged().some(({ port }) => port === modem.port))
 						return { ...modem, interface: null, label: null, state: "absent" };
 					const carrying = state(index) === "carrying";
 					const last_reply =
@@ -86,7 +101,14 @@ export function createMockLendingDeps(
 						links: addresses.map((stream) => ({
 							stream,
 							state: state(index),
-							connected_since: updated - 120,
+							connected_since: !blocked
+								? updated - 120
+								: sinceLogin < 30
+									? updated - sinceLogin
+									: null,
+							last_sent: blocked
+								? updated - (sinceSent < 20 ? sinceSent : 0)
+								: last_reply,
 							last_reply,
 						})),
 					};

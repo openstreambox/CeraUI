@@ -20,6 +20,41 @@ export function lendingInstalled(): boolean {
 /** A box without one has the single-password screen instead of the page. */
 export const hasEncoder = () => setup.engine !== "none";
 
+/**
+ * A USB 3 hub is two hubs to the kernel, one per bus, so the same socket is
+ * `3-1.1.3` for a slow device and `4-1.1.3` for a fast one. A modem can change
+ * between the two when it starts again, and the service takes either name.
+ */
+export function otherUsbName(
+	port: string,
+	devices = "/sys/bus/usb/devices",
+): string | undefined {
+	const [, parent, socket] = /^(\d+-\d+(?:\.\d+)*)\.(\d+)$/.exec(port) ?? [];
+	const [, bus, rootSocket] = /^(\d+)-(\d+)$/.exec(port) ?? [];
+	const hub = parent ?? (bus && `usb${bus}`);
+	if (!hub) return undefined;
+	try {
+		const peer = path.basename(
+			fs.readlinkSync(
+				path.join(
+					devices,
+					hub,
+					parent ? `${hub}:1.0` : `${bus}-0:1.0`,
+					`${hub}-port${socket ?? rootSocket}`,
+					"peer",
+				),
+			),
+		);
+		const [, otherHub, otherSocket] = /^(.+)-port(\d+)$/.exec(peer) ?? [];
+		if (!otherHub) return undefined;
+		return otherHub.startsWith("usb")
+			? `${otherHub.slice(3)}-${otherSocket}`
+			: `${otherHub}.${otherSocket}`;
+	} catch {
+		return undefined;
+	}
+}
+
 /** The lending service as its package installs it. */
 export const lendingService = {
 	directory: LENDING_DIRECTORY,
@@ -38,6 +73,7 @@ export const lendingService = {
 				quiet: true,
 			}),
 		),
+	otherName: otherUsbName,
 	restart: async () => {
 		await run("systemctl", ["restart", UNIT], { timeout: 20_000 });
 	},

@@ -231,7 +231,7 @@ const chosen = $derived(
 	edits.chosen ??
 		(settings && settings.modems !== 'all'
 			? settings.modems
-			: available.filter((modem) => !modem.absent).map((modem) => modem.port)),
+			: available.filter((modem) => !modem.absent && !modem.uncertain).map((modem) => modem.port)),
 );
 
 const typed = $derived(addresses.split(/[\s,;]+/).filter((address) => address !== ''));
@@ -307,6 +307,8 @@ function failure(result: MoblinkLendingResult | undefined): string {
 			return m['settings.lending.missingPassword']();
 		case 'restart-failed':
 			return m['settings.lending.error.restart']();
+		case 'refused':
+			return m['settings.lending.body.error']();
 		default:
 			return m['settings.lending.error.save']();
 	}
@@ -327,7 +329,7 @@ async function save() {
 		busyMessage: () => m['network.os.deviceBusy'](),
 	});
 	if (!open || !result) return;
-	const stored = result.success || result.error === 'restart-failed';
+	const stored = result.success || result.error === 'restart-failed' || result.error === 'refused';
 	if (!stored) return;
 	if (result.success) {
 		starting = true;
@@ -534,6 +536,11 @@ async function save() {
 							/>
 							{#if all}
 								<p class="text-muted-foreground text-xs">{m['settings.lending.modemsAllHint']()}</p>
+								{#each available.filter((modem) => modem.uncertain && !modem.absent) as modem (modem.port)}
+									<p class="text-muted-foreground text-xs" data-testid="lending-left-out">
+										{m['settings.lending.modemsAllExcept']({ name: modemName(modem) })}
+									</p>
+								{/each}
 							{:else if available.length === 0}
 								<p class="text-muted-foreground text-xs">{m['settings.lending.modemsNone']()}</p>
 							{:else}
@@ -556,6 +563,8 @@ async function save() {
 												</span>
 												{#if modem.absent}
 													<span class="text-muted-foreground text-xs">{m['settings.lending.modem.absent']()}</span>
+												{:else if modem.uncertain}
+													<span class="text-muted-foreground text-xs">{m['settings.lending.modemUncertain']()}</span>
 												{/if}
 											</Label>
 										</li>

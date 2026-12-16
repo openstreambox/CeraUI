@@ -4,12 +4,7 @@ import {
 	LENDING_MODEM_RE,
 	LENDING_MODEMS_MAX,
 	LENDING_STREAMS_MAX,
-	type LendingLinkState,
 	type LendingModem,
-	type LendingModemState,
-	type LendingStream,
-	lendingLinkStateSchema,
-	lendingModemStateSchema,
 	lendingPasswordProblem,
 	type MoblinkLending,
 	type MoblinkLendingResult,
@@ -18,12 +13,18 @@ import {
 	type MoblinkStatus,
 	normaliseLendingStream,
 } from "@ceraui/rpc/schemas";
-import { z } from "zod";
 import {
 	syncParentDirectory,
 	writeFileAtomicSync,
 } from "../../helpers/config-loader";
 import { logger } from "../../helpers/logger";
+import {
+	type Lendable,
+	LendingLinks,
+	type LendingReport,
+	lendableSchema,
+	lendingReportSchema,
+} from "./lending-report";
 
 export const LENDING_DIRECTORY = "/data/moblink-lend";
 /** The service rewrites its status every 2 s while it runs. */
@@ -46,6 +47,8 @@ export interface LendingDeps {
 	readReport: () => unknown;
 	/** The service's own list of modems it could lend, parsed. */
 	listModems: () => Promise<unknown>;
+	/** The same USB socket's name on the hub's other bus, if it has one. */
+	otherName: (port: string) => string | undefined;
 	restart: () => Promise<void>;
 	/** The credential file and child process this service replaces. */
 	old: {
@@ -194,102 +197,6 @@ export function heldLendingPassword(
 	return readStored(path.join(directory, "settings"))?.settings.password;
 }
 
-const optionalText = z.string().nullable().catch(null);
-const rate = z.number().nonnegative().optional().catch(undefined);
-/** When something last came back; null if never, or if the report lacks it. */
-const lastReply = z.number().nullable().catch(null);
-// Anything the service adds or renames must not take the whole page down.
-const reportSchema = z.object({
-	updated: z.number(),
-	state: z.enum(["off", "error", "paused", "waiting", "lending"]),
-	message: optionalText,
-	streams: z
-		.array(z.object({ address: z.string(), problem: optionalText }))
-		.catch([]),
-	modems: z
-		.array(
-			z.object({
-				port: z.string(),
-				interface: optionalText,
-				label: optionalText,
-				state: lendingModemStateSchema.catch("unknown"),
-				last_reply: lastReply,
-				up_kbps: rate,
-				down_kbps: rate,
-				links: z
-					.array(
-						z.object({
-							stream: z.string(),
-							state: lendingLinkStateSchema.catch("unknown"),
-							connected_since: z.number().nullable().catch(null),
-							last_reply: lastReply,
-						}),
-					)
-					.catch([]),
-			}),
-		)
-		.catch([]),
-});
-type Report = z.infer<typeof reportSchema>;
-
-/** `carrying` and `standby` claim a working way back: not without a reply. */
-function proven<State extends LendingModemState>(row: {
-	state: State;
-	last_reply: number | null;
-}): State | "unknown" {
-	return (row.state === "carrying" || row.state === "standby") &&
-		row.last_reply === null
-		? "unknown"
-		: row.state;
-}
-
-const modemListSchema = z.array(
-	z.object({
-		port: z.string(),
-		interface: optionalText,
-		label: optionalText,
-	}),
-);
-type ModemList = z.infer<typeof modemListSchema>;
-
-/** Most telling first: what a stream gets from its best modem. */
-const LINK_RANK: readonly LendingLinkState[] = [
-	"carrying",
-	"standby",
-	"no-reply",
-	"connected",
-	"wrong-password",
-	"connecting",
-	"unknown",
-];
-
-function silentSeconds(
-	modem: Report["modems"][number],
-	updated: number,
-): number | undefined {
-	if (modem.state !== "connected") return undefined;
-	const since = modem.links
-		.filter((link) => link.state === "connected")
-		.flatMap((link) => link.connected_since ?? []);
-	return since.length > 0
-		? Math.max(0, Math.round(updated - Math.min(...since)))
-		: undefined;
-}
-
-function streamRows(report: Report): LendingStream[] {
-	return report.streams.map(({ address, problem }) => {
-		const states = report.modems.flatMap((modem) =>
-			modem.links.filter((link) => link.stream === address).map(proven),
-		);
-		const state = LINK_RANK.find((candidate) => states.includes(candidate));
-		return {
-			address: normaliseLendingStream(address) ?? address,
-			...(state === undefined ? {} : { state }),
-			no_local_route: problem === "no-local-route",
-		};
-	});
-}
-
 /**
  * Configures and watches the box's modem lending service. The service owns the
  * lending itself and its own process; this writes its settings file, restarts
@@ -298,8 +205,9 @@ function streamRows(report: Report): LendingStream[] {
 export class ModemLending {
 	private tail: Promise<unknown> = Promise.resolve();
 	private changing = false;
-	private list: { at: number; modems: Promise<ModemList | undefined> } | null =
+	private list: { at: number; modems: Promise<Lendable | undefined> } | null =
 		null;
+	private readonly links = new LendingLinks();
 
 	constructor(private readonly deps: LendingDeps) {}
 
@@ -373,11 +281,11 @@ export class ModemLending {
 		syncParentDirectory(this.deps.directory);
 	}
 
-	private report(): Report | undefined {
-		return reportSchema.safeParse(this.deps.readReport()).data;
+	private report(): LendingReport | undefined {
+		return lendingReportSchema.safeParse(this.deps.readReport()).data;
 	}
 
-	private plugged(): Promise<ModemList | undefined> {
+	private plugged(): Promise<Lendable | undefined> {
 		const now = this.deps.now();
 		if (
 			this.list === null ||
@@ -385,7 +293,7 @@ export class ModemLending {
 		) {
 			const modems = this.deps
 				.listModems()
-				.then((listed) => modemListSchema.parse(listed))
+				.then((listed) => lendableSchema.parse(listed))
 				.catch(() => undefined);
 			this.list = { at: now, modems };
 		}
@@ -408,34 +316,38 @@ export class ModemLending {
 			Math.abs(this.deps.now() / 1000 - report.updated) <= REPORT_FRESH_S
 				? report
 				: undefined;
-		// An older error belongs to settings that have been replaced since.
-		const failed =
-			report?.state === "error" && report.updated >= (stored?.written ?? 0);
+		const failed = this.refused(report, stored?.written);
+		if (fresh === undefined) this.links.forget();
+		const seen = fresh ? this.links.read(fresh) : { modems: [], streams: [] };
 
-		const named = (name: string) =>
-			listed?.find((modem) => modem.port === name || modem.interface === name)
-				?.port ?? name;
+		const rows = new Map<string, LendingModem>();
+		for (const { in_all, ...modem } of listed ?? []) {
+			const same = rows.get(modem.port);
+			if (same === undefined)
+				rows.set(modem.port, {
+					...modem,
+					absent: false,
+					...(in_all ? {} : { uncertain: true }),
+				});
+			else if (in_all) delete same.uncertain;
+		}
+		for (const modem of seen.modems) {
+			const uncertain = rows.get(modem.port)?.uncertain;
+			rows.set(modem.port, { ...modem, ...(uncertain ? { uncertain } : {}) });
+		}
+		const named = (name: string) => {
+			if (rows.has(name)) return name;
+			const other = this.deps.otherName(name);
+			if (other !== undefined && rows.has(other)) return other;
+			return (
+				[...rows.values()].find((modem) => modem.interface === name)?.port ??
+				name
+			);
+		};
 		const chosen =
 			settings.modems === "all"
 				? settings.modems
 				: [...new Set(settings.modems.map(named))];
-
-		const rows = new Map<string, LendingModem>();
-		for (const { port, interface: ifname, label } of listed ?? [])
-			rows.set(port, { port, interface: ifname, label, absent: false });
-		for (const modem of fresh?.modems ?? []) {
-			const silent = silentSeconds(modem, fresh?.updated ?? 0);
-			rows.set(modem.port, {
-				port: modem.port,
-				interface: modem.interface,
-				label: modem.label,
-				absent: modem.state === "absent",
-				state: proven(modem),
-				...(silent === undefined ? {} : { silent_seconds: silent }),
-				up_kbps: modem.up_kbps,
-				down_kbps: modem.down_kbps,
-			});
-		}
 		for (const port of chosen === "all" ? [] : chosen)
 			if (!rows.has(port))
 				rows.set(port, {
@@ -466,7 +378,7 @@ export class ModemLending {
 				? { message: report.message.slice(0, MESSAGE_MAX) }
 				: {}),
 			modems: [...rows.values()],
-			streams: fresh ? streamRows(fresh) : [],
+			streams: seen.streams,
 		};
 	}
 
@@ -531,7 +443,20 @@ export class ModemLending {
 		return this.restart();
 	}
 
+	/**
+	 * Whether the service has turned down the settings stored at `written`. An
+	 * older error belongs to settings that have been replaced since.
+	 */
+	private refused(
+		report: LendingReport | undefined,
+		written = 0,
+	): report is LendingReport {
+		return report?.state === "error" && report.updated >= written;
+	}
+
 	private async restart(): Promise<MoblinkLendingResult> {
+		this.links.forget();
+		this.list = null;
 		try {
 			await this.deps.restart();
 			fs.rmSync(this.marker, { force: true });
@@ -540,7 +465,11 @@ export class ModemLending {
 		} catch (error) {
 			logger.error(`modem lending: the service did not restart: ${error}`);
 			this.deps.health(true);
-			return { success: false, error: "restart-failed" };
+			if (!this.refused(this.report(), this.stored()?.written))
+				return { success: false, error: "restart-failed" };
+			// It has read them, so another restart would change nothing.
+			fs.rmSync(this.marker, { force: true });
+			return { success: false, error: "refused" };
 		}
 	}
 

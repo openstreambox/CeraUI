@@ -300,6 +300,56 @@ describe("form", () => {
 		expect(setLending.mock.calls[0]?.[0].modems).toEqual(["3-1.2"]);
 	});
 
+	it("leaves out what might not be a modem until it is chosen", async () => {
+		await open(
+			answer(
+				{ ...ON, modems: "all" },
+				{
+					modems: [
+						modem("3-1.1", "carrying"),
+						modem("3-1.3", undefined, { label: "Phone", uncertain: true }),
+					],
+				},
+			),
+		);
+		expect(screen.getAllByTestId("lending-modem")).toHaveLength(1);
+		expect(screen.getByTestId("lending-left-out").textContent?.trim()).toBe(
+			m["settings.lending.modemsAllExcept"]({ name: "Phone" }),
+		);
+		await pick("lending-modem-choice", "chosen");
+		const phone = screen.getByTestId("lending-choose-3-1.3");
+		expect(phone.getAttribute("aria-checked")).toBe("false");
+		expect(phone.closest("li")?.textContent).toContain(
+			m["settings.lending.modemUncertain"](),
+		);
+		await fireEvent.click(phone);
+		await fireEvent.click(saveButton());
+		expect(setLending.mock.calls[0]?.[0].modems).toEqual(["3-1.1", "3-1.3"]);
+	});
+
+	it("shows why saved settings were refused, as the stored ones", async () => {
+		await open(answer(ON));
+		await type(screen.getByTestId("lending-addresses"), "10.0.0.5");
+		setLending.mockResolvedValue({ success: false, error: "refused" });
+		getLending.mockResolvedValue(
+			answer(
+				{ ...ON, streams: ["10.0.0.5"] },
+				{ state: "error", message: "STREAMS: not usable" },
+			),
+		);
+		await fireEvent.click(saveButton());
+		await waitFor(() => expect(state()).toBe("error"));
+		expect(toastError.mock.calls[0]?.[0]).toBe(
+			m["settings.lending.body.error"](),
+		);
+		expect(screen.getByTestId("lending-message").textContent).toContain(
+			"STREAMS: not usable",
+		);
+		// Stored, so nothing is left unsaved, and Save can try again.
+		expect(screen.queryByTestId("lending-note")).toBeNull();
+		await waitFor(() => expect(saveButton().disabled).toBe(false));
+	});
+
 	it("turning it off sends only that, not half-edited fields", async () => {
 		await open(answer(ON));
 		await type(screen.getByTestId("lending-addresses"), "not an address");

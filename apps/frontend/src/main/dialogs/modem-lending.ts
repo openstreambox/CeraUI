@@ -30,11 +30,6 @@ export type LendingHeadline =
 /** Logged in for this long without any data is worth a word about the cause. */
 export const SILENT_AFTER_S = 60;
 
-const UNUSABLE: ReadonlySet<LendingModemState> = new Set([
-	"absent",
-	"no-address",
-	"no-route",
-]);
 /** Best first; the headline says what the best modem does. */
 const BY_STATE: readonly [LendingModemState, LendingHeadline][] = [
 	["carrying", "lending"],
@@ -43,20 +38,16 @@ const BY_STATE: readonly [LendingModemState, LendingHeadline][] = [
 	["connected", "connected"],
 	["wrong-password", "wrong-password"],
 	["unknown", "unknown"],
+	["connecting", "waiting"],
 ];
 
 export function lendingHeadline(lending: MoblinkLending): LendingHeadline {
 	const state = lending.state ?? "off";
 	if (state !== "waiting" && state !== "lending") return state;
-	const modems = lending.modems ?? [];
-	const states = modems.flatMap((modem) => modem.state ?? []);
+	// A modem the service says nothing about isn't lent, so it doesn't count.
+	const states = (lending.modems ?? []).map((modem) => modem.state);
 	const best = BY_STATE.find(([candidate]) => states.includes(candidate));
-	if (best) return best[1];
-	const usable =
-		states.length > 0
-			? states.some((candidate) => !UNUSABLE.has(candidate))
-			: modems.some((modem) => !modem.absent);
-	return usable ? "waiting" : "no-modem";
+	return best?.[1] ?? "no-modem";
 }
 
 const LABELS: Record<LendingHeadline, () => string> = {

@@ -72,7 +72,7 @@ test.describe('Lend modems', () => {
 			await password.fill('wrong-example');
 			await d.getByRole('radio', { name: 'Enter addresses' }).click();
 			await d.getByTestId('lending-addresses').fill('desk.example');
-			await expect(d.getByTestId('lending-addresses-hint')).toContainText("desk.example isn't an IPv4 address");
+			await expect(d.getByTestId('lending-addresses-hint')).toContainText("desk.example can't be used.");
 			await expect(saveButton).toBeDisabled();
 			await d.getByTestId('lending-addresses').fill('192.0.2.20');
 			await save(page);
@@ -87,13 +87,14 @@ test.describe('Lend modems', () => {
 			// Logged in isn't lending: after a minute without data the cause is named.
 			await password.fill('silent-example');
 			await save(page);
-			await expectState(page, 'connected', 'Connected, no data yet');
+			await expectState(page, 'connected', 'Connected, no data');
 			await expect(rows.first()).toContainText('Connected, but no data for 2 min');
 			await expect(hint).toHaveAttribute('data-hint', 'silent');
 			await expect(hint).toContainText('UDP between the two is probably blocked');
 
 			await password.fill('blocked-example');
 			await save(page);
+			// Whatever part of the stream's login cycle the mock is in, one state.
 			await expectState(page, 'no-reply', 'No data coming back');
 			await expect(hint).toHaveAttribute('data-hint', 'no-reply');
 
@@ -106,6 +107,15 @@ test.describe('Lend modems', () => {
 			await expect(rows.nth(1)).toHaveAttribute('data-state', 'absent');
 			await expect(rows.nth(1)).toContainText('Not plugged in');
 			await expect(hint).toHaveCount(0);
+
+			// A phone is plugged in as well: not lent with "all", and not preselected.
+			await password.fill('phone-example');
+			await save(page);
+			await expect(d.getByTestId('lending-left-out')).toContainText("Android phone isn't included");
+			await expect(rows).toHaveCount(2);
+			await d.getByRole('radio', { name: 'Only some' }).click();
+			await expect(d.getByTestId('lending-choose-3-1.3')).toHaveAttribute('aria-checked', 'false');
+			await d.getByRole('radio', { name: 'All modems' }).click();
 
 			// Only one modem, with the stored password.
 			await password.fill('good-example');

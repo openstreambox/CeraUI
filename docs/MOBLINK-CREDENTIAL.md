@@ -21,7 +21,9 @@ supervises a relay where it is installed, whatever
   exists from before they are written until that restart succeeds.
 - It reads `/run/moblink-lend/status.json`. A report older than 10 s counts as
   "not reporting", not as lending.
-- It asks `moblink-lend modems --json` which modems can be chosen.
+- It asks `moblink-lend modems --json` which modems can be chosen. One the
+  service is not sure about (`in_all: false`, such as a phone) is marked as
+  perhaps not a modem, is never preselected, and is lent only when chosen.
 
 Settings > Lend modems appears only on an image that has both the command and
 the unit, and not on a phone-only device, which keeps its single password
@@ -45,7 +47,7 @@ that is confirmed idle.
 | RPC | Answer |
 |---|---|
 | `moblink.getLending` | Settings without the password (`password_set` only), overall state, one row per modem, one row per configured streamer |
-| `moblink.setLending` | `success`, or `unavailable`, `password-required`, `failed` (nothing saved) or `restart-failed` (saved, service did not restart) |
+| `moblink.setLending` | `success`, or `unavailable`, `password-required`, `failed` (nothing saved), `restart-failed` (saved, service did not restart) or `refused` (saved, but the service does not accept it; its message says why) |
 
 Both are refused for relay senders and the control channel, like the rest of the
 namespace. Any field left out of `setLending` keeps what is stored; the page
@@ -60,6 +62,14 @@ data goes out and nothing comes back, the page says so and names the
 likely cause: the network blocks UDP, or the route leads elsewhere. If nothing
 has been sent through a connected modem for a minute, the page says that too.
 A `carrying` or `standby` without a `last_reply` is shown as unknown.
+
+A streamer logs a silent modem out and in again about every 40 seconds, so the
+service's own link states go round `connected`, `no-reply` and `connecting`
+without anything having changed. The backend evens that out
+(`lending-report.ts`): data that went out unanswered stays "nothing comes back"
+through the next login, and silence is counted across logouts of up to 20
+seconds. It keeps this in memory only, and starts over when it restarts the
+service or has not looked for 45 seconds.
 
 ### Taking over an earlier password
 
@@ -89,8 +99,9 @@ blank ordinary numbers in every line; the service never logs it.
 
 `CERAUI_MOCK_MODEM_LENDING=1` in mock mode emulates the service. The password
 chooses what happens: one containing `wrong` is refused, `silent` connects but
-never sends, `blocked` gets no reply, `unplugged` loses the second modem, and
-anything else lends.
+never sends, `blocked` gets no reply and is logged out and in again every 40
+seconds, `unplugged` loses the second modem, `phone` adds a phone that is lent
+only when chosen, and anything else lends.
 
 ## Backend-owned relay
 

@@ -32,6 +32,20 @@ describe('stream addresses', () => {
 		])
 			expect(normaliseLendingStream(typed)).toBeNull();
 	});
+
+	test('addresses no other device can have are refused, as the service does', () => {
+		for (const typed of [
+			'0.0.0.0',
+			'127.0.0.1',
+			'127.9.9.9:7800',
+			'224.0.0.1',
+			'239.255.0.1',
+			'255.255.255.255',
+		])
+			expect(normaliseLendingStream(typed)).toBeNull();
+		for (const typed of ['10.0.0.1', '12.7.0.1', '22.4.0.1', '223.0.0.1'])
+			expect(normaliseLendingStream(typed)).toBe(typed);
+	});
 });
 
 test('a password is judged after trimming, and may not hold control characters', () => {
@@ -75,6 +89,7 @@ describe('lending input', () => {
 			{ streams: Array.from({ length: 9 }, (_, index) => `192.0.2.${index + 1}`) },
 			{ modems: ['usb0 usb1'] },
 			{ modems: ['usb0\nLEND=on'] },
+			{ modems: ['3-1.1', 'all'] },
 		])
 			expect(moblinkLendingInputSchema.safeParse({ ...base, ...change }).success).toBe(false);
 	});

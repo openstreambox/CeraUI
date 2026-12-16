@@ -71,10 +71,12 @@ describe("lendingHeadline", () => {
 	);
 
 	it("tells a missing modem from a missing stream", () => {
-		expect(lendingHeadline(report({ state: "waiting" }))).toBe("no-modem");
-		expect(
-			lendingHeadline(report({ state: "waiting", modems: [modem(undefined)] })),
-		).toBe("waiting");
+		const waiting = (...modems: LendingModem[]) =>
+			lendingHeadline(report({ state: "waiting", modems }));
+		expect(waiting()).toBe("no-modem");
+		expect(waiting(modem("connecting"))).toBe("waiting");
+		// Plugged in, but not lent: a phone that "all" leaves out.
+		expect(waiting(modem(undefined, { uncertain: true }))).toBe("no-modem");
 	});
 });
 

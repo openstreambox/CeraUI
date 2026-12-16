@@ -23,18 +23,24 @@ const LENDING_STREAM_RE = new RegExp(
 	`^(?:ws://)?(${IPV4_OCTET}(?:\\.${IPV4_OCTET}){3})(?::(\\d{1,5}))?/?$`,
 	'i',
 );
-/** A USB port such as `3-1.1.3`, or an interface name from a hand-written file. */
-export const LENDING_MODEM_RE: RegExp = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,31}$/;
+/**
+ * A USB port such as `3-1.1.3`, or an interface name from a hand-written file.
+ * `all` stands alone in that file, never in a list.
+ */
+export const LENDING_MODEM_RE: RegExp = /^(?!all$)[A-Za-z0-9][A-Za-z0-9._:-]{0,31}$/;
+/** Loopback, multicast, "any" and broadcast: no stream can be there. */
+const NO_STREAM_RE = /^(?:127\.|22[4-9]\.|23\d\.|0\.0\.0\.0$|255\.255\.255\.255$)/;
 const CONTROL_CHARACTER_RE = /\p{Cc}/u;
 
 /**
  * One stream address in the one spelling the settings file gets:
  * `192.0.2.10` or `192.0.2.10:7778`. Null when it is not an IPv4 address with
- * an optional port; host names are not supported by the service.
+ * an optional port, or one no other device can have; host names are not
+ * supported by the service.
  */
 export function normaliseLendingStream(value: string): string | null {
 	const match = LENDING_STREAM_RE.exec(value.trim());
-	if (!match?.[1]) return null;
+	if (!match?.[1] || NO_STREAM_RE.test(match[1])) return null;
 	if (match[2] === undefined) return match[1];
 	const port = Number(match[2]);
 	if (port < 1 || port > 65_535) return null;
@@ -131,9 +137,11 @@ export const lendingModemSchema = z.object({
 	label: z.string().nullable(),
 	/** Chosen in the settings, and known not to be plugged in. */
 	absent: z.boolean(),
+	/** May be a phone or a network adapter: `all` leaves it out. */
+	uncertain: z.boolean().optional(),
 	/** Absent while the service reports nothing for this modem. */
 	state: lendingModemStateSchema.optional(),
-	/** Seconds the login has stood without the stream sending anything. */
+	/** Seconds the stream has sent nothing, counted across short logouts. */
 	silent_seconds: z.number().nonnegative().optional(),
 	up_kbps: z.number().nonnegative().optional(),
 	down_kbps: z.number().nonnegative().optional(),
@@ -182,6 +190,8 @@ export const moblinkLendingResultSchema = z.object({
 			'failed',
 			/** Stored, but the service did not restart. */
 			'restart-failed',
+			/** Stored and read, but the service does not accept it; `message` says why. */
+			'refused',
 		])
 		.optional(),
 });
