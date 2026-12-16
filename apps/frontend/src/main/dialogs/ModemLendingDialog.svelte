@@ -67,6 +67,7 @@ let unreachable = $state(false);
 let starting = $state(false);
 let edits = $state<Edits>({});
 let password = $state('');
+let statusCard = $state<HTMLElement>();
 
 // ── The device's report ────────────────────────────────────────────────────
 
@@ -328,6 +329,8 @@ async function save() {
 	await refresh();
 	// Unanswered, the edits stay until a later report matches them.
 	if (!unreachable) edits = {};
+	// On a phone, Save is pressed with the status scrolled out of sight.
+	statusCard?.scrollIntoView?.({ block: 'nearest' });
 }
 </script>
 
@@ -345,6 +348,7 @@ async function save() {
 	<div class="space-y-5">
 		<!-- What the device's service reports, never the form below. -->
 		<div
+			bind:this={statusCard}
 			class={cn(
 				'space-y-3 rounded-lg border px-4 py-3',
 				active ? 'border-primary/30 bg-primary/5' : 'border-border bg-muted/40',

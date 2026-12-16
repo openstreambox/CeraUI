@@ -118,6 +118,8 @@ test.describe('Lend modems', () => {
 			await expect(rows).toHaveCount(1);
 			await expect(rows.first()).toHaveAttribute('data-port', '3-1.1');
 			await expectState(page, 'lending', 'Lending now');
+			// Saved from the bottom of the form, the result is back in sight.
+			await expect(d.getByTestId('lending-state')).toBeInViewport({ ratio: 1 });
 
 			// Nothing is cut off sideways at this width.
 			expect(await d.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(0);
