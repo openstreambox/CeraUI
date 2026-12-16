@@ -450,12 +450,14 @@ export class ModemLending {
 
 	async set(input: MoblinkLendingSettings): Promise<MoblinkLendingResult> {
 		if (!this.deps.encoder()) return { success: false, error: "unavailable" };
-		return this.change((current) => ({
-			enabled: input.enabled,
-			password: input.password ?? current.password,
-			streams: input.streams ?? current.streams,
-			modems: input.modems ?? current.modems,
-		}));
+		return this.exclusive(() =>
+			this.change((current) => ({
+				enabled: input.enabled,
+				password: input.password ?? current.password,
+				streams: input.streams ?? current.streams,
+				modems: input.modems ?? current.modems,
+			})),
+		);
 	}
 
 	/** One change at a time, told apart from one that was never finished. */
@@ -473,44 +475,41 @@ export class ModemLending {
 	}
 
 	/** `forgetOld` also drops a credential that was never taken over. */
-	private change(
+	private async change(
 		next: (current: Settings) => Settings,
 		forgetOld = false,
 	): Promise<MoblinkLendingResult> {
-		return this.exclusive(async () => {
-			if (!this.deps.installed())
-				return { success: false, error: "unavailable" as const };
-			let settings: Settings;
+		if (!this.deps.installed()) return { success: false, error: "unavailable" };
+		let settings: Settings;
+		try {
+			settings = next(this.stored()?.settings ?? DEFAULTS);
+			if (settings.enabled && settings.password === undefined)
+				return { success: false, error: "password-required" };
+			const { streams, modems } = settings;
+			if (settings.enabled && (!streams.length || !modems.length))
+				throw new Error("no usable stream or modem is chosen");
+			// The service refuses an empty list even while lending is off.
+			if (!streams.length) settings.streams = DEFAULTS.streams;
+			if (!modems.length) settings.modems = DEFAULTS.modems;
+			await this.deps.old.stop();
+			this.write(settings);
+		} catch (error) {
+			logger.error(`modem lending: settings were not saved: ${error}`);
+			return { success: false, error: "failed" };
+		}
+		if (forgetOld || settings.password !== undefined) {
 			try {
-				settings = next(this.stored()?.settings ?? DEFAULTS);
-				if (settings.enabled && settings.password === undefined)
-					return { success: false, error: "password-required" as const };
-				const { streams, modems } = settings;
-				if (settings.enabled && (!streams.length || !modems.length))
-					throw new Error("no usable stream or modem is chosen");
-				// The service refuses an empty list even while lending is off.
-				if (!streams.length) settings.streams = DEFAULTS.streams;
-				if (!modems.length) settings.modems = DEFAULTS.modems;
-				await this.deps.old.stop();
-				this.write(settings);
+				await this.deps.old.handOver(() => {
+					this.secure();
+					return true;
+				});
 			} catch (error) {
-				logger.error(`modem lending: settings were not saved: ${error}`);
-				return { success: false, error: "failed" as const };
+				logger.error(
+					`modem lending: the earlier password file was not removed: ${error}`,
+				);
 			}
-			if (forgetOld || settings.password !== undefined) {
-				try {
-					await this.deps.old.handOver(() => {
-						this.secure();
-						return true;
-					});
-				} catch (error) {
-					logger.error(
-						`modem lending: the earlier password file was not removed: ${error}`,
-					);
-				}
-			}
-			return this.restart();
-		});
+		}
+		return this.restart();
 	}
 
 	private async restart(): Promise<MoblinkLendingResult> {
@@ -592,16 +591,19 @@ export class ModemLending {
 		);
 	}
 
-	private async credentialResult(
+	private credentialResult(
 		next: (current: Settings) => Settings,
 		forgetOld = false,
 	): Promise<MoblinkResult> {
-		if (!this.deps.idle()) return { success: false, error: "busy" };
-		const { success, error } = await this.change(next, forgetOld);
-		if (success) return { success };
-		return {
-			success,
-			error: error === "unavailable" ? "unavailable" : "failed",
-		};
+		return this.exclusive(async () => {
+			// Asked when it is this change's turn: a stream may have started.
+			if (!this.deps.idle()) return { success: false, error: "busy" as const };
+			const { success, error } = await this.change(next, forgetOld);
+			if (success) return { success };
+			return {
+				success,
+				error: error === "unavailable" ? error : ("failed" as const),
+			};
+		});
 	}
 }

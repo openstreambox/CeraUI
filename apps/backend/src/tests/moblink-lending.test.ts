@@ -780,6 +780,19 @@ describe("the single-password screen", () => {
 		expect(f.calls).toEqual(before);
 	});
 
+	test("also when the stream starts while the change waits its turn", async () => {
+		const f = fixture({
+			restart: async () => {
+				f.state.idle = false;
+			},
+		});
+		const first = f.lending.setCredential("secret");
+		const second = f.lending.clearCredential();
+		expect(await first).toEqual({ success: true });
+		expect(await second).toEqual({ success: false, error: "busy" });
+		expect(heldLendingPassword(f.directory)).toBe("secret");
+	});
+
 	test("a refused restart or write is a plain failure there", async () => {
 		const f = fixture();
 		f.state.restartFails = true;
