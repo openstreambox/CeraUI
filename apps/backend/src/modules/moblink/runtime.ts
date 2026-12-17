@@ -6,24 +6,38 @@ import {
 	getStreamLiveness,
 	isStreamConfirmedIdle,
 } from "../system/stream-liveness-source";
-import { ModemLending } from "./lending";
+import { lendingSwitchedOn, ModemLending, restoreRelay } from "./lending";
 import { createMockLendingDeps } from "./lending-mock";
 import {
 	hasEncoder,
 	lendingInstalled,
 	lendingService,
+	switchLendingOff,
 } from "./lending-service";
 import { MoblinkOwner } from "./owner";
 import { createRelayRunner } from "./relay-runner";
 
-const lendingOwnsRelay = () => !shouldUseMocks() && lendingInstalled();
+/**
+ * The lending service passes on modems only. A device without an encoder is
+ * there to pass on every link, so it keeps the relay this backend runs.
+ */
+const lendingOwnsRelay = () =>
+	!shouldUseMocks() && hasEncoder() && lendingInstalled();
+
+/** The service lends although no page here shows it. */
+const strayLending = () =>
+	!shouldUseMocks() &&
+	!hasEncoder() &&
+	lendingInstalled() &&
+	lendingSwitchedOn();
 
 /**
- * Provisioning asserts this backend is the sole relay supervisor. With the
- * lending service installed that one lends, and this never starts a relay.
+ * Provisioning asserts this backend is the sole relay supervisor. Where the
+ * lending service lends, this never starts a relay: the stream would get the
+ * same modems twice.
  */
 function available() {
-	if (shouldUseMocks() || lendingInstalled()) return false;
+	if (shouldUseMocks() || lendingOwnsRelay() || strayLending()) return false;
 	try {
 		for (const file of [
 			"/etc/ceralive/moblink-managed",
@@ -47,7 +61,6 @@ function available() {
 const health = (bad: boolean) =>
 	bad ? markBootDegraded("moblink") : clearBootDegraded("moblink");
 const idle = () => getCarryingLiveness() === "idle" && isStreamConfirmedIdle();
-const later = (work: () => void) => void setTimeout(work, 15_000).unref();
 const relay = createRelayRunner(
 	(args, options) => Bun.spawn(args, options),
 	health,
@@ -67,17 +80,12 @@ function createLending(): ModemLending {
 	if (shouldUseMocks() && process.env.CERAUI_MOCK_MODEM_LENDING === "1")
 		return new ModemLending({
 			...createMockLendingDeps(() => getStreamLiveness() === "streaming"),
-			encoder: hasEncoder,
-			idle,
-			later,
+			installed: hasEncoder,
 			health,
 		});
 	return new ModemLending({
 		...lendingService,
 		installed: lendingOwnsRelay,
-		encoder: hasEncoder,
-		idle,
-		later,
 		old: {
 			handOver: (keep) => moblinkOwner.handOver(keep),
 			stop: () => relay.stop(),
@@ -94,8 +102,11 @@ export const modemLending = (): ModemLending => {
 	return lending;
 };
 
-/** One owner: the lending service where it is installed, else this backend. */
-export async function restoreMoblink(): Promise<void> {
-	if (modemLending().installed()) await modemLending().adopt();
-	else await moblinkOwner.restore();
-}
+export const restoreMoblink = (): Promise<void> =>
+	restoreRelay({
+		lending: modemLending(),
+		owner: moblinkOwner,
+		strayLending,
+		switchLendingOff,
+		health,
+	});

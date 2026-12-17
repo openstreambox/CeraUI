@@ -7,6 +7,7 @@ const modem = (
 	state: LendingModem["state"],
 	rest: Partial<LendingModem> = {},
 ): LendingModem => ({
+	name: "3-1.1",
 	port: "3-1.1",
 	interface: "usb0",
 	label: null,
@@ -46,7 +47,7 @@ describe("lendingHeadline", () => {
 	});
 
 	it("never calls a login alone lending", () => {
-		const modems = [modem("connected"), modem("connected", { port: "3-1.2" })];
+		const modems = [modem("connected"), modem("connected", { name: "3-1.2" })];
 		expect(lendingHeadline(report({ state: "lending", modems }))).toBe(
 			"connected",
 		);
@@ -55,8 +56,8 @@ describe("lendingHeadline", () => {
 	it("goes by the best modem", () => {
 		const modems = [
 			modem("absent"),
-			modem("no-reply", { port: "3-1.2" }),
-			modem("carrying", { port: "3-1.3" }),
+			modem("no-reply", { name: "3-1.2" }),
+			modem("carrying", { name: "3-1.3" }),
 		];
 		expect(lendingHeadline(report({ modems }))).toBe("lending");
 	});

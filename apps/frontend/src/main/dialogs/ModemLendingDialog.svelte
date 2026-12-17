@@ -231,7 +231,7 @@ const chosen = $derived(
 	edits.chosen ??
 		(settings && settings.modems !== 'all'
 			? settings.modems
-			: available.filter((modem) => !modem.absent && !modem.uncertain).map((modem) => modem.port)),
+			: available.filter((modem) => !modem.absent && !modem.uncertain).map((modem) => modem.name)),
 );
 
 const typed = $derived(addresses.split(/[\s,;]+/).filter((address) => address !== ''));
@@ -297,8 +297,8 @@ const note = $derived(
 					: m['settings.lending.unsaved']())),
 );
 
-function toggleModem(port: string, lend: boolean) {
-	edits.chosen = lend ? [...chosen, port] : chosen.filter((name) => name !== port);
+function toggleModem(name: string, lend: boolean) {
+	edits.chosen = lend ? [...chosen, name] : chosen.filter((other) => other !== name);
 }
 
 function failure(result: MoblinkLendingResult | undefined): string {
@@ -390,10 +390,10 @@ async function save() {
 			<!-- Outside the live region: the rates change every two seconds. -->
 			{#if reported.length > 0}
 				<ul class="divide-border divide-y border-t" data-testid="lending-modems">
-					{#each reported as modem (modem.port)}
+					{#each reported as modem (modem.name)}
 						<li
 							class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5 py-2 text-sm last:pb-0"
-							data-port={modem.port}
+							data-name={modem.name}
 							data-state={modem.state}
 							data-testid="lending-modem"
 						>
@@ -536,7 +536,7 @@ async function save() {
 							/>
 							{#if all}
 								<p class="text-muted-foreground text-xs">{m['settings.lending.modemsAllHint']()}</p>
-								{#each available.filter((modem) => modem.uncertain && !modem.absent) as modem (modem.port)}
+								{#each available.filter((modem) => modem.uncertain && !modem.absent) as modem (modem.name)}
 									<p class="text-muted-foreground text-xs" data-testid="lending-left-out">
 										{m['settings.lending.modemsAllExcept']({ name: modemName(modem) })}
 									</p>
@@ -545,16 +545,16 @@ async function save() {
 								<p class="text-muted-foreground text-xs">{m['settings.lending.modemsNone']()}</p>
 							{:else}
 								<ul class="divide-border divide-y rounded-lg border">
-									{#each available as modem (modem.port)}
+									{#each available as modem (modem.name)}
 										<li>
 											<Label
 												class="flex min-h-(--touch-target-min) cursor-pointer items-center gap-3 px-4 py-2.5 text-sm font-normal"
-												for="lending-modem-{modem.port}"
+												for="lending-modem-{modem.name}"
 											>
 												<Checkbox
-													id="lending-modem-{modem.port}"
-													bind:checked={() => chosen.includes(modem.port), (next) => toggleModem(modem.port, next)}
-													data-testid="lending-choose-{modem.port}"
+													id="lending-modem-{modem.name}"
+													bind:checked={() => chosen.includes(modem.name), (next) => toggleModem(modem.name, next)}
+													data-testid="lending-choose-{modem.name}"
 													disabled={busy}
 												/>
 												<span class="min-w-0 flex-1">

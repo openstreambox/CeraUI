@@ -9,8 +9,6 @@ import {
 	type MoblinkLending,
 	type MoblinkLendingResult,
 	type MoblinkLendingSettings,
-	type MoblinkResult,
-	type MoblinkStatus,
 	normaliseLendingStream,
 } from "@ceraui/rpc/schemas";
 import {
@@ -24,7 +22,9 @@ import {
 	type LendingReport,
 	lendableSchema,
 	lendingReportSchema,
+	portOf,
 } from "./lending-report";
+import type { MoblinkOwner } from "./owner";
 
 export const LENDING_DIRECTORY = "/data/moblink-lend";
 /** The service rewrites its status every 2 s while it runs. */
@@ -37,12 +37,6 @@ export interface LendingDeps {
 	/** Holds the `settings` file the service reads. */
 	directory: string;
 	installed: () => boolean;
-	/** False on a box that only passes on others' traffic: it has no such page. */
-	encoder: () => boolean;
-	/** Nobody's stream would notice a restart of the service. */
-	idle: () => boolean;
-	/** Runs `work` a little later, outside any request. */
-	later: (work: () => void) => void;
 	/** The service's status file, parsed; undefined without one. */
 	readReport: () => unknown;
 	/** The service's own list of modems it could lend, parsed. */
@@ -197,6 +191,12 @@ export function heldLendingPassword(
 	return readStored(path.join(directory, "settings"))?.settings.password;
 }
 
+/** Whether the service lends by its settings, whoever wrote them. */
+export function lendingSwitchedOn(directory = LENDING_DIRECTORY): boolean {
+	const stored = readStored(path.join(directory, "settings"));
+	return stored?.settings.enabled === true;
+}
+
 /**
  * Configures and watches the box's modem lending service. The service owns the
  * lending itself and its own process; this writes its settings file, restarts
@@ -304,6 +304,15 @@ export class ModemLending {
 		return this.deps.installed();
 	}
 
+	/** What the device of a stored name may be listed as: its socket on either bus. */
+	private listedAs(name: string): string[] {
+		const [port = "", model] = name.split("@");
+		const other = this.deps.otherName(port);
+		return [port, ...(other === undefined ? [] : [other])].map((socket) =>
+			model === undefined ? socket : `${socket}@${model.toLowerCase()}`,
+		);
+	}
+
 	async status(): Promise<MoblinkLending> {
 		if (!this.deps.installed()) return { installed: false };
 		const listed = await this.plugged();
@@ -322,9 +331,9 @@ export class ModemLending {
 
 		const rows = new Map<string, LendingModem>();
 		for (const { in_all, ...modem } of listed ?? []) {
-			const same = rows.get(modem.port);
+			const same = rows.get(modem.name);
 			if (same === undefined)
-				rows.set(modem.port, {
+				rows.set(modem.name, {
 					...modem,
 					absent: false,
 					...(in_all ? {} : { uncertain: true }),
@@ -332,30 +341,36 @@ export class ModemLending {
 			else if (in_all) delete same.uncertain;
 		}
 		for (const modem of seen.modems) {
-			const uncertain = rows.get(modem.port)?.uncertain;
-			rows.set(modem.port, { ...modem, ...(uncertain ? { uncertain } : {}) });
-		}
-		const named = (name: string) => {
-			if (rows.has(name)) return name;
-			const other = this.deps.otherName(name);
-			if (other !== undefined && rows.has(other)) return other;
-			return (
-				[...rows.values()].find((modem) => modem.interface === name)?.port ??
-				name
+			// The list can be older than the report, from before it changed the bus.
+			const before = [modem.name, ...this.listedAs(modem.name)].find((name) =>
+				rows.has(name),
 			);
-		};
-		const chosen =
-			settings.modems === "all"
-				? settings.modems
-				: [...new Set(settings.modems.map(named))];
-		for (const port of chosen === "all" ? [] : chosen)
-			if (!rows.has(port))
-				rows.set(port, {
-					port,
+			const uncertain = before && rows.get(before)?.uncertain;
+			if (before && before !== modem.name && !modem.absent) rows.delete(before);
+			rows.set(modem.name, { ...modem, ...(uncertain ? { uncertain } : {}) });
+		}
+		// A stored name stays as it is, whatever is plugged in there now: the
+		// service finds the device by it, and saving must not exchange it.
+		const chosen = settings.modems === "all" ? [] : settings.modems;
+		for (const name of chosen) {
+			const row = rows.get(name);
+			if (row?.absent === false) continue;
+			const listedAs = this.listedAs(name).find(
+				(other) => !chosen.includes(other) && rows.get(other)?.absent === false,
+			);
+			const found = listedAs && rows.get(listedAs);
+			if (found) {
+				rows.delete(found.name);
+				rows.set(name, { ...found, name });
+			} else if (!row)
+				rows.set(name, {
+					name,
+					port: portOf(name),
 					interface: null,
 					label: null,
 					absent: listed !== undefined,
 				});
+		}
 
 		return {
 			installed: true,
@@ -363,7 +378,7 @@ export class ModemLending {
 				enabled: settings.enabled,
 				password_set: settings.password !== undefined,
 				streams: settings.streams,
-				modems: chosen,
+				modems: settings.modems,
 			},
 			...(settings.invalid ? { settings_invalid: true } : {}),
 			...(!this.changing && this.unapplied() ? { not_applied: true } : {}),
@@ -383,7 +398,6 @@ export class ModemLending {
 	}
 
 	async set(input: MoblinkLendingSettings): Promise<MoblinkLendingResult> {
-		if (!this.deps.encoder()) return { success: false, error: "unavailable" };
 		return this.exclusive(() =>
 			this.change((current) => ({
 				enabled: input.enabled,
@@ -408,10 +422,8 @@ export class ModemLending {
 		return operation;
 	}
 
-	/** `forgetOld` also drops a credential that was never taken over. */
 	private async change(
 		next: (current: Settings) => Settings,
-		forgetOld = false,
 	): Promise<MoblinkLendingResult> {
 		if (!this.deps.installed()) return { success: false, error: "unavailable" };
 		let settings: Settings;
@@ -428,7 +440,7 @@ export class ModemLending {
 			logger.error(`modem lending: settings were not saved: ${error}`);
 			return { success: false, error: "failed" };
 		}
-		if (forgetOld || settings.password !== undefined) {
+		if (settings.password !== undefined) {
 			try {
 				await this.deps.old.handOver(() => {
 					this.secure();
@@ -512,66 +524,36 @@ export class ModemLending {
 			}
 			// Without settings until now, the service has nothing to interrupt.
 			if (taken) await this.restart();
-			else await this.finish();
+			// A change that may never have reached the service.
+			else if (this.unapplied()) await this.restart();
 		});
 	}
+}
 
-	/**
-	 * Restarts for a change that may never have reached the service. It may also
-	 * have, so on a box that carries someone's stream this waits for its end.
-	 */
-	private async finish(): Promise<void> {
-		if (!this.unapplied()) return;
-		if (this.deps.encoder() || this.deps.idle()) await this.restart();
-		else this.deps.later(() => void this.exclusive(() => this.finish()));
+/**
+ * Starts the one relay owner of this device: the lending service where it has a
+ * page, else this backend. Lending that was switched on without a page ends
+ * first, or the stream would get the same modems twice.
+ */
+export async function restoreRelay(deps: {
+	lending: Pick<ModemLending, "installed" | "adopt">;
+	owner: Pick<MoblinkOwner, "restore">;
+	strayLending: () => boolean;
+	switchLendingOff: () => Promise<unknown>;
+	health: LendingDeps["health"];
+}): Promise<void> {
+	if (deps.lending.installed()) return deps.lending.adopt();
+	if (deps.strayLending()) {
+		try {
+			await deps.switchLendingOff();
+			logger.warn(
+				"modem lending: switched off, this device has no page for it",
+			);
+		} catch (error) {
+			logger.error(`modem lending: not switched off: ${error}`);
+			deps.health(true);
+			return;
+		}
 	}
-
-	// The single-password screen of boxes without an encoder.
-
-	credentialStatus(): MoblinkStatus {
-		const settings = this.stored()?.settings;
-		return {
-			available: true,
-			configured: settings?.enabled === true && settings.password !== undefined,
-		};
-	}
-
-	async setCredential(password: string): Promise<MoblinkResult> {
-		if (lendingPasswordProblem(password) !== undefined)
-			return { success: false, error: "invalid" };
-		return this.credentialResult((current) => ({
-			...current,
-			enabled: true,
-			password: password.trim(),
-		}));
-	}
-
-	clearCredential(): Promise<MoblinkResult> {
-		return this.credentialResult(
-			// That screen has no lists to choose from, so none may be left open.
-			({ streams, modems }) => ({
-				enabled: false,
-				password: undefined,
-				streams: streams.length ? streams : DEFAULTS.streams,
-				modems: modems.length ? modems : DEFAULTS.modems,
-			}),
-			true,
-		);
-	}
-
-	private credentialResult(
-		next: (current: Settings) => Settings,
-		forgetOld = false,
-	): Promise<MoblinkResult> {
-		return this.exclusive(async () => {
-			// Asked when it is this change's turn: a stream may have started.
-			if (!this.deps.idle()) return { success: false, error: "busy" as const };
-			const { success, error } = await this.change(next, forgetOld);
-			if (success) return { success };
-			return {
-				success,
-				error: error === "unavailable" ? error : ("failed" as const),
-			};
-		});
-	}
+	await deps.owner.restore();
 }

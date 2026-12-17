@@ -34,11 +34,9 @@ function fixture(authenticated = true, senderId?: string, installed = false) {
 	const lending = new ModemLending({
 		directory: lendingDirectory,
 		installed: () => installed,
-		encoder: () => true,
-		idle: () => true,
-		later: () => {},
 		readReport: () => undefined,
 		listModems: async () => [],
+		otherName: () => undefined,
 		restart: async () => {},
 		old: { handOver: (keep) => owner.handOver(keep), stop: async () => {} },
 		health: () => {},
@@ -110,11 +108,11 @@ test("anonymous, relay and control-channel contexts cannot read or mutate", asyn
 		await expect(
 			call(lent.rpc.getLending, undefined, { context }),
 		).rejects.toThrow();
-		expect(lent.lending.credentialStatus().configured).toBe(false);
+		expect(heldLendingPassword(lent.lendingDirectory)).toBeUndefined();
 	}
 });
 
-test("with the lending service installed every call goes to it", async () => {
+test("lending has its own settings, and the password field keeps the relay", async () => {
 	const f = fixture(true, undefined, true);
 	const secret = "lending-rpc-sentinel";
 	const replies = [
@@ -129,7 +127,6 @@ test("with the lending service installed every call goes to it", async () => {
 			{ context: f.context },
 		),
 		await call(f.rpc.getLending, undefined, { context: f.context }),
-		await call(f.rpc.getStatus, undefined, { context: f.context }),
 	];
 	expect(JSON.stringify(replies)).not.toContain(secret);
 	expect(replies[0]).toEqual({ success: true });
@@ -137,22 +134,21 @@ test("with the lending service installed every call goes to it", async () => {
 		installed: true,
 		settings: { enabled: true, password_set: true, streams: ["192.0.2.10"] },
 	});
-	expect(replies[2]).toEqual({ available: true, configured: true });
+	expect(f.owner.status().configured).toBe(false);
 
 	expect(
 		await call(
 			f.rpc.setCredential,
-			{ password: "replaced" },
+			{ password: "for-the-relay" },
 			{ context: f.context },
 		),
 	).toEqual({ success: true });
-	expect(heldLendingPassword(f.lendingDirectory)).toBe("replaced");
+	expect(f.owner.status().configured).toBe(true);
 	expect(
 		await call(f.rpc.clearCredential, undefined, { context: f.context }),
 	).toEqual({ success: true });
-	expect(heldLendingPassword(f.lendingDirectory)).toBeUndefined();
-	// The relay this backend could run itself was never asked.
 	expect(f.owner.status().configured).toBe(false);
+	expect(heldLendingPassword(f.lendingDirectory)).toBe(secret);
 });
 
 test("a setting that would break the service's file is refused at the door", async () => {
@@ -175,7 +171,7 @@ test("a setting that would break the service's file is refused at the door", asy
 				{ context: f.context },
 			),
 		).rejects.toThrow();
-	expect(f.lending.credentialStatus().configured).toBe(false);
+	expect(heldLendingPassword(f.lendingDirectory)).toBeUndefined();
 });
 
 test("status schemas and phone remote fan-out strip planted credential fields", async () => {

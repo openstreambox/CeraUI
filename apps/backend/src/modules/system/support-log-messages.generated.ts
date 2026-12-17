@@ -1088,7 +1088,9 @@ export const SUPPORT_LOG_TEMPLATES: readonly (readonly string[])[] = [
 	["modem decommission did not commit"],
 	["modem id-path refresh failed; retaining previous map"],
 	["modem is up on a profile for another SIM; a switch to its own is pending"],
+	["modem lending: not switched off: ", ""],
 	["modem lending: settings were not saved: ", ""],
+	["modem lending: switched off, this device has no page for it"],
 	["modem lending: the earlier password file was not removed: ", ""],
 	[
 		"modem lending: the saved password does not fit the lending service; set it again in Settings",

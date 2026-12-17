@@ -17,7 +17,6 @@ export function lendingInstalled(): boolean {
 	);
 }
 
-/** A box without one has the single-password screen instead of the page. */
 export const hasEncoder = () => setup.engine !== "none";
 
 /**
@@ -78,3 +77,7 @@ export const lendingService = {
 		await run("systemctl", ["restart", UNIT], { timeout: 20_000 });
 	},
 } satisfies Partial<LendingDeps>;
+
+/** Changes nothing else in its settings, and ends the lending at once. */
+export const switchLendingOff = () =>
+	run("moblink-lend", ["off"], { timeout: 20_000 });

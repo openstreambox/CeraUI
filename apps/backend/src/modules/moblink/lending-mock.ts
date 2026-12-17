@@ -16,7 +16,7 @@ import { type LendingDeps, parseLendingSettings } from "./lending";
  */
 export function createMockLendingDeps(
 	isStreaming: () => boolean,
-): Omit<LendingDeps, "encoder" | "idle" | "health" | "later"> {
+): Omit<LendingDeps, "installed" | "health"> {
 	const data = process.env.CERALIVE_DATA_DIR?.trim();
 	const directory = path.join(
 		data || fs.mkdtempSync(path.join(os.tmpdir(), "ceraui-mock-lending-")),
@@ -25,8 +25,13 @@ export function createMockLendingDeps(
 	const modems = [
 		{ port: "3-1.1", interface: "usb0", label: "Quectel RM520N-GL" },
 		{ port: "3-1.2", interface: "usb1", label: "Quectel RM520N-GL" },
-	] as const;
-	const phone = { port: "3-1.3", interface: "usb3", label: "Android phone" };
+	].map((modem) => ({ name: modem.port, ...modem }));
+	const phone = {
+		name: "3-1.3@04e8:6863",
+		port: "3-1.3",
+		interface: "usb3",
+		label: "Android phone",
+	};
 	const settings = () => {
 		try {
 			return parseLendingSettings(
@@ -44,7 +49,6 @@ export function createMockLendingDeps(
 
 	return {
 		directory,
-		installed: () => true,
 		restart: async () => undefined,
 		old: { handOver: async () => undefined, stop: async () => undefined },
 		now: Date.now,
@@ -71,10 +75,10 @@ export function createMockLendingDeps(
 							: "connecting";
 				return index === 0 ? "carrying" : "standby";
 			};
-			const lent = [...modems, phone].filter(({ port }) =>
+			const lent = [...modems, phone].filter(({ name }) =>
 				current.modems === "all"
-					? port !== phone.port
-					: current.modems.includes(port),
+					? name !== phone.name
+					: current.modems.includes(name),
 			);
 			return {
 				version: 1,
@@ -87,8 +91,13 @@ export function createMockLendingDeps(
 				message: null,
 				streams: addresses.map((address) => ({ address, problem: null })),
 				modems: lent.map((modem, index) => {
-					if (!plugged().some(({ port }) => port === modem.port))
-						return { ...modem, interface: null, label: null, state: "absent" };
+					if (!plugged().some(({ name }) => name === modem.name))
+						return {
+							...modem,
+							interface: null,
+							label: "modem",
+							state: "absent",
+						};
 					const carrying = state(index) === "carrying";
 					const last_reply =
 						carrying || state(index) === "standby" ? updated : null;

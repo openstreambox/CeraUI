@@ -3,17 +3,23 @@
 There are two ways a device can lend its modems to a Moblin streamer, and only
 one is ever in charge:
 
-- Where the `moblink-lend` package is installed, its systemd unit owns the relay
-  and the credential. See [Modem lending service](#modem-lending-service).
-- Everywhere else the backend can own a relay child process. The sections after
-  that one describe it.
+- On a device with an encoder, where the `moblink-lend` package is installed, its
+  systemd unit owns the relay and the credential. See
+  [Modem lending service](#modem-lending-service).
+- Everywhere else, so always on a phone-only device, the backend can own a relay
+  child process. The sections after that one describe it.
+
+To the streamer both are the same thing, a Moblink relay. What differs is on this
+device: `moblink-lend` offers modems only, sends each one's data through that
+modem without changing the routes, starts with the device, pauses for the
+device's own stream, and reports per modem whether replies came back.
 
 ## Modem lending service
 
 `moblink-lend.service` runs the relays, picks the routes, pauses while this
-device streams and resumes by itself. The backend never starts, signals or
-supervises a relay where it is installed, whatever
-`/etc/ceralive/moblink-managed` says. It does three things:
+device streams and resumes by itself. Where it is in charge the backend never
+starts, signals or supervises a relay of its own, whatever
+`/etc/ceralive/moblink-managed` says. The backend does three things:
 
 - It writes `/data/moblink-lend/settings` (root, 0600, in a 0700 directory,
   replaced atomically) and then runs `systemctl restart moblink-lend.service`,
@@ -26,10 +32,21 @@ supervises a relay where it is installed, whatever
   perhaps not a modem, is never preselected, and is lent only when chosen.
 
 Settings > Lend modems appears only on an image that has both the command and
-the unit, and not on a phone-only device, which keeps its single password
-field. On an image with the service that field writes the same settings file,
-and is refused as `busy` unless the device is confirmed idle: its stream may run
-through the relay a restart would stop. `setLending` is refused there.
+the unit, and not on a phone-only device. That one keeps its single password
+field and the relay the backend owns, because its stream may run through that
+relay, and `setLending` is refused there. An image may still bring the package:
+it does nothing without a settings file. If somebody switched it on by hand, the
+backend runs `moblink-lend off` at its start, before its own relay, so two relays
+never log in side by side. The settings stay, only `LEND=` changes. If switching
+it off fails, the backend's relay stays off until the next start and Box health
+says so.
+
+Modems are chosen by the name `moblink-lend modems --json` gives them: the USB
+port, or port and model for a phone, such as `3-1.3@04e8:6863`. The page shows
+the port only. Names in the settings file that no modem has now are kept as they
+stand, so a modem that is unplugged while somebody saves is lent again when it
+returns. A hub that comes back on its other bus number (`4-1.3` for `3-1.3`)
+counts as the same port.
 
 Saving in the page replaces the settings file, so comments and unknown lines in
 a hand-edited file are lost. The page shows what it could read and says when the
@@ -41,8 +58,7 @@ default, which the service needs, and a comment that keeps the choice open.
 If the restart fails, or the backend dies before it, the service may still lend
 by the settings before. The page then shows what the service really does, says
 that the change is not in effect and offers Save again. The backend also
-restarts the service once at its next start, on a phone-only device as soon as
-that is confirmed idle.
+restarts the service once at its next start.
 
 | RPC | Answer |
 |---|---|
@@ -150,7 +166,7 @@ source and qualify the exact artifact.
 A dedicated non-root relay UID is REQUIRED before any release image enables
 this feature. The root backend unit is not a relay unit: it retains hardware
 privileges. This repository contains no relay systemd unit; the `moblink-lend`
-package brings its own and replaces this owner.
+package brings its own and replaces this owner on a device with an encoder.
 For the backend-owned relay, image provisioning must supply a separate dedicated-UID relay unit or a verified
 privilege-dropping child launcher, migrate private storage ownership and backend owner validation to that UID,
 retain the relay's own-UID file checks, and prove restart/clear and negative

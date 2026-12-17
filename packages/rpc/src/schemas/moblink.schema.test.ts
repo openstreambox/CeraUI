@@ -82,6 +82,13 @@ describe('lending input', () => {
 			expect(moblinkLendingInputSchema.safeParse({ ...base, password }).success).toBe(false);
 	});
 
+	test('a modem is named by its port, a phone by port and model', () => {
+		for (const name of ['3-1.3', 'wwan0', '3-1.3@04e8:6863', '3-1.3@04E8:6863', 'a'.repeat(64)])
+			expect(moblinkLendingInputSchema.parse({ ...base, modems: [name] }).modems).toEqual([name]);
+		for (const name of ['', 'all', 'a'.repeat(65), 'a@b', '3-1.3@04e8', '../etc', '3-1.3 3-1.4'])
+			expect(moblinkLendingInputSchema.safeParse({ ...base, modems: [name] }).success).toBe(false);
+	});
+
 	test('empty lists, too many entries and names that break the file are refused', () => {
 		for (const change of [
 			{ streams: [] },

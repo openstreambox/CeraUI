@@ -32,22 +32,29 @@ const listOf = <Item extends z.ZodType>(item: Item) =>
 		}),
 	);
 
+/** Where a device sits, from the name the settings use for it. */
+export const portOf = (name: string) => name.split("@")[0] ?? name;
+
 /**
- * A device goes by its USB port. One that is not plugged in may only have the
- * interface name the settings gave it.
+ * `name` is what the settings call it. A phone's also holds its model, so that
+ * another device in that port is not taken for it.
  */
-const device = { port: optionalText, interface: optionalText };
-const named = <
-	Device extends { port: string | null; interface: string | null },
->(
-	{ port, interface: ifname, ...rest }: Device,
-	context: z.RefinementCtx,
-) => {
-	const name = port ?? ifname;
-	if (name) return { ...rest, port: name, interface: ifname };
-	context.addIssue({ code: "custom", message: "a modem without a name" });
-	return z.NEVER;
+const device = {
+	name: z.string().min(1),
+	port: optionalText,
+	interface: optionalText,
+	label: optionalText,
 };
+const described = <
+	Device extends { name: string; port: string | null; label: string | null },
+>(
+	entry: Device,
+) => ({
+	...entry,
+	port: entry.port ?? portOf(entry.name),
+	// The service's word for a device that it knows nothing about.
+	label: entry.label === "modem" ? null : entry.label,
+});
 
 // Anything the service adds or renames must not take the whole page down.
 export const lendingReportSchema = z.object({
@@ -61,7 +68,6 @@ export const lendingReportSchema = z.object({
 		z
 			.object({
 				...device,
-				label: optionalText,
 				state: lendingModemStateSchema.catch("unknown"),
 				last_reply: moment,
 				up_kbps: rate,
@@ -76,7 +82,7 @@ export const lendingReportSchema = z.object({
 					}),
 				).catch([]),
 			})
-			.transform(named),
+			.transform(described),
 	).catch([]),
 });
 export type LendingReport = z.infer<typeof lendingReportSchema>;
@@ -88,10 +94,9 @@ export const lendableSchema = listOf(
 	z
 		.object({
 			...device,
-			label: optionalText,
 			in_all: z.boolean().catch(true),
 		})
-		.transform(named),
+		.transform(described),
 );
 export type Lendable = z.infer<typeof lendableSchema>;
 
@@ -172,7 +177,7 @@ export class LendingLinks {
 			const links: LendingLinkState[] = [];
 			const since: number[] = [];
 			for (const link of modem.links) {
-				const key = JSON.stringify([modem.port, modem.interface, link.stream]);
+				const key = JSON.stringify([modem.name, modem.interface, link.stream]);
 				let state = unanswered(link, updated) ? "no-reply" : proven(link);
 				const before = this.silent.get(key);
 				if (state === "connected") {
@@ -204,14 +209,15 @@ export class LendingLinks {
 				["absent", "no-address", "no-route"].includes(reported)
 					? reported
 					: fromLinks;
-			const other = best.get(modem.port)?.state;
+			const other = best.get(modem.name)?.state;
 			// One device can bring two interfaces; the better one speaks for it.
 			if (
 				other !== undefined &&
 				MODEM_RANK.indexOf(other) <= MODEM_RANK.indexOf(state)
 			)
 				continue;
-			best.set(modem.port, {
+			best.set(modem.name, {
+				name: modem.name,
 				port: modem.port,
 				interface: modem.interface,
 				label: modem.label,

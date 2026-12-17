@@ -94,11 +94,12 @@ const ON: MoblinkLendingSettings = {
 	modems: ["3-1.1"],
 };
 const modem = (
-	port: string,
+	name: string,
 	state: LendingModem["state"],
 	rest: Partial<LendingModem> = {},
 ): LendingModem => ({
-	port,
+	name,
+	port: name.split("@")[0] ?? name,
 	interface: "usb0",
 	label: "Test modem",
 	absent: state === "absent",
@@ -307,7 +308,10 @@ describe("form", () => {
 				{
 					modems: [
 						modem("3-1.1", "carrying"),
-						modem("3-1.3", undefined, { label: "Phone", uncertain: true }),
+						modem("3-1.3@04e8:6863", undefined, {
+							label: "Phone",
+							uncertain: true,
+						}),
 					],
 				},
 			),
@@ -317,14 +321,37 @@ describe("form", () => {
 			m["settings.lending.modemsAllExcept"]({ name: "Phone" }),
 		);
 		await pick("lending-modem-choice", "chosen");
-		const phone = screen.getByTestId("lending-choose-3-1.3");
+		const phone = screen.getByTestId("lending-choose-3-1.3@04e8:6863");
 		expect(phone.getAttribute("aria-checked")).toBe("false");
-		expect(phone.closest("li")?.textContent).toContain(
-			m["settings.lending.modemUncertain"](),
-		);
+		const shown = phone.closest("li")?.textContent;
+		expect(shown).toContain(m["settings.lending.modemUncertain"]());
+		expect(shown).toContain("3-1.3");
+		expect(shown).not.toContain("04e8");
 		await fireEvent.click(phone);
 		await fireEvent.click(saveButton());
-		expect(setLending.mock.calls[0]?.[0].modems).toEqual(["3-1.1", "3-1.3"]);
+		expect(setLending.mock.calls[0]?.[0].modems).toEqual([
+			"3-1.1",
+			"3-1.3@04e8:6863",
+		]);
+	});
+
+	it("keeps the stored names of modems it wasn't asked to change", async () => {
+		const modems = ["3-1.1", "4-1.3@04e8:6863", "wwan7"];
+		await open(
+			answer(
+				{ ...ON, modems },
+				{
+					modems: [
+						modem("3-1.1", "standby"),
+						modem("4-1.3@04e8:6863", "standby", { port: "3-1.3" }),
+						modem("wwan7", undefined, { interface: null, absent: true }),
+					],
+				},
+			),
+		);
+		await type(passwordField(), "another one");
+		await fireEvent.click(saveButton());
+		expect(setLending.mock.calls[0]?.[0].modems).toEqual(modems);
 	});
 
 	it("shows why saved settings were refused, as the stored ones", async () => {

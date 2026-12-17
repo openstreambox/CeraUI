@@ -24,10 +24,12 @@ const LENDING_STREAM_RE = new RegExp(
 	'i',
 );
 /**
- * A USB port such as `3-1.1.3`, or an interface name from a hand-written file.
- * `all` stands alone in that file, never in a list.
+ * The service's name for a modem: its USB port such as `3-1.1.3`, for a phone
+ * with its model (`3-1.3@04e8:6863`), or else its interface. `all` stands alone
+ * in that file, never in a list.
  */
-export const LENDING_MODEM_RE: RegExp = /^(?!all$)[A-Za-z0-9][A-Za-z0-9._:-]{0,31}$/;
+export const LENDING_MODEM_RE: RegExp =
+	/^(?=.{1,64}$)(?!all$)[A-Za-z0-9._:-]+(?:@[0-9A-Fa-f]{4}:[0-9A-Fa-f]{4})?$/;
 /** Loopback, multicast, "any" and broadcast: no stream can be there. */
 const NO_STREAM_RE = /^(?:127\.|22[4-9]\.|23\d\.|0\.0\.0\.0$|255\.255\.255\.255$)/;
 const CONTROL_CHARACTER_RE = /\p{Cc}/u;
@@ -131,7 +133,9 @@ export const lendingStateSchema = z.enum([
 export type LendingState = z.infer<typeof lendingStateSchema>;
 
 export const lendingModemSchema = z.object({
-	/** The name the settings use: the USB port, or a hand-written interface. */
+	/** The name the settings use, see LENDING_MODEM_RE. Passed back unchanged. */
+	name: z.string(),
+	/** Where it is plugged in, for the eye only. */
 	port: z.string(),
 	interface: z.string().nullable(),
 	label: z.string().nullable(),

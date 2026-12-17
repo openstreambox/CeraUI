@@ -114,7 +114,7 @@ test.describe('Lend modems', () => {
 			await expect(d.getByTestId('lending-left-out')).toContainText("Android phone isn't included");
 			await expect(rows).toHaveCount(2);
 			await d.getByRole('radio', { name: 'Only some' }).click();
-			await expect(d.getByTestId('lending-choose-3-1.3')).toHaveAttribute('aria-checked', 'false');
+			await expect(d.getByTestId('lending-choose-3-1.3@04e8:6863')).toHaveAttribute('aria-checked', 'false');
 			await d.getByRole('radio', { name: 'All modems' }).click();
 
 			// Only one modem, with the stored password.
@@ -126,7 +126,7 @@ test.describe('Lend modems', () => {
 			await expect(d.getByTestId('lending-note')).toContainText('Saving interrupts lending for a few seconds.');
 			await save(page);
 			await expect(rows).toHaveCount(1);
-			await expect(rows.first()).toHaveAttribute('data-port', '3-1.1');
+			await expect(rows.first()).toHaveAttribute('data-name', '3-1.1');
 			await expectState(page, 'lending', 'Lending now');
 			// Saved from the bottom of the form, the result is back in sight.
 			await expect(d.getByTestId('lending-state')).toBeInViewport({ ratio: 1 });

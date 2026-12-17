@@ -22,8 +22,10 @@ import {
 	formatLendingSettings,
 	heldLendingPassword,
 	type LendingDeps,
+	lendingSwitchedOn,
 	ModemLending,
 	parseLendingSettings,
+	restoreRelay,
 } from "../modules/moblink/lending";
 import { otherUsbName } from "../modules/moblink/lending-service";
 import { MoblinkOwner } from "../modules/moblink/owner";
@@ -38,18 +40,21 @@ afterEach(() => {
 const USB = [
 	{ port: "3-1.1", interface: "usb0", label: "Quectel RM520N-GL" },
 	{ port: "3-1.2", interface: "usb1", label: "Quectel RM520N-GL" },
-];
+].map((modem) => ({ name: modem.port, ...modem }));
+const PHONE = {
+	name: "3-1.3@04e8:6863",
+	port: "3-1.3",
+	interface: "usb2",
+	label: "phone",
+};
 const AUTO = { streams: "auto", modems: "all" } as const;
 
 function fixture(overrides: Partial<LendingDeps> = {}) {
 	const root = mkdtempSync(join(tmpdir(), "modem-lending-"));
 	roots.push(root);
 	const calls: string[] = [];
-	const waiting: (() => void)[] = [];
 	const state = {
 		installed: true,
-		encoder: true,
-		idle: true,
 		report: undefined as unknown,
 		modems: USB as unknown,
 		restartFails: false,
@@ -70,17 +75,16 @@ function fixture(overrides: Partial<LendingDeps> = {}) {
 	const lending = new ModemLending({
 		directory,
 		installed: () => state.installed,
-		encoder: () => state.encoder,
-		idle: () => state.idle,
-		later: (work) => void waiting.push(work),
 		readReport: () => state.report,
 		listModems: async () => {
 			calls.push("list");
 			if (state.modems instanceof Error) throw state.modems;
 			return state.modems;
 		},
-		otherName: (port) =>
-			port.startsWith("3-1.") ? port.replace("3-", "4-") : undefined,
+		otherName: (port) => {
+			const [, bus, socket] = /^([34])(-1\..+)$/.exec(port) ?? [];
+			return bus && `${7 - Number(bus)}${socket}`;
+		},
 		restart: async () => {
 			calls.push("restart");
 			if (state.refusal !== undefined) {
@@ -114,7 +118,6 @@ function fixture(overrides: Partial<LendingDeps> = {}) {
 		old,
 		state,
 		calls,
-		waiting,
 		directory,
 		file,
 		marker,
@@ -162,8 +165,8 @@ function modem(
 		...change,
 	};
 }
-const row = (view: MoblinkLending, port: string) =>
-	view.modems?.find((entry) => entry.port === port);
+const row = (view: MoblinkLending, name: string) =>
+	view.modems?.find((entry) => entry.name === name);
 
 describe("settings file", () => {
 	test("saving writes exactly the service's format, private and atomically", async () => {
@@ -197,7 +200,7 @@ describe("settings file", () => {
 			enabled: true,
 			password: "two words",
 			streams: ["192.0.2.10:7800"],
-			modems: ["3-1.1", "wwan0"],
+			modems: ["3-1.1", PHONE.name, "wwan0"],
 		};
 		expect(parseLendingSettings(formatLendingSettings(settings))).toEqual({
 			...settings,
@@ -422,10 +425,6 @@ describe("settings file", () => {
 		expect(view).toMatchObject({ state: "error", message: f.state.refusal });
 		// It has read them: trying again would not help.
 		expect(view.not_applied).toBeUndefined();
-		expect(await f.lending.setCredential("secret")).toEqual({
-			success: false,
-			error: "failed",
-		});
 
 		// An earlier refusal says nothing about a restart that fails later.
 		f.state.refusal = undefined;
@@ -448,37 +447,6 @@ describe("settings file", () => {
 		expect(existsSync(f.marker)).toBe(false);
 		await f.lending.adopt();
 		expect(f.calls).toHaveLength(3);
-	});
-
-	test("without an encoder that waits until no stream may depend on it", async () => {
-		const f = fixture();
-		f.byHand("LEND=on\nPASSWORD=secret\n");
-		writeFileSync(f.marker, "");
-		f.state.encoder = false;
-		f.state.idle = false;
-		const turn = async () => {
-			f.waiting.shift()?.();
-			await Bun.sleep(1);
-		};
-		await f.lending.adopt();
-		await turn();
-		expect(f.calls).toEqual([]);
-		expect(existsSync(f.marker)).toBe(true);
-		f.state.idle = true;
-		await turn();
-		expect(f.calls).toEqual(["restart", "healthy"]);
-		expect(existsSync(f.marker)).toBe(false);
-		expect(f.waiting).toEqual([]);
-	});
-
-	test("a credential taken over is put to use at once, as nothing lends yet", async () => {
-		const f = fixture();
-		await f.old.set("earlier-secret");
-		f.state.encoder = false;
-		f.state.idle = false;
-		await f.lending.adopt();
-		expect(f.calls).toEqual(["restart", "healthy"]);
-		expect(f.waiting).toEqual([]);
 	});
 
 	test("a change under way is not called unfinished", async () => {
@@ -506,16 +474,6 @@ describe("settings file", () => {
 		).toEqual({ success: false, error: "failed" });
 		expect(existsSync(f.marker)).toBe(false);
 		expect(f.calls).not.toContain("restart");
-	});
-
-	test("a device without an encoder has no such settings to change", async () => {
-		const f = fixture();
-		f.state.encoder = false;
-		expect(
-			await f.lending.set({ enabled: true, password: "secret", ...AUTO }),
-		).toEqual({ success: false, error: "unavailable" });
-		expect(existsSync(f.directory)).toBe(false);
-		expect(await f.lending.setCredential("secret")).toEqual({ success: true });
 	});
 
 	test("saves run one after the other", async () => {
@@ -569,7 +527,6 @@ describe("status", () => {
 			const answers = [
 				await f.lending.set({ enabled: true, password: secret, ...AUTO }),
 				await f.lending.status(),
-				f.lending.credentialStatus(),
 			];
 			rmSync(f.directory, { recursive: true });
 			writeFileSync(f.directory, "in the way");
@@ -654,20 +611,21 @@ describe("status", () => {
 	test("a chosen modem that is not plugged in stays in the list", async () => {
 		const f = fixture();
 		f.byHand("LEND=on\nPASSWORD=secret\nMODEMS=3-1.1 3-1.4\n");
+		const gone = { name: "3-1.4", port: "3-1.4", interface: null };
 		f.state.report = report({
 			modems: [
 				modem(0, "standby"),
-				{ port: "3-1.4", interface: null, label: null, state: "absent" },
+				{ ...gone, label: "modem", state: "absent" },
 			],
 		});
 		expect(row(await f.lending.status(), "3-1.4")).toMatchObject({
+			label: null,
 			absent: true,
 			state: "absent",
 		});
 		f.state.report = undefined;
 		expect(row(await f.lending.status(), "3-1.4")).toEqual({
-			port: "3-1.4",
-			interface: null,
+			...gone,
 			label: null,
 			absent: true,
 		});
@@ -677,10 +635,11 @@ describe("status", () => {
 		const f = fixture();
 		f.byHand("LEND=on\nPASSWORD=secret\nMODEMS=3-1.1 wwan9\n");
 		f.state.modems = [...USB, { label: "no name" }, "odd"];
+		const inside = { name: "wwan9", port: null, interface: "wwan9" };
 		f.state.report = report({
 			modems: [
-				{ port: null, interface: "wwan9", label: "modem", state: "absent" },
-				{ port: null, interface: null, label: "modem", state: "absent" },
+				{ ...inside, label: "modem", state: "absent" },
+				{ ...inside, name: undefined, state: "absent" },
 				"odd",
 				modem(0, "standby"),
 			],
@@ -688,41 +647,106 @@ describe("status", () => {
 		const view = await f.lending.status();
 		expect(view.modems).toHaveLength(3);
 		expect(row(view, "3-1.1")?.state).toBe("standby");
-		expect(row(view, "wwan9")).toMatchObject({ absent: true, state: "absent" });
-		expect(view.settings?.modems).toEqual(["3-1.1", "wwan9"]);
+		expect(row(view, "wwan9")).toMatchObject({ port: "wwan9", absent: true });
 	});
 
-	test("a chosen modem that came back on the hub's other bus is still that modem", async () => {
-		const f = fixture();
-		f.byHand("LEND=on\nPASSWORD=secret\nMODEMS=3-1.1 3-1.2\n");
-		f.state.modems = [{ ...USB[0], port: "4-1.1" }, USB[1]];
-		const view = await f.lending.status();
-		expect(view.settings?.modems).toEqual(["4-1.1", "3-1.2"]);
-		expect(view.modems?.map(({ port, absent }) => [port, absent])).toEqual([
-			["4-1.1", false],
-			["3-1.2", false],
-		]);
+	describe("the stored choice", () => {
+		/** What the page would send back without touching the list. */
+		async function saved(
+			names: string,
+			change: { modems?: unknown; report?: unknown } = {},
+		) {
+			const f = fixture();
+			f.byHand(`LEND=on\nPASSWORD=secret\nMODEMS=${names}\n`);
+			Object.assign(f.state, change);
+			const view = await f.lending.status();
+			const modems = view.settings?.modems;
+			expect(await f.lending.set({ enabled: true, modems })).toEqual({
+				success: true,
+			});
+			expect(readFileSync(f.file, "utf8")).toContain(`MODEMS=${names}\n`);
+			return view.modems?.map(({ name, port, absent }) => [name, port, absent]);
+		}
+
+		test("finds a modem that came back on the hub's other bus", async () => {
+			const moved = { ...USB[0], name: "4-1.1", port: "4-1.1" };
+			const rows = [
+				["3-1.2", "3-1.2", false],
+				["3-1.1", "4-1.1", false],
+			];
+			const modems = [moved, USB[1]];
+			expect(await saved("3-1.1 3-1.2", { modems })).toEqual(rows);
+			// Whichever of the list and the report is the older one.
+			const standby = { ...modem(0, "standby"), ...moved };
+			const later = report({ modems: [standby] });
+			expect(await saved("3-1.1 3-1.2", { report: later })).toEqual(rows);
+			const earlier = report({
+				modems: [{ name: "3-1.1", state: "absent" }],
+			});
+			expect(await saved("3-1.1 3-1.2", { modems, report: earlier })).toEqual(
+				expect.arrayContaining(rows),
+			);
+		});
+
+		test("finds a phone, however its model was typed", async () => {
+			for (const name of [PHONE.name, "3-1.3@04E8:6863", "4-1.3@04E8:6863"])
+				expect(await saved(name, { modems: [PHONE] })).toEqual([
+					[name, "3-1.3", false],
+				]);
+		});
+
+		test("is never exchanged for what is in that port now", async () => {
+			expect(await saved("3-1.3", { modems: [PHONE] })).toEqual([
+				[PHONE.name, "3-1.3", false],
+				["3-1.3", "3-1.3", true],
+			]);
+			const other = "3-1.3@18d1:4eeb";
+			expect(await saved(other, { modems: [PHONE] })).toEqual([
+				[PHONE.name, "3-1.3", false],
+				[other, "3-1.3", true],
+			]);
+			const modem = { ...PHONE, name: "3-1.3" };
+			expect(await saved(PHONE.name, { modems: [modem] })).toEqual([
+				["3-1.3", "3-1.3", false],
+				[PHONE.name, "3-1.3", true],
+			]);
+		});
+
+		test("keeps names that nothing answers to", async () => {
+			expect(await saved("usb1 3-1.2 3-1.9")).toEqual([
+				["3-1.1", "3-1.1", false],
+				["3-1.2", "3-1.2", false],
+				["usb1", "usb1", true],
+				["3-1.9", "3-1.9", true],
+			]);
+		});
+
+		test("keeps two names of one socket apart", async () => {
+			expect(await saved("3-1.1 4-1.1", { modems: [USB[0]] })).toEqual([
+				["3-1.1", "3-1.1", false],
+				["4-1.1", "4-1.1", true],
+			]);
+		});
 	});
 
 	test("a device that may be no modem is marked, whether it is lent or not", async () => {
 		const f = fixture();
-		const phone = { port: "3-1.3", interface: "usb2", label: "phone" };
 		f.byHand("LEND=on\nPASSWORD=secret\n");
 		f.state.modems = [
 			{ ...USB[0], in_all: true },
-			{ ...phone, in_all: false },
+			{ ...PHONE, in_all: false },
 		];
 		const marks = async () =>
 			(await f.lending.status()).modems?.map((entry) => entry.uncertain);
 		expect(await marks()).toEqual([undefined, true]);
-		f.state.report = report({ modems: [{ ...phone, state: "connecting" }] });
+		f.state.report = report({ modems: [{ ...PHONE, state: "connecting" }] });
 		expect(await marks()).toEqual([undefined, true]);
 	});
 
 	test("a device with two interfaces is one row, with the better state", async () => {
 		const f = fixture();
 		f.byHand("LEND=on\nPASSWORD=secret\n");
-		const second = { port: "3-1.1", interface: "usb9" };
+		const second = { name: "3-1.1", port: "3-1.1", interface: "usb9" };
 		f.state.modems = [USB[0], { ...second, label: "second" }];
 		const reported = [
 			modem(0, "standby"),
@@ -739,21 +763,19 @@ describe("status", () => {
 		}
 	});
 
-	test("an interface written by hand is shown as the modem it is", async () => {
-		const f = fixture();
-		f.byHand("LEND=on\nPASSWORD=secret\nMODEMS=usb1 3-1.2\n");
-		const view = await f.lending.status();
-		expect(view.settings?.modems).toEqual(["3-1.2"]);
-		expect(view.modems).toHaveLength(2);
-	});
-
 	test("an unreadable modem list claims nothing about a chosen modem", async () => {
 		const f = fixture();
 		f.byHand("LEND=on\nPASSWORD=secret\nMODEMS=3-1.1\n");
 		f.state.modems = new Error("command failed");
 		const view = await f.lending.status();
 		expect(view.modems).toEqual([
-			{ port: "3-1.1", interface: null, label: null, absent: false },
+			{
+				name: "3-1.1",
+				port: "3-1.1",
+				interface: null,
+				label: null,
+				absent: false,
+			},
 		]);
 		expect(view.settings?.modems).toEqual(["3-1.1"]);
 	});
@@ -824,10 +846,10 @@ describe("status", () => {
 		f.byHand("LEND=on\nPASSWORD=secret\n");
 		f.state.report = report({
 			extra: true,
-			modems: [{ port: "3-1.1", state: "brand-new", links: "later" }],
+			modems: [{ name: "3-1.1", state: "brand-new", links: "later" }],
 		});
 		const later = row(await f.lending.status(), "3-1.1");
-		expect(later?.state).toBe("unknown");
+		expect(later).toMatchObject({ port: "3-1.1", state: "unknown" });
 		// Not reported is not the same as nothing sent.
 		expect(later?.up_kbps).toBeUndefined();
 		for (const broken of ["text", { state: "lending" }, null]) {
@@ -1137,81 +1159,51 @@ describe("the credential saved before the service existed", () => {
 	});
 });
 
-describe("the single-password screen", () => {
-	test("sets, shows and clears through the same settings", async () => {
+describe("the one relay of a device without an encoder", () => {
+	async function start(settings?: string, offFails = false) {
 		const f = fixture();
-		expect(f.lending.credentialStatus()).toEqual({
-			available: true,
-			configured: false,
-		});
-		expect(await f.lending.setCredential(" ")).toEqual({
-			success: false,
-			error: "invalid",
-		});
-		f.byHand("LEND=off\nSTREAMS=192.0.2.10\nMODEMS=3-1.1\n");
-		expect(await f.lending.setCredential(" secret ")).toEqual({
-			success: true,
-		});
-		expect(parseLendingSettings(readFileSync(f.file, "utf8"))).toEqual({
-			enabled: true,
-			password: "secret",
-			streams: ["192.0.2.10"],
-			modems: ["3-1.1"],
-			invalid: false,
-		});
-		expect(f.lending.credentialStatus().configured).toBe(true);
-		await f.old.set("left-over");
-		expect(await f.lending.clearCredential()).toEqual({ success: true });
-		expect(readFileSync(f.file, "utf8")).not.toContain("secret");
-		expect(existsSync(f.oldFile)).toBe(false);
-		expect(f.lending.credentialStatus().configured).toBe(false);
-	});
-
-	test("leaves the service alone while a stream may depend on it", async () => {
-		const f = fixture();
-		await f.lending.setCredential("secret");
-		const before = [...f.calls];
-		f.state.idle = false;
-		const busy = { success: false, error: "busy" } as const;
-		expect(await f.lending.setCredential("other")).toEqual(busy);
-		expect(await f.lending.clearCredential()).toEqual(busy);
-		expect(heldLendingPassword(f.directory)).toBe("secret");
-		expect(f.calls).toEqual(before);
-	});
-
-	test("also when the stream starts while the change waits its turn", async () => {
-		const f = fixture({
-			restart: async () => {
-				f.state.idle = false;
+		f.state.installed = false;
+		if (settings !== undefined) f.byHand(settings);
+		const calls: string[] = [];
+		await restoreRelay({
+			lending: f.lending,
+			owner: { restore: async () => void calls.push("restore") },
+			strayLending: () => lendingSwitchedOn(f.directory),
+			switchLendingOff: async () => {
+				calls.push("off");
+				if (offFails) throw new Error("command failed");
 			},
+			health: (bad) => void calls.push(bad ? "degraded" : "healthy"),
 		});
-		const first = f.lending.setCredential("secret");
-		const second = f.lending.clearCredential();
-		expect(await first).toEqual({ success: true });
-		expect(await second).toEqual({ success: false, error: "busy" });
-		expect(heldLendingPassword(f.directory)).toBe("secret");
+		return calls;
+	}
+
+	test("starts as before where nothing lends", async () => {
+		for (const settings of [undefined, "", "LEND=off\nPASSWORD=secret\n"])
+			expect(await start(settings)).toEqual(["restore"]);
 	});
 
-	test("clearing leaves no choice open that this screen cannot offer", async () => {
-		const f = fixture();
-		f.byHand("LEND=on\nPASSWORD=secret\nMODEMS=\n");
-		expect(await f.lending.clearCredential()).toEqual({ success: true });
-		expect(await f.lending.setCredential("other")).toEqual({ success: true });
-		expect(parseLendingSettings(readFileSync(f.file, "utf8"))).toEqual({
-			enabled: true,
-			password: "other",
-			...AUTO,
-			invalid: false,
-		});
+	test("starts only after lending has ended", async () => {
+		const lends = "LEND=on\nPASSWORD=secret\n";
+		expect(await start(lends)).toEqual(["off", "restore"]);
+		expect(await start(lends, true)).toEqual(["off", "degraded"]);
 	});
 
-	test("a refused restart or write is a plain failure there", async () => {
+	test("is not this backend's where the service has its page", async () => {
 		const f = fixture();
-		f.state.restartFails = true;
-		expect(await f.lending.setCredential("secret")).toEqual({
-			success: false,
-			error: "failed",
+		f.byHand("LEND=on\nPASSWORD=secret\n");
+		writeFileSync(f.marker, "");
+		const never = () => {
+			throw new Error("not its turn");
+		};
+		await restoreRelay({
+			lending: f.lending,
+			owner: { restore: never },
+			strayLending: never,
+			switchLendingOff: never,
+			health: never,
 		});
+		expect(f.calls).toContain("restart");
 	});
 });
 

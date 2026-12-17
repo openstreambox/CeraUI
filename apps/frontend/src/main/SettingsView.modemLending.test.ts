@@ -85,6 +85,7 @@ const installed: MoblinkLending = {
 	state: "lending",
 	modems: [
 		{
+			name: "3-1.1",
 			port: "3-1.1",
 			interface: "usb0",
 			label: null,
