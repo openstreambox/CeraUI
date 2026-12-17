@@ -10,9 +10,9 @@ test("a stale value under a secret key is masked though nothing holds it", () =>
 	const redactor = buildRedactor([]);
 	expect(
 		redactor.keys("restart ssh_pass=fixture-stale-41 remote_key=k-52 ok").text,
-	).toBe("restart ssh_pass=[REDACTED] remote_key=[REDACTED] ok");
+	).toBe("restart ssh_pass=[REDACTED:ssh] remote_key=[REDACTED:remote_key] ok");
 	expect(redactor.keys('{"ssh_pass_hash":"$6$s$h","n":1}').text).toBe(
-		'{"ssh_pass_hash":"[REDACTED]","n":1}',
+		'{"ssh_pass_hash":"[REDACTED:ssh]","n":1}',
 	);
 });
 
