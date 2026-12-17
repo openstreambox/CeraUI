@@ -862,17 +862,12 @@ describe("status", () => {
 describe("a stream that keeps logging the modem out", () => {
 	const STREAM = "ws://192.0.2.10:7777";
 	/** Logged in for 30 s, then out for 10 s, over and over, from NOW on. */
-	function at(
-		second: number,
-		{
-			sends = false,
-			replyUntil = -1,
-		}: { sends?: boolean; replyUntil?: number },
-	) {
+	function at(second: number, { sends = false }: { sends?: boolean }) {
 		const phase = second % 40;
 		const login = NOW + second - phase;
 		const online = phase < 30;
-		// With each login it starts to send after 5 s.
+		// With each login it starts to send after 5 s. The service then waits 10 s
+		// before it calls that unanswered, each time anew.
 		const sent = !sends
 			? null
 			: online && phase >= 5
@@ -882,10 +877,9 @@ describe("a stream that keeps logging the modem out", () => {
 					: second >= 40
 						? login - 11
 						: null;
-		const reply = replyUntil < 0 ? null : NOW + replyUntil;
 		const state = !online
 			? "connecting"
-			: sent !== null && sent === NOW + second && (second >= 40 || phase >= 15)
+			: sent === NOW + second && phase >= 15
 				? "no-reply"
 				: "connected";
 		return report({
@@ -894,14 +888,14 @@ describe("a stream that keeps logging the modem out", () => {
 				{
 					...USB[0],
 					state,
-					last_reply: reply,
+					last_reply: null,
 					links: [
 						{
 							stream: STREAM,
 							state,
 							connected_since: online ? login : null,
 							last_sent: sent,
-							last_reply: reply,
+							last_reply: null,
 						},
 					],
 				},
@@ -934,6 +928,51 @@ describe("a stream that keeps logging the modem out", () => {
 			);
 			expect(new Set(states.slice(first))).toEqual(new Set(["no-reply"]));
 		}
+	});
+
+	test("is at fault until a reply comes or the stream stops trying", async () => {
+		const after = async (
+			second: number,
+			link: { last_sent: number; last_reply: number | null },
+		) => {
+			const { f } = await watch(1, { sends: true });
+			f.state.now = (NOW + second) * 1000;
+			f.state.report = report({
+				updated: NOW + second,
+				modems: [
+					{
+						...USB[0],
+						state: "connected",
+						last_reply: link.last_reply,
+						links: [
+							{
+								...link,
+								stream: STREAM,
+								state: "connected",
+								connected_since: NOW + 200,
+							},
+						],
+					},
+				],
+			});
+			return row(await f.lending.status(), "3-1.1")?.state;
+		};
+		const sent = NOW + 206;
+		expect(await after(207, { last_sent: sent, last_reply: null })).toBe(
+			"no-reply",
+		);
+		expect(await after(207, { last_sent: sent, last_reply: NOW + 150 })).toBe(
+			"no-reply",
+		);
+		expect(await after(207, { last_sent: sent, last_reply: sent })).toBe(
+			"connected",
+		);
+		expect(await after(236, { last_sent: sent, last_reply: null })).toBe(
+			"no-reply",
+		);
+		expect(await after(237, { last_sent: sent, last_reply: null })).toBe(
+			"connected",
+		);
 	});
 
 	test("is one growing silence while nothing is sent", async () => {

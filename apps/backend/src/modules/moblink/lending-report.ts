@@ -132,9 +132,14 @@ function proven<State extends LendingModemState>(row: {
 /**
  * Whether the stream's latest attempts through this link went unanswered. Until
  * a stream is live its sender gives up and logs the link out every 40 s or so;
- * that new login says nothing new.
+ * that new login says nothing new, and neither does sending on it. Only a reply
+ * does, or an end to the attempts. `before`: whether that was so a moment ago.
  */
-function unanswered(link: ReportedLink, updated: number): boolean {
+function unanswered(
+	link: ReportedLink,
+	updated: number,
+	before: boolean,
+): boolean {
 	const { last_sent: sent, last_reply: reply, connected_since: since } = link;
 	if (sent === null || updated - sent > GIVEN_UP_S) return false;
 	if (reply !== null && sent - reply < UNANSWERED_S) return false;
@@ -142,7 +147,9 @@ function unanswered(link: ReportedLink, updated: number): boolean {
 	// Something sent since this login is the service's own to judge at first.
 	return (
 		link.state === "connected" &&
-		(updated - sent >= UNANSWERED_S || (since !== null && sent < since))
+		(before ||
+			updated - sent >= UNANSWERED_S ||
+			(since !== null && sent < since))
 	);
 }
 
@@ -159,10 +166,12 @@ interface Seen {
 export class LendingLinks {
 	/** `out`: when the link was first seen logged out since. */
 	private silent = new Map<string, { since: number; out?: number }>();
+	private unanswered = new Set<string>();
 	private looked = 0;
 
 	forget() {
 		this.silent.clear();
+		this.unanswered.clear();
 	}
 
 	read(report: LendingReport): Seen {
@@ -170,6 +179,7 @@ export class LendingLinks {
 		if (updated - this.looked > LOOK_GAP_S) this.forget();
 		this.looked = updated;
 		const silent: typeof this.silent = new Map();
+		const noReply: typeof this.unanswered = new Set();
 		const best = new Map<string, LendingModem>();
 		const states = new Map<string, LendingLinkState[]>();
 
@@ -178,9 +188,13 @@ export class LendingLinks {
 			const since: number[] = [];
 			for (const link of modem.links) {
 				const key = JSON.stringify([modem.name, modem.interface, link.stream]);
-				let state = unanswered(link, updated) ? "no-reply" : proven(link);
+				let state = unanswered(link, updated, this.unanswered.has(key))
+					? "no-reply"
+					: proven(link);
 				const before = this.silent.get(key);
-				if (state === "connected") {
+				if (state === "no-reply") {
+					noReply.add(key);
+				} else if (state === "connected") {
 					const login = link.connected_since ?? updated;
 					const held =
 						before && login - (before.out ?? login) <= LOGIN_GAP_S
@@ -236,6 +250,7 @@ export class LendingLinks {
 			});
 		}
 		this.silent = silent;
+		this.unanswered = noReply;
 
 		return {
 			modems: [...best.values()],
