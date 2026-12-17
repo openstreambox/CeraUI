@@ -151,6 +151,27 @@ export interface ActiveEncodeLiveness {
 	firstStatusAtMs: number;
 	/** Whether this session has shown frame flow beyond the first buffer. */
 	produced: boolean;
+	/**
+	 * The kind of the leg the engine said is on air on the last `status` event
+	 * ("network", "synthetic", "capture" ...); absent when it did not say.
+	 */
+	onAirLeg?: string;
+}
+
+/**
+ * The kind of the leg the engine says is on air ("network", "synthetic",
+ * "capture" ...), or `undefined` when the status does not say.
+ */
+export function onAirLegKind(activeEncode: object): string | undefined {
+	const active = (activeEncode as { active_input?: unknown }).active_input;
+	const targets = (activeEncode as { switch_targets?: unknown }).switch_targets;
+	if (typeof active !== "string" || !Array.isArray(targets)) return undefined;
+	for (const target of targets) {
+		if (typeof target !== "object" || target === null) continue;
+		const { input_id, kind } = target as { input_id?: unknown; kind?: unknown };
+		if (input_id === active) return typeof kind === "string" ? kind : undefined;
+	}
+	return undefined;
 }
 
 /**
@@ -161,7 +182,9 @@ export interface ActiveEncodeLiveness {
  */
 export function readLivenessFromEvent(
 	msg: unknown,
-): { framesEmitted?: number; pipelinePlaying?: boolean } | undefined {
+):
+	| { framesEmitted?: number; pipelinePlaying?: boolean; onAirLeg?: string }
+	| undefined {
 	if (typeof msg !== "object" || msg === null) return undefined;
 	const params = (msg as { params?: unknown }).params;
 	if (typeof params !== "object" || params === null) return undefined;
@@ -170,11 +193,17 @@ export function readLivenessFromEvent(
 	if (typeof ae !== "object" || ae === null) return undefined;
 	const frames = (ae as { frames_emitted?: unknown }).frames_emitted;
 	const playing = (ae as { pipeline_playing?: unknown }).pipeline_playing;
-	const out: { framesEmitted?: number; pipelinePlaying?: boolean } = {};
+	const out: {
+		framesEmitted?: number;
+		pipelinePlaying?: boolean;
+		onAirLeg?: string;
+	} = {};
 	if (typeof frames === "number" && Number.isFinite(frames) && frames >= 0) {
 		out.framesEmitted = frames;
 	}
 	if (typeof playing === "boolean") out.pipelinePlaying = playing;
+	const leg = onAirLegKind(ae);
+	if (leg !== undefined) out.onAirLeg = leg;
 	return out;
 }
 
@@ -229,6 +258,12 @@ function ingestLiveness(msg: unknown, now: number = Date.now()): void {
 			: cachedLiveness?.framesAdvancing;
 	const pipelinePlaying =
 		live.pipelinePlaying ?? cachedLiveness?.pipelinePlaying;
+	// A status that names the leg on air is believed, with or without the frame
+	// counter. One that names none clears it when it is a full status, and says
+	// nothing about the legs when it lacks the counter.
+	const onAirLeg =
+		live.onAirLeg ??
+		(live.framesEmitted !== undefined ? undefined : cachedLiveness?.onAirLeg);
 	cachedLiveness = {
 		framesEmitted,
 		framesAdvancing,
@@ -241,6 +276,7 @@ function ingestLiveness(msg: unknown, now: number = Date.now()): void {
 			(framesEmitted === undefined
 				? pipelinePlaying === true
 				: framesEmitted > 1),
+		...(onAirLeg !== undefined ? { onAirLeg } : {}),
 	};
 }
 

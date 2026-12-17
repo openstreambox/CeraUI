@@ -242,6 +242,47 @@ function deriveBond(
 	};
 }
 
+/**
+ * The engine's frame verdict for a running stream. No liveness telemetry AT ALL
+ * (a pre-0.7.0 engine, or the first heartbeat has not yet arrived): no frame
+ * signal exists to prove advancement or a stall, so fall back to process
+ * liveness. Once the engine reports `active_encode` liveness, the truthful
+ * counter/PLAYING derivation takes over.
+ */
+function realFrames(processAlive: boolean): {
+	framesAdvancing: boolean | null;
+	frameCount: number | null;
+} {
+	const live = getActiveEncodeLiveness();
+	if (live === undefined)
+		return { framesAdvancing: processAlive, frameCount: null };
+	const now = nowFn();
+	const fresh = now - live.lastStatusAtMs <= FRAMES_FRESHNESS_MS;
+	const advancing = deriveFramesAdvancing(
+		fresh,
+		live.framesAdvancing,
+		live.pipelinePlaying,
+	);
+	// A new session's encode gets one freshness window to produce its first
+	// frames; before that, "not advancing" is not yet an outage.
+	const warmingUp =
+		!live.produced && now - live.firstStatusAtMs < FRAMES_FRESHNESS_MS;
+	return {
+		framesAdvancing: advancing || !warmingUp ? advancing : null,
+		frameCount: live.framesEmitted ?? null,
+	};
+}
+
+/**
+ * The health rollup's frame verdict alone, without the bond telemetry the full
+ * rollup builds: `null` while no stream runs, and on a mocked device.
+ */
+export function framesAdvancingNow(): boolean | null {
+	if (sourcesOverride) return sourcesOverride().framesAdvancing;
+	if (shouldUseMocks() || !getIsStreaming()) return null;
+	return realFrames(!processExited).framesAdvancing;
+}
+
 // Device path: truthful telemetry — process liveness from the supervised stream
 // process, frame advancement from the engine's real `active_encode.frames_emitted`
 // counter (raw event bridge), bond activity from the sender's control stats. NO synthetic values:
@@ -264,31 +305,7 @@ function collectRealLiveness(): LivenessSources {
 	}
 
 	const processAlive = !processExited;
-	const live = getActiveEncodeLiveness();
-	// No liveness telemetry AT ALL (a pre-0.7.0 engine, or the first heartbeat has
-	// not yet arrived): no frame signal exists to prove advancement or a stall, so
-	// fall back to process liveness. Once the engine reports `active_encode`
-	// liveness, the truthful counter/PLAYING derivation takes over.
-	let framesAdvancing: boolean | null;
-	let frameCount: number | null;
-	if (live === undefined) {
-		framesAdvancing = processAlive;
-		frameCount = null;
-	} else {
-		const now = nowFn();
-		const fresh = now - live.lastStatusAtMs <= FRAMES_FRESHNESS_MS;
-		const advancing = deriveFramesAdvancing(
-			fresh,
-			live.framesAdvancing,
-			live.pipelinePlaying,
-		);
-		// A new session's encode gets one freshness window to produce its first
-		// frames; before that, "not advancing" is not yet an outage.
-		const warmingUp =
-			!live.produced && now - live.firstStatusAtMs < FRAMES_FRESHNESS_MS;
-		framesAdvancing = advancing || !warmingUp ? advancing : null;
-		frameCount = live.framesEmitted ?? null;
-	}
+	const { framesAdvancing, frameCount } = realFrames(processAlive);
 
 	const captureState = getActiveEncodeStatus()?.capture?.state;
 	return {

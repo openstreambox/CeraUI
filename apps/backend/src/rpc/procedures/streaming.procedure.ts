@@ -155,6 +155,7 @@ import {
 } from "../../modules/streaming/encoder.ts";
 import { isGatewayActive } from "../../modules/streaming/gateway-availability.ts";
 import { getStreamHealth } from "../../modules/streaming/health.ts";
+import { captureOperatorStopIntent } from "../../modules/streaming/operator-stop-intent.ts";
 import { AUDIO_CODECS } from "../../modules/streaming/pipeline-sources.ts";
 import {
 	getEffectiveHardware,
@@ -197,6 +198,7 @@ import {
 	noteConfirmedLaunchSource,
 } from "../../modules/streaming/stream-launch-ownership.ts";
 import { noteLiveCompositionApplied } from "../../modules/streaming/start-feature-notice.ts";
+import { startWaitsForNetworkInput } from "../../modules/streaming/start-without-input.ts";
 import {
 	captureLiveWriteFence,
 	startStreamSession,
@@ -212,6 +214,7 @@ import {
 } from "../../modules/streaming/streaming-engine.ts";
 import { AUDIO_SOURCE_PROBE_FAILED } from "../../modules/streaming/streamloop/start-stream.ts";
 import { start as startStream } from "../../modules/streaming/streamloop.ts";
+import { notificationRemove } from "../../modules/ui/notifications.ts";
 import { broadcastMsg } from "../../modules/ui/websocket-server.ts";
 import { broadcastConfig } from "../config-broadcast.ts";
 import { authMiddleware } from "../middleware/auth.middleware.ts";
@@ -229,6 +232,15 @@ interface StreamingProcedureDeps {
 	readonly startSession: typeof startStreamSession;
 	readonly startStream: typeof startStream;
 	readonly validatePersistedPipeline: typeof validatePersistedPipeline;
+	/**
+	 * After a Start that failed in the engine: opens the reconnect window when
+	 * nothing publishes to the network input it reads, and names that input.
+	 * `current` is false once the operator stopped after this Start was asked.
+	 */
+	readonly waitForNetworkInput: (
+		current?: () => boolean,
+	) => Promise<"rtmp" | "srt" | undefined>;
+	readonly removeNotice: (name: string) => void;
 }
 
 const defaultStreamingProcedureDeps: StreamingProcedureDeps = {
@@ -237,6 +249,11 @@ const defaultStreamingProcedureDeps: StreamingProcedureDeps = {
 	startSession: startStreamSession,
 	startStream,
 	validatePersistedPipeline,
+	waitForNetworkInput: async (current) =>
+		(
+			await import("../../modules/streaming/stream-reconnect-wiring.ts")
+		).reconnectAfterStartWithoutInput(current),
+	removeNotice: notificationRemove,
 };
 
 let streamingProcedureDeps = defaultStreamingProcedureDeps;
@@ -355,6 +372,9 @@ export const streamingStartProcedure = authedProcedure
 		let appliedResponse: StreamingConfigInput | undefined;
 		let legacyError: string | undefined;
 		const startAudio = acceptStartAudio(input);
+		// Taken before the Start: a Stop from here on also keeps this Start
+		// from turning into a wait for the camera (start-without-input.ts).
+		const current = captureOperatorStopIntent();
 		const starting = streamingProcedureDeps.startSession({
 			origin:
 				context.ws.remoteAddress === "control-channel"
@@ -616,6 +636,28 @@ export const streamingStartProcedure = authedProcedure
 			},
 		});
 		const lifecycleResult = await startAudio.whileInFlight(starting);
+		// The engine could not start the pipeline. When that is because nothing
+		// publishes to the network input yet, the reconnect window waits for the
+		// camera, and this Start is taken, not failed (start-without-input.ts,
+		// the rule the Start at boot follows too).
+		if (lifecycleResult.result === "failed") {
+			const input = await startWaitsForNetworkInput(
+				lifecycleResult,
+				{
+					waitForNetworkInput: streamingProcedureDeps.waitForNetworkInput,
+					removeNotice: streamingProcedureDeps.removeNotice,
+				},
+				current,
+			);
+			if (input !== undefined)
+				return {
+					result: "waiting_for_input" as const,
+					attemptId: lifecycleResult.attemptId,
+					input,
+					success: true,
+					is_streaming: getIsStreaming(),
+				};
+		}
 		return startResponse(lifecycleResult, appliedResponse, legacyError);
 	});
 
@@ -685,6 +727,11 @@ export const setReconnectProcedure = authedProcedure
 			throw error;
 		}
 		broadcastConfig(config);
+		// A window's end state that promised a return answers to the switch.
+		const { noteReconnectSettingsChanged } = await import(
+			"../../modules/streaming/stream-reconnect-wiring.ts"
+		);
+		noteReconnectSettingsChanged();
 		const applied = reconnectSettings(config);
 		return {
 			success: true,

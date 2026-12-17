@@ -195,4 +195,101 @@ describe("LiveCockpit while the stream reconnects after every link was lost", ()
 			expect(keepCalls).toEqual([{ token: "window-2" }]);
 		},
 	);
+
+	it.each([
+		["rtmp", "RTMP"],
+		["srt", "SRT"],
+	] as const)(
+		"after the window ran out with nothing on the %s input, names that input, not the links",
+		async (input, label) => {
+			const { getByTestId } = render(LiveCockpit, {
+				props: props({
+					restarting: true,
+					reconnect: {
+						state: "expired",
+						reason: "no_input",
+						input,
+						resumes: true,
+						token: "window-3",
+					},
+				}),
+			});
+			const band = getByTestId("live-reconnect-banner");
+			expect(band.textContent).toContain(
+				`Couldn't reconnect: no video is arriving on the ${label} input.`,
+			);
+			expect(band.textContent).not.toContain("links that are up");
+			expect(band.textContent).toContain(
+				m["live.reconnectExpiredNoInputBody"](),
+			);
+			expect(band.textContent).not.toContain(m["live.reconnectExpiredBody"]());
+			expect(band.textContent).not.toContain(
+				m["live.reconnectExpiredNoInputEndedBody"](),
+			);
+			await fireEvent.click(getByTestId("live-reconnect-keep-trying"));
+			expect(keepCalls).toEqual([{ token: "window-3" }]);
+		},
+	);
+
+	it("promises the stream back only while the device says it resumes on its own", () => {
+		const { getByTestId } = render(LiveCockpit, {
+			props: props({
+				restarting: true,
+				reconnect: {
+					state: "expired",
+					reason: "no_input",
+					input: "rtmp",
+					token: "window-4",
+				},
+			}),
+		});
+		const band = getByTestId("live-reconnect-banner");
+		expect(band.textContent).toContain(
+			"Couldn't reconnect: no video is arriving on the RTMP input.",
+		);
+		expect(band.textContent).toContain(
+			"Nothing is retrying now. Keep trying waits for the video again; Stop ends the stream.",
+		);
+		expect(band.textContent).not.toContain(
+			m["live.reconnectExpiredNoInputBody"](),
+		);
+	});
+
+	it.each([
+		["rtmp", "RTMP"],
+		["srt", "SRT"],
+	] as const)(
+		"while the window waits for video on the %s input, says so",
+		(input, label) => {
+			const { getByTestId } = render(LiveCockpit, {
+				props: props({
+					restarting: true,
+					reconnect: { ...reconnecting(240_000), input },
+				}),
+			});
+			const band = getByTestId("live-reconnect-banner");
+			expect(getByTestId("live-reconnect-left").textContent).toBe("4:00 left");
+			expect(band.textContent).toContain(
+				`Trying again as soon as video arrives on the ${label} input.`,
+			);
+			expect(band.textContent).not.toContain(m["live.reconnectingBody"]());
+		},
+	);
+
+	it("names no input the device did not name", () => {
+		const { getByTestId } = render(LiveCockpit, {
+			props: props({
+				restarting: true,
+				reconnect: {
+					state: "expired",
+					reason: "no_input",
+					token: "window-5",
+				} as StreamReconnectStatus,
+			}),
+		});
+		const band = getByTestId("live-reconnect-banner");
+		expect(band.textContent).not.toContain("RTMP");
+		expect(band.textContent).not.toContain("SRT");
+		expect(band.textContent).toContain(m["live.reconnectExpiredBody"]());
+	});
 });
