@@ -509,6 +509,12 @@ test.each([
 
 		expect(await launch).toMatchObject({ result: "failed" });
 		expect(engineCalls(h, "stop")).toHaveLength(1);
+		// After a timeout the engine may still answer: its own state settles this.
+		if (error instanceof CerastreamTimeoutError) {
+			expect(h.view().state).toBe("reconciling");
+			await h.settledIdle;
+		}
+		expect(engineCalls(h, "stop")).toHaveLength(1);
 		expect(h.view()).toMatchObject({ engine: "idle", state: "idle" });
 	},
 );
@@ -566,6 +572,11 @@ test("a Start deadline sends cleanup before a late busy refusal arrives", async 
 	const deadline = h.deadline(START_PHASE_DEADLINES_MS["start-rpc"]);
 	if (deadline === undefined) throw new Error("missing Start deadline");
 	deadline();
+	await Bun.sleep(5);
+	// The Stop goes out at once; only the Start's own answer settles it.
+	expect(engineCalls(h, "stop")).toHaveLength(1);
+	expect(h.view().state).not.toBe("idle");
+	gate.resolve();
 
 	expect(await launch).toMatchObject({
 		result: "failed",
@@ -574,7 +585,6 @@ test("a Start deadline sends cleanup before a late busy refusal arrives", async 
 	expect(engineCalls(h, "stop")).toHaveLength(1);
 	expect(h.view()).toMatchObject({ engine: "idle", state: "idle" });
 
-	gate.resolve();
 	await h.startSettled;
 	// The train sends that Stop on its own independent control connection (#15);
 	// no further connection or Start follows the late refusal.
