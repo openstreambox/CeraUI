@@ -1153,6 +1153,10 @@ describe("telemetry after a timeout", () => {
 });
 
 describe("bond row ages for the carrier rule", () => {
+	// A row is its interface, address and link id; every fixture row has this id.
+	const heldSince = (iface: string, ip: string) =>
+		bondRowHeldSince({ iface, ip, linkId: "lnk_example" });
+
 	afterEach(() => resetBondRowAgesForTest());
 
 	test("a written row is stamped when the write settles, not when it was submitted", async () => {
@@ -1169,7 +1173,7 @@ describe("bond row ages for the carrier rule", () => {
 			},
 		};
 		await publishSrtlaBond(link("eth0", "192.0.2.9"), deps, notStreaming);
-		expect(bondRowHeldSince({ iface: "eth0", ip: "192.0.2.9" })).toBe(8_000);
+		expect(heldSince("eth0", "192.0.2.9")).toBe(8_000);
 	});
 
 	test("a publication that never reached the sender leaves the ages as they were", async () => {
@@ -1187,10 +1191,8 @@ describe("bond row ages for the carrier rule", () => {
 		expect(
 			await publishSrtlaBond(link("eth0", "192.0.2.2"), stuck, notStreaming),
 		).toMatchObject({ reason: "timed_out" });
-		expect(bondRowHeldSince({ iface: "eth0", ip: "192.0.2.1" })).toBe(100);
-		expect(
-			bondRowHeldSince({ iface: "eth0", ip: "192.0.2.2" }),
-		).toBeUndefined();
+		expect(heldSince("eth0", "192.0.2.1")).toBe(100);
+		expect(heldSince("eth0", "192.0.2.2")).toBeUndefined();
 	});
 
 	test("the writer's own republication after a failed write stamps its rows", async () => {
@@ -1216,14 +1218,12 @@ describe("bond row ages for the carrier rule", () => {
 			await publishSrtlaBond(link("eth0", "192.0.2.2"), deps, notStreaming),
 		).toMatchObject({ ok: false, reason: "ips_write_failed" });
 		// The failed write left the old address's age in place ...
-		expect(bondRowHeldSince({ iface: "eth0", ip: "192.0.2.1" })).toBe(0);
+		expect(heldSince("eth0", "192.0.2.1")).toBe(0);
 		now = 2_000;
 		await eventually(() => !getBindMapPublicationHealth().stale);
 		// ... and the retry that landed retired it and stamped the new one.
-		expect(
-			bondRowHeldSince({ iface: "eth0", ip: "192.0.2.1" }),
-		).toBeUndefined();
-		expect(bondRowHeldSince({ iface: "eth0", ip: "192.0.2.2" })).toBe(2_000);
+		expect(heldSince("eth0", "192.0.2.1")).toBeUndefined();
+		expect(heldSince("eth0", "192.0.2.2")).toBe(2_000);
 	});
 
 	test("a caller's write after one that did not reach disk restarts every row's age", async () => {
@@ -1250,7 +1250,7 @@ describe("bond row ages for the carrier rule", () => {
 			await publishSrtlaBond(link("wlan0", "192.0.2.1"), slow, notStreaming),
 		).toMatchObject({ reason: "timed_out" });
 		// The ages still say 0, but the abandoned Wi-Fi-only list may land late.
-		expect(bondRowHeldSince({ iface: "eth0", ip: "192.0.2.3" })).toBe(0);
+		expect(heldSince("eth0", "192.0.2.3")).toBe(0);
 		release();
 		await Bun.sleep(30);
 		now = 2_000;
@@ -1265,9 +1265,9 @@ describe("bond row ages for the carrier rule", () => {
 			).ok,
 		).toBe(true);
 		// eth0 was missing from the list that landed late: its age starts over.
-		expect(bondRowHeldSince({ iface: "eth0", ip: "192.0.2.3" })).toBe(2_000);
+		expect(heldSince("eth0", "192.0.2.3")).toBe(2_000);
 		// wlan0 was in every list since that late landing settled.
-		expect(bondRowHeldSince({ iface: "wlan0", ip: "192.0.2.1" })).toBe(1_000);
+		expect(heldSince("wlan0", "192.0.2.1")).toBe(1_000);
 	});
 
 	test("a timed-out publish leaves the next written list restarting every age", async () => {
@@ -1290,8 +1290,8 @@ describe("bond row ages for the carrier rule", () => {
 		now = 2_000;
 		// The next list that does reach the sender, from any caller, restarts them all.
 		noteBondRowsWritten(rows);
-		expect(bondRowHeldSince({ iface: "eth0", ip: "192.0.2.3" })).toBe(2_000);
-		expect(bondRowHeldSince({ iface: "wlan0", ip: "192.0.2.1" })).toBe(2_000);
+		expect(heldSince("eth0", "192.0.2.3")).toBe(2_000);
+		expect(heldSince("wlan0", "192.0.2.1")).toBe(2_000);
 	});
 
 	test("the writer's own republication restarts every row's age", async () => {
@@ -1323,7 +1323,7 @@ describe("bond row ages for the carrier rule", () => {
 		now = 3_000;
 		await eventually(() => !getBindMapPublicationHealth().stale);
 		// The repair restarts every row, the unchanged wlan0 included.
-		expect(bondRowHeldSince({ iface: "wlan0", ip: "192.0.2.1" })).toBe(3_000);
+		expect(heldSince("wlan0", "192.0.2.1")).toBe(3_000);
 	});
 });
 

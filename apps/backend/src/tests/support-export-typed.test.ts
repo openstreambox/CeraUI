@@ -19,6 +19,7 @@ import {
 import { classifyToolFailure, execFileP, redactArgv } from "../helpers/exec.ts";
 import { formatProdEntry } from "../helpers/logger.ts";
 import * as runModule from "../helpers/run.ts";
+import { BACKUP_SHORTFALLS } from "../modules/streaming/streamloop/srtla-ip-preparation.ts";
 import { getLog } from "../modules/system/logs.ts";
 import {
 	DAEMON_VOCABULARY,
@@ -33,6 +34,7 @@ import {
 	LINE_SHAPE_SOURCES,
 	STRICT_INTERFACE_PATTERN,
 } from "../modules/system/support-line-shapes.ts";
+import { SUPPORT_BACKUP_SHORTFALLS } from "../modules/system/support-log-filter.ts";
 import { SUPPORT_REASON_TEMPLATES } from "../modules/system/support-log-messages.generated.ts";
 import {
 	ceralive,
@@ -496,6 +498,41 @@ const typed: [Record<string, unknown>, string][] = [
 		'"message":"spawn [value] ENOENT"',
 	],
 ];
+
+describe("why a Wi-Fi link without carrier was kept", () => {
+	const kept = (meta: Record<string, unknown>) =>
+		exported(
+			event({
+				level: "info",
+				msg: "Wi-Fi links without carrier kept: no backup link",
+				meta,
+			}),
+		);
+
+	test("the kept link and what the nearest other link lacked survive", () => {
+		const line = kept({
+			ifname: "wlan0",
+			missing: "stall-gated",
+			ifnames: ["wlan0"],
+			links: [{ ifname: "wlan1", family: 4, missing: "stall-gated" }],
+		});
+		expect(line).toContain("Wi-Fi links without carrier kept: no backup link");
+		expect(line).toContain('"ifname":"wlan0"');
+		expect(line).toContain('"missing":"stall-gated"');
+		expect(line).not.toContain("wlan1");
+	});
+
+	test("every answer the rule can give is admitted, and nothing else is", () => {
+		expect([...SUPPORT_BACKUP_SHORTFALLS]).toEqual([
+			...BACKUP_SHORTFALLS,
+			"no-other-link",
+		]);
+		for (const missing of SUPPORT_BACKUP_SHORTFALLS)
+			expect(kept({ missing })).toContain(`"missing":"${missing}"`);
+		expect(kept({ missing: "jane-home-wifi" })).not.toContain("jane");
+		expect(kept({ missing: ["stall-gated"] })).not.toContain("missing");
+	});
+});
 
 describe("typed values survive", () => {
 	test.each(typed)("%#: %p", (record, evidence) => {

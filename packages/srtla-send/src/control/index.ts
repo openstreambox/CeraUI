@@ -417,6 +417,8 @@ type StatsObserver = (
 	snapshot: Telemetry | null,
 	activeLinks?: number,
 	timedOutLinks?: number,
+	/** The push the snapshot was projected from, per-link state included. */
+	stats?: SenderStats,
 ) => void;
 
 export interface TelemetryControlClient {
@@ -764,6 +766,7 @@ export async function createControlClient(
 						snapshot,
 						parsed.data.links.filter(isActiveLink).length,
 						parsed.data.links.filter((link) => link.timed_out).length,
+						parsed.data,
 					);
 				else onEvent(null);
 			});
