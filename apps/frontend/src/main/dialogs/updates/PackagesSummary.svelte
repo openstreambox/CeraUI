@@ -92,17 +92,16 @@ const preflightMessage = $derived(
 	preflightFailed === undefined ? undefined : PREFLIGHT_REASON_COPY[preflightFailed.preflight_reason](),
 );
 
-// A pinned transfer picks a family even when both probes succeeded.
+// One muted line, and only for a sign-in page: it explains why the repositories
+// did not answer. Which address family answered is a connection detail, shown
+// in the Update connection section, not part of this result.
 const reachabilityMessage = $derived.by(() => {
 	if (reachability === undefined) return undefined;
 	const { ipv4, ipv6, used } = reachability;
 	if (used === 'none' && (ipv4 === 'captive' || ipv6 === 'captive')) {
 		return m["settings.updates.reachability.captivePortal"]();
 	}
-	if (used !== 'ipv4' && used !== 'ipv6') return undefined;
-	const other = used === 'ipv4' ? ipv6 : ipv4;
-	if (reachability[used] !== 'ok' || !['no_route', 'blocked', 'dns_failed'].includes(other)) return undefined;
-	return used === 'ipv4' ? m['settings.updates.reachability.ipv4Only']() : m['settings.updates.reachability.ipv6Only']();
+	return undefined;
 });
 
 // `failed.reason` is free-form (often an apt stderr line): a known token
@@ -110,13 +109,14 @@ const reachabilityMessage = $derived.by(() => {
 // in-app log viewer; the raw value goes to the console and nowhere else.
 const FAILED_REASON_COPY: Record<string, () => string> = {
 	updates_disabled: () => m["general.updateReasonDisabled"](),
-	streaming: () => m["general.updateReasonStreamingUnconfirmed"](),
+	streaming: () => m["general.updateReasonClientTraffic"](),
 	already_updating: () => m["general.updateReasonAlreadyUpdating"](),
 	check_unavailable: () => m["general.updateReasonCheckUnavailable"](),
 	refresh_failed: () => m["general.updateCheckReasonRefreshFailed"](),
 	discovery_failed: () => m["general.updateCheckReasonDiscoveryFailed"](),
 	repos_unreachable: () => m["settings.updates.checkFailed.repos_unreachable"](),
 	captive_portal: () => m["settings.updates.checkFailed.captive_portal"](),
+	dpkg_interrupted: () => m["settings.updates.checkFailed.dpkg_interrupted"](),
 };
 
 const failureId = $derived(failed?.failure_id);
@@ -145,6 +145,8 @@ const checkFailureMessage = $derived.by(() => {
 			return m["settings.updates.checkFailed.repos_unreachable"]();
 		case 'captive_portal':
 			return m["settings.updates.checkFailed.captive_portal"]();
+		case 'dpkg_interrupted':
+			return m["settings.updates.checkFailed.dpkg_interrupted"]();
 		default:
 			return undefined;
 	}

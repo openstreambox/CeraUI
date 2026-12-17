@@ -30,7 +30,7 @@ import { AppDialog } from '$lib/components/dialogs';
 import { Button } from '$lib/components/ui/button';
 import { Progress } from '$lib/components/ui/progress';
 import { Skeleton } from '$lib/components/ui/skeleton';
-import { getUpdateOrchestratorState } from '$lib/rpc/subscriptions.svelte';
+import { getUpdateOrchestratorState, getUpdateState } from '$lib/rpc/subscriptions.svelte';
 import { credentialExpiryView } from '$lib/updates/credential-expiry';
 import { transportCredentialsRejected } from '$lib/updates/update-bands';
 import { followDeviceState } from '$lib/updates/update-device-follow.svelte';
@@ -72,6 +72,8 @@ const checkBlocked = $derived(
 	!surface.capabilitiesReady || orchestrator?.can_check_now === false ||
 	checking || surface.pending('install') || surface.pending('kernel')
 );
+const updateState = $derived(getUpdateState());
+const reachability = $derived(updateState && 'reachability' in updateState ? updateState.reachability : undefined);
 
 // Read on every OPEN: the dialog stays mounted, and every one of these facts
 // can change between two openings. The read and the reset write only the
@@ -247,7 +249,7 @@ const activityEta = $derived(activityPhase ? etaMinutes(orchestrator?.progress?.
 							<SlotsSection slots={details?.slots} />
 						{/if}
 						{#if details}
-							<ConnectionSection credentials={details.credentials} transport={details.transport} {wifiRadioLabel} />
+							<ConnectionSection credentials={details.credentials} {reachability} transport={details.transport} {wifiRadioLabel} />
 						{/if}
 					</div>
 				</CollapsibleSection>
@@ -273,6 +275,7 @@ const activityEta = $derived(activityPhase ? etaMinutes(orchestrator?.progress?.
 				>
 					<AutomationSection
 						onSave={surface.save}
+						packagesMode={surface.packagesMode}
 						saving={surface.saving}
 						{settings}
 						system={view.system}

@@ -1,5 +1,5 @@
 import type { UpdateCapabilities } from "@ceraui/rpc/schemas";
-import type { RootSlotStatus } from "./slot-status.ts";
+import type { RootSlotStatus, StagedActivation } from "./slot-status.ts";
 import type { OrchestratorPhase } from "./types.ts";
 
 export type HealthySlotState = {
@@ -172,4 +172,30 @@ export function slotSyncGate(input: SlotSyncGateInput): SlotSyncGate {
 	)
 		return { allowed: false, reason: "slot-identity-unknown" };
 	return { allowed: true };
+}
+
+/**
+ * A RAUC install the orchestrator did not run (a support-assisted
+ * `rauc install` plus arm) leaves the phase `idle`, so the phase checks above
+ * cannot see it. The unit refuses that slot itself (`other-slot-pending-
+ * activation`), but a mirror started seconds before the activation reboot
+ * dies with that boot before its refusal is read. Asking RAUC first keeps the
+ * mirror from starting at all. Only a positive `pending` refuses: an image
+ * that was flashed rather than installed has no install stamps and reads
+ * `unknown`, and an unreadable RAUC is left to the unit, which refuses it as
+ * before. The `activation-armed` marker is not consulted: the activation hook
+ * leaves it in place when nothing is pending, so it can outlive its install.
+ */
+export async function activationPendingGate(
+	readStagedActivation: () => Promise<StagedActivation>,
+): Promise<SlotSyncGate> {
+	let activation: StagedActivation;
+	try {
+		activation = await readStagedActivation();
+	} catch {
+		return { allowed: true };
+	}
+	return activation === "pending"
+		? { allowed: false, reason: "os-install-pending" }
+		: { allowed: true };
 }

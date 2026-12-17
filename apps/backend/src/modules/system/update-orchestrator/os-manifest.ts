@@ -1,6 +1,11 @@
 import { lstat } from "node:fs/promises";
 import { z } from "zod";
+import { updateChannelUrl } from "../update-channel-url.ts";
 import { OsAgentError } from "./os-identity.ts";
+import {
+	type ManifestSigner,
+	manifestSignerRefusal,
+} from "./os-manifest-signer.ts";
 import {
 	readStoredStateFile,
 	STORED_STATE_LIMITS,
@@ -20,7 +25,7 @@ const calVer = z.string().regex(/^[0-9]{4}\.[0-9]+\.[0-9]+$/);
 const digest = z.string().regex(/^[0-9a-f]{64}$/);
 const artifact = z
 	.object({
-		url: z.url().startsWith("https://images.ceralive.tv/releases/"),
+		url: z.url().startsWith("https://"),
 		size: z.number().int().positive(),
 		sha256: digest,
 	})
@@ -40,7 +45,7 @@ export const osChannelManifestSchema = z
 		min_ceraui_version: calVer,
 		bundle: artifact,
 		flash: artifact.extend({ raw_sha256: digest }),
-		lock_url: z.url().startsWith("https://images.ceralive.tv/releases/"),
+		lock_url: z.url().startsWith("https://"),
 	})
 	.strict();
 export type OsChannelManifest = z.infer<typeof osChannelManifestSchema>;
@@ -88,20 +93,10 @@ export type ManifestVerificationDeps = {
 	readonly verifyCms: (
 		data: Uint8Array,
 		signature: Uint8Array,
-	) => Promise<{
-		readonly cn: string;
-		readonly eku: readonly string[];
-		readonly issuer: string;
-	}>;
+	) => Promise<ManifestSigner>;
 	readonly compare: (candidate: string, installed: string) => Promise<boolean>;
 	readonly isQuarantined: (version: string) => Promise<boolean>;
 };
-
-// The production and persistent bench RAUC intermediates are the only manifest issuers.
-const MANIFEST_SIGNER_ISSUERS = [
-	"CN=CeraLive RAUC Intermediate CA,O=CeraLive",
-	"CN=CeraLive RAUC Bench Intermediate CA,O=CeraLive",
-] as const;
 
 /** CMS trust precedes *all* manifest parsing: an unsigned payload reveals no field-validation result. */
 export async function verifySignedOsManifestTrust(
@@ -116,14 +111,8 @@ export async function verifySignedOsManifestTrust(
 	} catch {
 		return { ok: false, reason: "signature_invalid" };
 	}
-	if (
-		signer.cn !== "CeraLive OTA Manifest Signer" ||
-		!signer.eku.includes("codeSigning") ||
-		signer.eku.includes("emailProtection")
-	)
-		return { ok: false, reason: "signer_not_manifest_signer" };
-	if (!MANIFEST_SIGNER_ISSUERS.some((issuer) => issuer === signer.issuer))
-		return { ok: false, reason: "signer_issuer_invalid" };
+	const refusal = manifestSignerRefusal(signer);
+	if (refusal) return refusal;
 	let raw: unknown;
 	try {
 		if (data.byteLength > STORED_STATE_LIMITS.intent)
@@ -135,6 +124,22 @@ export async function verifySignedOsManifestTrust(
 	const parsed = osChannelManifestSchema.safeParse(raw);
 	if (!parsed.success) return { ok: false, reason: "schema_invalid" };
 	const manifest = parsed.data;
+	const base = `${await updateChannelUrl()}/releases/`;
+	if (
+		![manifest.bundle.url, manifest.flash.url, manifest.lock_url].every(
+			(value) => {
+				const url = new URL(value);
+				return (
+					!url.username &&
+					!url.password &&
+					!url.search &&
+					!url.hash &&
+					url.href.startsWith(base)
+				);
+			},
+		)
+	)
+		return { ok: false, reason: "schema_invalid" };
 	if (manifest.board !== context.board)
 		return { ok: false, reason: "wrong_board" };
 	if (manifest.compatible !== context.compatible)
