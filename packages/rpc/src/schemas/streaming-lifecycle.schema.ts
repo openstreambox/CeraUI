@@ -140,6 +140,9 @@ export const startFailureSchema = z.object({
 	updatePhase: updateOrchestratorPhaseSchema.optional(),
 	updatePercent: z.number().min(0).max(100).optional(),
 	updateEtaSeconds: z.number().min(0).optional(),
+	// The update already selected the other system slot and holds Start until
+	// the device restarts: waiting does not end this refusal, a restart does.
+	updateRestartRequired: z.literal(true).optional(),
 	retriable: z.boolean(),
 });
 export type StartFailure = z.infer<typeof startFailureSchema>;

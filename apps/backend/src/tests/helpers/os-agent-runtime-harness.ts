@@ -86,6 +86,8 @@ export function setup(
 				readOsReceipt: async () => receipt,
 				readBootId: async () => receipt.bootId,
 				readBootedVersion: async () => "2026.9.0",
+				// The staged slot still waits for activation unless a case says otherwise.
+				readStagedActivation: async () => "pending",
 				persist: () => {
 					// withMemoryPersistence owns authoritative fixture storage.
 				},

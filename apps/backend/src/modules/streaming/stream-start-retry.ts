@@ -25,6 +25,7 @@ export type StartRetryDiagnostic = {
 	readonly code?: number | string;
 	readonly message?: string;
 	readonly captureCause?: StartFailureCaptureCause;
+	readonly updateRestartRequired?: true;
 	readonly retry:
 		| {
 				readonly state: "scheduled";
@@ -273,6 +274,7 @@ function diagnostic(
 		...(failure.captureCause !== undefined
 			? { captureCause: failure.captureCause }
 			: {}),
+		...(failure.updateRestartRequired ? { updateRestartRequired: true } : {}),
 		retry,
 	};
 }

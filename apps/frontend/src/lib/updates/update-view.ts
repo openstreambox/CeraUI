@@ -51,7 +51,8 @@ export function isUpdateRefusingStart(
 	return (
 		wire !== undefined &&
 		wire !== null &&
-		UPDATE_REFUSING_PHASES.includes(wire.phase)
+		(UPDATE_REFUSING_PHASES.includes(wire.phase) ||
+			wire.startAwaitsRestart === true)
 	);
 }
 
