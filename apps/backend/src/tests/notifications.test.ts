@@ -2,6 +2,9 @@ import { afterEach, describe, expect, it } from "bun:test";
 import type WebSocket from "ws";
 import {
 	buildNotificationMsg,
+	getNotificationRelayRevision,
+	getNotificationRelaySnapshot,
+	notificationExists,
 	notificationRemove,
 	notificationSend,
 	notificationSendPersistent,
@@ -51,6 +54,28 @@ function emitPersistent(
 afterEach(() => {
 	for (const name of emitted) notificationRemove(name);
 	emitted.clear();
+});
+
+it("the relay store revision follows persistent changes and duration does not expire them", () => {
+	const name = "persistent-relay-fixture";
+	emitted.add(name);
+	const before = getNotificationRelayRevision();
+	notificationSend(undefined, name, "warning", "test", 1, true);
+	const raised = getNotificationRelaySnapshot();
+	expect(raised.revision).toBeGreaterThan(before);
+	expect(raised.revision).toBe(getNotificationRelayRevision());
+	expect(raised.nextExpiryAt).toBe(Number.POSITIVE_INFINITY);
+	expect(notificationExists(name, Number.MAX_SAFE_INTEGER)).toBeDefined();
+
+	notificationSend(undefined, name, "warning", "test", 1, true);
+	expect(getNotificationRelayRevision()).toBeGreaterThan(raised.revision);
+	const repeated = getNotificationRelayRevision();
+	notificationRemove(name);
+	expect(getNotificationRelayRevision()).toBeGreaterThan(repeated);
+	expect(getNotificationRelaySnapshot().show.some((n) => n.name === name)).toBe(
+		false,
+	);
+	emitted.delete(name);
 });
 
 describe("notification i18n key emission", () => {
