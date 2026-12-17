@@ -95,6 +95,12 @@ export type Modem = {
 	 */
 	not_responding?: boolean;
 	/**
+	 * The bearer reads connected but its probes fail and no stream traffic says
+	 * otherwise (`dead-bearer-recovery.ts`): `true` while so, `false` once it
+	 * answers again, absent if it never happened. The row says "No data".
+	 */
+	data_path_lost?: boolean;
+	/**
 	 * Whether ModemManager can SEE a card in this modem. Absent means the read
 	 * could not answer — never "no SIM"; see `sim-presence.ts`, which owns the
 	 * distinction between this and the presence of an NM connection profile.
