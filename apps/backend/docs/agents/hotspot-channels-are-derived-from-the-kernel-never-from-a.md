@@ -105,6 +105,32 @@ them.
   refusals are deliberate: an INACTIVE AP is left alone (the next start picks the
   new set up), and an EMPTY derivation never clamps a live AP off the air, because
   a failed `iw phy` probe proves nothing about legality.
+- **A country change is read back before it is reported.** The kernel applies
+  `iw reg set` asynchronously and silently keeps its old domain when it cannot
+  load the rules (no database, or a database whose signature the kernel
+  rejects), so the command's exit status proves nothing.
+  `readBackRegulatoryDomain` polls `iw reg get` briefly until it names the
+  target, before the channel set is re-derived; `wifiCountryOutcome` answers
+  `success: false` / `apply_failed` with the `effective` domain when the kernel
+  reports a different one, and the boot hook logs a `warn`. An unreadable
+  domain is not a mismatch. The dialog then shows the mismatch band alone.
+  Coverage: `tests/wifi-country-readback.test.ts`.
+- **2.4 GHz Auto is resolved by CeraUI, not by NetworkManager.** For an AP
+  profile without a channel, NetworkManager 1.52 hashes the SSID onto 1/6/11/13
+  and never scans, so boxes sharing the default SSID pattern stay on one
+  channel regardless of their neighbours. `wifi-hotspot-auto-channel.ts` reads
+  the cached scan (`--rescan no`, so a start never waits on a scan), counts each
+  heard BSSID once at its strongest, skips the adapter's own, and picks the
+  least occupied of 1/6/11 that the derived set offers. Each network weighs its
+  signal quality times its overlap with the candidate (channels within four
+  numbers overlap, linearly). Ties and an empty or failed read go to 6.
+  `auto` and `auto_24` only; `auto_50` and explicit channels are untouched, and
+  Hybrid keeps its SCC channel. The resolved band/channel is written for the
+  activation and the profile is returned to its Auto values once the AP is up
+  (the same post-Up permit as the autoconnect policy), so the saved selection
+  stays Auto and every start chooses again. Coverage:
+  `tests/wifi-hotspot-auto-channel.test.ts`, plus the saved-profile ordering in
+  `tests/wifi-hotspot-identity.test.ts`.
 - **The image must ship BOTH `wireless-regdb` and `iw`.**
   `checkWirelessRegdbSupport` probes `/lib/firmware/regulatory.db` (modern) and
   `/usr/lib/crda/regulatory.bin` (legacy), fails closed, and warns at boot when

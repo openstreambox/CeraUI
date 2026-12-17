@@ -4,8 +4,10 @@ import * as exec from "../../helpers/exec.ts";
 import { logger } from "../../helpers/logger.ts";
 import * as runner from "../../helpers/run.ts";
 import {
+	clearHotspotAutoChannel,
 	clearHotspotProfileCreation,
 	getHotspotCredentials,
+	recordHotspotAutoChannel,
 	recordHotspotProfileCreation,
 	rememberHotspotCredentials,
 } from "../../modules/wifi/hotspot-credentials.ts";
@@ -315,6 +317,8 @@ export async function firstAp(
 			},
 			recordCreation: recordHotspotProfileCreation,
 			clearCreation: clearHotspotProfileCreation,
+			recordAutoChannel: recordHotspotAutoChannel,
+			clearAutoChannel: clearHotspotAutoChannel,
 		},
 		findHotspotConn: async () => undefined,
 		pruneHotspotConns: async () => undefined,

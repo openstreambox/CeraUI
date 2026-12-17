@@ -60,6 +60,7 @@ import {
 	getWifiInterfacesByMacAddress,
 } from "./wifi-connections.ts";
 import { deleteInactiveHotspotProfile } from "./wifi-hotspot-activity.ts";
+import { autoSelectionForProfile } from "./wifi-hotspot-auto-channel.ts";
 import {
 	recordHotspotProfileDeletion,
 	trackHotspotProfileRead,
@@ -785,7 +786,8 @@ async function observeHotspotConn(
 				? (stored?.channel ??
 					wifiInterface.hotspot.channel ??
 					channelFromNM(fields[3], fields[4]))
-				: channelFromNM(fields[3], fields[4]);
+				: (autoSelectionForProfile(stored, uuid, fields[3], fields[4]) ??
+					channelFromNM(fields[3], fields[4]));
 			if (password !== undefined)
 				rememberHotspotCredentials(owner, {
 					ssid: fields[1],
