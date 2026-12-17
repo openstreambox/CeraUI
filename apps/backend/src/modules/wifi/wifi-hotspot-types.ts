@@ -45,6 +45,7 @@ import type {
 	readHybridStationChannel,
 	revalidateConcurrentApInterface,
 } from "./wifi-concurrent-interface.ts";
+import type { ChannelScanSample } from "./wifi-hotspot-auto-channel.ts";
 import type { HotspotOutcomePublisher } from "./wifi-hotspot-outcome.ts";
 import {
 	DEFAULT_HOTSPOT_SECURITY,
@@ -226,6 +227,14 @@ export type HotspotActivationDeps = {
 	readCapabilities?: (
 		ifname: string,
 	) => { staApCombo: { supported: boolean } } | undefined;
+	/**
+	 * Networks the radios last heard, used to resolve a 2.4 GHz Auto channel
+	 * before Up. Absent leaves Auto to NetworkManager; `exclude` holds the
+	 * adapter's own BSSIDs (lowercase).
+	 */
+	readChannelScan?: (
+		exclude: ReadonlySet<string>,
+	) => Promise<readonly ChannelScanSample[] | undefined>;
 	nmConnect: (...args: Parameters<typeof nmConnect>) => Promise<unknown>;
 	/** Production reads NM instance evidence; injected NM implementations supply their own. */
 	readProfileInstance: typeof readNmProfileInstance;

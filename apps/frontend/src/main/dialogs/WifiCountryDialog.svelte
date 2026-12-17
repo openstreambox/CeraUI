@@ -75,6 +75,8 @@ async function apply() {
 	const next = active === WORLD_REGULATORY_DOMAIN ? undefined : active;
 	unavailable = false;
 	failed = false;
+	// An earlier attempt's readback is no evidence about this one.
+	effective = undefined;
 
 	const result = await osCommand({
 		key: OPERATION_KEY,
@@ -122,7 +124,8 @@ async function apply() {
 			</div>
 		{/if}
 
-		{#if failed}
+		<!-- A domain the kernel kept is the specific reason; the generic failure would only repeat it. -->
+		{#if failed && !mismatch}
 			<div
 				class="border-status-warning/30 bg-status-warning/10 rounded-lg border px-4 py-3 text-sm"
 				data-testid="wifi-country-failed"
