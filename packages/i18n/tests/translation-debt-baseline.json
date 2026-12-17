@@ -1,4 +1,37 @@
 {
 	"devtools.browser": ["de"],
-	"errorBoundary.retry": ["ar"]
+	"errorBoundary.retry": ["ar"],
+	"live.preview.audioChecking": [
+		"ar",
+		"de",
+		"es",
+		"fr",
+		"hi",
+		"ja",
+		"ko",
+		"pt-BR",
+		"zh"
+	],
+	"live.source.audioAutoCaptureUnavailable": [
+		"ar",
+		"de",
+		"es",
+		"fr",
+		"hi",
+		"ja",
+		"ko",
+		"pt-BR",
+		"zh"
+	],
+	"live.source.audioAutoCaptureUnavailableHint": [
+		"ar",
+		"de",
+		"es",
+		"fr",
+		"hi",
+		"ja",
+		"ko",
+		"pt-BR",
+		"zh"
+	]
 }

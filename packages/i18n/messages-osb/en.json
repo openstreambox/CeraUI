@@ -1,4 +1,7 @@
 {
+	"live.preview.audioChecking": "Checking audio…",
+	"live.source.audioAutoCaptureUnavailable": "Auto couldn’t open this input’s audio",
+	"live.source.audioAutoCaptureUnavailableHint": "A saved mix can still supply audio. Pick another audio source below.",
 	"network.view.remotePrivacy": "Remote network status uses private labels. Manage network settings on the device.",
 	"network.esim.reportHelp": "Modem-reported SIM status. Open eSIM profiles below to manage a configured eUICC.",
 	"network.esim.errors.device_decommissioned": "This modem has been decommissioned. Review its recovery state.",
