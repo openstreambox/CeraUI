@@ -175,6 +175,18 @@ export function getTarget(reg: AsyncOpRegistry, key: string): unknown {
 }
 
 /**
+ * The identity of `key`'s current attempt, unique to each begin. A surface that
+ * must pair a later confirmation with its own dispatch compares this token; a
+ * phase alone cannot tell one attempt's `confirmed` from another's.
+ */
+export function getAttempt(
+	reg: AsyncOpRegistry,
+	key: string,
+): symbol | undefined {
+	return reg.ops[key]?.attempt;
+}
+
+/**
  * Begin an operation: enter `pending` and reset the TTL. Calling `begin` from
  * ANY phase re-arms the entry (overwriting is allowed) — this is what makes a
  * Retry on a stale-pending or terminal op safe. Always succeeds (`true`).
@@ -305,6 +317,7 @@ export const asyncOpCore = {
 	isPending,
 	getReason,
 	getTarget,
+	getAttempt,
 	begin,
 	confirm,
 	fail,
@@ -326,6 +339,7 @@ interface AsyncOpStore {
 	isPending: (key: string) => boolean;
 	getReason: (key: string) => string | undefined;
 	getTarget: (key: string) => unknown;
+	getAttempt: (key: string) => symbol | undefined;
 	begin: (
 		key: string,
 		target?: unknown,
@@ -353,6 +367,11 @@ const TICK_INTERVAL_MS = 1_000;
  * inside the Svelte app — never in the rune-free unit tests, which exercise
  * {@link asyncOpCore} directly.
  */
+// biome-ignore lint/nursery/useSvelteReactiveClasses: Attempt ownership is imperative bookkeeping; reactive reads would subscribe callers to dispatches.
+const latestAttempts = new Map<string, object>();
+// biome-ignore lint/nursery/useSvelteReactiveClasses: Store ownership is imperative bookkeeping.
+const latestOwners = new Map<string, object>();
+
 function createAsyncOpStore(): AsyncOpStore {
 	const registry = $state<AsyncOpRegistry>(createRegistry());
 	function sweepLive(now = Date.now()) {
@@ -377,8 +396,10 @@ function createAsyncOpStore(): AsyncOpStore {
 		isPending: (key) => isPending(registry, key),
 		getReason: (key) => getReason(registry, key),
 		getTarget: (key) => getTarget(registry, key),
+		getAttempt: (key) => getAttempt(registry, key),
 		begin: (key, target, now = Date.now(), ttlMs) => {
 			begin(registry, key, target, now, ttlMs);
+			latestOwners.set(key, registry);
 			const attempt = registry.ops[key]?.attempt;
 			return () => registry.ops[key]?.attempt === attempt;
 		},
@@ -450,6 +471,14 @@ export function getOperationReason(key: string): string | undefined {
 /** The target `key`'s operation was begun with (`undefined` when it holds none). */
 export function getOperationTarget(key: string): unknown {
 	return store().getTarget(key);
+}
+
+/**
+ * The token of `key`'s current attempt (`undefined` while idle). Read inside a
+ * reactive context it re-runs whenever a new attempt begins or the entry ends.
+ */
+export function getOperationAttempt(key: string): symbol | undefined {
+	return store().getAttempt(key);
 }
 
 /**
@@ -540,6 +569,16 @@ export function destroyAsyncOperations(): void {
 // no surface that routes through `osCommand` should toast a failure elsewhere.
 // ============================================
 
+/** These refusal tokens are accompanied by the device's single named notification. */
+function isDisruptiveRefusal(reason: string | undefined): boolean {
+	return (
+		reason !== undefined &&
+		["streaming", "stream_liveness_unknown", "update_in_progress"].includes(
+			reason,
+		)
+	);
+}
+
 /** The classification of an OS-op result: terminal-ok, busy, or a discrete failure. */
 interface OsCommandVerdict {
 	ok: boolean;
@@ -586,7 +625,8 @@ function defaultClassify(r: unknown): OsCommandVerdict {
  *    operation, `handoff` changes nothing and returns false, and the caller must
  *    not resend.
  *  - On a non-ok verdict it transitions `key → failed` and toasts the busy/fail
- *    message thunk (falling back to `wifiSelector.os.operationFailed`). This is
+ *    message thunk (falling back to `wifiSelector.os.operationFailed`). Power/SSH
+ *    disruptive refusals use the named device notification instead. This is
  *    the SINGLE failure-feedback path for the surface. `silent` suppresses that
  *    toast (still transitions `key → failed`, so a calm inline band driven by the
  *    phase still surfaces) — for background/periodic ops that must not toast.
@@ -627,6 +667,15 @@ export async function osCommand<T>(opts: {
 	let key = opts.key;
 	let ownsAttempt = owner.begin(key, opts.target, undefined, opts.pendingTtlMs);
 	let settledBeforeHandoff = false;
+	// Only the newest dispatch on the current key delivers its result and
+	// feedback; a handoff moves this fence to the new key with the attempt.
+	let ownerToken = latestOwners.get(key);
+	let dispatch = {};
+	latestAttempts.set(key, dispatch);
+	const isCurrent = () =>
+		latestOwners.get(key) === ownerToken &&
+		latestAttempts.get(key) === dispatch &&
+		(!opts.isCurrent || opts.isCurrent());
 	// Broadcasts can replace this key while the RPC is in flight, even with the
 	// same target. Only settle our attempt; feedback still belongs to this call.
 	const canSettle = () => singleton === owner && ownsAttempt();
@@ -643,17 +692,26 @@ export async function osCommand<T>(opts: {
 		owner.clear(key);
 		key = next;
 		ownsAttempt = owner.begin(key, opts.target, undefined, opts.pendingTtlMs);
+		ownerToken = latestOwners.get(key);
+		dispatch = {};
+		latestAttempts.set(key, dispatch);
 		return true;
 	};
 	try {
 		const r = await opts.rpc(handoff);
 		if (settledBeforeHandoff) return undefined;
-		if (opts.isCurrent && !opts.isCurrent()) return undefined;
+		if (!isCurrent()) return undefined;
 		const v = opts.classify?.(r) ?? defaultClassify(r);
 		if (!v.ok) {
 			if (canSettle())
 				owner.fail(key, v.reason ?? (v.busy ? "device_busy" : "failed"));
-			if (!opts.silent) {
+			if (
+				!opts.silent &&
+				!(
+					["reboot", "poweroff", "ssh", "ssh-persist"].includes(key) &&
+					isDisruptiveRefusal(v.reason)
+				)
+			) {
 				const id = toast.error(
 					(v.busy ? opts.busyMessage : opts.failMessage)?.(r) ??
 						m["network.os.operationFailed"](),
@@ -670,7 +728,7 @@ export async function osCommand<T>(opts: {
 		opts.onResult?.(r);
 		return r;
 	} catch (e) {
-		if (opts.isCurrent && !opts.isCurrent()) return undefined;
+		if (!isCurrent()) return undefined;
 		if (canSettle())
 			owner.fail(
 				key,
