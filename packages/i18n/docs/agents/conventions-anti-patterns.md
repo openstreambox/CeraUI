@@ -2,9 +2,9 @@
 
 ## CONVENTIONS + ANTI-PATTERNS
 
-- New keys go into `messages/en.json` first — it is the base locale and the SOURCE
-  OF TRUTH, edited by hand. Other locales follow; the parity gate fails on a
-  differing key set.
+- Start new keys in the English catalog and add the same keys to each locale.
+  See the [catalog overlay](../../README.md#openstreambox-catalog-overlay) for
+  fork-only additions and tests. The parity gate checks the merged key set.
 - The count governs the **whole localized phrase**, including modifiers, verbs
   and accessible names. Pass the numeric count to one message; do not join it to
   a fixed noun or pick English singular/Many keys in the UI. Cover every CLDR
@@ -16,8 +16,8 @@
 - The existing translation-quality gate covers every key and non-English
   locale. Current locale-scoped exceptions and the separate shrinking debt baseline
   are documented in [the package README](../../README.md#translation-quality-ratchet).
-- **The test suite reads `messages/*.json` and the frozen fixtures, and imports no
-  message runtime.** Shared readers live in `tests/helpers/catalog.ts`.
+- Catalog assertions read the merged catalogs and frozen fixtures. Shared
+  readers live in `tests/helpers/catalog.ts`.
 - **Nothing may write `tests/fixtures/*.rendered.json`.** It is the immutable
   pre-migration oracle; the generator that captured it retired with the runtime it
   rendered through, and regenerating it from paraglide would overwrite the oracle

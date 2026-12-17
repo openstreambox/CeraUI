@@ -1,3 +1,4 @@
+import { messageKeys, readMergedCatalog } from '../../packages/i18n/scripts/catalog-overlay.js';
 /**
  * Codemod: legacy `$LL` / `getLL()` call sites -> paraglide `m["dotted.key"]()`.
  *
@@ -11,7 +12,7 @@
  * is purely lexical — `$LL` followed by a dotted identifier chain followed by a
  * call — so a scanner is exact for this grammar. What makes it SAFE rather than
  * a hopeful regex is the oracle: every key the scanner derives is checked
- * against the 1 472-key catalog (`packages/i18n/messages/en.json`) before the
+ * against the merged English catalog before the
  * rewrite is emitted. A misfire cannot silently ship — it either fails the key
  * check and is reported untouched, or it is a real key.
  *
@@ -27,7 +28,6 @@ import { Glob } from 'bun';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const SRC = join(REPO, 'apps/frontend/src');
-const CATALOG = join(REPO, 'packages/i18n/messages/en.json');
 
 const LEGACY_MODULE = '@ceraui/i18n/i18n-svelte5';
 const FACADE_MODULE = '@ceraui/i18n/svelte';
@@ -35,11 +35,7 @@ const FACADE_MODULE = '@ceraui/i18n/svelte';
 const DRY = process.argv.includes('--dry');
 
 /** The verbatim dotted keys paraglide exposes. The rewrite oracle. */
-const KEYS = new Set(
-	Object.keys(JSON.parse(readFileSync(CATALOG, 'utf8')) as Record<string, unknown>).filter(
-		(k) => k !== '$schema',
-	),
-);
+const KEYS = new Set(messageKeys(readMergedCatalog('en')));
 
 interface Report {
 	file: string;
