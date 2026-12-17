@@ -1,7 +1,7 @@
 # Device log shutdown classification [EXISTS]
 
 `src/modules/device-logs/classified-boots.ts` exports the classified `listBoots()`
-surface for the logs RPC and device-start event consumers. It composes the
+surface for the logs RPC and `previousJournalBoot()` for device startup. It composes the
 discovery-only `boots.ts` public API without changing that independently owned
 module or its tests. Query admission still uses discovery-only boot membership.
 The RPC composition must import the classified surface when wiring boot history.
@@ -17,9 +17,9 @@ The first matching rule wins:
 | Current boot | current | none |
 | PID 1 names exactly shutdown/reboot/poweroff/final.target in UNIT | clean | shutdown_target |
 | Newest lifecycle record is journald stopped | clean | journal_stopped |
-| Following boot's systemd-journald message contains `uncleanly shut down` or `corrupted` | unclean | next_boot_unclean_journal |
-| Newest PID 1 record for `systemd-journal-flush.service` is its stopping message | clean | journal_relinquished |
-| At least 20 tail records without clean markers | unclean | no_shutdown_markers |
+| Following boot's trusted `systemd-journald.service` message contains `uncleanly shut down` or `corrupted` | unclean | next_boot_unclean_journal |
+| Latest logind shutdown decision precedes PID 1 stopping the journal flush unit | unknown | shutdown_journal_handoff |
+| At least 20 tail records without shutdown evidence | unknown | no_shutdown_markers |
 | Empty tail | unknown | no_entries |
 | Fewer than 20 records without markers | unknown | too_few_entries |
 
@@ -27,24 +27,21 @@ The lifecycle IDs are stopped `d93fb3c9c24d451a97cea615ce59c00b` and started
 `f77379a8490b408bbe5f6940505a777b`. A restart writes stopped then started;
 the newest started marker prevents that restart from proving a clean shutdown.
 Ordinary records after the last lifecycle marker do not change that decision.
+A separate `/var/log` mount can make `systemd-journal-flush.service` relinquish
+persistent storage before the targets or journal stop are logged. The fallback
+requires the structured initiation record from `systemd-logind.service` and a
+later PID 1 stop job for `systemd-journal-flush.service` in the same journal
+tail. A cancellation or a newer flush start invalidates the corresponding
+earlier evidence. The handoff describes how far shutdown reached in the journal.
+The outcome remains unknown with handoff evidence alone and the support bundle
+keeps that evidence code.
 A stored `shutdown_requested` adds `shutdown_requested_event` only to
 `no_shutdown_markers`; intent and `service_stopping` never prove completion.
 
-CeraLive images bind /var/log from /data. Stopping
-`systemd-journal-flush.service` runs `journalctl --smart-relinquish-var`,
-which moves journald to /run before PID 1 reaches a shutdown target or
-journald logs its stop, so neither marker ever persists there. PID 1's
-stopping message for that unit (MESSAGE_ID
-`de5b426a63be47a7b6ac3eaac82e2f6f`) is the last shutdown step the disk can
-hold. Only the newest PID 1 record for the unit counts: a restart's later
-start records, or a persisted stopped message (journald never left the disk),
-prevent the proof. Journal damage reported by the following boot still wins.
-A power cut after the hand-off cannot be told apart, because nothing after it
-is persisted; the Rock 5B+ fixture in the classifier test holds the real
-records of a clean reboot.
-
-`shutdown-window.ts` reads at most 100 reverse tail records or 50 forward head
-records, with only the exact `_BOOT_ID` match. It uses `scanJournal` or the public
+`shutdown-window.ts` reads at most 100 reverse tail records or 50 forward
+journald head records scoped to the exact `_BOOT_ID` and trusted `_SYSTEMD_UNIT`.
+The head filter keeps early kernel traffic and syslog tags out of the recovery
+window. It uses `scanJournal` or the public
 mock adapter selected through `shouldUseMocks()`. An incomplete budget or
 unexpected cancellation fails with `READ_FAILED`; reader errors propagate.
 There is no timestamp inference, background process, timer or new spawn policy.

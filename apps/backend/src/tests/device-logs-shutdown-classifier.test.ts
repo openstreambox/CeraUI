@@ -89,7 +89,7 @@ test("the last lifecycle stop proves clean regardless of later ordinary records"
 	).toEqual({ shutdown: "clean", evidence: ["journal_stopped"] });
 });
 
-test("restart followed by a power cut is unclean despite an earlier stop", () => {
+test("a restart invalidates the earlier stop when the next boot has no recovery record", () => {
 	expect(
 		classifyBoot({
 			...input(),
@@ -99,7 +99,7 @@ test("restart followed by a power cut is unclean despite an earlier stop", () =>
 				record(1, { MESSAGE_ID: stopped }),
 			],
 		}),
-	).toEqual({ shutdown: "unclean", evidence: ["no_shutdown_markers"] });
+	).toEqual({ shutdown: "unknown", evidence: ["no_shutdown_markers"] });
 });
 
 test("a PID 1 shutdown target anywhere in the tail outranks a later journal start", () => {
@@ -150,10 +150,10 @@ test.each([
 );
 
 test.each([20, 21, 100])(
-	"%i records without clean markers prove unclean",
+	"%i records without clean markers stay unknown",
 	(count) => {
 		expect(classifyBoot({ ...input(), tail: ordinary(count) })).toEqual({
-			shutdown: "unclean",
+			shutdown: "unknown",
 			evidence: ["no_shutdown_markers"],
 		});
 	},
@@ -180,7 +180,7 @@ test("no records stay unknown even when the store recorded shutdown intent", () 
 
 test("a shutdown request is intent, never a clean shutdown receipt", () => {
 	expect(classifyBoot({ ...input(), storeEvents: [request] })).toEqual({
-		shutdown: "unclean",
+		shutdown: "unknown",
 		evidence: ["no_shutdown_markers", "shutdown_requested_event"],
 	});
 });
@@ -266,32 +266,55 @@ const rockTail = (end: readonly Pid1Row[] = rockRebootEnd) => [
 	...ordinary(100 - end.length),
 ];
 
-test("a Rock reboot whose journal ends while the flush unit stops is clean", () => {
+/** The shutdown request logind writes before PID 1 starts stopping units. */
+const powerOff = record(500, {
+	_SYSTEMD_UNIT: "systemd-logind.service",
+	SYSLOG_IDENTIFIER: "systemd-logind",
+	_PID: "300",
+	MESSAGE_ID: "98268866d1d54a499c4e98921d93bc40",
+	MESSAGE: "System is rebooting.",
+});
+
+test("a Rock reboot whose journal ends while the flush unit stops is never called unclean", () => {
+	// Nothing after the hand-off is on disk, so a power cut in the rest of the
+	// shutdown looks the same: the outcome stays unknown, not clean.
+	expect(
+		classifyBoot({ ...input(), tail: [...rockTail(), powerOff] }),
+	).toEqual({
+		shutdown: "unknown",
+		evidence: ["shutdown_journal_handoff"],
+	});
 	expect(classifyBoot({ ...input(), tail: rockTail() })).toEqual({
-		shutdown: "clean",
-		evidence: ["journal_relinquished"],
+		shutdown: "unknown",
+		evidence: ["no_shutdown_markers"],
 	});
 });
 
-test("the flush unit's stop proves the hand-off even in a short tail", () => {
+test("the hand-off is recognised even in a short tail", () => {
+	const short = rockTail().slice(0, rockRebootEnd.length);
+	expect(classifyBoot({ ...input(), tail: [...short, powerOff] })).toEqual({
+		shutdown: "unknown",
+		evidence: ["shutdown_journal_handoff"],
+	});
+	expect(classifyBoot({ ...input(), tail: short })).toEqual({
+		shutdown: "unknown",
+		evidence: ["too_few_entries"],
+	});
+});
+
+test("the same Rock tail without the flush unit's stop, as after a power cut, is no hand-off", () => {
 	expect(
 		classifyBoot({
 			...input(),
-			tail: rockTail().slice(0, rockRebootEnd.length),
+			tail: [
+				...rockTail(rockRebootEnd.filter((row) => row !== flushStop)),
+				powerOff,
+			],
 		}),
-	).toEqual({ shutdown: "clean", evidence: ["journal_relinquished"] });
+	).toEqual({ shutdown: "unknown", evidence: ["no_shutdown_markers"] });
 });
 
-test("the same Rock tail without the flush unit's stop, as after a power cut, stays unclean", () => {
-	expect(
-		classifyBoot({
-			...input(),
-			tail: rockTail(rockRebootEnd.filter((row) => row !== flushStop)),
-		}),
-	).toEqual({ shutdown: "unclean", evidence: ["no_shutdown_markers"] });
-});
-
-test("a flush restart moves the journal back to disk, so a later power cut stays unclean", () => {
+test("a flush restart moves the journal back to disk, so it is no hand-off", () => {
 	// Tail is newest first: the restart's start records follow its stop.
 	expect(
 		classifyBoot({
@@ -309,9 +332,10 @@ test("a flush restart moves the journal back to disk, so a later power cut stays
 					"Starting systemd-journal-flush.service - Flush Journal to Persistent Storage...",
 				]),
 				pid1(101, flushStop),
+				powerOff,
 			],
 		}),
-	).toEqual({ shutdown: "unclean", evidence: ["no_shutdown_markers"] });
+	).toEqual({ shutdown: "unknown", evidence: ["no_shutdown_markers"] });
 });
 
 test.each([
@@ -329,9 +353,10 @@ test.each([
 				tail: [
 					record(101, { ...pid1Fields(flushStop), ...fields }),
 					...ordinary(19),
+					powerOff,
 				],
 			}),
-		).toEqual({ shutdown: "unclean", evidence: ["no_shutdown_markers"] });
+		).toEqual({ shutdown: "unknown", evidence: ["no_shutdown_markers"] });
 	},
 );
 
@@ -357,5 +382,5 @@ test("service stopping alone does not claim a shutdown request", () => {
 			...input(),
 			storeEvents: [{ ...request, code: "service_stopping" }],
 		}),
-	).toEqual({ shutdown: "unclean", evidence: ["no_shutdown_markers"] });
+	).toEqual({ shutdown: "unknown", evidence: ["no_shutdown_markers"] });
 });

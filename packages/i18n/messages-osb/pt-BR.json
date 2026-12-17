@@ -763,6 +763,8 @@
 	"network.view.wifiLookingBody": "A inicialização ainda não terminou. Um adaptador aparece aqui assim que for encontrado.",
 	"network.view.modemsLooking": "Procurando modems",
 	"network.view.modemsLookingBody": "A inicialização ainda não terminou. Um modem aparece aqui assim que for encontrado.",
+	"systemLogs.events.noPreviousBoot": "Não há uma inicialização anterior no diário.",
+	"systemLogs.events.timeUnverified": "Hora não verificada",
 	"network.modem.saveDisconnectedTitle": "Salvo, mas o modem não está conectado",
 	"network.modem.saveDisconnectedBody": "As configurações foram salvas, mas o modem ainda não se conectou com elas. Se continuar sem conexão, confira o APN e toque em Salvar para tentar de novo."
 }
