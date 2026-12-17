@@ -154,10 +154,20 @@ describe("the notice of a Start at boot that failed", () => {
 			key: "notifications.streamAutostartBusyFailed",
 		};
 		expect(resolveNotificationText(busy, m)).toBe(
-			enCatalog["notifications.streamAutostartBusyFailed"],
+			"Automatic stream start failed because the device was busy. Try Start Stream when the device is ready. If it stays busy, open Settings → System Logs.",
 		);
 		expect(notificationLogKey(busy)).toBe(
 			"notifications.streamAutostartBusyFailed",
+		);
+	});
+
+	it("tells the operator how to start once video is available", () => {
+		const notice = {
+			...failedNotice({ protocol: "SRT" }),
+			key: "notifications.streamAutostartNoInput",
+		};
+		expect(resolveNotificationText(notice, m)).toBe(
+			"Automatic stream start failed. No video arrived on the SRT input. Start your camera or encoder, then press Start Stream.",
 		);
 	});
 });
