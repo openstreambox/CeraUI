@@ -200,3 +200,14 @@ export function credentialSpans(text: string): CredentialSpan[] {
 	}
 	return out;
 }
+
+/** `text` with every {@link credentialSpans} value replaced by its marker. */
+export function maskCredentialMembers(text: string): string {
+	let out = "";
+	let position = 0;
+	for (const span of credentialSpans(text)) {
+		out += text.slice(position, span.start) + span.marker;
+		position = span.end;
+	}
+	return position === 0 ? text : out + text.slice(position);
+}
