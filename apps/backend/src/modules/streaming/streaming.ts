@@ -62,6 +62,7 @@ import { searchPipelines } from "./pipelines.ts";
 import { resolveSrtla } from "./srtla.ts";
 import { acceptStartAudio, type StartAudio } from "./start-audio.ts";
 import { mergePersistedStartConfig } from "./start-config-merge.ts";
+import { sameDestination } from "./stream-id-override.ts";
 import {
 	assertStreamLaunchOwnership,
 	currentProfileRestart,
@@ -338,6 +339,15 @@ export async function updateConfig(
 	if (pipeline.supportsAudio && acodec) config.acodec = acodec;
 	if (pipeline.supportsAudio && asrc) config.asrc = asrc;
 
+	// Decided on the destination saved now, before it is overwritten: an override
+	// saved meanwhile for the one written here stays, any other goes, also when
+	// this Start has none.
+	const streamidOverride =
+		requestedParams.relay_streamid_override === undefined &&
+		sameDestination(config, params)
+			? config.relay_streamid_override
+			: params.relay_streamid_override;
+
 	if (params.relay_server) {
 		config.relay_server = params.relay_server;
 		config.srtla_addr = undefined;
@@ -360,8 +370,7 @@ export async function updateConfig(
 		config.relay_account = undefined;
 	}
 
-	// Also when empty: one saved meanwhile belongs to the destination replaced here.
-	config.relay_streamid_override = params.relay_streamid_override;
+	config.relay_streamid_override = streamidOverride;
 
 	if (!params.relay_server || !params.relay_account) {
 		convertManualToRemoteRelay();

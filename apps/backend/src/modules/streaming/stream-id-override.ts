@@ -25,6 +25,19 @@ function sameRelayId(saved: string | undefined, requested: string): boolean {
 	);
 }
 
+/** Do both send to the same receiver, with the same account or stream ID? */
+export function sameDestination(a: Destination, b: Destination): boolean {
+	const sameReceiver = b.relay_server
+		? sameRelayId(a.relay_server, b.relay_server)
+		: !a.relay_server &&
+			a.srtla_addr === b.srtla_addr &&
+			a.srtla_port === b.srtla_port;
+	const sameStreamId = b.relay_account
+		? sameRelayId(a.relay_account, b.relay_account)
+		: !a.relay_account && (a.srt_streamid ?? "") === (b.srt_streamid ?? "");
+	return sameReceiver && sameStreamId;
+}
+
 /**
  * Must the saved stream ID override go, because `requested` sends elsewhere?
  * An override outranks every other stream ID, so one kept from the previous

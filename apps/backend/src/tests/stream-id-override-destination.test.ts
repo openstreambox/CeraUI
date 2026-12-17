@@ -237,8 +237,11 @@ test("saving a port without an address moves nothing and keeps the override", as
 	expect(await ownStart()).toEqual(["127.0.0.2", 6000, "typed-key"]);
 });
 
-test("a relay saved during a Start leaves no key behind for the Start's receiver", async () => {
-	await save(MANUAL);
+/** Runs `meanwhile` while a Start of `request` resolves its receiver. */
+async function saveDuringStart(
+	request: StreamingSetConfigInput,
+	meanwhile: StreamingSetConfigInput,
+) {
 	const looking = Promise.withResolvers<void>();
 	const found = Promise.withResolvers<void>();
 	const lookup = spyOn(srtla, "resolveSrtla").mockImplementation(
@@ -249,14 +252,69 @@ test("a relay saved during a Start leaves no key behind for the Start's receiver
 		},
 	);
 	try {
-		const start = updateConfig(MANUAL);
+		const start = updateConfig(request);
 		await looking.promise;
-		await save(RELAY);
+		await save(meanwhile);
 		found.resolve();
-		expect((await start).streamid).toBe("live/own");
-		expect(await ownStart()).toEqual(OWN);
+		return await start;
 	} finally {
 		found.resolve();
 		lookup.mockRestore();
 	}
+}
+
+test("a relay saved during a Start leaves no key behind for the Start's receiver", async () => {
+	await save(MANUAL);
+	expect((await saveDuringStart(MANUAL, RELAY)).streamid).toBe("live/own");
+	expect(await ownStart()).toEqual(OWN);
 });
+
+test.each([
+	["a first", "", "new-key"],
+	["another", "old-key", "new-key"],
+	["a cleared", "old-key", ""],
+] as const)(
+	"%s override saved during a Start of the same relay is the next Start's",
+	async (_, before, after) => {
+		const relay = { relay_server: "a", relay_account: "one" } as const;
+		await save({ ...relay, relay_streamid_override: before });
+		const start = await saveDuringStart(
+			{ relay_server: "ceralive:a", relay_account: "ceralive:one" },
+			{ relay_streamid_override: after },
+		);
+		// The running stream keeps the stream ID it was started with.
+		expect(start.streamid).toBe(before || "key-one");
+		expect((await ownStart()).slice(1)).toEqual([7000, after || "key-one"]);
+	},
+);
+
+test("an override saved during a Start of the same manual receiver is the next Start's", async () => {
+	await save(MANUAL);
+	const start = await saveDuringStart(MANUAL, {
+		relay_streamid_override: "new-key",
+	});
+	expect(start.streamid).toBe("live/own");
+	expect((await ownStart()).slice(1)).toEqual([6000, "new-key"]);
+});
+
+test("an override a Start names wins over one saved meanwhile", async () => {
+	await save(RELAY);
+	const start = await saveDuringStart(
+		{ ...RELAY, relay_streamid_override: "start-key" },
+		{ relay_streamid_override: "new-key" },
+	);
+	expect(start.streamid).toBe("start-key");
+	expect((await ownStart()).slice(1)).toEqual([7000, "start-key"]);
+});
+
+test.each([
+	["relay", { relay_server: "b", relay_account: "one" }, [7001, "key-one"]],
+	["account", { relay_server: "a", relay_account: "two" }, [7000, "key-two"]],
+] as const)(
+	"an override saved during a Start of another %s goes with the replaced one",
+	async (_, next, expected) => {
+		await save(RELAY);
+		await saveDuringStart(next, { relay_streamid_override: "new-key" });
+		expect((await ownStart()).slice(1)).toEqual([...expected]);
+	},
+);
