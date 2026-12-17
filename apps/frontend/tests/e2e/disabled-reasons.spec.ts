@@ -27,6 +27,7 @@ import type { Page, WebSocketRoute } from '@playwright/test';
 
 import { expect, test } from './fixtures/index.js';
 import { ensureAuthenticated, navigateTo } from './helpers/index.js';
+import { NetworkPage } from './pages/network.js';
 
 type Frame = Record<string, unknown>;
 
@@ -158,8 +159,9 @@ test.describe('disabled-reason hints + loading/empty distinction (T15)', () => {
 
 	// ── A1. Hotspot start — never blocked by a form it does not use (#413) ──────
 	// The start used to be gated on a name/password form whose values it then
-	// ignored. With the hotspot off there is no form: Enable carries no disabled
-	// reason and opens the credential gate, which is the only way forward.
+	// ignored. The fork keeps that form as SETUP while the hotspot is off (setup is
+	// separate from activation), so it must gate nothing: Enable carries no
+	// disabled reason and opens the credential gate, which replaces the form.
 	test('Hotspot toggle: enabled while off and opens the credential gate instead of starting', async ({
 		page,
 	}) => {
@@ -167,17 +169,25 @@ test.describe('disabled-reason hints + loading/empty distinction (T15)', () => {
 		await ensureAuthenticated(page);
 		await page.locator('header').first().waitFor({ state: 'visible', timeout: 30_000 });
 		await navigateTo(page, 'network');
-		await page.getByTestId('open-hotspot-dialog').click();
+		await new NetworkPage(page).openHotspot();
 		const dialog = page.getByRole('dialog', { name: 'Configure Hotspot' });
 		await expect(dialog).toBeVisible();
 
-		await expect(dialog.locator('#hotspot-name')).toHaveCount(0);
+		const gate = dialog.getByTestId('hotspot-activation-confirm');
+		const edit = dialog.getByTestId('hotspot-off-edit');
+		await expect(gate).toHaveCount(0);
+		await expect(edit).toBeVisible();
 
-		const toggle = dialog.getByRole('button', { name: 'Enable Hotspot', exact: true });
+		// The footer's start button. The credential gate's own confirm carries the
+		// same label, so the footer one is addressed by its test id.
+		const toggle = dialog.getByTestId('hotspot-toggle');
+		await expect(toggle).toHaveText('Turn on hotspot');
 		await expect(toggle).toBeEnabled();
 		await expect(toggle).not.toHaveAttribute('title', /.+/);
 		await toggle.click();
-		await expect(dialog.getByTestId('hotspot-activation-confirm')).toBeVisible();
+		await expect(gate).toBeVisible();
+		await expect(gate.getByTestId('hotspot-confirm-name')).toBeVisible();
+		await expect(edit).toHaveCount(0);
 		// One action row at a time: the footer start stands down while the gate is open.
 		await expect(toggle).toHaveCount(0);
 	});
