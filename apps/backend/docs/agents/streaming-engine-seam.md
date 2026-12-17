@@ -299,7 +299,8 @@ Limits:
 - A restart called off because the engine proved idle first does not count, also when
   a leftover sender keeps the Stop failed.
 - Once the backend is shutting down it ends no engine, also when a hold-off runs out
-  during the shutdown.
+  during the shutdown. A connection restart or a profile switch then starts nothing
+  either, and the stream keeps its restoration marker.
 - Restart times are kept in memory, so a backend restart starts a new budget.
 - If another stream's Idle hands the device back while the Stop is held, that only
   reopens the device for a new Start. It restarts no engine, starts nothing, and the

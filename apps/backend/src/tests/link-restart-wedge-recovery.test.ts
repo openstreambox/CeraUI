@@ -1688,6 +1688,95 @@ test("a Start pressed after the release, before the hold-off ends, is left alone
 	expect(c.f.session.snapshot().state).toBe("streaming");
 });
 
+/** SIGTERM as production handles it, with the teardown held open until `end`. */
+function terminate() {
+	const drain = Promise.withResolvers<void>();
+	const exited = Promise.withResolvers<void>();
+	handleTerminationSignal("SIGTERM", {
+		gracefulShutdown: async () => {},
+		stopSrtIngest: () => drain.promise,
+		stopDmesgWatchers: () => {},
+		exit: () => exited.resolve(),
+	});
+	return {
+		end: async () => {
+			drain.resolve();
+			await exited.promise;
+			resetShutdownForTest();
+		},
+	};
+}
+
+test("a shutdown after the release, before the hold-off ends, keeps the link restart from starting", async () => {
+	const armed = memoryMarker();
+	const c = await releaseCheckAcrossHoldOff("link restart", {
+		shuttingDown: isShuttingDown,
+		onStreamStopped: (cause) => noteStreamStopped(cause, armed.marker),
+		holdRestoration: () => holdArmedStreamMarker(armed.marker),
+	});
+	armed.arm();
+	await c.pass(200);
+	await c.released();
+	expect(c.f.session.snapshot().state).toBe("idle");
+	const shutdown = terminate();
+	try {
+		await c.pass(1_000);
+		expect(c.outcome()).toBe("stood_down");
+		expect(c.starts()).toEqual([]);
+		expect(c.f.session.snapshot().state).toBe("idle");
+		// No window, no notice, and the marker stays for the next backend.
+		expect(c.f.calls).toEqual([]);
+		expect(armed.restoration()).toBe("restore");
+	} finally {
+		await shutdown.end();
+	}
+});
+
+test.each([
+	["a shutdown keeps it from starting", true],
+	["without a shutdown it starts", false],
+] as const)(
+	"a link restart that took a late release and waits for admission: %s",
+	async (_what, shutsDown) => {
+		// A modem hold keeps the restart's Start between its claim and admission.
+		let held = false;
+		const releases = new Set<() => void>();
+		const c = await releaseCheckAcrossHoldOff("link restart", {
+			shuttingDown: isShuttingDown,
+			modemAdmissionWait: {
+				held: () => held,
+				onRelease: (listener) => {
+					releases.add(listener);
+					return () => releases.delete(listener);
+				},
+				beginWait: () => () => {},
+				budgetMs: 60_000,
+			},
+		});
+		await c.pass(200);
+		await c.released();
+		held = true;
+		await c.pass(1_000);
+		expect(c.starts()).toEqual(["link-recovery"]);
+		expect(releases.size).toBe(1);
+		expect(c.outcome()).toBeUndefined();
+		const shutdown = shutsDown ? terminate() : undefined;
+		try {
+			held = false;
+			for (const release of releases) release();
+			await c.pass(0);
+			expect(c.outcome()).toBe(shutsDown ? "stood_down" : "started");
+			expect(runtime.start).toHaveBeenCalledTimes(shutsDown ? 0 : 1);
+			expect(c.f.session.snapshot().state).toBe(
+				shutsDown ? "idle" : "streaming",
+			);
+			expect(c.f.calls).toEqual(shutsDown ? [] : ["announce:new_address"]);
+		} finally {
+			await shutdown?.end();
+		}
+	},
+);
+
 for (const stopper of ["link restart", "operator"] as const) {
 	const failed =
 		stopper === "operator"

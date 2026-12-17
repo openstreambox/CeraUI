@@ -476,7 +476,7 @@ export type StreamSessionOrchestratorDeps = {
 	 * sender was left over as well.
 	 */
 	readonly restartWedgedEngine?: (stop: WedgedStop) => Promise<void>;
-	/** True once this process is terminating: no wedge restart from then on. */
+	/** True once this process is terminating: no wedge restart and no restart's Start from then on. */
 	readonly shuttingDown?: () => boolean;
 	/** How long a timed-out Stop may still settle before the probe asks. */
 	readonly wedgeSettleGraceMs?: number;
@@ -3433,8 +3433,10 @@ export function createStreamSessionOrchestrator(
 				.finally(() => {
 					settled = true;
 				});
+			// A backend that is shutting down starts nothing: the claim ends with it.
 			const current = () =>
 				!spent &&
+				deps.shuttingDown?.() !== true &&
 				settledOwner !== undefined &&
 				currentIntent() &&
 				ownership.owns(settledOwner) &&
