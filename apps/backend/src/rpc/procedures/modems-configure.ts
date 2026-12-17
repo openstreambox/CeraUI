@@ -7,6 +7,7 @@ import {
 } from "@ceraui/rpc/schemas";
 import { setMockModemConfig } from "../../mocks/mock-service.ts";
 import { shouldMockModems } from "../../mocks/providers/modems.ts";
+import { refreshModemStatus } from "../../modules/modems/modem-registration.ts";
 import { broadcastModems } from "../../modules/modems/modem-status.ts";
 import { getModemIdPath } from "../../modules/modems/modem-wire-producer.ts";
 import {
@@ -23,6 +24,9 @@ import {
 	writeUsagePolicy,
 } from "../../modules/modems/usage-policy.ts";
 import { withModemUpdateLock } from "../../modules/network/state/device-lock.ts";
+
+/** The reply waits for this read, so it gets less time than a poll's. */
+const ROW_AFTER_FAILED_DIAL_READ_MS = 3000;
 
 export async function configureModem(
 	input: ModemConfigInput,
@@ -94,6 +98,24 @@ export async function configureModem(
 						...applied,
 					};
 				}
+				// The row the clients hold is from before the save and can still
+				// say "connected". The dialog takes its notice about this save away
+				// once the row has shown the modem down and then up, so after a
+				// dial that did not end connected the row is read now and sent,
+				// the way a poll would. Left to the next poll, a modem that
+				// connects before it would never be seen down. This comes after
+				// the receipt above: the read also replaces the network type the
+				// receipt names. A read that fails leaves the row and the answer as
+				// they are, and is not counted towards "not responding": it gets
+				// less time than a poll's, right after a dial, and that label
+				// switches the modem's Configure control off.
+				if (state.outcome.disconnected) {
+					await refreshModemStatus(modemId, {
+						timeoutMs: ROW_AFTER_FAILED_DIAL_READ_MS,
+						failureCounts: false,
+					}).catch(() => undefined);
+					broadcastModems({});
+				}
 			}
 		});
 	};
@@ -146,6 +168,9 @@ export async function configureModem(
 		// The modem is restarting to apply its network type: no echo will confirm
 		// this save, and `applied` still names the type it had before.
 		...(state.outcome.restarting ? { restarting: true } : {}),
+		// The save landed and the dial after it did not: the dialog says so
+		// instead of closing on a modem that is off the network.
+		...(state.outcome.disconnected ? { disconnected: true } : {}),
 		applied: {
 			...state.applied,
 			...(policy.policy.cycleDay !== undefined
