@@ -1,3 +1,4 @@
+import { messageKeys, readMergedCatalog } from "../scripts/catalog-overlay.js";
 import { describe, expect, it } from "bun:test";
 
 import { existsSync, readFileSync } from "node:fs";
@@ -29,11 +30,7 @@ const { NAMESPACE_MAP } = (await import(join(GENERATED, "namespace-map.js"))) as
 	NAMESPACE_MAP: Record<string, { namespace: string; moduleId: string }>;
 };
 
-const catalogKeys = Object.keys(
-	JSON.parse(
-		readFileSync(join(PACKAGE_ROOT, "messages", "en.json"), "utf8"),
-	) as Record<string, unknown>,
-).filter((key) => key !== "$schema");
+const catalogKeys = messageKeys(readMergedCatalog("en"));
 
 describe("generated namespace map", () => {
 	it("imports message functions directly rather than materializing namespace objects", () => {
