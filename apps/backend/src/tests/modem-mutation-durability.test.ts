@@ -34,6 +34,7 @@ import {
 	readMutationEntry,
 	removeMutationEntry,
 } from "../modules/modems/mutation-journal.ts";
+import { resetRecoveryBarrier } from "../modules/streaming/recovery-barrier.ts";
 
 type Step = "writeTemp" | "fsyncFile" | "rename" | "fsyncDir";
 const STEPS: readonly Step[] = ["writeTemp", "fsyncFile", "rename", "fsyncDir"];
@@ -92,6 +93,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+	resetRecoveryBarrier();
 	await rm(dir, { recursive: true, force: true });
 });
 
