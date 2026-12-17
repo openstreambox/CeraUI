@@ -174,3 +174,30 @@ test("another stream ID or port is a different session", async () => {
 	expect((await failure("busy-key-other")).failure.code).toBe(-32603);
 	expect((await failure("busy-key", 5001)).failure.code).toBe(-32603);
 });
+
+test("a link list that cannot be read is a cause on the box", async () => {
+	const ips = setup.ips_file;
+	setup.ips_file = join(tempDir, "missing");
+	try {
+		expect(
+			await startStream(
+				pipeline,
+				"192.0.2.10",
+				5000,
+				"no-link-list",
+				{},
+				"att",
+				undefined,
+				acceptStartAudio(),
+			),
+		).toEqual({
+			success: false,
+			error: "ip_list_read_failed",
+			reason: "ip_list_read_failed",
+			phase: "params",
+			local: true,
+		});
+	} finally {
+		setup.ips_file = ips;
+	}
+});

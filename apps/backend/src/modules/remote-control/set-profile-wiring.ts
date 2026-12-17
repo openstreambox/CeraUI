@@ -28,6 +28,13 @@
  * change latency — the engine reload-config has no latency arm). A newer switch
  * takes over that one restart; a person's Stop or an unproven release leaves the
  * saved config for the next Start, and an idle device only saves.
+ *
+ * When that one restart fails between the box and the receiver, the reconnect
+ * window (streaming/stream-reconnect.ts) keeps trying with the saved profile.
+ * The push does not wait for it: it answers `saved_for_next_start` at once, as
+ * the profile is saved and the next Start that succeeds runs it. A cause on the
+ * box, or automatic reconnect switched off, is a failed restart as before,
+ * unless the streamer had pressed "Keep trying" in the window the push cut.
  */
 
 import {
@@ -40,6 +47,7 @@ import { getConfig, saveConfig } from "../config.ts";
 import { getLastCapabilities } from "../streaming/capabilities.ts";
 import { captureOperatorStopIntent } from "../streaming/operator-stop-intent.ts";
 import { acceptStartAudio, type StartAudio } from "../streaming/start-audio.ts";
+import { isLocalStartFailure } from "../streaming/start-failure-cause.ts";
 import {
 	classifyStartFailure,
 	StreamStartFailure,
@@ -49,6 +57,14 @@ import {
 	type StreamProfile,
 	sameStreamProfile,
 } from "../streaming/stream-profile.ts";
+import type {
+	ProfileStartFailure,
+	ProfileTakeover,
+} from "../streaming/stream-reconnect.ts";
+import {
+	captureKeepTrying,
+	reconnectAfterProfileFailure,
+} from "../streaming/stream-reconnect-wiring.ts";
 import {
 	type ProfileRestart,
 	startStreamSession,
@@ -78,20 +94,53 @@ function projectCaps(): SetProfileCaps {
 
 /** Each switch's turn: only the newest may restart; the rest are superseded. */
 let turns = 0;
+type Started = Awaited<ReturnType<typeof startStreamSession>>;
+/**
+ * The Start failed and the reconnect window took it: `reconnecting` keeps
+ * trying, `window_expired` ended the window, which told the streamer itself.
+ */
+type RestartOutcome =
+	| Started
+	| { readonly result: "reconnecting" | "window_expired" };
 type RestartFlight = {
-	readonly raw: ReturnType<typeof startStreamSession>;
+	readonly raw: Promise<RestartOutcome>;
 	readonly operatorIntent: () => boolean;
 	readonly launched: () => boolean;
 };
 let admittedRestart: RestartFlight | undefined;
+/**
+ * The streamer had asked the window to keep trying when a switch cut it. Kept
+ * over the switches that overtake each other until the newest has its answer.
+ */
+let keepTryingCut: (() => boolean) | undefined;
+/** Captures that for a new switch, with what the one it overtakes had cut. */
+function captureCutKeepTrying(): () => boolean {
+	const earlier = keepTryingCut;
+	const running = captureKeepTrying();
+	const operatorIntent = captureOperatorStopIntent();
+	keepTryingCut = () => earlier?.() === true || (operatorIntent() && running());
+	return keepTryingCut;
+}
 
 async function reconnect(expected: StreamProfile): Promise<ProfileReconnect> {
 	const turn = ++turns;
 	const latest = () => turn === turns;
+	try {
+		return await reconnectInTurn(latest, expected);
+	} finally {
+		if (latest()) keepTryingCut = undefined;
+	}
+}
+
+async function reconnectInTurn(
+	latest: () => boolean,
+	expected: StreamProfile,
+): Promise<ProfileReconnect> {
 	// Admission moves the lifecycle generation, not the dashboard's one restart.
 	if (admittedRestart !== undefined)
 		return answerRestart(admittedRestart, { latest, expected });
 	const startAudio = acceptStartAudio();
+	const keepTrying = captureCutKeepTrying();
 	const restart = stopForProfileRestart();
 	if (restart === undefined) {
 		if (!hasStreamRuntimeObservation()) return "restart_unconfirmed";
@@ -104,6 +153,7 @@ async function reconnect(expected: StreamProfile): Promise<ProfileReconnect> {
 			latest,
 			expected,
 			startAudio,
+			keepTrying,
 		});
 	} finally {
 		// Whatever the newest switch's restart did, the release is spent: a later
@@ -119,10 +169,12 @@ async function restartOnSavedProfile(
 		latest,
 		expected,
 		startAudio,
+		keepTrying,
 	}: {
 		readonly latest: () => boolean;
 		readonly expected: StreamProfile;
 		readonly startAudio: StartAudio;
+		readonly keepTrying: () => boolean;
 	},
 ): Promise<ProfileReconnect> {
 	const stopped = await restart.stopped;
@@ -134,8 +186,7 @@ async function restartOnSavedProfile(
 		return "restart_unconfirmed";
 	}
 	if (!restart.current()) return "saved_for_next_start";
-	const outcome =
-		Promise.withResolvers<Awaited<ReturnType<typeof startStreamSession>>>();
+	const outcome = Promise.withResolvers<RestartOutcome>();
 	// The control channel has no UI socket; a no-op stub satisfies the session's
 	// status/error sends. Empty params → the start reads the just-persisted config.
 	const stubConn = {
@@ -145,6 +196,12 @@ async function restartOnSavedProfile(
 		data: { isAuthenticated: true, lastActive: Date.now() },
 	} as unknown as import("ws").default;
 	let launched = false;
+	// The engine ended this Start itself: nothing retries it.
+	let engineCancelled = false;
+	// The launch refused a saved setting, which its failure class does not say.
+	let refusedLocally = false;
+	// The start notice, held until it is known whether the window takes over.
+	let raiseHeldNotice: (() => void) | undefined;
 	const flight: RestartFlight = {
 		raw: outcome.promise,
 		operatorIntent: captureOperatorStopIntent(),
@@ -156,6 +213,13 @@ async function restartOnSavedProfile(
 		onAdmitted: () => {
 			admittedRestart = flight;
 		},
+		onEngineCancelled: () => {
+			engineCancelled = true;
+		},
+		holdTerminalNotice: (_failure, raise) => {
+			raiseHeldNotice = raise;
+			return true;
+		},
 		launch: async ({ attemptId, generation }) => {
 			launched = true;
 			const result = await startStream(
@@ -166,6 +230,7 @@ async function restartOnSavedProfile(
 				startAudio,
 			);
 			if (!result.success) {
+				refusedLocally = result.local === true;
 				throw new StreamStartFailure(
 					result.failureClass !== undefined
 						? typedStartFailure(
@@ -187,16 +252,52 @@ async function restartOnSavedProfile(
 		} else if (latest()) restart.retire();
 	};
 	void starting.then(
-		(started) => {
+		async (started) => {
 			retireRaw();
+			// The stream is back, which ends Keep trying: a switch that comes while
+			// this one still cleans up must not inherit it.
+			if (started.result === "started") keepTryingCut = undefined;
+			// Decided once for the Start, whichever switch answers for it: a newer
+			// one that finds the box idle meanwhile must not drop the stream.
+			if (started.result === "failed" && !engineCancelled) {
+				const takeover = await handToReconnect(
+					{
+						local: refusedLocally || isLocalStartFailure(started.failure),
+						keepTrying: keepTrying(),
+					},
+					flight.operatorIntent,
+				);
+				if (takeover !== "not_taken") {
+					outcome.resolve({
+						result: takeover === "expired" ? "window_expired" : takeover,
+					});
+					return;
+				}
+			}
+			// An operator Stop meanwhile leaves nothing to report.
+			if (flight.operatorIntent()) raiseHeldNotice?.();
 			outcome.resolve(started);
 		},
 		(error: unknown) => {
 			retireRaw();
+			if (flight.operatorIntent()) raiseHeldNotice?.();
 			outcome.reject(error);
 		},
 	);
 	return startAudio.whileInFlight(answerRestart(flight, { latest, expected }));
+}
+
+/** Never rejects: a window that could not open leaves the failed restart. */
+async function handToReconnect(
+	failure: ProfileStartFailure,
+	stillWanted: () => boolean,
+): Promise<ProfileTakeover> {
+	try {
+		return await reconnectAfterProfileFailure(failure, stillWanted);
+	} catch (error) {
+		logger.warn("set-profile: reconnect failed to open", { error });
+		return "not_taken";
+	}
 }
 
 function answerRestart(
@@ -217,9 +318,11 @@ function answerRestart(
 						sameStreamProfile(started.acceptedProfile, expected)
 						? "restarted"
 						: "saved_for_next_start";
+				case "reconnecting":
 				case "cancelled":
 					return "saved_for_next_start";
 				case "busy":
+				case "window_expired":
 					return "restart_failed";
 				case "failed":
 					logger.warn("set-profile: stream restart did not complete", {

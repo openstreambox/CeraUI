@@ -347,16 +347,16 @@ goes on:
 
 #### Reconnecting after every link was lost [EXISTS]
 
-When a connection restart's Start fails after every link was lost (the restart
-was for a total loss, or no link is left), or stream restoration's one attempt
-fails after the streaming engine restarted (links up or not, unless the cause is
-on the box), the device keeps reconnecting
+When the one Start of a connection restart or of a profile push fails, or stream
+restoration's one attempt fails after the streaming engine restarted (links up
+or not, unless the cause is on the box), the device keeps reconnecting
 (`status.stream_reconnect`, backend `modules/streaming/stream-reconnect.ts`)
 for the box's maximum retry time (Settings, Streaming: "Reconnect after losing
-every link", default on, two minutes). A restart that failed for another reason
-while links are up, or any failure with the setting off, goes straight to the
+every link", default on, two minutes). A connection restart that failed for a
+cause on the box, or any failed one with the setting off, goes straight to the
 `expired` state below, where Keep trying is the streamer's own choice and runs
-a full window even with the setting off:
+a full window even with the setting off. A profile push shows its start failure
+instead in those two cases:
 
 - `reconnecting` (with `connection_restarting` still true): the session is held
   as during a restart. `live-reconnect-banner` replaces the restart band with

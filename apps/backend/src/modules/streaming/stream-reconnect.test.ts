@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import {
 	BACKOFF_MAX_MS,
+	BACKOFF_MIN_MS,
 	createStreamReconnect,
 	EDGE_SPACING_MS,
 	INPUT_PROBE_MS,
@@ -792,9 +793,17 @@ describe("the reconnect window after every link was lost", () => {
 		expect(g.reconnect.status()?.state).toBe("expired");
 	});
 
-	test("a restart that failed for another reason while links are up does not retry on its own", async () => {
+	test("a restart whose Start failed while links are up opens the window", async () => {
 		const f = fixture({ links: ["10.0.0.2"] });
 		f.reconnect.afterRestartStartFailed({ totalLoss: false });
+		expect(f.reconnect.status()?.state).toBe("reconnecting");
+		await f.advance(BACKOFF_MIN_MS);
+		expect(f.attempts()).toBe(1);
+	});
+
+	test("a restart that failed for a cause on the box while links are up does not retry on its own", async () => {
+		const f = fixture({ links: ["10.0.0.2"] });
+		f.reconnect.afterRestartStartFailed({ totalLoss: false, local: true });
 		expect(f.reconnect.status()).toMatchObject({
 			state: "expired",
 			reason: "start_failed",
@@ -809,7 +818,8 @@ describe("the reconnect window after every link was lost", () => {
 
 	test("a restart whose Start found no link left opens the window, whatever started it", async () => {
 		const f = fixture();
-		f.reconnect.afterRestartStartFailed({ totalLoss: false });
+		// No link left is a refused Start, which is a cause on the box by class.
+		f.reconnect.afterRestartStartFailed({ totalLoss: false, local: true });
 		expect(f.reconnect.status()?.state).toBe("reconnecting");
 	});
 
