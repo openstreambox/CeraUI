@@ -26,8 +26,13 @@ export interface SessionSampleLink {
 	rtt: number;
 	/** Cumulative NAK counter at sample time (monotonic per link). */
 	nak: number;
-	/** Bond weight share at sample time, percent. */
+	/**
+	 * The sender's `weight_percent` at sample time: its score for where it can
+	 * send next (high on an idle link), not a traffic share.
+	 */
 	weight: number;
+	/** The link's cumulative wire bytes at sample time; absent when unknown. */
+	bytes?: number;
 }
 
 /** One sampled instant of a streaming session. */
@@ -56,8 +61,12 @@ export interface SessionLinkRollup {
 	link_id?: string | undefined;
 	/** Percent of samples the link was present and fresh (0–100, integer). */
 	uptimePercent: number;
-	/** Mean bond weight share while the link was present (0–100, integer). */
-	contribution: number;
+	/**
+	 * The link's measured share of the bytes the bond sent this session
+	 * (0–100, integer), from the per-link byte counters. `null` when they do
+	 * not cover the session: the sender's score is never a stand-in for it.
+	 */
+	contribution: number | null;
 	/** Total NAKs observed (peak of the monotonic cumulative counter). */
 	nakTotal: number;
 	/** Mean RTT while the link was present, ms (rounded). */
@@ -105,6 +114,64 @@ function asCumulativeBytes(value: unknown): number | undefined {
 }
 
 /**
+ * Each link's measured share of what the bond sent this session, percent,
+ * from the per-link cumulative byte counters. A link present in the first
+ * sample starts from its first value; a link that joins later started its
+ * counter at the join, so its first value is all it sent. A counter that went
+ * backwards restarted, so its new value is what it sent since; when the bond's
+ * own counter goes backwards the sender restarted, and every link counts from
+ * zero. A link back after an absence may have been recreated with a fresh
+ * counter, so the session then has no share. Every link must
+ * report a counter in every sample it appears in, or the shares would compare
+ * unlike things: then, as with nothing sent, there is no share (`null`).
+ */
+function sessionShares(
+	samples: ReadonlyArray<SessionSample>,
+	keys: readonly string[],
+): Map<string, number | null> {
+	const shares = new Map<string, number | null>(keys.map((k) => [k, null]));
+	if (!samples.every((s) => s.links.every((l) => l.bytes !== undefined))) {
+		return shares;
+	}
+	const sent = new Map<string, number>();
+	const last = new Map<string, number>();
+	for (const l of samples[0]?.links ?? [])
+		last.set(sessionLinkKey(l), l.bytes as number);
+	let prevBond: number | undefined;
+	let prevKeys = new Set(last.keys());
+	for (const s of samples) {
+		const bond = s.bytesSentTotal;
+		// The bond's counter went backwards: a new sender, every link from zero.
+		if (bond !== undefined && prevBond !== undefined && bond < prevBond)
+			last.clear();
+		for (const l of s.links) {
+			const key = sessionLinkKey(l);
+			// A link back after an absence may have been recreated with a fresh
+			// counter (an IP-list reload), even within one sender, and nothing in
+			// the telemetry tells the two apart.
+			if (last.has(key) && !prevKeys.has(key)) {
+				return new Map(keys.map((k) => [k, null]));
+			}
+			const bytes = l.bytes as number;
+			const prev = last.get(key) ?? 0;
+			sent.set(
+				key,
+				(sent.get(key) ?? 0) + (bytes >= prev ? bytes - prev : bytes),
+			);
+			last.set(key, bytes);
+		}
+		prevBond = bond;
+		prevKeys = new Set(s.links.map(sessionLinkKey));
+	}
+	const total = [...sent.values()].reduce((a, b) => a + b, 0);
+	if (total <= 0) return shares;
+	for (const key of keys) {
+		shares.set(key, Math.round(((sent.get(key) ?? 0) / total) * 100));
+	}
+	return shares;
+}
+
+/**
  * Build a {@link SessionSample} from measured bitrate and a telemetry frame's
  * link diagnostics. Missing rates and byte counts never collapse to zero.
  */
@@ -120,6 +187,7 @@ export function createSample(
 					| "rtt_ms"
 					| "nak_count"
 					| "weight_percent"
+					| "bytes_sent_total"
 				>
 		  >
 		| undefined,
@@ -136,14 +204,18 @@ export function createSample(
 				: null,
 		capturedAt,
 		...(cumulative === undefined ? {} : { bytesSentTotal: cumulative }),
-		links: (links ?? []).map((l) => ({
-			iface: l.iface,
-			...(l.link_id ? { link_id: l.link_id } : {}),
-			stale: l.stale === true,
-			rtt: asCount(l.rtt_ms),
-			nak: asCount(l.nak_count),
-			weight: asCount(l.weight_percent),
-		})),
+		links: (links ?? []).map((l) => {
+			const bytes = asCumulativeBytes(l.bytes_sent_total);
+			return {
+				iface: l.iface,
+				...(l.link_id ? { link_id: l.link_id } : {}),
+				stale: l.stale === true,
+				rtt: asCount(l.rtt_ms),
+				nak: asCount(l.nak_count),
+				weight: asCount(l.weight_percent),
+				...(bytes === undefined ? {} : { bytes }),
+			};
+		}),
 	};
 }
 
@@ -207,12 +279,13 @@ export function computeSessionRollup(
 		}
 	}
 
+	const shares = sessionShares(samples, [...observed.keys()]);
+
 	let dropCount = 0;
 	const links: SessionLinkRollup[] = Array.from(observed, ([key, latest]) => {
 		let upSamples = 0;
 		let wasUp = false;
 		let presentSamples = 0;
-		let weightSum = 0;
 		let rttSum = 0;
 		let nakTotal = 0;
 		for (let i = 0; i < samples.length; i++) {
@@ -227,7 +300,6 @@ export function computeSessionRollup(
 
 			if (link !== undefined) {
 				presentSamples++;
-				weightSum += asCount(link.weight);
 				rttSum += asCount(link.rtt);
 				if (link.nak > nakTotal) nakTotal = asCount(link.nak);
 			}
@@ -236,8 +308,7 @@ export function computeSessionRollup(
 			iface: latest.iface,
 			...(latest.link_id ? { link_id: latest.link_id } : {}),
 			uptimePercent: Math.round((upSamples / sampleCount) * 100),
-			contribution:
-				presentSamples > 0 ? Math.round(weightSum / presentSamples) : 0,
+			contribution: shares.get(key) ?? null,
 			nakTotal,
 			avgRtt: presentSamples > 0 ? Math.round(rttSum / presentSamples) : 0,
 		};
@@ -288,7 +359,7 @@ export function rollupToCsv(rollup: SessionRollup): string {
 		"iface,uptime_percent,contribution_percent,nak_total,avg_rtt_ms",
 		...rollup.links.map(
 			(l) =>
-				`${csvField(l.iface)},${csvField(l.uptimePercent)},${csvField(l.contribution)},${csvField(l.nakTotal)},${csvField(l.avgRtt)}`,
+				`${csvField(l.iface)},${csvField(l.uptimePercent)},${csvField(l.contribution ?? "")},${csvField(l.nakTotal)},${csvField(l.avgRtt)}`,
 		),
 	];
 	return lines.join("\n");
