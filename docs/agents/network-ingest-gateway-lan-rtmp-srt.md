@@ -121,8 +121,17 @@ minute after, or while the reconnect window names an input. With automatic recon
   receiver), and restoration is armed with the new one. One rule serves every Start
   (`streaming/start-without-input.ts`): the page's, the one at boot (autostart) and a
   remote one, whose receipt carries `applied: { waiting_for_input: "rtmp" | "srt" }`.
-  The rule takes back the start-failure notice it replaces (the page drops a failure
-  toast it still holds), and a Stop while it reads the gateway's log opens no window.
+  No start-failure notice is sent for a Start that then waits: the page's Start asks the
+  session to hold the terminal notice of an engine failure on `start-rpc` while automatic
+  reconnect is on (`holdTerminalNotice`, `startMayWaitForNetworkInput`) and raises it
+  itself when no wait opened, and the Start at boot raises none. That question is asked
+  once per Start: when the answer was no, the notice went out and the rule is not asked,
+  so a reconnect setting saved a moment later adds no wait to it. A held notice is not
+  raised after a Stop, once a stream runs, or while a later Start is still starting. The failure is logged
+  and recorded as `stream_start_failed` either way. A Stop while the rule reads the
+  gateway's log opens no window. The rule tells the window who asked (`by`: the operator
+  or the boot), and the window says on its status that it began with a Start
+  (`first_start`).
   Every such Start hands the rule the operator's intent as it stood before the Start
   began (`captureOperatorStopIntent`; at boot the one taken before the control server
   binds). A Stop since then stands whichever way the Start ended: no window opens for it.
