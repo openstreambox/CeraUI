@@ -310,7 +310,8 @@ export function notificationRemove(name: string) {
 
 /**
  * Removes `name` live, as a typed and a separate pre-#183 frame. A client that
- * was offline is not told: a login is sent only what is shown now.
+ * was offline is sent no removal: its next login is sent what is shown now, and
+ * it drops the copies this process published that are no longer in that list.
  */
 export function notificationWithdraw(name: string) {
 	return removeNotification(name, true);
@@ -409,15 +410,30 @@ export function getPersistentNotifications(
 	return { show: notifications };
 }
 
+/**
+ * The standing notices for a client that signs in. The authenticated list is
+ * complete, so it names this process: the client drops the notices this
+ * process published that the list no longer holds, and keeps an earlier
+ * process's, which nothing here has looked at yet. The public subset names no
+ * process and only adds.
+ */
+export function getPersistentNotificationReplay(
+	isAuthed = false,
+	nowMs: number = getms(),
+) {
+	return {
+		...getPersistentNotifications(isAuthed, nowMs),
+		replay: true as const,
+		...(isAuthed ? { publisher } : {}),
+	};
+}
+
 export function notificationSendPersistent(
 	conn: MessageSocket,
 	isAuthed = false,
 ) {
 	conn.send(
-		buildMsg("notification", {
-			...getPersistentNotifications(isAuthed),
-			replay: true,
-		}),
+		buildMsg("notification", getPersistentNotificationReplay(isAuthed)),
 	);
 }
 
