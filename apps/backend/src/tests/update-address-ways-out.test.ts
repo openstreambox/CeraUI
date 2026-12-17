@@ -12,6 +12,7 @@ import {
 	logger,
 } from "../helpers/logger.ts";
 import * as run from "../helpers/run.ts";
+import { spawnWithTimeout } from "../helpers/spawn-policy.ts";
 import * as mocks from "../mocks/mock-service.ts";
 import * as config from "../modules/config.ts";
 import * as identity from "../modules/device-logs/boot-id.ts";
@@ -44,8 +45,21 @@ import {
 } from "../modules/system/image-apt-source.ts";
 import { getLog } from "../modules/system/logs.ts";
 import { forgetHeldAddressesForTest } from "../modules/system/update-address-secret.ts";
+import { updateChannelUrl } from "../modules/system/update-channel-url.ts";
+import {
+	clearUpdateNotice,
+	notifyUpdate,
+} from "../modules/system/update-orchestrator/notifications.ts";
+import { fetchAsOta } from "../modules/system/update-orchestrator/os-agent.ts";
+import {
+	checkOsManifestResult,
+	getOrchestratorWireState,
+	setOrchestratorStateForTest,
+} from "../modules/system/update-orchestrator/runtime.ts";
+import { initialOrchestratorState } from "../modules/system/update-orchestrator/types.ts";
 import * as updates from "../modules/system/update-settings.ts";
 import * as versions from "../modules/system/version-context.ts";
+import { getPersistentNotifications } from "../modules/ui/notifications.ts";
 import { listEventsProcedure } from "../rpc/procedures/events.procedure.ts";
 import {
 	bootId,
@@ -77,25 +91,30 @@ type Spelling = readonly [
 	/** The part as the line carries it. */
 	part: string,
 	line: (part: string) => string,
+	maskedLine?: (marker: string) => string,
 ];
 const SPELLINGS: readonly Spelling[] = [
 	[
 		"the address as it is",
 		"update_address",
 		PART,
-		(part) => `fetching https://${HOST}/${part}/stable/update.manifest`,
+		(part) =>
+			`fetching https://${HOST}/images/v1/${part}/stable/update.manifest`,
+		(marker) => `fetching https://${HOST}/${marker}`,
 	],
 	[
 		"the address inside JSON",
 		"update_address",
 		PART,
-		(part) => `{"from":"https:\\/\\/${HOST}\\/${part}\\/stable"}`,
+		(part) => `{"from":"https:\\/\\/${HOST}\\/images\\/${part}\\/stable"}`,
+		(marker) => `{"from":"https:\\/\\/${HOST}\\/${marker}"}`,
 	],
 	[
 		"the address percent-encoded",
 		"update_address",
 		PART,
-		(part) => `opened https%3A%2F%2F${HOST}%2F${part}%2Fstable`,
+		(part) => `opened https%3A%2F%2F${HOST}%2Fimages%2F${part}%2Fstable`,
+		(marker) => `opened https%3A%2F%2F${HOST}%2F${marker}`,
 	],
 	[
 		"the part in an apt list file name",
@@ -126,7 +145,9 @@ const SPELLINGS: readonly Spelling[] = [
 		"a replaced part behind the same host",
 		"update_address",
 		REPLACED,
-		(part) => `fetching https://${HOST}/${part}/stable/update.manifest`,
+		(part) =>
+			`fetching https://${HOST}/images/v1/${part}/stable/update.manifest`,
+		(marker) => `fetching https://${HOST}/${marker}`,
 	],
 	[
 		"the package source in a line apt writes",
@@ -170,11 +191,11 @@ const NAMES = SPELLINGS.map(([name], index) => [name, index] as const);
 const spelling = (index: number) => {
 	const found = SPELLINGS[index];
 	if (!found) throw new Error("unknown spelling");
-	const [, kind, part, line] = found;
+	const [, kind, part, line, maskedLine = line] = found;
 	return {
 		kind,
 		written: `r${index} ${line(part)}`,
-		cut: (marker: string) => `r${index} ${line(marker)}`,
+		cut: (marker: string) => `r${index} ${maskedLine(marker)}`,
 	};
 };
 
@@ -226,7 +247,7 @@ beforeAll(() => {
 		JSON.stringify({
 			schema: 1,
 			channel: "stable",
-			channelUrl: `https://${HOST}/${PART}`,
+			channelUrl: `https://${HOST}/images/v1/${PART}`,
 		}),
 	);
 	setImageAptSourceReaderForTest((file) => APT_FILES[file] ?? null);
@@ -675,6 +696,127 @@ describe("an address that is treated as carrying the package source's secret", (
 		expect(carriesImageAptSecret(text)).toBe(carries);
 	});
 });
+
+test("a manifest timeout keeps the whole channel path out of diagnostics", async () => {
+	const prefix = "images/v1";
+	const address = `https://${HOST}/${prefix}/${PART}`;
+	const save = (channelUrl: string) =>
+		updates.saveUpdateSettings(
+			updateSettingsSchema.parse({ channel: "stable", channelUrl }),
+		);
+	await save(address);
+	const initial = initialOrchestratorState(0);
+	const id = "synthetic-manifest-timeout";
+	try {
+		const timeout = new SpawnTimeoutError(
+			`curl ${address}/channels/stable/board.json`,
+		);
+		const result = await checkOsManifestResult("stable", async () => {
+			throw timeout;
+		});
+		const expected = `Spawn timed out: curl https://${HOST}/[REDACTED]`;
+		// A reason persisted by an older build can already have a partial mask.
+		const earlierReason = `Spawn timed out: curl https://${HOST}/[REDACTED]/v1/${PART}/channels/stable/board.json`;
+		clearRecentLogLines();
+		notifyUpdate({ kind: "refused", id, reason: earlierReason });
+		setOrchestratorStateForTest({ ...initial, failureReason: earlierReason });
+		expect(timeout.command).toBe(`curl https://${HOST}/[REDACTED]`);
+		expect(result).toMatchObject({ failed: true, reason: expected });
+		expect(getOrchestratorWireState().failure_reason).toBe(expected);
+		const notice = getPersistentNotifications(true).show.find(
+			(entry) => entry.name === `update:refused:${id}`,
+		);
+		expect(notice?.params?.reason).toBe(expected);
+		const logs = getRecentLogLines().join("\n");
+		expect(logs).toContain(expected);
+		expect(logs).not.toContain(PART);
+	} finally {
+		clearUpdateNotice("refused", id);
+		setOrchestratorStateForTest(initial);
+		await save(address);
+	}
+});
+
+test.each([
+	["Unicode hostname", "https://tést.example.invalid/images/short-key"],
+	[
+		"literal double quote",
+		'https://updates.example.invalid/images"prefix/short-key',
+	],
+	[
+		"literal backslash",
+		String.raw`https://updates.example.invalid/images\prefix/short-key`,
+	],
+])(
+	"manifest timeout diagnostics conceal the channel with %s",
+	async (_label, entered) => {
+		const save = (channelUrl: string) =>
+			updates.saveUpdateSettings(
+				updateSettingsSchema.parse({ channel: "stable", channelUrl }),
+			);
+		await save(entered);
+		const initial = initialOrchestratorState(0);
+		const id = "manifest-spelling-timeout";
+		try {
+			const rawRequest = `${entered}/channels/stable/board.json`;
+			const normalizedRequest = `${await updateChannelUrl()}/channels/stable/board.json`;
+			expect(normalizedRequest).not.toBe(rawRequest);
+			for (const request of [rawRequest, normalizedRequest]) {
+				let spawned: string | undefined;
+				let timeout: unknown;
+				const result = await checkOsManifestResult("stable", async () => {
+					await fetchAsOta(request, "/tmp/synthetic-manifest.json", 987, {
+						readUid: async () => "987",
+						run: async (argv, options) => {
+							spawned = argv.at(-1);
+							try {
+								return await spawnWithTimeout(argv, {
+									...options,
+									signal: AbortSignal.abort(),
+								});
+							} catch (error) {
+								timeout = error;
+								throw error;
+							}
+						},
+					});
+					return null;
+				});
+				expect(spawned).toBe(request);
+				expect(timeout).toBeInstanceOf(SpawnTimeoutError);
+				expect((timeout as SpawnTimeoutError).command).toEndWith("[REDACTED]");
+				expect((timeout as SpawnTimeoutError).command).not.toContain(
+					"short-key",
+				);
+				expect(result).toMatchObject({
+					failed: true,
+					reason: "manifest_fetch_failed",
+				});
+			}
+			const earlierReason = `Spawn timed out: curl ${entered}/channels/stable/board.json`;
+			clearRecentLogLines();
+			setOrchestratorStateForTest({ ...initial, failureReason: earlierReason });
+			notifyUpdate({ kind: "refused", id, reason: earlierReason });
+			const notice = getPersistentNotifications(true).show.find(
+				(entry) => entry.name === `update:refused:${id}`,
+			);
+			const redactor = buildRedactor(collectHeldSecrets());
+			expect(getOrchestratorWireState().failure_reason).not.toContain(
+				"short-key",
+			);
+			expect(notice?.params?.reason).toBeDefined();
+			expect(notice?.params?.reason).not.toContain("short-key");
+			expect(getRecentLogLines().join("\n")).not.toContain("short-key");
+			expect(
+				redactor.known(JSON.stringify({ reason: earlierReason })).text,
+			).not.toContain("short-key");
+		} finally {
+			clearUpdateNotice("refused", id);
+			setOrchestratorStateForTest(initial);
+			await save(`https://${HOST}/images/v1/${PART}`);
+		}
+	},
+);
 
 describe("a command shown in an error", () => {
 	test.each(NAMES)("cuts %s", (_name, index) => {

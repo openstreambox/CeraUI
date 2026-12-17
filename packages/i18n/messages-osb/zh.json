@@ -474,6 +474,8 @@
 	"carrying.idle": "没有客户端流量通过此设备",
 	"settings.updates.system.boardNotOffered": "此板上尚未提供更新。",
 	"settings.updates.channel.address": "图像通道地址",
+	"settings.updates.channel.showAddress": "显示更新地址",
+	"settings.updates.channel.hideAddress": "隐藏更新地址",
 	"settings.updates.channel.saveAddress": "保存地址",
 	"live.phone.home": "首页",
 	"live.phone.active": "检测到经过盒子的上传",
