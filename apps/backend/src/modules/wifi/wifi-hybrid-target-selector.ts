@@ -355,6 +355,7 @@ export async function selectConcurrentApInterface(
 			phy: parent.lifetime.wiphy,
 			preserveDevicePolicy: creation?.preserveDevicePolicy === true,
 			beforePolicy: creation?.beforePolicy,
+			onCreate: creation?.onCreate,
 			beforeCreate: async () => {
 				if (creation && !(await creation.beforeCreate())) return false;
 				const info = await interfaceRunner("iw", [

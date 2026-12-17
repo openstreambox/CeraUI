@@ -361,6 +361,16 @@ describe("Forget is in the network's details, not next to Connect", () => {
 	});
 });
 
+describe("long network names", () => {
+	it("wraps the name instead of cutting it to one line", () => {
+		const long = net("Hotel-Grand-Conference-Floor3-5G");
+		setup([long]);
+		const name = screen.getByText(long.ssid);
+		expect(name.className).not.toContain("truncate");
+		expect(name.className).toContain("break-words");
+	});
+});
+
 describe("only the network this radio is on through its own profile opens details from the row", () => {
 	// One scan, active flags included, reaches every radio while each radio keeps
 	// its own saved map and connection. A network another radio is on arrives

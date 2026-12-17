@@ -356,7 +356,7 @@ function askForget(ssid: string, uuid: string) {
 							<span class="flex items-center gap-1.5">
 								<span
 									class={cn(
-										'truncate text-sm font-medium',
+										'line-clamp-2 text-sm font-medium break-words',
 										network.active && 'text-primary',
 									)}
 									title={network.ssid}

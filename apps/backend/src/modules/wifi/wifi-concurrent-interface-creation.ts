@@ -73,6 +73,8 @@ export async function ensureConcurrentApInterface(
 	onRefusal?: (reason: AllocationFailure) => void,
 	creation?: {
 		readonly beforeCreate: () => Promise<boolean>;
+		/** Runs synchronously once every check passed, right before the add. */
+		readonly onCreate?: (() => void) | undefined;
 		readonly beforePolicy?: (() => Promise<boolean>) | undefined;
 		readonly preserveDevicePolicy?: boolean;
 		readonly phy?: number;
@@ -100,6 +102,7 @@ export async function ensureConcurrentApInterface(
 	if (creationPermit === false) return refuse("create-forbidden");
 	if (creation && (!(await creation.beforeCreate()) || !admitted()))
 		return refuse("admission-lost-after-lookup");
+	creation?.onCreate?.();
 	const target: ConcurrentApInterface = {
 		ifname,
 		created: true,
