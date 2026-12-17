@@ -517,7 +517,6 @@ describe("savedLaunchesRunning", () => {
 		srtla_port: 5000,
 		srt_latency: 2000,
 		max_br: 6000,
-		capture_unset: ["resolution", "framerate"],
 	};
 	const saved = {
 		pipeline: "rtmp",

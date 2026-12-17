@@ -103,7 +103,6 @@ import {
 	type RecoveryFailureReason,
 	type RestorationAttempt,
 	readArmedStreamMarker,
-	restorationLaunchOverride,
 	writeArmedStreamMarker,
 } from "./armed-stream-marker.ts";
 import { captureOperatorStopIntent } from "./operator-stop-intent.ts";
@@ -180,19 +179,13 @@ export function captureArmedStreamConfig(
 	if (audio.composition !== undefined) snapshot.composition = audio.composition;
 	copy("balancer");
 	copy("failover_rate_policy");
-	// The capture the Start dispatched, not a save made while it launched.
+	// The capture the Start dispatched, not a save made while it launched. A field
+	// it left unset (automatic) is omitted, so a restoration launches it unset.
 	const capture = pinnedLaunchedCapture();
-	if (capture !== undefined) {
-		const unset: string[] = [];
-		for (const key of LAUNCHED_CAPTURE_KEYS) {
+	if (capture !== undefined)
+		for (const key of LAUNCHED_CAPTURE_KEYS)
 			if (capture[key] !== undefined) snapshot[key] = capture[key];
-			else {
-				delete snapshot[key];
-				unset.push(key);
-			}
-		}
-		if (unset.length > 0) snapshot.capture_unset = unset;
-	}
+			else delete snapshot[key];
 	return snapshot as ArmedStreamConfig;
 }
 
@@ -418,7 +411,7 @@ async function defaultLaunch(
 			) as Partial<ArmedStreamConfig>;
 			const launchConfig = {
 				...unset,
-				...restorationLaunchOverride(admittedConfig),
+				...admittedConfig,
 				...startAudio.config,
 			};
 			const resolved = await validateConfig(launchConfig, startAudio).catch(
