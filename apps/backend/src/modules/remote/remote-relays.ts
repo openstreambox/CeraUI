@@ -287,12 +287,21 @@ function pickPreferredAccountId(relays: RelaysCache): string | undefined {
 	);
 }
 
+/**
+ * Fill an empty receiver choice from the relay list. A saved manual address,
+ * also one still missing its port, is a choice: no relay or account replaces it.
+ * So is a stream ID saved for a chosen relay: no account next to a manual one,
+ * which the account would push out, and no account key over a typed override.
+ * A stream ID without any receiver belongs to nothing and must not be sent to
+ * the relay picked here, so it does not count.
+ */
 export function computeSubscriptionPreload(
 	config: RuntimeConfig,
 	relays: RelaysCache,
 	providerId: string,
 ): boolean {
 	let modified = false;
+	let filled = false;
 
 	if (config.relay_server) {
 		const { providerId: selectedProvider } = parseNamespacedRelayId(
@@ -306,27 +315,34 @@ export function computeSubscriptionPreload(
 		}
 	}
 
+	// After a switch the cleared relay was the choice, not an address beside it.
+	if (!modified && !config.relay_server && config.srtla_addr) return false;
+	const relayChosen = !modified && Boolean(config.relay_server);
+
 	if (!config.relay_server) {
 		const serverId = pickPreferredServerId(relays);
 		if (serverId) {
 			config.relay_server = namespacedRelayId(providerId, serverId);
-			modified = true;
+			// Left over, it would pass for one chosen for this relay on the next list.
+			config.srt_streamid = undefined;
+			filled = true;
 		}
 	}
 
-	if (!config.relay_account) {
+	if (!config.relay_account && !(relayChosen && config.srt_streamid)) {
 		const accountId = pickPreferredAccountId(relays);
 		if (accountId) {
 			config.relay_account = namespacedRelayId(providerId, accountId);
 			const ingestKey = relays.accounts[accountId]?.ingest_key;
-			if (ingestKey) config.relay_streamid_override = ingestKey;
-			modified = true;
+			if (ingestKey && !(relayChosen && config.relay_streamid_override))
+				config.relay_streamid_override = ingestKey;
+			filled = true;
 		}
 	}
 
-	if (modified) config.detectionMethod = "subscription";
+	if (filled) config.detectionMethod = "subscription";
 
-	return modified;
+	return modified || filled;
 }
 
 export function autoPreloadSubscriptionRelays(): boolean {
