@@ -25,7 +25,7 @@ import { AppDialog } from '$lib/components/dialogs';
 import { Button } from '$lib/components/ui/button';
 import { getOperationPhase, osCommand } from '$lib/rpc/async-operation.svelte';
 import { rpc } from '$lib/rpc/client';
-import { getIsConnected, getIsStreaming, getUpdating } from '$lib/rpc/subscriptions.svelte';
+import { getIsConnected, getIsStreaming, getStatus, getUpdating } from '$lib/rpc/subscriptions.svelte';
 import { clearRebooting, getIsRebooting, markRebooting } from '$lib/stores/connection-ux.svelte';
 import { legacyInstallRunning } from '$lib/updates/legacy-install';
 import { cn } from '$lib/utils';
@@ -57,10 +57,12 @@ const updating = $derived(getUpdating());
 // In progress = an install the device has not finished; its terminal object
 // (success or failure) is retained by the store and must release the gate.
 const isUpdating = $derived(legacyInstallRunning(updating));
-const blocked = $derived(streaming || isUpdating);
+const phoneProtected = $derived(getStatus()?.phone_box && getStatus()?.carrying?.state !== 'idle');
+const powerBlocked = $derived(streaming || isUpdating || (phoneProtected && getStatus()?.carrying?.startup !== true));
+const blocked = $derived(streaming || isUpdating || phoneProtected);
 const blockedReason = $derived(
-	streaming
-		? m["settings.dialogs.blockedStreaming"]()
+	phoneProtected ? (getStatus()?.carrying?.state === 'streaming' ? m['live.phone.restartHold']() : (getStatus()?.carrying?.startup === true ? m['live.phone.restartChecking']() : m['live.phone.powerChecking']())) : streaming
+		? m["settings.dialogs.blockedStreamingPower"]()
 		: isUpdating
 			? m["settings.dialogs.blockedUpdating"]()
 			: '',
@@ -70,6 +72,7 @@ const blockedReason = $derived(
 type PendingAction = 'reboot' | 'poweroff';
 
 let confirmOpen = $state(false);
+let shutdownInhibited = $state(false);
 let pending = $state<PendingAction | null>(null);
 // Re-entry protection + in-flight state: reboot/poweroff each run through the
 // keyed async-operation machine (osCommand), so `busy` is derived from whichever
@@ -84,12 +87,12 @@ const confirmLabel = $derived(
 );
 const confirmBody = $derived(
 	pending === 'poweroff'
-		? m["settings.dialogs.powerOffConfirm"]()
-		: m["settings.dialogs.rebootConfirm"](),
+		? (getStatus()?.phone_box ? m["live.phone.powerOffCost"]() : m["settings.dialogs.powerOffConfirm"]())
+		: getStatus()?.phone_box ? m['live.phone.restartCost']() : m["settings.dialogs.rebootConfirm"](),
 );
 
 function request(action: PendingAction) {
-	if (blocked) return;
+	if (action === 'poweroff' ? powerBlocked : blocked) return;
 	pending = action;
 	confirmOpen = true;
 }
@@ -101,21 +104,30 @@ function request(action: PendingAction) {
 // failure-feedback toast. `confirmOnResolve` settles the op to `confirmed` the
 // moment the `{ success: true }` reply flushes (the reply always returns before
 // systemd takes the host down). A backend-refused op (streaming / updating guard)
-// returns `{ success: false }`, which osCommand classifies as a failure — it
-// toasts and we never advance to "rebooting"/close.
+// returns `{ success: false }`. The named device notification explains a typed
+// refusal; osCommand reports other failures. Neither advances to "rebooting"/close.
 async function confirmAction() {
 	const action = pending;
-	if (!action) return;
+	if (!action || (action === 'poweroff' ? powerBlocked : blocked)) return;
 	const result = await osCommand({
 		key: action,
 		target: action,
 		rpc: () => (action === 'reboot' ? rpc.system.reboot() : rpc.system.poweroff()),
 		confirmOnResolve: true,
-		failMessage: () => m["network.os.operationFailed"](),
+		failMessage: (result) => {
+			switch (result?.failureReason) {
+				case 'shutdown_inhibited': return m["settings.dialogs.shutdown_inhibited"]();
+				case 'other_users': return m["settings.dialogs.other_users"]();
+				case 'shutdown_unavailable': return m["settings.dialogs.shutdown_unavailable"]();
+				case 'shutdown_uncertain': return m["settings.dialogs.shutdown_uncertain"]();
+				default: return m["network.os.operationFailed"]();
+			}
+		},
 	});
+	shutdownInhibited = result?.failureReason === 'shutdown_inhibited';
 	pending = null;
 	// undefined → re-entry no-op or a thrown RPC (osCommand already toasted);
-	// success:false → refused op (osCommand already toasted). Either way, do NOT
+	// success:false → refused op (device notification). Either way, do NOT
 	// mark rebooting or close.
 	if (!result?.success) return;
 	if (action === 'reboot') {
@@ -191,7 +203,10 @@ $effect(() => {
 
 // Closing the dialog (esc / overlay / X) mid-countdown must stop the timer.
 $effect(() => {
-	if (!open && rebootPhase !== 'idle') resetReboot();
+	if (!open) {
+		shutdownInhibited = false;
+		if (rebootPhase !== 'idle') resetReboot();
+	}
 });
 
 onDestroy(stopCountdown);
@@ -260,6 +275,10 @@ function dismissRecovery() {
 				</div>
 			</div>
 		{:else}
+			{#if shutdownInhibited}
+				<p class="text-xs text-muted-foreground">{m["settings.dialogs.powerOverride"]()}</p>
+			{/if}
+
 		{#if blocked}
 			<!-- Why the actions are unavailable right now. -->
 			<div
@@ -310,7 +329,7 @@ function dismissRecovery() {
 				</div>
 				<Button
 					class="w-full gap-2"
-					disabled={blocked}
+					disabled={powerBlocked}
 					onclick={() => request('poweroff')}
 					variant="destructive"
 				>
@@ -328,7 +347,7 @@ function dismissRecovery() {
 	bind:open={confirmOpen}
 	destructive
 	onPrimary={confirmAction}
-	primaryDisabled={busy}
+	primaryDisabled={busy || (pending === 'poweroff' ? powerBlocked : blocked)}
 	primaryLabel={confirmLabel}
 	title={m["dialogs.areYouSure"]()}
 >
