@@ -33,7 +33,9 @@ Install post-acceptance limits: D8 Known gaps (c). Check wire reference:
   the refresh latch so Check answers and scheduled ticks can continue. Existing
   offers retain the documented wire precedence above; the failure survives in
   the port result and `lastCheckFailure`. A stream/concurrent-refresh refusal still
-  returns `busy` without clearing evidence.
+  returns `busy` without clearing evidence. Under mocks the shared
+  `runSoftwareUpdateCheck()` entry returns no error before calling refresh or
+  discovery, matching the legacy background loop and avoiding host APT effects.
 - **Only a complete check, or dpkg showing the offer installed, changes the "CeraLive update is available" notice.**
   The refresh must exit 0 having hit or fetched the `InRelease`/`Release` of every
   CeraLive source the check's own inventory lists (same URI and suite, no `Ign:`),
@@ -48,7 +50,10 @@ Install post-acceptance limits: D8 Known gaps (c). Check wire reference:
   the capable plan must be complete; CeraLive's source must be in the check's
   inventory; and every first-party candidate must be verified. Any other check
   changes nothing, not even to show a verified subset. "None pending" withdraws
-  only with #664's dpkg readback showing any stored offer installed. Besides such a
+  only with #664's dpkg readback showing any stored offer installed, or with
+  apt's own `apt-cache policy` answer for each instance not installed naming another
+  candidate or none (exactly one record of that package; a failed read, a
+  stderr warning, no output or a malformed answer keeps the offer). Besides such a
   check, only that readback in the update's own result step, for the offer the
   process shows, withdraws it. Both remove it live from connected tabs only, never
   at login. The advisory discovery itself and

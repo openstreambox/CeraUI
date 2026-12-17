@@ -58,6 +58,8 @@ export function fixture(
 		isStreamLive: () => true, // a local-only mirror is permitted mid-stream
 		readSlotSyncEvidence: async () => observed,
 		readRootSlots: async () => raucSlots("A"),
+		// No RAUC install waits for activation unless a case says so.
+		readStagedActivation: async () => "consumed" as const,
 		startSlotSync: async () => {
 			commands.push([
 				"systemctl",

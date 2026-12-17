@@ -32,6 +32,12 @@ export type AptScript = {
 	// A package's `apt-cache show --no-all-versions` text, instead of its candidate's record.
 	readonly records?: Readonly<Record<string, string>>;
 	readonly policyFails?: readonly string[];
+	// `apt-cache policy <name>` answers exactly this text instead of the package's record.
+	readonly policyText?: Readonly<Record<string, string>>;
+	// Names apt does not know at all: `apt-cache policy` exits 0 with no output.
+	readonly unknownToApt?: readonly string[];
+	// `apt-cache policy <name>` also prints this on stderr (e.g. an unreadable source).
+	readonly policyStderr?: Readonly<Record<string, string>>;
 	readonly inventory?: string;
 	// Installed with nothing pending (candidate equals installed).
 	readonly installed?: readonly AptPackage[];
@@ -386,8 +392,18 @@ function answer(script: AptScript) {
 			if (name === undefined) return ok(script.inventory ?? INVENTORY);
 			if (script.policyFails?.includes(name))
 				return { exitCode: 100, stdout: "", stderr: `E: ${name}\n` };
-			const pkg = present.find((candidate) => candidate.name === name);
-			if (pkg) return ok(policy(pkg));
+			const warning = script.policyStderr?.[name] ?? "";
+			const answer = (stdout: string) => ({ ...ok(stdout), stderr: warning });
+			const text = script.policyText?.[name];
+			if (text !== undefined) return answer(text);
+			if (script.unknownToApt?.includes(name)) return answer("");
+			// A package by name, or one instance by name:arch.
+			const pkg = present.find(
+				(candidate) =>
+					candidate.name === name ||
+					name === `${candidate.name}:${candidate.arch ?? "arm64"}`,
+			);
+			if (pkg) return answer(policy(pkg));
 		}
 		throw new Error(`unexpected APT command: ${JSON.stringify(argv)}`);
 	};

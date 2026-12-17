@@ -219,6 +219,8 @@ describe("N3 through the runtime: an unknown identity skips the tick, never disp
 			onlyMeteredCandidateExists: async () => false,
 			runPackageCheck: async () => null,
 			readSlotSyncEvidence: async () => evidence,
+			// No RAUC install waits for activation: the host is never asked.
+			readStagedActivation: async () => "consumed" as const,
 			startSlotSync: async () => {
 				starts++;
 			},
