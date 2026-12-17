@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, mock } from "bun:test";
 import { type GetCapabilitiesResult, SCHEMA_VERSION } from "@ceraui/cerastream";
 
 import type { RuntimeConfig } from "../helpers/config-schemas.ts";
+import { clearCapabilitiesCache } from "../modules/streaming/capabilities.ts";
 import { embeddedAudioActive } from "../modules/streaming/embedded-audio.ts";
 import {
 	getPipelineList,
@@ -69,6 +70,7 @@ describe("pipelines registry — audio_kind derivation (Task 13)", () => {
 	afterEach(async () => {
 		setMockHardware("rk3588");
 		await initPipelines();
+		clearCapabilitiesCache();
 	});
 
 	it("rtmp/srt are embedded; an audio-capable capture is selectable; a no-audio source is none", async () => {

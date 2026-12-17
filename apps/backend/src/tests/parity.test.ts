@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "bun:test";
 
 import { type GetCapabilitiesResult, SCHEMA_VERSION } from "@ceraui/cerastream";
 import { BITRATE_MAX, BITRATE_MIN } from "@ceraui/rpc/schemas";
+import { clearCapabilitiesCache } from "../modules/streaming/capabilities.ts";
 import type {
 	PipelineHardwareType,
 	VideoSource,
@@ -90,11 +91,10 @@ function provide(board: PipelineHardwareType) {
 }
 
 afterEach(async () => {
-	// Restore to a deterministic device baseline so this gate never leaks mock
-	// state into sibling pipeline tests. Use the mock provider to ensure a
-	// consistent registry state.
+	// Restore the hardware baseline and discard the mock engine's snapshot.
 	setMockHardware("rk3588");
 	await initPipelines(provide("rk3588"));
+	clearCapabilitiesCache();
 });
 
 describe("capability contract regression gate", () => {

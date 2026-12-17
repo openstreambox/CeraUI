@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "bun:test";
 
 import { type GetCapabilitiesResult, SCHEMA_VERSION } from "@ceraui/cerastream";
 import { pipelinesMessageSchema } from "@ceraui/rpc/schemas";
+import { clearCapabilitiesCache } from "../modules/streaming/capabilities.ts";
 import {
 	getPipelineList,
 	getPipelinesMessage,
@@ -72,10 +73,17 @@ const N100 = caps([
 	source("test"),
 ]);
 
+const unavailableEngine = {
+	fetchEngineCapabilities: async () => {
+		throw new Error("Engine unavailable");
+	},
+};
+
 afterEach(async () => {
-	// Restore the default table-derived contract + a deterministic device baseline.
+	// Restore the hardware baseline and discard the mock engine's snapshot.
 	setMockHardware("rk3588");
-	await initPipelines();
+	clearCapabilitiesCache();
+	await initPipelines(unavailableEngine);
 });
 
 describe("getPipelines derives from the capability contract", () => {
@@ -111,9 +119,10 @@ describe("getPipelines derives from the capability contract", () => {
 		expect(v4l?.source).toBe("v4l_mjpeg");
 	});
 
-	it("default (table-derived) contract: n100 derives the per-board list minus decklink", async () => {
+	it("cached n100 contract: derives the per-board list minus decklink", async () => {
 		setMockHardware("n100");
-		await initPipelines();
+		await initPipelines(provide(N100));
+		await initPipelines(unavailableEngine);
 
 		const ids = Object.keys(getPipelineList());
 		expect(ids).not.toContain("decklink");
@@ -123,9 +132,10 @@ describe("getPipelines derives from the capability contract", () => {
 		expect(ids).toContain("test");
 	});
 
-	it("default (table-derived) contract: rk3588 message validates and excludes decklink", async () => {
+	it("cached rk3588 contract: message validates and excludes decklink", async () => {
 		setMockHardware("rk3588");
-		await initPipelines();
+		await initPipelines(provide(RK3588));
+		await initPipelines(unavailableEngine);
 
 		const message = getPipelinesMessage();
 		expect(pipelinesMessageSchema.safeParse(message).success).toBe(true);

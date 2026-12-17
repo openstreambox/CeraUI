@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
 	CerastreamConnectionError,
 	type GetCapabilitiesResult,
@@ -112,6 +112,7 @@ const noDevices = async (): Promise<ListDevicesResult> => ({ devices: [] });
 beforeEach(() => {
 	clearCapabilitiesCache();
 });
+afterEach(clearCapabilitiesCache);
 
 describe("getCapabilities — device_modes fold", () => {
 	test("folds list-devices caps into grouped device_modes keyed by input_id", async () => {
