@@ -142,6 +142,31 @@ test("empty file marks health without reading the secret into JavaScript", async
 		),
 	).not.toContain("readFileSync");
 });
+test("a hand-over removes the credential only once it is kept elsewhere", async () => {
+	const f = fixture();
+	const file = join(f.dir, "private", "credential");
+	let offered = 0;
+	const keep = (answer: boolean) => (path: string) => {
+		offered++;
+		expect(path).toBe(file);
+		return answer;
+	};
+	await f.owner.handOver(keep(true));
+	expect(offered).toBe(0);
+	await f.owner.set("earlier");
+	await f.owner.handOver(keep(false));
+	expect(existsSync(file)).toBe(true);
+	await expect(
+		f.owner.handOver(() => {
+			throw new Error("not stored");
+		}),
+	).rejects.toThrow("not stored");
+	expect(existsSync(file)).toBe(true);
+	await f.owner.handOver(keep(true));
+	expect(existsSync(file)).toBe(false);
+	expect(offered).toBe(2);
+	expect(f.owner.status().configured).toBe(false);
+});
 test("relay errors never escape through replies, status or logs", async () => {
 	const f = fixture();
 	const secret = "sensitive-sentinel";

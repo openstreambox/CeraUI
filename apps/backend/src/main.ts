@@ -1,4 +1,4 @@
-import { moblinkOwner, stopMoblinkRelay } from "./modules/moblink/runtime";
+import { restoreMoblink, stopMoblinkRelay } from "./modules/moblink/runtime";
 import {
 	initCarrying,
 	tickCarrying,
@@ -712,7 +712,7 @@ await guardNonCritical("mock-preview", () => {
 	startMockPreviewServer();
 });
 
-await moblinkOwner.restore();
+await restoreMoblink();
 void guardNonCritical("boot-record", async () => {
 	await initRevisions();
 	await logBootRecord();
