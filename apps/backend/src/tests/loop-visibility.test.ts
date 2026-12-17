@@ -24,7 +24,11 @@ import {
 	type DeviceStatsDeps,
 } from "../modules/system/device-stats.ts";
 import { addClient, broadcast, removeClient } from "../rpc/events.ts";
-import { startHeartbeat, stopHeartbeat } from "../rpc/heartbeat.ts";
+import {
+	onHeartbeatTick,
+	startHeartbeat,
+	stopHeartbeat,
+} from "../rpc/heartbeat.ts";
 import type { AppWebSocket } from "../rpc/types.ts";
 
 interface CapturedRecord {
@@ -166,6 +170,81 @@ describe("loop visibility — device-stats", () => {
 		});
 	});
 
+	test("an unchanged tick is not logged again before the heartbeat interval", async () => {
+		await withCapture("debug", async (records) => {
+			let now = 1_000;
+			const deps = healthyDeps({ now: () => now });
+			const state = createDeviceStatsState();
+			for (let i = 0; i < 6; i++) {
+				await collectDeviceStats(deps, state);
+				now += 5_000;
+			}
+			await flush();
+
+			// The first tick has no earlier sample to rate against, so the
+			// interface rates arrive on the second: that change is logged, the
+			// four steady ticks after it are not.
+			const ticks = records.filter((r) => r.message === "device-stats tick");
+			expect(
+				ticks.map((t) => (t.signals as Record<string, string>).ifaceRxTx),
+			).toEqual(["null", "ok"]);
+		});
+	});
+
+	test("a tick whose signal summary changed is logged", async () => {
+		await withCapture("debug", async (records) => {
+			let now = 1_000;
+			let loadReadable = true;
+			const base = healthyDeps();
+			const deps = healthyDeps({
+				now: () => now,
+				readText: async (path) => {
+					if (path === "/proc/loadavg" && !loadReadable) {
+						throw new Error("ENOENT: /proc/loadavg");
+					}
+					return base.readText(path);
+				},
+			});
+			const state = createDeviceStatsState();
+			await collectDeviceStats(deps, state);
+			now += 5_000;
+			loadReadable = false;
+			await collectDeviceStats(deps, state);
+			now += 5_000;
+			await collectDeviceStats(deps, state);
+			now += 5_000;
+			loadReadable = true;
+			await collectDeviceStats(deps, state);
+			await flush();
+
+			const ticks = records.filter((r) => r.message === "device-stats tick");
+			expect(
+				ticks.map((t) => (t.signals as Record<string, string>).cpuLoad1),
+			).toEqual(["ok", "null", "ok"]);
+		});
+	});
+
+	test("an unchanged tick is logged again after the heartbeat interval", async () => {
+		await withCapture("debug", async (records) => {
+			let now = 1_000;
+			const deps = healthyDeps({ now: () => now });
+			const state = createDeviceStatsState();
+			// Two ticks to reach a steady summary (rates need an earlier sample).
+			await collectDeviceStats(deps, state);
+			now += 5_000;
+			await collectDeviceStats(deps, state);
+			now += 15 * 60_000 - 1;
+			await collectDeviceStats(deps, state);
+			now += 1;
+			await collectDeviceStats(deps, state);
+			await flush();
+
+			expect(
+				records.filter((r) => r.message === "device-stats tick"),
+			).toHaveLength(3);
+		});
+	});
+
 	test("a forced collector failure logs a WARN naming the signal", async () => {
 		await withCapture("warn", async (records) => {
 			const deps = healthyDeps({
@@ -218,6 +297,31 @@ describe("loop visibility — heartbeat + broadcast", () => {
 			expect(ticks.length).toBeGreaterThan(0);
 			expect(typeof ticks[0]?.tick).toBe("number");
 		});
+	});
+
+	test("at debug, only the first heartbeat tick is logged before the heartbeat interval", async () => {
+		let pings = 0;
+		const stop = onHeartbeatTick(() => {
+			pings++;
+		});
+		try {
+			await withCapture("debug", async (records) => {
+				startHeartbeat(5);
+				try {
+					await new Promise((resolve) => setTimeout(resolve, 60));
+				} finally {
+					stopHeartbeat();
+				}
+				await flush();
+
+				expect(pings).toBeGreaterThan(2);
+				expect(
+					records.filter((r) => r.message === "heartbeat tick"),
+				).toHaveLength(1);
+			});
+		} finally {
+			stop();
+		}
 	});
 
 	test("at debug, a broadcast logs the event name and client count", async () => {
