@@ -1,5 +1,6 @@
 import { afterAll, afterEach, expect, spyOn, test } from "bun:test";
 import { logger } from "../helpers/logger.ts";
+import { operatorStageRefusal } from "../modules/system/update-orchestrator/os-stage-admission-diagnostics.ts";
 import { requireAdmissionSnapshot } from "../modules/system/update-orchestrator/os-stage-admission-snapshot.ts";
 import { OsStageError } from "../modules/system/update-orchestrator/os-stage-error.ts";
 import { observeRaucStage } from "../modules/system/update-orchestrator/os-stage-observation.ts";
@@ -190,4 +191,22 @@ test("an unsafe wrapper keeps the admission diagnostics of its cause", () => {
 			diagnostics: { refusal: "own" },
 		}).diagnostics,
 	).toEqual({ refusal: "own" });
+});
+
+test.each(cases)(
+	"gives the operator a reason only for an unproven running slot (%s)",
+	(predicate, change) => {
+		// Given one failing predicate against the complete Rock observation.
+		const current = change === null ? null : { ...baseline, ...change };
+		// When Install asks why the OS stage is not ready.
+		const reason = operatorStageRefusal(current);
+		// Then only a running slot that has not proven itself names a reason.
+		expect(reason).toBe(
+			predicate === "booted-unhealthy" ? "slot_health_pending" : undefined,
+		);
+	},
+);
+
+test("gives no operator reason for a ready observation", () => {
+	expect(operatorStageRefusal(baseline)).toBeUndefined();
 });

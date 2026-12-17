@@ -377,6 +377,7 @@
 	"settings.updates.packages.checkOnly": "Verificar somente pacotes",
 	"settings.updates.system.checkAll": "Verificar sistema e pacotes",
 	"settings.updates.refusal.osRecoveryUnproven": "Uma atualização do sistema foi interrompida e o dispositivo ainda não consegue comprovar o que ela deixou na outra cópia do sistema, então as atualizações do sistema continuam pausadas. Você pode continuar transmitindo. Verifique novamente mais tarde. Se esta mensagem continuar, entre em contato com o suporte e inclua o log do sistema.",
+	"settings.updates.refusal.slotHealthPending": "O sistema em execução ainda não foi confirmado como saudável desde esta reinicialização, então uma atualização do sistema ainda não pode começar. Você pode continuar transmitindo. Tente de novo em alguns minutos. Se esta mensagem continuar, reinicie o dispositivo.",
 	"settings.updates.automation.packagesCheck": "Verificar atualizações de pacotes automaticamente",
 	"settings.updates.automation.packagesNeutral": "Atualizações automáticas de pacotes",
 	"settings.updates.automation.packagesManualHint": "Neste dispositivo, as atualizações de pacotes são instaladas manualmente.",
