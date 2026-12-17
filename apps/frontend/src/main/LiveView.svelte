@@ -190,9 +190,16 @@ const stopStuckBanner = $derived(!stopRestartRequired && getStopStuckBannerVisib
 // is_streaming=false arrives (isStreaming is still true while `stopping`).
 const optimisticIsStreaming = $derived(isStreaming || streamingOptimismState === 'starting');
 
-const configChangeApplying = $derived(isConfigChangeInFlight(getConfigChange()));
+const engineConfigApplying = $derived(isConfigChangeInFlight(getConfigChange()));
+// The device's own capture refresh also reconfigures the running stream, under
+// its connection-restarting flag: no settings changed and the stream stays
+// live, so neither banner says otherwise.
+const ownRefresh = $derived(getStatus()?.connection_restarting === true);
+const configChangeApplying = $derived(engineConfigApplying && !ownRefresh);
 const configChangePending = $derived(
-	getStatus(true)?.stream_lifecycle === 'reconfiguring' && !configChangeApplying,
+	getStatus(true)?.stream_lifecycle === 'reconfiguring' &&
+		!engineConfigApplying &&
+		!ownRefresh,
 );
 
 // A supervised connection restart (the stale-link tap, or the device's own
@@ -233,7 +240,7 @@ const liveAudioSettingsReady = $derived(
 		isStreaming &&
 		streamingOptimismState === 'idle' &&
 		config !== undefined &&
-		!configChangeApplying &&
+		!engineConfigApplying &&
 		!configChangePending &&
 		(streamLifecycle === undefined || streamLifecycle === 'streaming'),
 );

@@ -360,3 +360,29 @@ boot/invocation/cgroup and session/destination identity, current owner leases an
 source witnesses, durable publication generation and applied-map proof, and
 reattached telemetry/control. Sender existence and engine streaming status do not
 prove media delivery or an uninterrupted receiver connection.
+
+### HDMI refresh after a source return [EXISTS]
+
+`capture-return-refresh.ts` re-sends the running pipeline once the capture source
+has returned and the capture events have settled, because the engine's audio leg
+stays silent until its graph is rebuilt. It is not a second session owner: the
+change goes through the same reconfigure path, and any Start through the same
+admission.
+
+When the change fails, the refresh may start the stream again, but only from the
+release of the stream that it changed. It follows the session from right before
+the change goes out, and the first of these ends the wait for good: the engine
+released that stream (Idle), the same stream runs again, another Start took the
+session, a Stop handed the session to its own successor, or an operator Stop. Only
+the release leads to a Start. A stream that runs again and is lost later belongs
+to the recovery for that later loss, not to the refresh.
+
+Limits on the same boot:
+
+- The wait, the refresh budget and the last check of the saved settings are kept
+  in memory. After a backend restart nothing resumes them, and stream restoration
+  decides alone, from its marker.
+- The refresh does not disarm that marker when its change fails and no Start
+  follows. A backend restart on the same boot can then bring back the stream that
+  ran. Only an operator Stop, or a restart or reconnect attempt that the saved
+  settings check ended, gives the restoration up. A reboot drops the marker.

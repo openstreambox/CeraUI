@@ -78,16 +78,22 @@ function fixture(overrides: Partial<StreamSessionOrchestratorDeps> = {}) {
 		spyOn(orchestrator, "getStreamSessionSnapshot").mockImplementation(
 			session.snapshot,
 		),
-		spyOn(runtime, "start").mockResolvedValue({ success: true }) as Mock<
-			typeof runtime.start
-		>,
 	);
+	const runtimeStart = spyOn(runtime, "start").mockResolvedValue({
+		success: true,
+	}) as Mock<typeof runtime.start>;
+	spies.push(runtimeStart);
 	const launch = async () => {};
+	const reconnectFailures: Parameters<ConnectionRestartDeps["reconnect"]>[1][] =
+		[];
 	return {
+		reconnectFailures,
 		session,
 		calls,
 		origins: () => origins,
 		runtimeStops: () => runtimeStops,
+		/** Launches that read the saved settings (the restart's own Starts). */
+		savedLaunches: () => runtimeStart.mock.calls.length,
 		/** The stream as the operator started it. */
 		startLive: async () => {
 			expect((await start({ origin: "ui", launch })).result).toBe("started");
@@ -134,15 +140,22 @@ function fixture(overrides: Partial<StreamSessionOrchestratorDeps> = {}) {
 				state: "idle",
 				streaming: false,
 			}),
-		linkRestart: async (options: { readonly inputLost?: boolean } = {}) => {
+		linkRestart: async (
+			options: {
+				readonly inputLost?: boolean;
+				readonly inputReturned?: boolean;
+				readonly launchCurrent?: () => boolean;
+			} = {},
+		) => {
 			const deps: ConnectionRestartDeps = {
 				...(await connectionRestartDeps("link-recovery")),
 				generation: () => session.snapshot().generation,
 				isStreaming: () => live,
 				beginRestart: () => () => {},
 				announce: (kind) => calls.push(`announce:${kind}`),
-				reconnect: () => {
+				reconnect: (_stillWanted, failure) => {
 					calls.push("reconnect");
+					reconnectFailures.push(failure);
 				},
 				announceFailure: (failed) => calls.push(`failed:${failed}`),
 				holdRestoration: () => () => calls.push("spend-restoration"),
@@ -353,5 +366,133 @@ test("an operator Stop, then the engine going idle, while the link restart's Sto
 	expect((await operator).result).toBe("stopped");
 	expect(await link.done).toBe("cancelled");
 	expect(f.origins()).toEqual(["ui"]);
+	expect(f.session.snapshot().state).toBe("idle");
+});
+
+/*
+  A caller's launch check (`launchCurrent`): the capture refresh restarts
+  only while the saved launch settings and the live mute are what they were.
+  A save or a mute that lands while the restart's Start waits must keep that
+  Start from launching, after the modem wait and right before the launch reads
+  the saved settings, and must not hand the stream to the reconnect window.
+*/
+
+test("a save during the restart Start's modem wait keeps it from launching", async () => {
+	let holding = false;
+	let current = true;
+	const f = fixture({
+		modemAdmissionWait: {
+			held: () => holding,
+			onRelease: () => () => {},
+			beginWait: () => {
+				// The operator saves a USB microphone while the Start waits.
+				current = false;
+				holding = false;
+				return () => {};
+			},
+			budgetMs: 5_000,
+		},
+	});
+	await f.startLive();
+	holding = true;
+	const link = await f.linkRestart({
+		inputReturned: true,
+		launchCurrent: () => current,
+	});
+	expect(link.result).toBe("restarting");
+	expect(await link.done).toBe("cancelled");
+	expect(f.savedLaunches()).toBe(0);
+	expect(f.calls).not.toContain("reconnect");
+	expect(f.session.snapshot().state).toBe("idle");
+});
+
+test("a save during the restart's Stop leaves the stream idle and spends its restoration", async () => {
+	const f = fixture();
+	await f.startLive();
+	const link = await f.linkRestart({
+		inputReturned: true,
+		// The operator saved a USB microphone while the restart stopped HDMI:
+		// the restart asks the check first once its Stop settled.
+		launchCurrent: () => false,
+	});
+	expect(await link.done).toBe("cancelled");
+	expect(f.savedLaunches()).toBe(0);
+	expect(f.session.snapshot().state).toBe("idle");
+	// A backend restart on this boot must not bring the old stream back.
+	expect(f.calls).toEqual(["spend-restoration"]);
+});
+
+test("a save after the restart Start's admission keeps it from reading the saved settings", async () => {
+	let armed = false;
+	let current = true;
+	const f = fixture({
+		admitUpdate: async () => {
+			// The update check yields after admission: a mute lands meanwhile.
+			if (armed) current = false;
+			return { allowed: true };
+		},
+	});
+	await f.startLive();
+	armed = true;
+	const link = await f.linkRestart({
+		inputReturned: true,
+		launchCurrent: () => current,
+	});
+	expect(await link.done).toBe("cancelled");
+	expect(f.savedLaunches()).toBe(0);
+	expect(f.calls).not.toContain("reconnect");
+	expect(f.session.snapshot().state).toBe("idle");
+});
+
+test("a restart whose launch is still current starts, and a failed Start hands the check to the window", async () => {
+	const f = fixture();
+	await f.startLive();
+	const link = await f.linkRestart({
+		inputReturned: true,
+		launchCurrent: () => true,
+	});
+	expect(await link.done).toBe("started");
+	expect(f.savedLaunches()).toBe(1);
+
+	let current = true;
+	const g = fixture();
+	await g.startLive();
+	(runtime.start as Mock<typeof runtime.start>).mockResolvedValue({
+		success: false,
+		error: "receiver unreachable",
+		phase: "connect",
+	});
+	const failing = await g.linkRestart({
+		inputReturned: true,
+		launchCurrent: () => current,
+	});
+	expect(await failing.done).toBe("failed");
+	expect(g.calls).toContain("reconnect");
+	const handed = g.reconnectFailures.at(-1)?.launchCurrent;
+	expect(handed?.()).toBe(true);
+	current = false;
+	expect(handed?.()).toBe(false);
+});
+
+test("a save after the restart's launch went out, then a failed Start, opens no reconnect window", async () => {
+	let current = true;
+	const f = fixture();
+	await f.startLive();
+	(runtime.start as Mock<typeof runtime.start>).mockImplementation(async () => {
+		// The launch has read the saved settings; a save lands before it fails.
+		current = false;
+		return {
+			success: false,
+			error: "receiver unreachable",
+			phase: "connect",
+		};
+	});
+	const link = await f.linkRestart({
+		inputReturned: true,
+		launchCurrent: () => current,
+	});
+	expect(await link.done).toBe("cancelled");
+	expect(f.savedLaunches()).toBe(1);
+	expect(f.calls).toEqual(["spend-restoration"]);
 	expect(f.session.snapshot().state).toBe("idle");
 });

@@ -376,6 +376,129 @@ describe("the reconnect window after every link was lost", () => {
 		expect(f.reconnect.status()).toBeNull();
 	});
 
+	test("a restart's launch check rides every attempt of the window it opened", async () => {
+		let current = true;
+		const f = fixture();
+		f.reconnect.afterRestartStartFailed({
+			totalLoss: true,
+			launchCurrent: () => current,
+		});
+		await f.advance(5_000);
+		await f.setLinks(["10.0.0.2"]);
+		expect(f.attempts()).toBe(1);
+		const wanted = f.wanted.at(-1);
+		expect(wanted?.()).toBe(true);
+		// A save or a live mute since the restart: no attempt may launch it.
+		current = false;
+		expect(wanted?.()).toBe(false);
+	});
+
+	test("Keep trying is the streamer's own Start: the restart's launch check no longer applies", async () => {
+		let current = true;
+		const f = fixture();
+		f.reconnect.afterRestartStartFailed({
+			totalLoss: true,
+			launchCurrent: () => current,
+		});
+		await f.advance(120_000);
+		expect(f.reconnect.status()?.state).toBe("expired");
+		current = false;
+		await f.setLinks(["10.0.0.2"]);
+		let asked: boolean | undefined;
+		f.nextStart(async () => {
+			asked = f.wanted.at(-1)?.();
+			return { result: "started" };
+		});
+		expect(f.reconnect.keepTrying("tok-1")).toBe("reconnecting");
+		await f.flush();
+		expect(asked).toBe(true);
+	});
+
+	test("Keep trying during an attempt the restart's check would refuse lets that attempt start", async () => {
+		let current = true;
+		const f = fixture();
+		f.reconnect.afterRestartStartFailed({
+			totalLoss: true,
+			launchCurrent: () => current,
+		});
+		await f.advance(5_000);
+		const pending = Promise.withResolvers<StartResult>();
+		f.nextStart(() => pending.promise);
+		await f.setLinks(["10.0.0.2"]);
+		expect(f.attempts()).toBe(1);
+		const wanted = f.wanted.at(-1);
+		// A USB microphone saved while the attempt waits, then Keep trying.
+		current = false;
+		expect(f.reconnect.keepTrying("tok-1")).toBe("reconnecting");
+		// The attempt now launches for the streamer, with what is saved now.
+		expect(wanted?.()).toBe(true);
+		pending.resolve({ result: "started" });
+		await f.flush();
+		expect(f.reconnect.status()).toBeNull();
+		expect(f.calls.some((call) => call.startsWith("spend-restoration"))).toBe(
+			false,
+		);
+	});
+
+	test("an attempt the restart's check refused just before Keep trying leaves the new window to try again", async () => {
+		let current = true;
+		const f = fixture();
+		f.reconnect.afterRestartStartFailed({
+			totalLoss: true,
+			launchCurrent: () => current,
+		});
+		await f.advance(5_000);
+		const pending = Promise.withResolvers<StartResult>();
+		f.nextStart(() => pending.promise);
+		await f.setLinks(["10.0.0.2"]);
+		expect(f.attempts()).toBe(1);
+		// The check refused the launch; Keep trying lands before the result.
+		current = false;
+		expect(f.wanted.at(-1)?.()).toBe(false);
+		pending.resolve({ result: "cancelled" });
+		expect(f.reconnect.keepTrying("tok-1")).toBe("reconnecting");
+		await f.flush();
+		expect(f.reconnect.status()).toMatchObject({
+			state: "reconnecting",
+			token: "tok-2",
+		});
+		expect(f.calls.some((call) => call.startsWith("spend-restoration"))).toBe(
+			false,
+		);
+		f.nextStart(async () => ({ result: "started" }));
+		await f.advance(60_000);
+		expect(f.attempts()).toBe(2);
+		expect(f.reconnect.status()).toBeNull();
+	});
+
+	test("an attempt Keep trying let through that the engine then cancelled is final", async () => {
+		let current = true;
+		const f = fixture();
+		f.reconnect.afterRestartStartFailed({
+			totalLoss: true,
+			launchCurrent: () => current,
+		});
+		await f.advance(5_000);
+		const pending = Promise.withResolvers<StartResult>();
+		f.nextStart(() => pending.promise);
+		await f.setLinks(["10.0.0.2"]);
+		expect(f.attempts()).toBe(1);
+		// The saved settings changed, then Keep trying made the attempt the
+		// streamer's own: its launch goes ahead, and the engine cancels it.
+		current = false;
+		expect(f.reconnect.keepTrying("tok-1")).toBe("reconnecting");
+		expect(f.wanted.at(-1)?.()).toBe(true);
+		pending.resolve({ result: "cancelled" });
+		await f.flush();
+		expect(f.reconnect.status()).toBeNull();
+		expect(f.calls.some((call) => call.startsWith("spend-restoration"))).toBe(
+			true,
+		);
+		f.nextStart(async () => ({ result: "started" }));
+		await f.advance(60_000);
+		expect(f.attempts()).toBe(1);
+	});
+
 	test("Keep trying after expiry with no link waits a full window for one", async () => {
 		const f = fixture({ maxMs: 60_000 });
 		f.lose();
@@ -480,6 +603,42 @@ describe("the reconnect window after every link was lost", () => {
 		await f.advance(30_000);
 		expect(f.reconnect.status()?.state).toBe("expired");
 		expect(f.markers.armed).toBeUndefined();
+	});
+
+	test("a save the restart's check refuses spends the marker and arms nothing until Keep trying", async () => {
+		let current = true;
+		const f = fixture();
+		f.reconnect.afterRestartStartFailed({
+			totalLoss: true,
+			launchCurrent: () => current,
+		});
+		expect(f.markers.armed).toBe("rearmed");
+		// Another receiver saved: the check keeps the saved settings off air,
+		// so restoration may bring back neither them nor the old stream.
+		current = false;
+		f.setNextMarker("receiver B");
+		f.reconnect.savedLaunchChanged();
+		expect(f.markers.armed).toBeUndefined();
+		expect(f.calls).toContain("spend-restoration:rearmed");
+		// Keep trying launches the saved settings as the streamer's own Start.
+		expect(f.reconnect.keepTrying("tok-1")).toBe("reconnecting");
+		expect(f.markers.armed).toBe("receiver B");
+	});
+
+	test("a save the restart's check refuses spends the marker with automatic reconnect turned off", async () => {
+		let current = true;
+		const f = fixture();
+		f.reconnect.afterRestartStartFailed({
+			totalLoss: true,
+			launchCurrent: () => current,
+		});
+		expect(f.markers.armed).toBe("rearmed");
+		f.setEnabled(false);
+		current = false;
+		f.setNextMarker("receiver B");
+		f.reconnect.savedLaunchChanged();
+		expect(f.markers.armed).toBeUndefined();
+		expect(f.calls).toContain("spend-restoration:rearmed");
 	});
 
 	test("a cancelled retry spends the newest marker after a save", async () => {
