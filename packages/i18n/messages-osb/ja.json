@@ -762,5 +762,9 @@
 	"network.changeSafety.notice.make": "変更する",
 	"network.changeSafety.notice.leave": "元に戻したままにする",
 	"network.changeSafety.kept.undo": "直前のネットワーク変更を元に戻す",
-	"network.changeSafety.summary.ethernetRole": "{ifname} のポート役割の変更"
+	"network.changeSafety.summary.ethernetRole": "{ifname} のポート役割の変更",
+	"network.view.wifiLooking": "WiFiアダプターを検索中",
+	"network.view.wifiLookingBody": "起動処理が続いています。アダプターが見つかり次第、ここに表示されます。",
+	"network.view.modemsLooking": "モデムを検索中",
+	"network.view.modemsLookingBody": "起動処理が続いています。モデムが見つかり次第、ここに表示されます。"
 }

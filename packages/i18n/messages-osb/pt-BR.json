@@ -762,5 +762,9 @@
 	"network.changeSafety.notice.make": "Fazer a mudança",
 	"network.changeSafety.notice.leave": "Deixar desfeita",
 	"network.changeSafety.kept.undo": "Desfazer a última mudança de rede",
-	"network.changeSafety.summary.ethernetRole": "Mudança da função da porta {ifname}"
+	"network.changeSafety.summary.ethernetRole": "Mudança da função da porta {ifname}",
+	"network.view.wifiLooking": "Procurando adaptadores WiFi",
+	"network.view.wifiLookingBody": "A inicialização ainda não terminou. Um adaptador aparece aqui assim que for encontrado.",
+	"network.view.modemsLooking": "Procurando modems",
+	"network.view.modemsLookingBody": "A inicialização ainda não terminou. Um modem aparece aqui assim que for encontrado."
 }

@@ -762,5 +762,9 @@
 	"network.changeSafety.notice.make": "Make the change",
 	"network.changeSafety.notice.leave": "Leave it undone",
 	"network.changeSafety.kept.undo": "Undo the last network change",
-	"network.changeSafety.summary.ethernetRole": "Port role change on {ifname}"
+	"network.changeSafety.summary.ethernetRole": "Port role change on {ifname}",
+	"network.view.wifiLooking": "Looking for Wi-Fi adapters",
+	"network.view.wifiLookingBody": "Still starting up. An adapter appears here as soon as it is found.",
+	"network.view.modemsLooking": "Looking for modems",
+	"network.view.modemsLookingBody": "Still starting up. A modem appears here as soon as it is found."
 }
