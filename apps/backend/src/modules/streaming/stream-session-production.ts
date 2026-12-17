@@ -14,12 +14,14 @@ import { closeAdapterLeases } from "./adapter-leases.ts";
 import {
 	holdArmedStreamMarker,
 	noteStreamStopped,
+	readArmedStreamMarker,
 } from "./armed-stream-marker.ts";
 import { asrcProbeRemainingMs } from "./audio.ts";
 import {
 	broadcastConfigChangePhase,
 	changeEngineRuntimeConfig,
 } from "./config-change-bridge.ts";
+import { onInputSwitchEnd } from "./config-change-staging.ts";
 import { requestEngineReachabilityCheck } from "./engine-control-loss.ts";
 import { currentRuntimeObservationUncertainty } from "./engine-runtime-observation.ts";
 import { queryEngineRuntimeStreaming } from "./engine-runtime-state.ts";
@@ -68,7 +70,10 @@ import {
 	updateStreamLifecycleState,
 } from "./stream-lifecycle-status.ts";
 import { publishStreamSessionUnconfirmed } from "./stream-liveness.ts";
-import type { StreamSessionOrchestratorDeps } from "./stream-session-orchestrator.ts";
+import {
+	type StreamSessionOrchestratorDeps,
+	streamLiveness,
+} from "./stream-session-orchestrator.ts";
 import {
 	getStartSuppressionContext,
 	raiseStartTerminalNotice,
@@ -113,6 +118,39 @@ function reportStreamEnded(
 		}),
 	);
 }
+
+/**
+ * Resume a restoration that was deferred, once the session is idle and no input
+ * switch is running. A session that is not idle yet leaves the marker as it is.
+ */
+function resumeDeferredRestoration(): void {
+	const pending = readArmedStreamMarker();
+	if (pending?.deferredUntilIdle !== true || pending.attempt !== undefined)
+		return;
+	void import("./stream-restoration.ts")
+		.then(async ({ runStreamRestoration, settleStreamRestoration }) => {
+			// An engine-loss run may still be unwinding. Wait for it before
+			// checking whether this witness still has an attempt to resume.
+			await settleStreamRestoration();
+			const armed = readArmedStreamMarker();
+			if (
+				armed?.armedAt !== pending.armedAt ||
+				armed.deferredUntilIdle !== true ||
+				armed.attempt !== undefined
+			)
+				return;
+			// Re-use the confirmed observation. A silent engine cannot supply
+			// the same witness again after reconciliation cleared the sentinel.
+			await runStreamRestoration({
+				expectedArmedAt: pending.armedAt,
+				runtimeState: async () => streamLiveness(),
+			});
+		})
+		.catch((error) =>
+			logger.warn("deferred stream restoration failed", { error }),
+		);
+}
+onInputSwitchEnd(resumeDeferredRestoration);
 
 export const streamSessionProductionDeps: StreamSessionOrchestratorDeps = {
 	initialLiveness: encoderOtaStreamLiveness,
@@ -293,6 +331,7 @@ export const streamSessionProductionDeps: StreamSessionOrchestratorDeps = {
 		if (written === undefined) return false;
 		return engineStartedAfterMarker(await engineMainStartedAt(), written);
 	},
+	onReconciledIdle: resumeDeferredRestoration,
 	engineStopped: () => engineUnitStopped(),
 	probeWedgedStop: async (stop) =>
 		shouldUseMocks() ? "unknown" : wedgeRecovery.probe(stop),

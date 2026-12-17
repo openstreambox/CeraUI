@@ -454,6 +454,8 @@ export type StreamSessionOrchestratorDeps = {
 	 * none of this process's encoder-session processes left.
 	 */
 	readonly silenceSettlesUnconfirmed?: () => Promise<boolean>;
+	/** A previously unconfirmed session has reconciled to authoritative idle. */
+	readonly onReconciledIdle?: () => void;
 	/**
 	 * True only when the engine provably has no process (its unit is stopped,
 	 * failed or waiting to restart, with no main process). Asked only while an
@@ -879,6 +881,13 @@ export function createStreamSessionOrchestrator(
 		facts.retiringLive = false;
 		reportEnd(facts.cause ?? "engine_loss", stopped.live ?? {});
 	};
+	/**
+	 * Idle under a held retirement nobody asked for: the late witness a deferred
+	 * restoration waits for. A Stop with a cause has its own follow-up.
+	 */
+	const noteRetirementIdle = ({ facts }: StopRecord): void => {
+		if (facts.cause === undefined) deps.onReconciledIdle?.();
+	};
 	const commitStopHandback = (
 		record: StopRecord,
 		owner: SessionOwner,
@@ -904,6 +913,7 @@ export function createStreamSessionOrchestrator(
 		restorationHolds.get(record.facts)?.();
 		deps.onRuntimeObserved?.();
 		deps.setStopRestartRequired?.(false);
+		noteRetirementIdle(record);
 		return true;
 	};
 	const retainStopEvidence = (facts: StopFacts, error: unknown): void => {
@@ -1699,6 +1709,19 @@ export function createStreamSessionOrchestrator(
 			);
 	};
 
+	const sessionUnconfirmed = () =>
+		ownership.state === "reconciling" || ownership.state === "stop_failed";
+
+	const commitObservedIdle = (
+		owner: SessionOwner,
+		unconfirmed = sessionUnconfirmed(),
+	): boolean => {
+		if (!ownership.commit(owner, "idle", "idle")) return false;
+		if (unconfirmed && ownership.streamLiveness() === "idle")
+			deps.onReconciledIdle?.();
+		return true;
+	};
+
 	/**
 	 * The engine ended the session itself while our own session children still
 	 * run. Retire them through the single cleanup owner (their handles, never a
@@ -1732,7 +1755,7 @@ export function createStreamSessionOrchestrator(
 		if (
 			!ownership.launchPending &&
 			ownership.owns(owner) &&
-			ownership.commit(owner, "idle", "idle")
+			commitObservedIdle(owner)
 		) {
 			active = undefined;
 			newStream();
@@ -1782,9 +1805,10 @@ export function createStreamSessionOrchestrator(
 						void retireOwnedSession(owner);
 				} else {
 					const ended = active?.generation;
+					const unconfirmed = sessionUnconfirmed();
 					if (
 						transition("reconciling") &&
-						ownership.commit(owner, "idle", "idle")
+						commitObservedIdle(owner, unconfirmed)
 					) {
 						// This current legacy frame settled the run; no Stop was sent.
 						const capture = stream.capture;
@@ -1930,11 +1954,15 @@ export function createStreamSessionOrchestrator(
 		readonly admitted?: StopFacts;
 	} => {
 		const held = hold();
-		if (held?.quarantined)
+		if (held?.quarantined) {
+			// The engine gets nothing from this press, but the person's wish to end
+			// the stream holds: no later idle may restore it.
+			if (cause === "operator") noteStop(cause);
 			return {
 				flight: Promise.resolve(quarantineResult),
 				authority: held.authority,
 			};
+		}
 		// A retry is another reader of the unresolved Stop, not another Stop
 		// dispatch. Never reinterpret the original legacy reply as current Idle.
 		if (held?.legacy !== undefined) {
@@ -2253,8 +2281,7 @@ export function createStreamSessionOrchestrator(
 			return ownership.state;
 		// Read before this reconcile commits `reconciling` itself: from a
 		// confirmed `idle` or `streaming`, silence keeps proving nothing.
-		const unconfirmed =
-			ownership.state === "reconciling" || ownership.state === "stop_failed";
+		const unconfirmed = sessionUnconfirmed();
 		const owner = ownership.invalidate();
 		if (
 			!preserveProjectedIdle &&
@@ -2400,7 +2427,9 @@ export function createStreamSessionOrchestrator(
 		const ended = active?.generation;
 		if (
 			runtimeState !== "unknown" &&
-			ownership.commit(owner, runtimeState, runtimeState)
+			(runtimeState === "idle"
+				? commitObservedIdle(owner, unconfirmed)
+				: ownership.commit(owner, "streaming", "streaming"))
 		) {
 			if (runtimeState === "idle") {
 				const loss = stream.loss;
@@ -2507,6 +2536,7 @@ export function createStreamSessionOrchestrator(
 				reportStopRelease(record);
 				deps.onRuntimeObserved?.();
 				deps.setStopRestartRequired?.(false);
+				noteRetirementIdle(record);
 				return "matched";
 			}
 		}
@@ -2897,7 +2927,7 @@ export function createStreamSessionOrchestrator(
 					if (!ownsRelease())
 						return { result: "stop_failed", reason: "release_unproven" };
 					delete record.held;
-					if (ownership.commit(owner, "idle", "idle")) {
+					if (commitObservedIdle(owner)) {
 						active = undefined;
 						reportStopRelease(record);
 					}
