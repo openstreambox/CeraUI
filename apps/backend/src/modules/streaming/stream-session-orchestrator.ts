@@ -2773,21 +2773,25 @@ export function createStreamSessionOrchestrator(
 			});
 			return settleIdleUnder(record, owner) ? owner : undefined;
 		};
-		const withinWait = async (pending: Promise<void>): Promise<void> => {
+		const withinWait = async (
+			pending: Promise<void>,
+			waitMs: number,
+		): Promise<void> => {
 			let timer: ReturnType<typeof scheduleTimeout> | undefined;
 			await Promise.race([
 				pending,
 				new Promise<void>((resolve) => {
-					timer = scheduleTimeout(resolve, WEDGE_CLEANUP_WAIT_MS);
+					timer = scheduleTimeout(resolve, waitMs);
 				}),
 			]);
 			if (timer !== undefined) cancelTimeout(timer);
 		};
 		// A background release check holds the record while it probes: its
-		// answer comes first, then the wedge is examined afresh.
+		// answer comes first, then the wedge is examined afresh. The check began
+		// earlier under the same deadline, so this wait outlasts it.
 		const afterObservation = async (): Promise<void> => {
 			const observing = record.observing;
-			if (observing !== undefined) await withinWait(observing);
+			if (observing !== undefined) await withinWait(observing, stopDeadlineMs);
 		};
 		// A successor's Idle handed admission back after the Stop's deadline:
 		// the engine answered, so nothing is wedged, and the Stop's own stream
@@ -2809,6 +2813,37 @@ export function createStreamSessionOrchestrator(
 			commitStopHandback(record, owner);
 			return true;
 		};
+		/**
+		 * Examines the Stop afresh once nothing holds it: a release check first,
+		 * then the cleanup that check or the Stop itself left running. `ended`
+		 * when no wedge is left to restart, with the owner a release settled.
+		 */
+		const examineAfresh = async (
+			settledVerdict: string,
+		): Promise<{ readonly ended: SessionOwner | undefined } | undefined> => {
+			await afterObservation();
+			const cleaning = record.probing ? undefined : cleanup.settled();
+			if (cleaning !== undefined) {
+				await withinWait(cleaning, WEDGE_CLEANUP_WAIT_MS);
+				await afterObservation();
+			}
+			if (handedBack()) return { ended: undefined };
+			if (releasedInCleanup())
+				return { ended: settleReleased("settled_in_cleanup") };
+			if (!record.probing && wedged()) return;
+			logger.info("cerastream not restarted after a timed-out Stop", {
+				generation,
+				cause: record.facts.cause,
+				verdict: record.probing
+					? "observation_pending"
+					: cleanup.pending
+						? "cleanup_pending"
+						: shuttingDown()
+							? "shutting_down"
+							: settledVerdict,
+			});
+			return { ended: undefined };
+		};
 		await afterObservation();
 		if (handedBack()) return;
 		if (releasedInCleanup()) return settleReleased("settled_in_cleanup");
@@ -2821,28 +2856,11 @@ export function createStreamSessionOrchestrator(
 				});
 			return;
 		}
-		const cleaning = cleanup.settled();
-		if (cleaning !== undefined) {
+		if (cleanup.pending) {
 			// The Stop's deadline can end before its sender cleanup does, and a
 			// cleanup that confirms the Stop after it proves no wedge.
-			await withinWait(cleaning);
-			await afterObservation();
-			if (handedBack()) return;
-			if (releasedInCleanup()) return settleReleased("settled_in_cleanup");
-			if (record.probing || !wedged()) {
-				logger.info("cerastream not restarted after a timed-out Stop", {
-					generation,
-					cause: record.facts.cause,
-					verdict: record.probing
-						? "observation_pending"
-						: cleanup.pending
-							? "cleanup_pending"
-							: shuttingDown()
-								? "shutting_down"
-								: "settled_in_cleanup",
-				});
-				return;
-			}
+			const examined = await examineAfresh("settled_in_cleanup");
+			if (examined !== undefined) return examined.ended;
 		}
 		const stop: WedgedStop = {
 			admittedAtMs,
@@ -2880,20 +2898,8 @@ export function createStreamSessionOrchestrator(
 			await new Promise<void>((resolve) => {
 				scheduleTimeout(resolve, waitMs);
 			});
-			await afterObservation();
-			if (handedBack()) return;
-			if (record.probing || !wedged()) {
-				logger.info("cerastream not restarted after a timed-out Stop", {
-					generation,
-					cause: record.facts.cause,
-					verdict: record.probing
-						? "observation_pending"
-						: shuttingDown()
-							? "shutting_down"
-							: "settled_in_hold_off",
-				});
-				return;
-			}
+			const examined = await examineAfresh("settled_in_hold_off");
+			if (examined !== undefined) return examined.ended;
 		}
 		// Presses, reconciliation and Stops wait while the engine is examined.
 		record.probing = true;
@@ -3462,7 +3468,12 @@ export function createStreamSessionOrchestrator(
 							result.reason !== "stop_timeout"
 						)
 							return false;
-						const owner = await recoverWedgedStop(ownRecord, currentIntent);
+						const held = ownership.capture();
+						const recovered = await recoverWedgedStop(ownRecord, currentIntent);
+						// A release check may have settled the Stop idle during the
+						// hold-off: `current` then holds while nothing took the session.
+						const owner =
+							recovered ?? (releasedStops.has(ownFacts) ? held : undefined);
 						if (owner === undefined || owner.generation !== generation)
 							return false;
 						// Idle is proved, but `current` stays false once an operator

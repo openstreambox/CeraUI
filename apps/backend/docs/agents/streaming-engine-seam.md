@@ -291,6 +291,11 @@ Limits:
 - Both kinds of Stop share one hold-off and budget. The second restart waits until
   20 s after the first, later ones until 60 s after the last. At most five count
   within 10 minutes; a wedge past that stays a failed Stop.
+- A background release check that is still running when the hold-off ends comes first.
+  The recovery waits for its answer (at most the 12 s Stop deadline) and then up to 10 s
+  for an engine call the check left open, and looks for a release before it probes. If
+  the check proves the release, also during the hold-off, the engine is not restarted:
+  an operator Stop ends `stopped`, and the connection restart goes on to its Start.
 - A restart called off because the engine proved idle first does not count, also when
   a leftover sender keeps the Stop failed.
 - Once the backend is shutting down it ends no engine, also when a hold-off runs out

@@ -1471,3 +1471,235 @@ test("a background release check still running when the hold-off ends delays the
 	expect(ended).toBe(2);
 	expect(f.session.snapshot().state).toBe("streaming");
 });
+
+/**
+ * A second wedge, held by its hold-off, with a background release check that
+ * began one second before the hold-off ends. Every wait runs on a clock the
+ * test advances, and the test answers the check's engine read.
+ */
+async function releaseCheckAcrossHoldOff(
+	stopper: "link restart" | "operator",
+	overrides: Partial<StreamSessionOrchestratorDeps> = {},
+) {
+	let clock = 1_000_000;
+	let nextTimer = 0;
+	const timers = new Map<number, { readonly at: number; run: () => void }>();
+	const pass = async (ms: number) => {
+		const until = clock + ms;
+		for (;;) {
+			await turns();
+			const [due] = [...timers]
+				.filter(([, { at }]) => at <= until)
+				.sort(([, a], [, b]) => a.at - b.at);
+			if (due === undefined) break;
+			timers.delete(due[0]);
+			clock = Math.max(clock, due[1].at);
+			due[1].run();
+		}
+		clock = until;
+		await turns();
+	};
+	const turns = async () => {
+		for (let turn = 0; turn < 10; turn++)
+			await new Promise((resolve) => setTimeout(resolve, 0));
+	};
+	let wedged = true;
+	let ended = 0;
+	const reads: Array<PromiseWithResolvers<void>> = [];
+	const f = fixture({
+		now: () => clock,
+		scheduleTimeout: (run, delayMs) => {
+			timers.set(++nextTimer, { at: clock + delayMs, run });
+			return nextTimer;
+		},
+		cancelTimeout: (timer) => {
+			timers.delete(Number(timer));
+		},
+		stopRuntime: async (_generation, _confirm, request) => {
+			if (!wedged) return;
+			if (request?.facts !== undefined)
+				request.facts.legacy = { instance: undefined };
+			if (request?.observeOnly !== true) throw new Error("stop_timeout");
+			const read = Promise.withResolvers<void>();
+			reads.push(read);
+			await read.promise;
+		},
+		restartWedgedEngine: async (stop) => {
+			if (!stop.current()) throw new Error("engine_restart_withdrawn");
+			ended++;
+			wedged = false;
+		},
+		...overrides,
+	});
+	await f.startLive();
+	expect(await f.session.stop("operator")).toEqual({ result: "stopped" });
+	await f.startLive();
+	wedged = true;
+	const origins = f.origins().length;
+	let outcome: unknown;
+	const stopped =
+		stopper === "operator"
+			? f.session.stop("operator")
+			: (await f.linkRestart()).done;
+	void stopped.then((result) => {
+		outcome = result;
+	});
+	await pass(WEDGE_RESTART_SHORT_HOLD_OFF_MS - 1_000);
+	const check = f.session.reconcileLostSession(() => true);
+	await turns();
+	const read = reads[0];
+	if (read === undefined) throw new Error("expected a release check");
+	return {
+		f,
+		check,
+		pass,
+		outcome: () => outcome,
+		/** Engine restarts and Starts since the second stream went live. */
+		restarts: () => ended - 1,
+		starts: () => f.origins().slice(origins),
+		unproven: async () => {
+			read.reject(new Error("release_unproven"));
+			await turns();
+		},
+		released: async () => {
+			read.resolve();
+			await turns();
+		},
+	};
+}
+
+// The check may take as long as a Stop, 12 s: at 11.5 s it has held the
+// recovery for 10.5 s, longer than the recovery waits for a cleanup.
+test("a link restart whose release check ends unproven 10.5 s after the hold-off still recovers the wedge", async () => {
+	const c = await releaseCheckAcrossHoldOff("link restart");
+	await c.pass(11_500);
+	expect(c.outcome()).toBeUndefined();
+	await c.unproven();
+	expect(c.outcome()).toBe("started");
+	expect(c.restarts()).toBe(1);
+	expect(c.starts()).toEqual(["link-recovery"]);
+	expect(c.f.session.snapshot().state).toBe("streaming");
+});
+
+test("an operator Stop whose release check ends unproven 10.5 s after the hold-off ends stopped and starts nothing", async () => {
+	const armed = memoryMarker();
+	const c = await releaseCheckAcrossHoldOff("operator", {
+		onStreamStopped: (cause) => noteStreamStopped(cause, armed.marker),
+		holdRestoration: () => holdArmedStreamMarker(armed.marker),
+	});
+	await c.pass(11_500);
+	const again = c.f.session.stop("operator");
+	await c.unproven();
+	expect(c.outcome()).toEqual({ result: "stopped" });
+	expect(await again).toEqual({ result: "stopped" });
+	await c.pass(WEDGE_RESTART_HOLD_OFF_MS);
+	expect(c.restarts()).toBe(1);
+	expect(c.starts()).toEqual([]);
+	expect(armed.restoration()).not.toBe("restore");
+	expect(c.f.session.snapshot().state).toBe("idle");
+});
+
+test("an operator Stop during a release check that outlasts the hold-off: one engine restart and no Start", async () => {
+	const c = await releaseCheckAcrossHoldOff("link restart");
+	await c.pass(6_000);
+	const press = c.f.session.stop("operator");
+	await c.pass(5_500);
+	await c.unproven();
+	expect(await press).toEqual({ result: "stopped" });
+	expect(c.outcome()).toBe("cancelled");
+	expect(c.restarts()).toBe(1);
+	expect(c.starts()).toEqual([]);
+	expect(c.f.session.snapshot().state).toBe("idle");
+});
+
+test("a release check that runs into its own deadline delays the wedge until its engine read ends", async () => {
+	const c = await releaseCheckAcrossHoldOff("link restart");
+	await c.pass(15_000);
+	expect(c.outcome()).toBeUndefined();
+	await c.unproven();
+	expect(c.outcome()).toBe("started");
+	expect(c.restarts()).toBe(1);
+	expect(c.starts()).toEqual(["link-recovery"]);
+});
+
+for (const [when, ageMs] of [
+	["before the hold-off ends", 500],
+	["10.5 s after the hold-off", 11_500],
+	["after the check's own deadline", 15_000],
+] as const) {
+	test(`a release proved ${when} needs no engine restart and the link restart starts the stream`, async () => {
+		const c = await releaseCheckAcrossHoldOff("link restart");
+		await c.pass(ageMs);
+		await c.released();
+		await c.pass(1_000);
+		expect(c.outcome()).toBe("started");
+		expect(c.restarts()).toBe(0);
+		expect(c.f.probes).toHaveLength(1);
+		expect(c.starts()).toEqual(["link-recovery"]);
+	});
+
+	test(`a release proved ${when} answers an operator Stop stopped without an engine restart or a Start`, async () => {
+		const c = await releaseCheckAcrossHoldOff("operator");
+		await c.pass(ageMs);
+		await c.released();
+		await c.pass(1_000);
+		expect(c.outcome()).toEqual({ result: "stopped" });
+		expect(c.restarts()).toBe(0);
+		expect(c.f.probes).toHaveLength(1);
+		expect(c.starts()).toEqual([]);
+		expect(c.f.session.snapshot().state).toBe("idle");
+	});
+
+	test(`a release proved ${when} starts nothing once an operator pressed Stop`, async () => {
+		const c = await releaseCheckAcrossHoldOff("link restart");
+		const press = c.f.session.stop("operator");
+		await c.pass(ageMs);
+		await c.released();
+		await c.pass(1_000);
+		expect(await press).toEqual({ result: "stopped" });
+		expect(c.outcome()).toBe("cancelled");
+		expect(c.restarts()).toBe(0);
+		expect(c.starts()).toEqual([]);
+		expect(c.f.session.snapshot().state).toBe("idle");
+	});
+}
+
+test("a Stop pressed after the release, before the hold-off ends, keeps the link restart from starting", async () => {
+	const c = await releaseCheckAcrossHoldOff("link restart");
+	await c.pass(200);
+	await c.released();
+	expect(c.f.session.snapshot().state).toBe("idle");
+	await c.f.session.stop("operator");
+	await c.pass(1_000);
+	expect(c.outcome()).toBe("cancelled");
+	expect(c.starts()).toEqual([]);
+	expect(c.f.session.snapshot().state).toBe("idle");
+});
+
+test("a Start pressed after the release, before the hold-off ends, is left alone by the link restart", async () => {
+	const c = await releaseCheckAcrossHoldOff("link restart");
+	await c.pass(200);
+	await c.released();
+	await c.f.startLive();
+	await c.pass(1_000);
+	expect(c.outcome()).toBe("stood_down");
+	expect(c.starts()).toEqual(["ui"]);
+	expect(c.restarts()).toBe(0);
+	expect(c.f.session.snapshot().state).toBe("streaming");
+});
+
+for (const stopper of ["link restart", "operator"] as const) {
+	const failed =
+		stopper === "operator"
+			? { result: "stop_failed", reason: "stop_timeout" }
+			: "stop_failed";
+	test(`a release check whose engine read never ends leaves the ${stopper}'s Stop failed after a bounded wait`, async () => {
+		const c = await releaseCheckAcrossHoldOff(stopper);
+		// The hold-off's last second, the check's deadline and the cleanup wait.
+		await c.pass(1_000 + 12_000 + WEDGE_CLEANUP_WAIT_MS);
+		expect(c.outcome()).toEqual(failed);
+		expect(c.restarts()).toBe(0);
+		expect(c.starts()).toEqual([]);
+		expect(c.f.session.snapshot().state).toBe("stop_failed");
+	});
+}
