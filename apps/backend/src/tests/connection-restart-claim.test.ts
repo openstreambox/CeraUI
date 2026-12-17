@@ -496,3 +496,61 @@ test("a save after the restart's launch went out, then a failed Start, opens no 
 	expect(f.calls).toEqual(["spend-restoration"]);
 	expect(f.session.snapshot().state).toBe("idle");
 });
+
+test.each([
+	["link restart", "shuts down"],
+	["link restart", "keeps running"],
+	["profile push", "shuts down"],
+	["profile push", "keeps running"],
+] as const)(
+	"a %s whose Start waits for admission while the backend %s",
+	async (restarter, backend) => {
+		const shutsDown = backend === "shuts down";
+		let held = false;
+		let shuttingDown = false;
+		const releases = new Set<() => void>();
+		const f = fixture({
+			shuttingDown: () => shuttingDown,
+			modemAdmissionWait: {
+				held: () => held,
+				onRelease: (listener) => {
+					releases.add(listener);
+					return () => releases.delete(listener);
+				},
+				beginWait: () => () => {},
+				budgetMs: 60_000,
+			},
+		});
+		await f.startLive();
+		held = true;
+		const restarted =
+			restarter === "link restart"
+				? (await f.linkRestart()).done
+				: f.profilePush();
+		for (let turn = 0; turn < 50 && releases.size === 0; turn++)
+			await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(releases.size).toBe(1);
+		shuttingDown = shutsDown;
+		held = false;
+		for (const release of releases) release();
+		const refused = restarter === "link restart" ? "stood_down" : "cancelled";
+		expect(await restarted).toBe(shutsDown ? refused : "started");
+		expect(f.session.snapshot().state).toBe(shutsDown ? "idle" : "streaming");
+		if (shutsDown) expect(f.calls).toEqual([]);
+	},
+);
+
+test("a Stop that settles while the backend shuts down grants no restart", async () => {
+	let shuttingDown = false;
+	const f = fixture({
+		shuttingDown: () => shuttingDown,
+		stopRuntime: async () => {
+			shuttingDown = true;
+		},
+	});
+	await f.startLive();
+	expect(await (await f.linkRestart()).done).toBe("stood_down");
+	expect(f.origins()).toEqual(["ui"]);
+	expect(f.session.snapshot().state).toBe("idle");
+	expect(f.calls).toEqual([]);
+});

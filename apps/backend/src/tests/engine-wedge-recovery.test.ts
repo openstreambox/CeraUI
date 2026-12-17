@@ -14,7 +14,10 @@ import {
 	createWedgeRecovery,
 	probeWedgedEngine,
 } from "../modules/streaming/engine-wedge-recovery.ts";
-import { WEDGE_RELEASED_LATE } from "../modules/streaming/stream-session-orchestrator.ts";
+import {
+	WEDGE_RELEASED_LATE,
+	WEDGE_RELEASED_SENDER_REMAINS,
+} from "../modules/streaming/stream-session-orchestrator.ts";
 
 const startedAtMs = 1_795_986_612_000;
 const admittedAtMs = startedAtMs + 60_000;
@@ -104,6 +107,7 @@ describe("one wedge, one probed engine", () => {
 				restarts.push({ engine: target, current: current() });
 				if (!current()) throw new Error("engine_restart_withdrawn");
 			},
+			senderCleared: () => true,
 		});
 		return { recovery, restarts, late: (r: EngineSessionReply) => late?.(r) };
 	}
@@ -132,6 +136,46 @@ describe("one wedge, one probed engine", () => {
 		expect(restarts).toEqual([{ engine, current: false }]);
 	});
 
+	test("the probe proves no release while a sender is left", async () => {
+		let cleared = false;
+		const recovery = createWedgeRecovery({
+			running: async () => engine,
+			ask: async () => "none",
+			restart: async () => {},
+			senderCleared: () => cleared,
+		});
+		expect(await recovery.probe(wedgedStop())).toBe("sender_remains");
+		cleared = true;
+		expect(await recovery.probe(wedgedStop())).toBe("released");
+	});
+
+	test("a late release proves nothing while a sender is left", async () => {
+		let late: ((reply: EngineSessionReply) => void) | undefined;
+		let cleared = true;
+		let ended = 0;
+		const recovery = createWedgeRecovery({
+			running: async () => engine,
+			ask: async (onLateReply) => {
+				late = onLateReply;
+				return "no-reply";
+			},
+			restart: async (_target, current) => {
+				// Both arrive while the restart reads the unit.
+				late?.("none");
+				cleared = false;
+				if (!current()) throw new Error("engine_restart_withdrawn");
+				ended++;
+			},
+			senderCleared: () => cleared,
+		});
+		const stop = wedgedStop();
+		expect(await recovery.probe(stop)).toBe("wedged");
+		await expect(recovery.restart(stop)).rejects.toThrow(
+			WEDGE_RELEASED_SENDER_REMAINS,
+		);
+		expect(ended).toBe(0);
+	});
+
 	test("a release reported after the engine was ended does not call the restart off", async () => {
 		let late: ((reply: EngineSessionReply) => void) | undefined;
 		const recovery = createWedgeRecovery({
@@ -146,6 +190,7 @@ describe("one wedge, one probed engine", () => {
 				late?.("none");
 				throw new Error("engine_restart_unconfirmed");
 			},
+			senderCleared: () => true,
 		});
 		const stop = wedgedStop();
 		expect(await recovery.probe(stop)).toBe("wedged");
@@ -163,6 +208,28 @@ describe("one wedge, one probed engine", () => {
 		expect(restarts).toEqual([{ engine, current: true }]);
 	});
 
+	test.each([
+		["before the restart leaves the engine alone", [false], 0],
+		["after the restart leaves the Stop unproved", [true, false], 1],
+	] as const)("a sender found %s", async (_label, answers, expected) => {
+		const cleared = [...answers];
+		let restarts = 0;
+		const recovery = createWedgeRecovery({
+			running: async () => engine,
+			ask: async () => "session",
+			restart: async () => {
+				restarts++;
+			},
+			senderCleared: () => cleared.shift() ?? true,
+		});
+		const stop = wedgedStop();
+		expect(await recovery.probe(stop)).toBe("wedged");
+		await expect(recovery.restart(stop)).rejects.toThrow(
+			"sender_ownership_unproven",
+		);
+		expect(restarts).toBe(expected);
+	});
+
 	test("the question reads the wedged Stop's own current check", async () => {
 		let current = true;
 		const asked: boolean[] = [];
@@ -175,6 +242,7 @@ describe("one wedge, one probed engine", () => {
 				return "no-report";
 			},
 			restart: async () => {},
+			senderCleared: () => true,
 		});
 		expect(await recovery.probe(wedgedStop(() => current))).toBe("unknown");
 		expect(asked).toEqual([true, false]);

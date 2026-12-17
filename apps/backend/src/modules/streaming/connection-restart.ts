@@ -61,9 +61,12 @@
   the automatic restart's own Stop, the restart has the engine restarted once
   (`recoverWedge`), takes the claim from the Idle that follows, and starts the
   stream itself: the engine restart closes the session no restoration would
-  bring back. A tap, a joined Stop, an operator Stop, a Stop that settled late
+  bring back. An operator Stop that arrives meanwhile takes that recovery over:
+  the engine is still restarted once, the press is answered after it, and this
+  restart ends without a Start. A tap, a joined Stop, a Stop that settled late
   and an engine a restart already replaced never restart it. The session
-  allows one such restart per hold-off; a wedge inside it waits for it to end.
+  allows one such restart per hold-off, shared with an operator Stop's own
+  recovery; a wedge inside it waits for it to end.
 */
 
 import type { RestartConnectionOutput } from "@ceraui/rpc/schemas";
@@ -90,9 +93,10 @@ export type RestartStop = {
 	readonly retire?: () => void;
 	/**
 	 * After this restart's own Stop timed out on a wedged engine: restart the
-	 * engine once and settle under this Stop, so `current` holds. Resolves
-	 * false when it was not that wedge or the engine was not restarted. Absent
-	 * for a tap and on a joined grant.
+	 * engine once and settle under this Stop. True once the session settled:
+	 * `current` then holds unless an operator Stop took the recovery over.
+	 * False when the session stays unreleased. Absent for a tap and on a
+	 * joined grant.
 	 */
 	readonly recoverWedge?: () => Promise<boolean>;
 };
