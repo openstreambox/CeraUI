@@ -26,6 +26,7 @@ import { loadCacheFile } from "../../helpers/config-loader.ts";
 import { type DnsCache, dnsCacheSchema } from "../../helpers/config-schemas.ts";
 import { logger } from "../../helpers/logger.ts";
 import { writeTextFileAtomic } from "../../helpers/text-files.ts";
+import { shouldUseMocks } from "../../mocks/mock-service.ts";
 import {
 	decodeDnsCache,
 	encodeDnsCache,
@@ -48,6 +49,24 @@ type ResolveResult = Array<string> | null;
 
 type ResolveType = "a" | "aaaa";
 
+/** The server answered, and the name has no record of this family. Anything
+ *  else (timeout, SERVFAIL, refusal) says nothing about the record. */
+class DnsNoRecord {
+	constructor(private readonly hostname: string) {}
+	toString(): string {
+		return `DNS record not found for ${this.hostname}`;
+	}
+}
+
+function isDefiniteNoRecord(
+	err: NodeJS.ErrnoException | null,
+	addresses: readonly string[],
+): boolean {
+	return err
+		? err.code === "ENODATA" || err.code === "ENOTFOUND"
+		: addresses.length === 0;
+}
+
 /** The slice of `dns.Resolver` this module drives — narrow so a test double
  *  satisfies it without reimplementing every c-ares overload. */
 export interface DnsResolverLike {
@@ -68,7 +87,49 @@ export interface DnsResolverLike {
 	cancel(): void;
 }
 
-const realResolverFactory = (): DnsResolverLike => new Resolver();
+/** Names a mock backend may still resolve: the loopback host and its subdomains. */
+function isLoopbackName(hostname: string): boolean {
+	const name = hostname.toLowerCase().replace(/\.$/, "");
+	return name === "localhost" || name.endsWith(".localhost");
+}
+
+/**
+ * A mock backend has no real network. Its well-known check, connectivity
+ * target and relay names would otherwise query the host's resolver, and the
+ * development harness's network guard ends the process on the first such
+ * query. Answer them the way a refusing resolver does (EREFUSED), which is
+ * also what the browser test gate's DNS recorder answers.
+ */
+const refusingResolver = (): DnsResolverLike => {
+	const real = new Resolver();
+	const refuse = (
+		hostname: string,
+		query: (
+			callback: (
+				err: NodeJS.ErrnoException | null,
+				addresses: string[],
+			) => void,
+		) => void,
+		callback: (err: NodeJS.ErrnoException | null, addresses: string[]) => void,
+	) => {
+		if (isLoopbackName(hostname)) return query(callback);
+		const error: NodeJS.ErrnoException = new Error(
+			`mock backend: no DNS for ${hostname}`,
+		);
+		error.code = "EREFUSED";
+		queueMicrotask(() => callback(error, []));
+	};
+	return {
+		resolve4: (hostname, callback) =>
+			refuse(hostname, (cb) => real.resolve4(hostname, cb), callback),
+		resolve6: (hostname, callback) =>
+			refuse(hostname, (cb) => real.resolve6(hostname, cb), callback),
+		cancel: () => real.cancel(),
+	};
+};
+
+const realResolverFactory = (): DnsResolverLike =>
+	shouldUseMocks() ? refusingResolver() : new Resolver();
 let resolverFactory: () => DnsResolverLike = realResolverFactory;
 
 /** Test seam (mirrors `setIfaceResolverForTest`): swap the Resolver factory for
@@ -161,6 +222,8 @@ function resolveP(hostname: string, rrtype: ResolveType | undefined) {
 			clearTimeout(timeout);
 			const addrs = err ? [] : filterFamily(addresses, rrtype);
 			if (addrs.length > 0) resolve(addrs);
+			else if (isDefiniteNoRecord(err, addresses))
+				reject(new DnsNoRecord(hostname));
 			else reject(`DNS record not found for ${hostname}`);
 		});
 	});
@@ -232,7 +295,13 @@ function normalizeResolveType(
 	throw "Invalid rrtype";
 }
 
-export async function dnsCacheResolve(name: string, rrtype_?: string) {
+/** `acceptNoData` lets family-aware callers validate a definite empty answer.
+ * Other callers retain the existing cached fallback on lookup errors. */
+export async function dnsCacheResolve(
+	name: string,
+	rrtype_?: string,
+	acceptNoData = false,
+) {
 	const rrtype = normalizeResolveType(rrtype_);
 	// Scoped IPv6 is not accepted by the legacy remote WebSocket URL parser.
 	const family = name.includes("%") ? 0 : isIP(name);
@@ -287,6 +356,10 @@ export async function dnsCacheResolve(name: string, rrtype_?: string) {
 		dnsResults[key] = res;
 
 		return { addrs: res, fromCache: false };
+	} else if (acceptNoData && answer.err instanceof DnsNoRecord) {
+		// Fresh evidence for the caller, never a result to validate or cache.
+		delete dnsResults[key];
+		return { addrs: [], fromCache: false };
 	} else {
 		logger.error(`dns error ${answer.err}`);
 	}
@@ -306,10 +379,41 @@ export async function dnsCacheResolve(name: string, rrtype_?: string) {
 	throw "DNS query failed and no cached value is available";
 }
 
-export async function dnsCacheValidate(name: string, rrtype_?: string) {
+/** Every cached address of a name, whichever lookup stored it. For a caller
+ *  whose live answers left it with nothing to dial. */
+export function cachedDnsAddresses(name: string): string[] {
+	const keys = [name, cacheKey(name, "aaaa"), untypedKey(name)];
+	return [...new Set(keys.flatMap((key) => dnsCache[key]?.results ?? []))];
+}
+
+/** Drops cached IPv4 the resolver has just disproved. The bare record gets the
+ *  fresh IPv6 answer instead, because the previous release reads only that. */
+function retireCachedIpv4(
+	name: string,
+	fresh: readonly string[],
+	now: number,
+): boolean {
+	let retired = false;
+	for (const key of [name, untypedKey(name)]) {
+		if (!dnsCache[key]?.results.some((address) => isIP(address) === 4))
+			continue;
+		dnsCache[key] = { ts: now, results: [...fresh] };
+		dirtyEntries.add(key);
+		retired = true;
+	}
+	return retired;
+}
+
+/** `emptyFamily: "a"` says the same start got a validated empty A answer; the
+ *  fresh AAAA answer then replaces the cached IPv4 in one write. */
+export async function dnsCacheValidate(
+	name: string,
+	rrtype_?: string,
+	emptyFamily?: "a",
+) {
 	const rrtype = normalizeResolveType(rrtype_);
 	const fresh = dnsResults[cacheKey(name, rrtype)];
-	if (!fresh) {
+	if (!fresh?.length) {
 		logger.warn(`DNS: error validating results for ${name}: not found`);
 		return;
 	}
@@ -327,11 +431,17 @@ export async function dnsCacheValidate(name: string, rrtype_?: string) {
 				? filterFamily(cachedEntry.results, "a")
 				: cachedEntry.results,
 		);
-	const updateCache = changed || (rrtype === "a" && dirtyEntries.has(key));
 	const now = Date.now();
+	const retired =
+		emptyFamily === "a" &&
+		rrtype === "aaaa" &&
+		retireCachedIpv4(name, fresh, now);
+	const updateCache =
+		changed || retired || (rrtype === "a" && dirtyEntries.has(key));
 	const writeFile =
 		updateCache &&
 		(rrtype === "a" ||
+			retired ||
 			!(cachedEntry?.ts && now - cachedEntry.ts < DNS_MIN_AGE));
 	// Retry the startup snapshot without persisting live changes ahead of the throttle.
 	if (
@@ -356,7 +466,7 @@ export async function dnsCacheValidate(name: string, rrtype_?: string) {
 		}
 	}
 
-	const ts = writeFile ? now : cachedEntry.ts;
+	const ts = writeFile || !cachedEntry ? now : cachedEntry.ts;
 	dnsCache[key] = { ts, results: fresh };
 	dirtyEntries.add(key);
 	if (rrtype === undefined) {
