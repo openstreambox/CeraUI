@@ -43,22 +43,34 @@ export interface FailedRecoveryPort {
 	readonly readVersion: () => Promise<string | undefined>;
 }
 
+const PACKAGE_RESUME_FAILURE = "commit_unit_absent_on_resume";
+
+/**
+ * A failure `recoverFailedUpdate` can try to settle, read from the record alone.
+ * The wire offer uses it too: a recoverable failure must keep the check
+ * available, since a manual check is what asks for the recovery.
+ */
+export function failedUpdateRecoverable(state: OrchestratorState): boolean {
+	if (state.phase !== "failed") return false;
+	if (
+		state.osStageRecovery?.mode === "unsafe" ||
+		state.osStageRecovery?.activeAttemptId
+	)
+		return false;
+	return state.failureReason === PACKAGE_RESUME_FAILURE
+		? state.packageAttempt !== undefined
+		: isRecordedSyncFailure(state.failureReason);
+}
+
 export async function recoverFailedUpdate(
 	port: FailedRecoveryPort,
 ): Promise<boolean> {
 	const before = port.snapshot();
-	if (before.phase !== "failed") return false;
-	if (
-		before.osStageRecovery?.mode === "unsafe" ||
-		before.osStageRecovery?.activeAttemptId
-	)
-		return false;
-	const packages = before.failureReason === "commit_unit_absent_on_resume";
+	if (!failedUpdateRecoverable(before)) return false;
+	const packages = before.failureReason === PACKAGE_RESUME_FAILURE;
 	const refusal = isRecordedSyncRefusal(before.failureReason);
 	const transient = isTransientSyncFailure(before.failureReason);
 	let retry = false;
-	if (!packages && !isRecordedSyncFailure(before.failureReason)) return false;
-	if (packages && !before.packageAttempt) return false;
 	await using lease = await port.acquireControl();
 	await using updateLock = await port.acquireUpdateLock();
 	await using packageLocks = packages

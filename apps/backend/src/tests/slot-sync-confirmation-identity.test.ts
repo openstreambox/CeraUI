@@ -75,6 +75,8 @@ function harness(start: {
 		isStreamLive: () => false,
 		readSlotSyncEvidence: async () => evidence,
 		readRootSlots: async () => raucSlots("A"),
+		// No RAUC install waits for activation: the host is never asked.
+		readStagedActivation: async () => "consumed" as const,
 		startSlotSync: async () => {
 			dispatched.push("ceralive-slot-sync.service");
 		},

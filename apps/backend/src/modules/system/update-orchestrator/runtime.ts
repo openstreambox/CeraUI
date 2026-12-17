@@ -95,7 +95,7 @@ import {
 	reportNoticeSafely,
 } from "./download-paused-notices.ts";
 import { downloadPausedNotices } from "./download-paused-runtime-notices.ts";
-import { recoverFailedUpdate } from "./failed-recovery.ts";
+import { failedUpdateRecoverable, recoverFailedUpdate } from "./failed-recovery.ts";
 import {
 	createKernelRuntime,
 	defaultKernelEffects,
@@ -255,6 +255,7 @@ import {
 	removeRaucDownloads,
 } from "./slot-sync-cleanup.ts";
 import {
+	activationPendingGate,
 	judgeMirrorTarget,
 	receiptConfirmsMirror,
 	type SlotSyncEvidence,
@@ -277,6 +278,7 @@ import {
 	killAndRestartRaucForStream,
 	stopPackageInstallUnitForStream,
 } from "./stream-abort.ts";
+import { slotSyncRetryDelayMs } from "./sync-failure-recovery.ts";
 import {
 	initialOrchestratorState,
 	type OrchestratorEvent,
@@ -646,6 +648,10 @@ let osForceActivated = false;
 let osActivationInFlight = false;
 let slotSyncUndecidedReason: string | null = null;
 let slotIdentityUnknownWarned = false;
+// The persisted `syncing` this process started from: its run belongs to an
+// earlier process, usually an earlier boot. Cleared by this process's own start.
+let slotSyncInherited = false;
+let activationPendingWarned = false;
 const slotSyncTargetCache = new SlotSyncTargetCache();
 let legacyOsFailureWarned = false;
 let consumedReceiptWarned = false;
@@ -822,6 +828,8 @@ export function resetOrchestratorRuntimeForTest(): void {
 	osActivationInFlight = false;
 	slotSyncUndecidedReason = null;
 	slotIdentityUnknownWarned = false;
+	slotSyncInherited = false;
+	activationPendingWarned = false;
 	slotSyncTargetCache.reset();
 	legacyOsFailureWarned = false;
 	recoveryPersistenceValid = true;
@@ -869,6 +877,8 @@ export function isDisruptiveUpdateAuthoritySettled(): boolean {
 setDisruptiveUpdateBusySource(getOrchestratorDisruptionBusyReasons);
 
 export function setOrchestratorStateForTest(next: OrchestratorState): void {
+	// An injected state is this process's own, never one resumed from disk.
+	slotSyncInherited = false;
 	adoptState(next);
 }
 
@@ -1060,6 +1070,10 @@ function manualCheckAdmission(request?: ManualCheckProgress) {
 	if (request) return "busy";
 	if (
 		terminalKernelPhase(state.phase) ||
+		(recoveryPersistenceValid &&
+			!failedRecoveryInFlight &&
+			!pendingPackageSuccess.pending &&
+			failedUpdateRecoverable(state)) ||
 		canMigrateLegacyOsFailure() ||
 		confirmableOsStageRecovery()
 	)
@@ -1099,8 +1113,10 @@ export async function checkUpdatesNow(): Promise<ManualCheckOutcome> {
 				request.settled = true;
 				break;
 			case "recover":
-				await maybeMigrateLegacyOsFailure();
-				await maybeConfirmOsStageRecovery();
+				if (!(await maybeRecoverFailedUpdate())) {
+					await maybeMigrateLegacyOsFailure();
+					await maybeConfirmOsStageRecovery();
+				}
 				request.recovered = true;
 				break;
 		}
@@ -1949,7 +1965,7 @@ async function pollPackageInstallProgress(): Promise<void> {
 
 // ─── slot-sync (sync-eligible -> syncing -> synced) ────────────────────────
 
-async function checkSlotSyncGate() {
+async function checkSlotSyncEvidenceGate(): Promise<SlotSyncGate> {
 	// Unsupported policy must not turn an idle check into an inactive-slot write.
 	if ((await readBoardUpdates()) === null)
 		return { allowed: false, reason: "capability-absent" } as const;
@@ -1992,6 +2008,24 @@ async function checkSlotSyncGate() {
 		phase: state.phase,
 		mirrorTarget,
 	});
+}
+
+async function checkSlotSyncGate(): Promise<SlotSyncGate> {
+	const gate = await checkSlotSyncEvidenceGate();
+	if (!gate.allowed) return gate;
+	const generation = stateGeneration;
+	const activation = await activationPendingGate(deps.readStagedActivation);
+	if (stateGeneration !== generation)
+		return { allowed: false, reason: "update-busy" };
+	// An install never armed or activated keeps this skip for good, so it is
+	// warned once per change rather than hidden at debug level.
+	if (!activation.allowed && !activationPendingWarned)
+		logger.warn(
+			"update-orchestrator: slot-sync held, another slot's install is waiting for activation",
+			{ reason: activation.reason },
+		);
+	activationPendingWarned = !activation.allowed;
+	return activation;
 }
 
 // The gate runs on every tick and this skip never resolves on its own, so a
@@ -2044,6 +2078,7 @@ async function maybeStartSlotSync(): Promise<void> {
 		return;
 	}
 	if (isDisruptiveActionPending()) return;
+	slotSyncInherited = false;
 	dispatch({ type: "SYNC_STARTED", now: deps.now() });
 	try {
 		await deps.startSlotSync();
@@ -2165,10 +2200,8 @@ async function failSlotSyncFromUnit(
 	// record is gone the unit reads inactive-clean, and a matching receipt
 	// (published before mark-good) would turn a restart into a false success.
 	if (probe.kind === "refused") {
-		// Five doublings already exceed the six-hour delay cap.
-		const delay = Math.min(
-			15 * 60_000 * 2 ** Math.min(state.slotSync?.consecutiveRefusals ?? 0, 5),
-			6 * 60 * 60_000,
+		const delay = slotSyncRetryDelayMs(
+			state.slotSync?.consecutiveRefusals ?? 0,
 		);
 		dispatch({ type: "SYNC_REFUSED", now, retryAt: now + delay });
 	} else {
@@ -2276,7 +2309,27 @@ async function concludeWithoutMatchingReceipt(
 	)
 		return;
 	if (recheck.kind === "succeeded") return;
+	if (slotSyncInherited) {
+		releaseInheritedSlotSync(now);
+		return;
+	}
 	dispatch({ type: "SYNC_FAILED", now, reason: "slot-sync-unit-absent" });
+}
+
+// A mirror started seconds before a reboot dies with that boot, and so does
+// its refusal or exit status: systemd's record of it is gone before this
+// process could read it. A clean unit without that run's receipt then says
+// nothing about the mirror, so the run is retried on the refusal back-off
+// like a refusal, without a failure or an `update_failed` event.
+function releaseInheritedSlotSync(now: number): void {
+	slotSyncInherited = false;
+	const retryAt =
+		now + slotSyncRetryDelayMs(state.slotSync?.consecutiveRefusals ?? 0);
+	logger.warn(
+		"update-orchestrator: slot-sync run from an earlier start ended without a verdict; retrying later",
+		{ retryAt: new Date(retryAt).toISOString() },
+	);
+	dispatch({ type: "SYNC_REFUSED", now, retryAt });
 }
 
 // Each await below is a point where the process may die (nothing is persisted
@@ -3927,6 +3980,7 @@ async function startOrchestratorRuntime(
 	adoptState(
 		normalizeStartupDiscovery(state, deps.now(), imageAptSourceInUse()),
 	);
+	slotSyncInherited = state.phase === "syncing";
 	await kernelRuntime.reconcile();
 	if (
 		baseline.phase === "committing" &&

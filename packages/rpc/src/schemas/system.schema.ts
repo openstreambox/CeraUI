@@ -214,11 +214,15 @@ export type UpdateIdentity = z.infer<typeof updateIdentitySchema>;
 // `captive_portal`: a configured origin answered with a redirect to a foreign
 //   host (or apt reported the matching sign-in symptom), so the device is behind
 //   a sign-in page rather than off the network.
+// `dpkg_interrupted`: an earlier dpkg run was left unfinished (its journal, or a
+//   package `dpkg --audit` lists), so apt's plan cannot be trusted until
+//   `dpkg --configure -a` runs. Images with their own apt source only.
 export const UPDATE_CHECK_FAILURE_REASONS = [
 	'refresh_failed',
 	'discovery_failed',
 	'repos_unreachable',
 	'captive_portal',
+	'dpkg_interrupted',
 ] as const;
 export const updateCheckFailureReasonSchema = z.enum(UPDATE_CHECK_FAILURE_REASONS);
 export type UpdateCheckFailureReason = z.infer<typeof updateCheckFailureReasonSchema>;
@@ -565,7 +569,7 @@ export type KioskOskInput = z.infer<typeof kioskOskInputSchema>;
 // OMIT vs ZERO: an optional field is ABSENT when its source could not be read
 // and PRESENT-with-0 when the source measured zero (a swapless board really
 // reports `swapTotalBytes: 0`). Renderers must not collapse the two.
-export const diskTypeSchema = z.enum(['SSD', 'HDD', 'eMMC', 'unknown']);
+export const diskTypeSchema = z.enum(['SSD', 'HDD', 'eMMC', 'SD', 'unknown']);
 export type DiskType = z.infer<typeof diskTypeSchema>;
 
 export const diskStatSchema = z.object({
