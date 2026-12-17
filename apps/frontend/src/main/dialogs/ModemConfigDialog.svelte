@@ -233,6 +233,7 @@ import {
 	resolveClassBand,
 	resolveRowState,
 } from '../network/cellular-row';
+import ModemEsimSection from './ModemEsimSection.svelte';
 import ModemFccUnlockSection from './ModemFccUnlockSection.svelte';
 import ModemGpsSection from './ModemGpsSection.svelte';
 import ModemUssdSection from './ModemUssdSection.svelte';
@@ -243,6 +244,7 @@ import {
 	toggleBand,
 } from './modem-bands';
 import {
+	carrierConfig,
 	cellMetricRows,
 	cellObservedAtMs,
 	defaultAutoApn,
@@ -257,7 +259,12 @@ import {
 } from './modem-detail';
 import { modemDiagnosticRows } from './modem-diagnostics';
 import { fccUnlockErrorKey } from './modem-fcc-unlock';
-import { fiveGFailureKey, fiveGViewForModem } from './modem-five-g';
+import {
+	fiveGFailureKey,
+	fiveGHistoryLines,
+	fiveGPreferenceLabelKey,
+	fiveGViewForModem,
+} from './modem-five-g';
 import {
 	POWER_UNAVAILABLE_OPERATIONS,
 	radioPowerReading,
@@ -322,6 +329,10 @@ const activeNetworkType = $derived(
 );
 
 const supportedNetworkModes = $derived(modem.network_type?.supported ?? []);
+// This modem's firmware hangs on a network-type write, so the device restarts
+// it right after one (the device decides, per model and firmware). Said before
+// the save, not discovered after it.
+const networkTypeRestarts = $derived(modem.network_type_restart === true);
 
 function networkModeLabel(mode: string): string {
 	return networkModeOperatorLabel(
@@ -444,6 +455,31 @@ const primaryDisabled = $derived(noSim || apnError || thresholdInvalid);
 // stays offered exactly as before.
 const autoApnUnsupported = $derived(modem.config?.autoconfig_supported === false);
 
+// Where the stored APN came from (backend `apn-provenance.ts`). Each note shows
+// only while the form still matches what the backend described, so editing the
+// APN or flipping the switch hides it instead of leaving a stale claim. With
+// Automatic APN on, the device applies the database's APN itself; the note
+// beside the switch names it, as no APN field is shown then.
+const apnAutomaticFromProviderDatabase = $derived(
+	modem.config?.apn_source === 'provider-database' &&
+		modem.config.autoconfig &&
+		formData.autoconfig &&
+		modem.config.apn !== '',
+);
+const apnFromProviderDatabase = $derived(
+	modem.config?.apn_source === 'provider-database' &&
+		!formData.autoconfig &&
+		formData.apn === modem.config.apn,
+);
+const apnNotListed = $derived(modem.config?.apn_source === 'not-listed' && formData.autoconfig);
+const autoApnNoteId = $derived(
+	apnNotListed
+		? 'modem-apn-not-listed'
+		: apnAutomaticFromProviderDatabase
+			? 'modem-apn-automatic-from-provider-database'
+			: undefined,
+);
+
 // Which connect-time values the pending edit would change, by the SAME rule the
 // device applies (`@ceraui/rpc`) — a second copy here would let the dialog
 // promise no interruption while the device causes one.
@@ -536,6 +572,7 @@ let unconfirmedExpectation = $state<ModemConfigSent | undefined>(undefined);
 // nobody has asked yet — a different fact, and rendering the two the same way
 // would tell an operator their check failed before they made one.
 let reconcileUnresolved = $state(false);
+let saveAttemptGeneration = 0;
 
 // Confirm a configure once a broadcast `modem` echo proves the device stored
 // what we sent (configure-echo predicate). A `connecting → connected` cycle on
@@ -604,6 +641,9 @@ function reconcileSave() {
 
 async function handleSave() {
 	if (primaryDisabled || isOperationPending(configKey)) return;
+	const attempt = ++saveAttemptGeneration;
+	const generation = dialogLoadGeneration;
+	const requestedDevice = String(deviceId);
 	saveRefusal = undefined;
 	saveUnconfirmed = false;
 	unconfirmedExpectation = undefined;
@@ -643,10 +683,28 @@ async function handleSave() {
 		busyMessage: () => m["network.os.deviceBusy"](),
 		failMessage: () => m["network.os.operationFailed"](),
 	});
+	// Keep a late reply attached to its original save/open, including when the
+	// dialog was reopened after the latch timed out without another dispatch.
+	if (
+		!open ||
+		attempt !== saveAttemptGeneration ||
+		generation !== dialogLoadGeneration ||
+		requestedDevice !== String(deviceId)
+	) return;
 	if (result && result.success === false) {
 		saveExpected = undefined;
 		saveRefusal = result.error ?? 'write_failed';
 		saveRefusedAt = Date.now();
+		return;
+	}
+	// The device restarted the modem to apply its network type. It leaves the
+	// roster for about two minutes, so no echo will confirm this save; the type
+	// it comes back with is checked by the device, which says if it differs.
+	if (result?.restarting) {
+		saveExpected = undefined;
+		confirmOperation(configKey);
+		toast.success(m["network.modem.networkTypeRestarting"]());
+		open = false;
 		return;
 	}
 	// Release the echo baseline to the server-APPLIED (post-clamp) config, never
@@ -949,11 +1007,28 @@ const fiveGView = $derived(
 	fiveGCapabilityView(fiveG, modem.capability_modules?.["five-g-pref"], noSim),
 );
 let fiveGApplying = $state(false);
+let pendingFiveG = $state<FiveGPreference | undefined>(undefined);
+let fiveGConfirmOpen = $state(false);
+let pendingFiveGDevice = $state("");
 let fiveGFailure = $state<string | undefined>(undefined);
+// The modem changed but the choice could not be saved: said as exactly that.
+let fiveGNotSaved = $state<FiveGPreference | undefined>(undefined);
+const fiveGModeLabel = (preference: FiveGPreference) =>
+	resolveMessageKey(fiveGPreferenceLabelKey(preference));
+const fiveGSaved = $derived(modem.five_g_preference?.lock);
+const fiveGHistory = $derived(fiveGHistoryLines(modem.five_g_preference?.history));
+
+/** Every mode change goes through the confirmation, including "use it again". */
+function askFiveG(preference: FiveGPreference): void {
+	pendingFiveG = preference;
+	pendingFiveGDevice = String(deviceId);
+	fiveGConfirmOpen = true;
+}
 
 async function applyFiveG(preference: FiveGPreference): Promise<void> {
 	fiveGApplying = true;
 	fiveGFailure = undefined;
+	fiveGNotSaved = undefined;
 	try {
 		const result = await rpc.modems.setFiveGPreference({
 			device: String(deviceId),
@@ -967,6 +1042,8 @@ async function applyFiveG(preference: FiveGPreference): Promise<void> {
 		// where the radio actually still is.
 		if (!result.success) {
 			fiveGFailure = fiveGFailureKey(result.refusal ?? result.error);
+		} else if (result.saved === false) {
+			fiveGNotSaved = preference;
 		}
 	} catch {
 		fiveGFailure = fiveGFailureKey(undefined);
@@ -1155,6 +1232,7 @@ const cellRows = $derived(
 );
 const observedAt = $derived(cellObservedAtMs(modem.cell_info));
 const firmware = $derived(firmwareRevision(modem.firmware_revision));
+const carrierConfiguration = $derived(carrierConfig(modem.carrier_config));
 const esim = $derived(esimView(modem.esim));
 
 // The four extended measurements, the modem's own measurement recency, and the
@@ -1580,6 +1658,13 @@ const powerReading = $derived(radioPowerReading(modem.radio_power));
 					</Select.Root>
 				{/snippet}
 			</CapabilitySection>
+			{#if networkTypeRestarts}
+				<p
+					class="text-muted-foreground -mt-2 text-xs"
+					data-testid="modem-network-type-restart-note">
+					{m["network.modem.networkTypeRestart"]()}
+				</p>
+			{/if}
 
 			<!-- ── Roaming toggle ──────────────────────────────────────────────── -->
 			<div class="bg-muted/40 flex items-center justify-between gap-3 rounded-lg border p-3">
@@ -1704,10 +1789,29 @@ const powerReading = $derived(radioPowerReading(modem.radio_power));
 								{m["network.modem.autoApnUnsupported"]()}
 							</p>
 						{/if}
+						{#if apnNotListed}
+							<p
+								id="modem-apn-not-listed"
+								class="text-muted-foreground mt-1 text-xs"
+								data-testid="modem-apn-not-listed"
+							>
+								{m["network.modem.apnNotListed"]()}
+							</p>
+						{/if}
+						{#if apnAutomaticFromProviderDatabase}
+							<p
+								id="modem-apn-automatic-from-provider-database"
+								class="text-muted-foreground mt-1 text-xs"
+								data-testid="modem-apn-automatic-from-provider-database"
+							>
+								{m["network.modem.apnAutomaticFromProviderDatabase"]({ apn: modem.config?.apn ?? '' })}
+							</p>
+						{/if}
 					</div>
 				</div>
 				<LabeledSwitch
 					checked={formData.autoconfig}
+					describedBy={autoApnNoteId}
 					disabled={noSim || autoApnUnsupported}
 					label={m["network.modem.autoapn"]()}
 					onCheckedChange={(checked) => (formData.autoconfig = checked)}
@@ -1724,6 +1828,7 @@ const powerReading = $derived(radioPowerReading(modem.radio_power));
 						</Label>
 						<Input
 							id="modem-apn"
+							aria-describedby={apnFromProviderDatabase ? 'modem-apn-from-provider-database' : undefined}
 							aria-invalid={apnError}
 							class={cn('h-10 text-sm', apnError && 'border-status-error focus-visible:ring-status-error')}
 						disabled={noSim}
@@ -1732,6 +1837,15 @@ const powerReading = $derived(radioPowerReading(modem.radio_power));
 						/>
 						{#if apnError}
 							<p class="text-status-error text-xs">{m["network.modem.apnRequired"]()}</p>
+						{/if}
+						{#if apnFromProviderDatabase}
+							<p
+								id="modem-apn-from-provider-database"
+								class="text-muted-foreground text-xs"
+								data-testid="modem-apn-from-provider-database"
+							>
+								{m["network.modem.apnFromProviderDatabase"]()}
+							</p>
 						{/if}
 					</div>
 
@@ -1924,6 +2038,56 @@ const powerReading = $derived(radioPowerReading(modem.radio_power));
 			name="modem-five-g-card" class={CARD_FRAME} view={fiveGView}
 			title={m["network.modem.fiveG.title"]()}
 			description={m["network.modem.fiveG.intro"]()}>
+			<!-- The saved choice is an intent; "In use" below is the live read. When
+			     the two disagree it is said plainly, with an offer to apply the
+			     choice again. Nothing re-applies it by itself. -->
+			{#if fiveGSaved}
+				{#if modem.five_g_preference?.lock_matches === false}
+					<div class="space-y-1.5 text-sm" data-testid="modem-five-g-saved-mismatch" role="status">
+						<p class="text-status-warning">
+							{m["network.modem.fiveG.savedMismatch"]({ mode: fiveGModeLabel(fiveGSaved) })}
+						</p>
+						<Button
+							class="h-8"
+							data-testid="modem-five-g-reapply"
+							disabled={noSim || fiveGApplying}
+							onclick={() => fiveGSaved && askFiveG(fiveGSaved)}
+							size="sm"
+							variant="outline"
+						>
+							{m["network.modem.fiveG.reapply"]({ mode: fiveGModeLabel(fiveGSaved) })}
+						</Button>
+					</div>
+				{:else}
+					<p class="text-sm" data-testid="modem-five-g-saved">
+						{m["network.modem.fiveG.saved"]({ mode: fiveGModeLabel(fiveGSaved) })}
+					</p>
+				{/if}
+			{/if}
+			{#if fiveGHistory.length}
+				<details class="text-sm" data-testid="modem-five-g-history">
+					<summary>{m["network.modem.fiveG.history"]()}</summary>
+					{#each fiveGHistory as line, index (`${line.at}-${index}`)}
+						<p>
+							{new Date(line.at).toLocaleString([], {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'})}:
+							{line.modeKey
+								? resolveMessageKey(line.key, { mode: resolveMessageKey(line.modeKey) })
+								: resolveMessageKey(line.key)}
+						</p>
+					{/each}
+				</details>
+			{/if}
+			<SimpleAlertDialog bind:open={fiveGConfirmOpen}
+				buttonClasses="hidden"
+				title={m["network.modem.fiveG.title"]()}
+				confirmButtonText={m["network.modem.fiveG.apply"]()}
+				disabledConfirmButton={fiveGApplying || !pendingFiveG}
+				onconfirm={() => pendingFiveG && pendingFiveGDevice === String(deviceId) ? applyFiveG(pendingFiveG) : undefined}>
+				{#snippet dialogTitle()}{pendingFiveG
+					? m["network.modem.fiveG.confirmTitle"]({ modem: modem.name, mode: fiveGModeLabel(pendingFiveG) })
+					: m["network.modem.fiveG.title"]()}{/snippet}
+				{#snippet description()}{m["network.modem.fiveG.confirmBody"]({ modem: modem.name })}{/snippet}
+			</SimpleAlertDialog>
 				<div class="space-y-1.5" data-testid="modem-five-g-options" role="radiogroup"
 					aria-label={m["network.modem.fiveG.title"]()}>
 					{#each fiveGOptions as option (option.preference)}
@@ -1933,8 +2097,8 @@ const powerReading = $derived(radioPowerReading(modem.radio_power));
 							class="focus-visible:ring-ring flex w-full items-start gap-2.5 rounded-md border p-2.5 text-start focus-visible:ring-2 focus-visible:outline-none disabled:opacity-60"
 							data-active={option.active}
 							data-testid="modem-five-g-option-{option.preference}"
-							disabled={noSim || fiveGApplying || option.active}
-							onclick={() => applyFiveG(option.preference)}
+							disabled={noSim || fiveGApplying || (option.active && modem.five_g_preference?.lock === option.preference)}
+							onclick={() => askFiveG(option.preference)}
 							role="radio"
 							type="button"
 						>
@@ -1971,6 +2135,11 @@ const powerReading = $derived(radioPowerReading(modem.radio_power));
 				{#if fiveGFailure}
 					<p class="text-status-warning text-xs" data-testid="modem-five-g-error" role="status">
 						{resolveMessageKey(fiveGFailure)}
+					</p>
+				{/if}
+				{#if fiveGNotSaved}
+					<p class="text-status-warning text-xs" data-testid="modem-five-g-not-saved" role="status">
+						{m["network.modem.fiveG.notSaved"]({ mode: fiveGModeLabel(fiveGNotSaved) })}
 					</p>
 				{/if}
 		</CapabilitySection>
@@ -2271,6 +2440,26 @@ const powerReading = $derived(radioPowerReading(modem.radio_power));
 					</div>
 				{/if}
 
+				<!-- The firmware's own carrier settings package (PDC/MBN), read-only.
+				     Not the APN profile: the hint says so, because "carrier profile"
+				     already names the APN automation elsewhere in this dialog. -->
+				{#if carrierConfiguration}
+					<div class="min-w-0 space-y-0.5" data-testid="modem-carrier-config">
+						<p class="text-muted-foreground text-xs">{m["network.modem.detail.carrierConfig"]()}</p>
+						<p class="truncate font-mono text-sm">
+							<span data-testid="modem-carrier-config-name">{carrierConfiguration.name}</span>
+							{#if carrierConfiguration.revision}
+								<span class="text-muted-foreground" data-testid="modem-carrier-config-revision"
+									>· {m["network.modem.detail.carrierConfigRevision"]({
+										revision: carrierConfiguration.revision,
+									})}</span
+								>
+							{/if}
+						</p>
+						<p class="text-muted-foreground/80 text-xs">{m["network.modem.detail.carrierConfigHint"]()}</p>
+					</div>
+				{/if}
+
 				<!-- ── SIM identity ─────────────────────────────────────────────
 				     Presence first, then the two identifiers and the eSIM facts.
 				     They are ONE group because they answer one question — which
@@ -2394,7 +2583,7 @@ const powerReading = $derived(radioPowerReading(modem.radio_power));
 							{/if}
 						</div>
 						<p class="text-muted-foreground/80 text-xs" data-testid="modem-esim-readonly">
-							{m["network.modem.detail.esimReadOnly"]()}
+							{modem?.capability_modules?.esim && modem.capability_modules.esim !== 'unavailable' ? t('network.esim.reportHelp') : m["network.modem.detail.esimReadOnly"]()}
 						</p>
 					</div>
 				{/if}
@@ -2963,6 +3152,7 @@ const powerReading = $derived(radioPowerReading(modem.radio_power));
 		     half the fleet. Like the USSD surface below it, this one owns its state
 		     and its RPC: do not hoist them here for consistency, because unmounting
 		     is what drops the coordinate. -->
+		<ModemEsimSection claim={modem?.capability_modules?.esim} deviceId={String(deviceId)} />
 		<ModemGpsSection claim={gpsClaim} deviceId={String(deviceId)} />
 
 		<!-- Same shape, same reason: closing the dialog unmounts the component,
