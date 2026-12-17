@@ -116,12 +116,10 @@ export function savedLaunchesRunning(
 	saved: Readonly<Record<string, unknown>>,
 ): boolean {
 	if (running === undefined) return true;
-	const unset = running.capture_unset ?? [];
 	return RELAUNCH_KEYS.every(
 		(key) =>
-			JSON.stringify(
-				(unset.includes(key) ? undefined : running[key]) ?? null,
-			) === JSON.stringify(saved[key] ?? null),
+			JSON.stringify(running[key] ?? null) ===
+			JSON.stringify(saved[key] ?? null),
 	);
 }
 
