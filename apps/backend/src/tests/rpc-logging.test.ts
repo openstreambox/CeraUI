@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { ok as assert } from "node:assert/strict";
 
+import {
+	updateSettingsInputSchema,
+	updateSettingsSchema,
+} from "@ceraui/rpc/schemas";
+
 import { REDACTED } from "../helpers/logger.ts";
 import {
 	instrumentRpcCall,
@@ -113,6 +118,54 @@ describe("rpc-logging", () => {
 		expect(args.ssid).toBe("home-net");
 		expect(args.password).toBe(REDACTED);
 		expect(JSON.stringify(lines[0])).not.toContain("hunter2");
+	});
+
+	test("redacts a draft image channel address before it reaches the debug sink", async () => {
+		const { lines, deps } = makeCapture({ isEnabled: () => true });
+		const address = "https://updates.example.invalid/channel-123";
+		const settings = { channel: "beta", channelUrl: address };
+
+		const result = await instrumentRpcCall(
+			["system", "setUpdateSettings"],
+			settings,
+			undefined,
+			async () => settings,
+			deps,
+		);
+
+		expect(result).toEqual(settings);
+		expect(lines).toHaveLength(1);
+		expect(lines[0]?.meta?.args).toEqual({
+			channel: "beta",
+			channelUrl: REDACTED,
+		});
+		expect(JSON.stringify(lines)).not.toContain(address);
+	});
+
+	test("redacts a rejected flattened image channel address from the debug trace", async () => {
+		const { lines, deps } = makeCapture({ isEnabled: () => true });
+		const address = "https://updates.example.invalid/images/channel-123";
+		const input = {
+			...updateSettingsSchema.parse({}),
+			"settings.channelUrl": address,
+		};
+
+		await expect(
+			instrumentRpcCall(
+				["system", "setUpdateSettings"],
+				input,
+				undefined,
+				async () => updateSettingsInputSchema.parse(input),
+				deps,
+			),
+		).rejects.toThrow();
+
+		expect(lines).toHaveLength(1);
+		expect(lines[0]?.meta?.ok).toBe(false);
+		expect(lines[0]?.meta?.args).toMatchObject({
+			"settings.channelUrl": REDACTED,
+		});
+		expect(JSON.stringify(lines)).not.toContain(address);
 	});
 
 	test("an auth call emits NO args; cid + outcome still present", async () => {
