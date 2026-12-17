@@ -2,8 +2,11 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { variant } from "@ceralive/modem-control/transport";
 
 import {
+	busError,
+	type ModelAp,
 	NmV1Model,
 	settingBssid,
 	userData,
@@ -15,6 +18,7 @@ import {
 	afterFence,
 	COUNTER_CONNECTION_ID,
 	classify,
+	decidedOn,
 	MARKER_KEY,
 	PROBE_VERSION_ID,
 	parseOwned,
@@ -27,6 +31,7 @@ import {
 	type OwnedStore,
 	ownedFileStore,
 	randomNonce,
+	type SendGuard,
 	type Station,
 } from "./nm-actuator.ts";
 
@@ -65,6 +70,7 @@ function actuatorFor(nm: NmV1Model, store: OwnedStore, instance = INSTANCE) {
 		transport: nm.transport,
 		instance,
 		run: nm.iw,
+		now: () => nm.now,
 		boottimeMs: () => nm.now,
 		readIfindex: (i) => nm.sysfsIfindex(i),
 		readProcessStart: (pid) => nm.processStarts.get(pid) ?? null,
@@ -95,6 +101,9 @@ function setup(opts: { counter?: boolean } = {}) {
 	return { nm, counter, radio, store, act };
 }
 
+/** Lets every request through. */
+const FREE: SendGuard = { tick: () => true, send: () => true };
+
 async function bound(act: NmActuator): Promise<Station> {
 	const r = await act.bind(RADIO);
 	if (!r.ok) throw new Error(`bind: ${r.reason}`);
@@ -119,7 +128,7 @@ async function lockHere(act: NmActuator, s: Station) {
 		s,
 		{ kind: "lock" },
 		await sampled(act, s),
-		() => true,
+		FREE,
 	);
 	if (!sent.ok) throw new Error(`lock: ${sent.reason}`);
 	expect(await sent.write.reply).toEqual({ kind: "success" });
@@ -133,7 +142,7 @@ async function lockHere(act: NmActuator, s: Station) {
 const radioReapplies = (nm: NmV1Model, path: string) =>
 	nm.reapplies.filter((r) => r.device === path);
 
-const addNote = (s: Parameters<typeof userData>[0]) =>
+const addNote = (s: Parameters<typeof withUserData>[0]) =>
 	withUserData(s, new Map([...userData(s), ["note", "edited"]]));
 
 describe("binding", () => {
@@ -317,7 +326,7 @@ describe("writes", () => {
 			s,
 			{ kind: "move", target: X, origin: O },
 			await sampled(act, s),
-			() => true,
+			FREE,
 		);
 		if (!sent.ok) throw new Error(sent.reason);
 		expect(await sent.write.reply).toEqual({ kind: "success" });
@@ -343,7 +352,7 @@ describe("writes", () => {
 			s,
 			{ kind: "move", target: X, origin: O },
 			await sampled(act, s),
-			() => true,
+			FREE,
 		);
 		expect(sent.ok).toBe(true);
 	});
@@ -356,7 +365,7 @@ describe("writes", () => {
 			s,
 			{ kind: "lock" },
 			await sampled(act, s),
-			() => true,
+			FREE,
 		);
 		if (!sent.ok) throw new Error(sent.reason);
 		await sent.write.reply;
@@ -373,11 +382,12 @@ describe("writes", () => {
 		const { act, nm, radio } = setup();
 		const s = await bound(act);
 		await lockHere(act, s);
+		const read = await sampled(act, s);
 		const sent = await act.write(
 			s,
-			{ kind: "clear" },
-			await sampled(act, s),
-			() => true,
+			{ kind: "clear", on: decidedOn(read) },
+			read,
+			FREE,
 		);
 		if (!sent.ok) throw new Error(sent.reason);
 		await sent.write.reply;
@@ -423,7 +433,7 @@ describe("writes", () => {
 			s,
 			{ kind: "lock" },
 			await sampled(act, s),
-			() => true,
+			FREE,
 		);
 		if (!sent.ok) throw new Error(sent.reason);
 		expect((await sent.write.reply).kind).toBe("lost");
@@ -452,7 +462,7 @@ describe("write provenance", () => {
 			s,
 			{ kind: "lock" },
 			await sampled(act, s),
-			() => true,
+			FREE,
 		);
 		if (!sent.ok) throw new Error(sent.reason);
 		await sent.write.reply;
@@ -494,7 +504,7 @@ describe("write provenance", () => {
 			s,
 			{ kind: "move", target: X, origin: O },
 			await sampled(act, s),
-			() => true,
+			FREE,
 		);
 		if (!sent.ok) throw new Error(sent.reason);
 		await sent.write.reply;
@@ -528,7 +538,7 @@ describe("read before write", () => {
 			s,
 			{ kind: "move", target: X, origin: O },
 			await sampled(act, s),
-			() => true,
+			FREE,
 		);
 		expect(sent).toEqual({ ok: false, reason: "origin-moved" });
 		expect(nm.reapplies).toEqual([]);
@@ -538,13 +548,20 @@ describe("read before write", () => {
 		const { act, nm, radio } = setup();
 		const s = await bound(act);
 		const admission = await sampled(act, s);
-		expect(nm.operatorReapply(radio, addNote)).toBe("ok");
-		const v = radio.v;
+		let v = 0n;
 		const sent = await act.write(
 			s,
 			{ kind: "move", target: X, origin: O },
 			admission,
-			() => true,
+			{
+				...FREE,
+				// Right with the send, so no look can show it.
+				send: () => {
+					expect(nm.operatorReapply(radio, addNote)).toBe("ok");
+					v = radio.v;
+					return true;
+				},
+			},
 		);
 		if (!sent.ok) throw new Error(sent.reason);
 		expect(await sent.write.reply).toMatchObject({
@@ -557,7 +574,7 @@ describe("read before write", () => {
 			s,
 			{ kind: "move", target: X, origin: O },
 			await sampled(act, s),
-			() => true,
+			FREE,
 		);
 		expect(again.ok).toBe(true);
 	});
@@ -568,17 +585,14 @@ describe("read before write", () => {
 		expect(nm.operatorReapply(radio, (x) => withBssid(x, O))).toBe("ok");
 		const adm = await sampled(act, s);
 		expect(
-			await act.write(
-				s,
-				{ kind: "move", target: X, origin: O },
-				adm,
-				() => true,
-			),
+			await act.write(s, { kind: "move", target: X, origin: O }, adm, FREE),
 		).toEqual({
 			ok: false,
 			reason: "not-owned",
 		});
-		expect(await act.write(s, { kind: "clear" }, adm, () => true)).toEqual({
+		expect(
+			await act.write(s, { kind: "clear", on: decidedOn(adm) }, adm, FREE),
+		).toEqual({
 			ok: false,
 			reason: "not-owned",
 		});
@@ -594,16 +608,46 @@ describe("read before write", () => {
 		const adm = await sampled(act, s);
 		expect(classify(adm)).toMatchObject({ mismatch: true, phase: "unsettled" });
 		expect(
-			await act.write(
-				s,
-				{ kind: "move", target: X, origin: Y },
-				adm,
-				() => true,
-			),
+			await act.write(s, { kind: "move", target: X, origin: Y }, adm, FREE),
 		).toEqual({
 			ok: false,
 			reason: "mismatched",
 		});
+	});
+
+	test("what changed during the tick stops the write, however well it fits", async () => {
+		const changes: [string, (x: ReturnType<typeof setup>) => void][] = [
+			["a new version", ({ nm, radio }) => nm.operatorReapply(radio, addNote)],
+			[
+				"a new association with the same AP",
+				({ nm, radio }) => {
+					nm.now += 5;
+					nm.selfRoam(radio, O);
+				},
+			],
+		];
+		for (const [what, change] of changes) {
+			const x = setup();
+			const { act, nm, radio, counter } = x;
+			const s = await bound(act);
+			const admission = await sampled(act, s);
+			nm.afterEach = (c) => {
+				if (c.member !== "Reapply" || c.path !== counter?.path) return;
+				nm.afterEach = null;
+				change(x);
+			};
+			const sent = await act.write(
+				s,
+				{ kind: "move", target: X, origin: O },
+				admission,
+				FREE,
+			);
+			expect([what, sent]).toEqual([
+				what,
+				{ ok: false, reason: "station-changed", lookMs: 0 },
+			]);
+			expect(settingBssid(radio.applied ?? [])).toBeNull();
+		}
 	});
 
 	test("a failed re-check at the send step writes nothing", async () => {
@@ -613,9 +657,13 @@ describe("read before write", () => {
 			s,
 			{ kind: "move", target: X, origin: O },
 			await sampled(act, s),
-			() => false,
+			{ ...FREE, send: () => false },
 		);
-		expect(sent).toEqual({ ok: false, reason: "prechecked-out" });
+		expect(sent).toEqual({
+			ok: false,
+			reason: "prechecked-out",
+			lookMs: 0,
+		});
 		expect(radioReapplies(nm, radio.path)).toEqual([]);
 	});
 
@@ -626,18 +674,13 @@ describe("read before write", () => {
 			s,
 			{ kind: "lock" },
 			await sampled(act, s),
-			() => true,
+			FREE,
 		);
 		if (!first.ok) throw new Error(first.reason);
 		await first.write.reply;
 		const adm = await sampled(act, s);
 		expect(
-			await act.write(
-				s,
-				{ kind: "move", target: X, origin: O },
-				adm,
-				() => true,
-			),
+			await act.write(s, { kind: "move", target: X, origin: O }, adm, FREE),
 		).toEqual({
 			ok: false,
 			reason: "barrier",
@@ -647,7 +690,7 @@ describe("read before write", () => {
 			s,
 			{ kind: "move", target: X, origin: O },
 			await sampled(act, s),
-			() => true,
+			FREE,
 		);
 		// The lock is not recorded yet, so the move is refused by ownership,
 		// not by the barrier.
@@ -691,7 +734,7 @@ describe("qualification and the counter", () => {
 		expect((await act.qualification()).counter).toBe(false);
 		const s = await bound(act);
 		expect(
-			await act.write(s, { kind: "lock" }, await sampled(act, s), () => true),
+			await act.write(s, { kind: "lock" }, await sampled(act, s), FREE),
 		).toEqual({
 			ok: false,
 			reason: "no-counter",
@@ -709,7 +752,7 @@ describe("qualification and the counter", () => {
 				nm.operatorReapply(counter, addNote);
 			}
 		};
-		expect(await act.write(s, { kind: "lock" }, adm, () => true)).toEqual({
+		expect(await act.write(s, { kind: "lock" }, adm, FREE)).toEqual({
 			ok: false,
 			reason: "tick-conflict",
 		});
@@ -726,7 +769,7 @@ describe("qualification and the counter", () => {
 				nm.reactivate(counter, "");
 			}
 		};
-		expect(await act.write(s, { kind: "lock" }, adm, () => true)).toEqual({
+		expect(await act.write(s, { kind: "lock" }, adm, FREE)).toEqual({
 			ok: false,
 			reason: "no-counter",
 		});
@@ -748,7 +791,7 @@ describe("qualification and the counter", () => {
 				);
 			}
 		};
-		expect(await act.write(s, { kind: "lock" }, adm, () => true)).toEqual({
+		expect(await act.write(s, { kind: "lock" }, adm, FREE)).toEqual({
 			ok: false,
 			reason: "tick-conflict",
 		});
@@ -788,11 +831,24 @@ describe("the wrong-version probe", () => {
 });
 
 describe("fences", () => {
+	test("a timeout fence that may not go does not even tick", async () => {
+		const { act, nm, radio, counter } = setup();
+		const s = await bound(act);
+		const { a } = await lockHere(act, s);
+		const count = (path: string) => radioReapplies(nm, path).length;
+		const before = [count(radio.path), count(counter?.path as string)];
+		expect(await act.fence(s, "timeout", a, () => false)).toEqual({
+			ok: false,
+			reason: "prechecked-out",
+		});
+		expect([count(radio.path), count(counter?.path as string)]).toEqual(before);
+	});
+
 	test("a fence changes only its nonce", async () => {
 		const { act } = setup();
 		const s = await bound(act);
 		const { a: locked } = await lockHere(act, s);
-		const f = await act.fence(s, "timeout", locked);
+		const f = await act.fence(s, "timeout", locked, () => true);
 		if (!f.ok) throw new Error(f.reason);
 		expect(await f.fence.reply).toEqual({ kind: "success" });
 		const a = await appliedNow(act, s);
@@ -812,12 +868,12 @@ describe("fences", () => {
 		const { a: locked } = await lockHere(act, s);
 		const ticksBefore = radioReapplies(nm, counter?.path as string).length;
 		nm.dropCall = (c) => c.member === "Reapply" && c.path === radio.path;
-		const f1 = await act.fence(s, "timeout", locked);
+		const f1 = await act.fence(s, "timeout", locked, () => true);
 		if (!f1.ok) throw new Error(f1.reason);
 		expect((await f1.fence.reply).kind).toBe("lost");
 		// An activation fails between the two attempts and takes an id.
 		nm.failedActivation();
-		const f2 = await act.fence(s, "timeout", locked);
+		const f2 = await act.fence(s, "timeout", locked, () => true);
 		if (!f2.ok) throw new Error(f2.reason);
 		expect(await f2.fence.reply).toEqual({ kind: "success" });
 		expect(
@@ -842,10 +898,10 @@ describe("fences", () => {
 		const s = await bound(act);
 		const { a: locked } = await lockHere(act, s);
 		nm.loseReply = (c) => c.member === "Reapply" && c.path === radio.path;
-		const f1 = await act.fence(s, "timeout", locked);
+		const f1 = await act.fence(s, "timeout", locked, () => true);
 		if (!f1.ok) throw new Error(f1.reason);
 		expect((await f1.fence.reply).kind).toBe("lost");
-		const f2 = await act.fence(s, "timeout", locked);
+		const f2 = await act.fence(s, "timeout", locked, () => true);
 		if (!f2.ok) throw new Error(f2.reason);
 		expect(await f2.fence.reply).toMatchObject({
 			kind: "refused",
@@ -872,7 +928,7 @@ describe("fences", () => {
 		const s = await bound(act);
 		const { a: locked } = await lockHere(act, s);
 		const ticks = radioReapplies(nm, counter?.path as string).length;
-		const f = await act.fence(s, "restart", locked);
+		const f = await act.fence(s, "restart", locked, () => true);
 		if (!f.ok) throw new Error(f.reason);
 		await f.fence.reply;
 		expect(radioReapplies(nm, counter?.path as string)).toHaveLength(ticks);
@@ -934,7 +990,7 @@ describe("bindings and barriers", () => {
 		const adm = await sampled(act, s);
 		nm.reuseNameWithNewProcess();
 		nm.transport.emit("reconnected");
-		expect(await act.write(s, { kind: "lock" }, adm, () => true)).toEqual({
+		expect(await act.write(s, { kind: "lock" }, adm, FREE)).toEqual({
 			ok: false,
 			reason: "station-changed",
 		});
@@ -955,7 +1011,7 @@ describe("bindings and barriers", () => {
 			s,
 			{ kind: "lock" },
 			await sampled(act, s),
-			() => true,
+			FREE,
 		);
 		if (!sent.ok) throw new Error(sent.reason);
 		await sent.write.reply;
@@ -963,7 +1019,7 @@ describe("bindings and barriers", () => {
 		const s2 = await bound(act);
 		expect(s2.nm).toEqual(s.nm);
 		expect(
-			await act.write(s2, { kind: "lock" }, await sampled(act, s2), () => true),
+			await act.write(s2, { kind: "lock" }, await sampled(act, s2), FREE),
 		).toEqual({ ok: false, reason: "barrier" });
 	});
 
@@ -974,7 +1030,7 @@ describe("bindings and barriers", () => {
 			s,
 			{ kind: "lock" },
 			await sampled(act, s),
-			() => true,
+			FREE,
 		);
 		if (!sent.ok) throw new Error(sent.reason);
 		await sent.write.reply;
@@ -986,14 +1042,128 @@ describe("bindings and barriers", () => {
 		});
 		const s2 = await bound(act);
 		const adm = await sampled(act, s2);
-		expect(await act.write(s2, { kind: "lock" }, adm, () => true)).toEqual({
+		expect(await act.write(s2, { kind: "lock" }, adm, FREE)).toEqual({
 			ok: false,
 			reason: "barrier",
 		});
 		expect(await act.release(sent.write)).toBe(true);
-		expect((await act.write(s2, { kind: "lock" }, adm, () => true)).ok).toBe(
-			true,
-		);
+		expect((await act.write(s2, { kind: "lock" }, adm, FREE)).ok).toBe(true);
+	});
+
+	test("a binding has ended only when a live read shows it", async () => {
+		const cases: [string, (f: ReturnType<typeof setup>) => void, boolean][] = [
+			["nothing", () => {}, false],
+			["link loss", (f) => f.nm.linkLoss(f.radio), false],
+			["bus reconnect", (f) => f.nm.transport.emit("reconnected"), false],
+			["bus down", (f) => void f.nm.transport.disconnect(), false],
+			["new activation", (f) => f.nm.reactivate(f.radio, O), true],
+			[
+				"new activation, the old client network still listed",
+				(f) => {
+					const kept = [...f.nm.clientOf(f.radio).networks];
+					f.nm.reactivate(f.radio, O);
+					for (const [k, v] of kept) f.nm.clientOf(f.radio).networks.set(k, v);
+				},
+				true,
+			],
+			[
+				"activation unread",
+				(f) => {
+					f.nm.dropCall = (c) =>
+						c.member === "Get" && (c.args ?? []).includes("ActiveConnection");
+				},
+				false,
+			],
+			["NetworkManager restart", (f) => f.nm.restartNm(), true],
+			["reused name", (f) => f.nm.reuseNameWithNewProcess(), true],
+			[
+				"reused name and paths, the client network kept",
+				(f) => {
+					const { active } = f.radio;
+					const kept = [...f.nm.clientOf(f.radio).networks];
+					f.nm.reuseNameWithNewProcess();
+					// A name is only reused across a bus restart.
+					f.nm.transport.emit("reconnected");
+					f.radio.active = active;
+					for (const [k, v] of kept) f.nm.clientOf(f.radio).networks.set(k, v);
+				},
+				true,
+			],
+			[
+				"NetworkManager gone",
+				(f) => {
+					f.nm.owner = null;
+				},
+				true,
+			],
+			["device gone", (f) => void f.nm.devices.delete(f.radio.path), true],
+			[
+				"another ifindex",
+				(f) => {
+					f.radio.ifindex = 9;
+				},
+				true,
+			],
+			[
+				"client restart",
+				(f) => f.nm.restartClientKeepingActivation(f.radio),
+				true,
+			],
+			[
+				"client network gone",
+				(f) => f.nm.clientOf(f.radio).networks.clear(),
+				true,
+			],
+			[
+				"process unreadable",
+				(f) => {
+					f.nm.processStarts.clear();
+					f.nm.transport.emit("reconnected");
+				},
+				false,
+			],
+		];
+		for (const [name, change, over] of cases) {
+			const f = setup();
+			const s = await bound(f.act);
+			change(f);
+			expect([name, await f.act.ended(s)]).toEqual([name, over]);
+		}
+	});
+
+	test("reads the state of every client interface, and nothing when one is unread", async () => {
+		const { act, nm, radio } = setup();
+		const two = nm.addWifi({
+			iface: "wlan1",
+			permMac: "02:11:22:33:44:66",
+			ifindex: 4,
+			aps: [O, X, Y],
+			at: X,
+		});
+		const box = await act.clientBox();
+		if (box === null) throw new Error("no box");
+		expect(box.interfaces.map((i) => i.ifname).sort()).toEqual([
+			"wlan0",
+			"wlan1",
+		]);
+		nm.startAttempt(two, O);
+		expect([...((await act.clientStates(box)) ?? [])].sort()).toEqual([
+			["wlan0", "completed"],
+			["wlan1", "authenticating"],
+		]);
+		const client = nm.clientOf(radio);
+		const { state, ifname } = client;
+		client.state = 5 as never;
+		expect(await act.clientStates(box)).toBeNull();
+		client.state = state;
+		client.ifname = 5 as never;
+		expect(await act.clientBox()).toBeNull();
+		client.ifname = ifname;
+		nm.clients.delete(radio.client as string);
+		expect(await act.clientStates(box)).toBeNull();
+		nm.clientOwner = null;
+		expect(await act.clientStates(box)).toBeNull();
+		expect(await act.clientBox()).toBeNull();
 	});
 
 	test("two radios' records written at once both survive", async () => {
@@ -1064,7 +1234,7 @@ describe("bindings and barriers", () => {
 				s,
 				{ kind: "lock" },
 				await sampled(act, s),
-				() => true,
+				FREE,
 			);
 			if (!sent.ok) throw new Error(sent.reason);
 			await sent.write.reply;
@@ -1170,12 +1340,189 @@ describe("bindings and barriers", () => {
 });
 
 describe("scans and access points", () => {
+	test("the scan we asked for last, with its end; not one refused or out of turn", async () => {
+		const { act, nm } = setup();
+		const s = await bound(act);
+		const w = [...nm.devices.values()].find((d) => d.kind === "wifi");
+		if (!w) throw new Error("no radio");
+		const ssid = new TextEncoder().encode("venue");
+		w.lastScan = 4_000n;
+		expect(await act.ownScan(s)).toBeNull();
+		nm.now = 10_000;
+		expect(await act.requestScan(s, ssid)).toBe("requested");
+		// Still the end of an earlier scan.
+		expect(await act.ownScan(s)).toEqual({ askedMs: 10_000, endedMs: 4_000 });
+		w.lastScan = 15_100n;
+		expect(await act.ownScan(s)).toEqual({ askedMs: 10_000, endedMs: 15_100 });
+		nm.now = 12_000;
+		expect(await act.requestScan(s, ssid)).toBe("spacing");
+		nm.now = 20_000;
+		nm.refuse = (call) => {
+			if (call.member === "RequestScan") throw busError("x.y.Z", "no");
+			return false;
+		};
+		expect(await act.requestScan(s, ssid)).toBe("refused");
+		expect(await act.ownScan(s)).toEqual({ askedMs: 10_000, endedMs: 15_100 });
+	});
+
+	test("no second request while the scan of the first one runs, for at most 15 s", async () => {
+		const { act, nm } = setup();
+		const s = await bound(act);
+		const ssid = new TextEncoder().encode("venue");
+		for (const d of nm.devices.values()) d.lastScan = 9_999n;
+		nm.now = 10_000;
+		expect(await act.requestScan(s, ssid)).toBe("requested");
+		nm.now = 24_999;
+		expect(await act.requestScan(s, ssid)).toBe("spacing");
+		expect(await act.ownScan(s)).toMatchObject({ askedMs: 10_000 });
+		nm.now = 25_000;
+		expect(await act.requestScan(s, ssid)).toBe("requested");
+		expect(await act.ownScan(s)).toMatchObject({ askedMs: 25_000 });
+		// It ended: the plain 8 s again.
+		for (const d of nm.devices.values()) d.lastScan = 25_000n;
+		nm.now = 33_000;
+		expect(await act.requestScan(s, ssid)).toBe("requested");
+		expect(nm.scans).toHaveLength(3);
+		// Two at the same time: one goes out.
+		for (const d of nm.devices.values()) d.lastScan = 33_000n;
+		nm.now = 41_000;
+		const both = [act.requestScan(s, ssid), act.requestScan(s, ssid)];
+		expect(await Promise.all(both)).toEqual(["requested", "spacing"]);
+		// Whether it ended cannot be read: no request.
+		nm.now = 50_000;
+		nm.refuse = (call) => {
+			if (call.member === "Get") throw busError("x.y.Z", "no");
+			return false;
+		};
+		expect(await act.requestScan(s, ssid)).toBe("spacing");
+	});
+
+	test("a scan belongs to its radio, and needs an end that can be read", async () => {
+		const { act, nm, radio } = setup();
+		const second = {
+			ifname: "wlan1",
+			ifindex: 4,
+			permMac: "02:11:22:33:44:66",
+		};
+		nm.addWifi({
+			iface: second.ifname,
+			permMac: second.permMac,
+			ifindex: second.ifindex,
+			aps: [O, X],
+			at: X,
+		});
+		const s = await bound(act);
+		const other = await act.bind(second);
+		if (!other.ok) throw new Error(other.reason);
+		const ssid = new TextEncoder().encode("venue");
+		for (const d of nm.devices.values()) d.lastScan = 9_000n;
+		nm.now = 8_500;
+		expect(await act.requestScan(s, ssid)).toBe("requested");
+		expect(await act.ownScan(s)).not.toBeNull();
+		expect(await act.ownScan(other.value)).toBeNull();
+		nm.refuse = (call) => {
+			if (call.member === "Get") throw busError("x.y.Z", "no");
+			return false;
+		};
+		expect(await act.ownScan(s)).toBeNull();
+		// The radio was replaced while the request was out.
+		nm.now = 20_000;
+		nm.refuse = (call) => {
+			if (call.member === "RequestScan") radio.ifindex = 9;
+			return false;
+		};
+		expect(await act.requestScan(s, ssid)).toBe("requested");
+		nm.refuse = null;
+		radio.ifindex = RADIO.ifindex;
+		expect(await act.ownScan(s)).toEqual({ askedMs: 8_500, endedMs: 9_000 });
+	});
+
+	test("after NetworkManager restarts, no scan of ours counts until a new one", async () => {
+		const { act, nm } = setup();
+		const s = await bound(act);
+		const ssid = new TextEncoder().encode("venue");
+		nm.now = 10_000;
+		expect(await act.requestScan(s, ssid)).toBe("requested");
+		for (const d of nm.devices.values()) d.lastScan = 12_000n;
+		expect(await act.ownScan(s)).not.toBeNull();
+		nm.restartNm();
+		const s2 = await bound(act);
+		for (const d of nm.devices.values()) d.lastScan = 12_000n;
+		expect(await act.ownScan(s2)).toBeNull();
+		expect(await act.ownScan(s)).toBeNull();
+		expect(await act.requestScan(s2, ssid)).toBe("requested");
+		expect(await act.ownScan(s2)).toEqual({ askedMs: nm.now, endedMs: 12_000 });
+	});
+
 	test("reads the access point list; scans at most every 8 s", async () => {
 		const { act, nm } = setup();
 		const s = await bound(act);
+		const { act: other, nm: model } = setup();
+		const t = await bound(other);
+		const w = [...model.devices.values()].find((d) => d.kind === "wifi");
+		if (!w) throw new Error("no radio");
+		expect(await other.lastScan(t)).toBe(-1);
+		w.lastScan = 123_456_789n;
+		expect(await other.lastScan(t)).toBe(123_456_789);
+		(w.aps[0] as ModelAp).flags = [0, 1, 2];
+		(w.aps[1] as ModelAp).frequency = 2437;
+		expect((await other.accessPoints(t))?.slice(0, 2)).toEqual([
+			{
+				path: expect.any(String),
+				bssid: O,
+				ssid: new TextEncoder().encode("venue"),
+				security: { wpaFlags: 1, rsnFlags: 2, privacy: false },
+				strength: 70,
+				frequency: 5180,
+				lastSeen: expect.any(Number),
+			},
+			{
+				path: expect.any(String),
+				bssid: X,
+				ssid: new TextEncoder().encode("venue"),
+				security: { wpaFlags: 0, rsnFlags: 0x188, privacy: true },
+				strength: 70,
+				frequency: 2437,
+				lastSeen: expect.any(Number),
+			},
+		]);
+		// One has left the list between the two reads: the others still count.
+		const gone = (w.aps[2] as ModelAp).path;
+		model.refuse = (call) => {
+			if (call.path === gone)
+				throw busError("org.freedesktop.DBus.Error.UnknownObject", gone);
+			return false;
+		};
+		expect((await other.accessPoints(t))?.map((a) => a.bssid)).toEqual([O, X]);
+		model.refuse = null;
 		expect((await act.accessPoints(s))?.map((a) => a.bssid)).toEqual([O, X, Y]);
+		// A part that is missing or of another type: none of it is used.
+		for (const without of ["Flags", "WpaFlags", "RsnFlags"])
+			for (const value of [
+				null,
+				variant("s", "0"),
+				variant("d", 1.5),
+				variant("i", -1),
+				variant("d", 2 ** 32),
+				variant("d", Number.NaN),
+				variant("t", 2n),
+			]) {
+				nm.apSecurity = { [without]: value };
+				expect((await act.accessPoints(s))?.map((a) => a.security)).toEqual([
+					null,
+					null,
+					null,
+				]);
+			}
+		nm.apSecurity = {};
+		expect((await act.accessPoints(s))?.[0]?.security).toEqual({
+			wpaFlags: 0,
+			rsnFlags: 0x188,
+			privacy: true,
+		});
 		const ssid = new TextEncoder().encode("venue");
 		expect(await act.requestScan(s, ssid)).toBe("requested");
+		for (const d of nm.devices.values()) d.lastScan = BigInt(nm.now);
 		nm.now += 7_000;
 		expect(await act.requestScan(s, ssid)).toBe("spacing");
 		nm.now += 1_000;
@@ -1260,5 +1607,94 @@ describe("the production helpers", () => {
 		} finally {
 			await rm(root, { recursive: true, force: true });
 		}
+	});
+});
+
+describe("the box's Wi-Fi radios", () => {
+	const two = () => {
+		const all = setup();
+		const other = all.nm.addWifi({
+			iface: "wlan1",
+			permMac: "02:11:22:33:44:66",
+			ifindex: 4,
+			aps: [O, X],
+			at: X,
+		});
+		return { ...all, other };
+	};
+
+	test("lists every activated station, each ready to be bound", async () => {
+		const { act, radio, other } = two();
+		const list = await act.wifiRadios();
+		expect(list).toEqual([
+			{
+				identity: RADIO,
+				activeConnection: radio.active as string,
+				ssid: new TextEncoder().encode("venue"),
+			},
+			{
+				identity: {
+					ifname: "wlan1",
+					ifindex: 4,
+					permMac: "02:11:22:33:44:66",
+				},
+				activeConnection: other.active as string,
+				ssid: new TextEncoder().encode("venue"),
+			},
+		]);
+		for (const r of list ?? [])
+			expect((await act.bind(r.identity)).ok).toBe(true);
+	});
+
+	test("not one that is not activated, not an access point, not one without a name in the kernel", async () => {
+		const names = async (act: NmActuator) =>
+			(await act.wifiRadios())?.map((r) => r.identity.ifname);
+		const a = two();
+		a.other.state = 60;
+		expect(await names(a.act)).toEqual(["wlan0"]);
+		const b = two();
+		b.other.mode = 3;
+		expect(await names(b.act)).toEqual(["wlan0"]);
+		const c = two();
+		c.nm.sysfsIfindex = (i) => (i === "wlan1" ? null : 3);
+		expect(await names(c.act)).toEqual(["wlan0"]);
+		const d = two();
+		d.other.permMac = "";
+		expect(await names(d.act)).toEqual(["wlan0"]);
+	});
+
+	test("a read that fails is no shorter list", async () => {
+		const a = two();
+		a.nm.beforeEach = (m) => {
+			if (m.member === "GetAppliedConnection" && m.path === a.other.path)
+				a.other.applied = null;
+		};
+		expect(await a.act.wifiRadios()).toBeNull();
+		const n = two();
+		n.nm.beforeEach = (m) => {
+			if (m.member === "GetAppliedConnection" && m.path === n.other.path)
+				n.nm.reactivate(n.other, X);
+		};
+		expect(await n.act.wifiRadios()).toBeNull();
+		const b = two();
+		b.nm.beforeEach = (m) => {
+			if (m.member === "GetAll") b.nm.owner = null;
+		};
+		expect(await b.act.wifiRadios()).toBeNull();
+		const c = two();
+		c.nm.owner = null;
+		expect(await c.act.wifiRadios()).toBeNull();
+	});
+
+	test("a radio without an SSID in its connection still counts", async () => {
+		const { act, radio } = setup();
+		radio.applied =
+			radio.applied?.map(([n, props]) => [
+				n,
+				props.filter(([k]) => k !== "ssid"),
+			]) ?? null;
+		expect((await act.wifiRadios())?.map((r) => r.ssid)).toEqual([
+			new Uint8Array(),
+		]);
 	});
 });
