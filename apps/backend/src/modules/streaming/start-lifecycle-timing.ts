@@ -22,6 +22,10 @@ export const START_PHASE_DEADLINES_MS: Readonly<
 
 export const STOP_DEADLINE_MS = 12_000;
 
+/** Server-side budget for a restoration Start, including admission and cleanup. */
+export const RESTORATION_START_DEADLINE_MS = 75_000;
+export const RESTORATION_START_DEADLINE_MARGIN_MS = 500;
+
 /**
  * How long a Stop waits for local retirement after a lost control socket before
  * it reaches the engine anyway: past the SIGKILL escalation, so a normal
