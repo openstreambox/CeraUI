@@ -230,7 +230,11 @@ describe("BluetoothSection — empty state", () => {
 			},
 		});
 
-		expect(screen.getByTestId("bluetooth-off")).toBeTruthy();
+		// A status row; what turning it on does sits behind the "?".
+		expect(screen.getByTestId("bluetooth-off").textContent).not.toContain(
+			"Turn Bluetooth on",
+		);
+		expect(screen.getByTestId("bluetooth-off-info")).toBeTruthy();
 		expect(screen.queryByTestId("bluetooth-unavailable")).toBeNull();
 		expect(screen.queryByTestId("bluetooth-scan")).toBeNull();
 		expect(toggle().getAttribute("aria-checked")).toBe("false");

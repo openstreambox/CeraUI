@@ -10,6 +10,9 @@ rechecks after supersession and fences older OS refreshes. The periodic USB
 caller joins an in-flight scan, so a sweep of the old netif set cannot replace
 the producer's new-interface sweep.
 
+The NetworkManager dummy interface `roam-counter` is excluded by exact name
+from the netif roster on both device-state events and OS polls.
+
 `onUsbNetScanCommitted(listener)` is an internal subscription, with an unsubscribe
 return value. It fires only after a changed committed snapshot; the deterministic
 snapshot key includes covered names and physical descriptors, including serial

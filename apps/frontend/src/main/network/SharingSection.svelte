@@ -2,12 +2,7 @@
   SharingSection.svelte — the Internet-Sharing status surface (todo 13,
   restructured by todo 34).
 
-  STATUS ONLY. Every input it renders — `uplinks`, `sharing_diag`,
-  `uplink-steering`, `uplink-shaper` — is diagnostic or informational by its own
-  backend contract, so this card carries NO control: it disables no interface,
-  gates no stream and refuses no mutation. The one transient it participates in
-  (`uplink-flows-reset`) is a toast raised by the ingestion layer, never a band
-  that lingers here.
+  Sharing policy controls use the existing steering owner. Diagnostics remain read-only.
 
   Every state resolves to a typed band or a stated value. There is deliberately
   no skeleton and no spinner: a snapshot that has not arrived renders the honest
@@ -45,7 +40,10 @@ import Badge from '$lib/components/custom/Badge.svelte';
 import { wifiObservationLabel } from '$lib/helpers/link-names';
 import { cn } from '$lib/utils';
 
-import { deriveSharingSection } from './sharing-section-view';
+import SharingPolicyControl from './SharingPolicyControl.svelte';
+import { resolveLinkName } from './sharing-policy-view';
+
+import { deriveSharingSection, ipv6OnlyWanNames } from './sharing-section-view';
 
 interface Props {
 	uplinks: UplinksMessage | undefined;
@@ -59,6 +57,8 @@ interface Props {
 	wifiRadioLabel?: ((ifname: string) => string | undefined) | undefined;
 	/** Injected so the staleness verdict is drivable in a test without a clock. */
 	now?: number;
+	/** The shared link-name projection, so a link is named as on every other surface. */
+	linkName?: (ifname: string) => string;
 }
 
 const {
@@ -71,6 +71,7 @@ const {
 	claimedByWifi,
 	wifiRadioLabel,
 	now = undefined,
+	linkName = undefined,
 }: Props = $props();
 
 const view = $derived(
@@ -84,6 +85,16 @@ const view = $derived(
 		claimedByWifi,
 		now: now ?? Date.now(),
 	}),
+);
+
+/** Device names from the uplink records, so the policy names a link as its health row does. */
+const policyDisplayNames = $derived(
+	Object.fromEntries(view.rows.flatMap((row) => (row.displayName ? [[row.iface, row.displayName]] : []))),
+);
+
+/** Friendly name per uplink row; undefined keeps the bare kernel name. */
+const rowNames = $derived(
+	new Map(view.rows.map((row) => [row.iface, resolveLinkName(row.iface, linkName, row.displayName)])),
 );
 
 const STATE_VARIANT = {
@@ -121,6 +132,21 @@ const SUMMARY =
 		<Share2 aria-hidden="true" class="text-muted-foreground size-4 shrink-0" />
 		<h2 class="text-sm font-semibold tracking-tight">{m['network.sharing.title']()}</h2>
 	</div>
+
+	{#if view.zones.hotspots > 0}
+		{#each ipv6OnlyWanNames(netif) as name (name)}
+			<p class="text-muted-foreground mb-3 text-sm" data-testid="sharing-ipv6-only">
+				<span class="font-medium">{name}:</span> {m['network.sharing.ipv6Only']()}
+			</p>
+		{/each}
+	{/if}
+
+	<SharingPolicyControl
+		interfaces={uplinks?.map(link => link.iface) ?? []}
+		{linkName}
+		displayNames={policyDisplayNames}
+		{steering}
+	/>
 
 	<!-- ── the ONE headline: sharing off / nowhere to send / not steered / active ── -->
 	<div
@@ -189,12 +215,12 @@ const SUMMARY =
 							<span class="flex min-w-0 flex-[1_1_7rem] flex-col leading-tight">
 								{#if radioLabel}
 									<span class="text-xs font-medium wrap-anywhere">{radioLabel}</span>
-								{:else if row.displayName}
+								{:else if rowNames.get(row.iface)}
 									<span
 										class="text-xs font-medium wrap-anywhere"
 										data-testid="sharing-uplink-name-{row.iface}"
 									>
-										{row.displayName}
+										{rowNames.get(row.iface)}
 									</span>
 									<span
 										class="text-muted-foreground font-mono text-[10px] break-all"
@@ -231,11 +257,7 @@ const SUMMARY =
 									     alone. -->
 									<Badge variant="stale" data-stale-interface={row.iface} />
 								{/if}
-								<!-- The weight is a STEERING SHARE, not link quality: how much
-								     shared-client traffic this uplink is asked to carry. It therefore
-								     renders only where client traffic is really being steered, and it
-								     is LABELLED, because an unlabelled percentage beside a health
-								     state reads as a quality score for the link. -->
+								<!-- Probe weight precedes operator policy; it is not the applied traffic share. -->
 								{#if view.showSteeringShare}
 									<span
 										class="inline-flex shrink-0 items-center gap-1.5"
@@ -243,24 +265,14 @@ const SUMMARY =
 										data-weight={row.weight}
 									>
 										<span class="text-muted-foreground text-[10px] tracking-wide uppercase">
-											{m['network.sharing.steeringShare']()}
-										</span>
-										<span
-											class="bg-muted relative block h-1.5 w-16 overflow-hidden rounded-full"
-											role="img"
-											aria-label={m['network.sharing.weightLabel']({ weight: row.weight })}
-										>
-											<span
-												class="absolute inset-y-0 start-0 block rounded-full"
-												style="inline-size: {row.weight}%; background-color: {color};"
-											></span>
+											{m['network.sharing.policy.healthWeight']()}
 										</span>
 										<span
 											data-live-value
 											class="font-mono text-xs tabular-nums"
 											style="color: {color};"
 										>
-											{row.weight}%
+											{row.weight}
 										</span>
 									</span>
 								{/if}
