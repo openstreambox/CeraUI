@@ -65,7 +65,11 @@ export type SrtlaIpPreparationDeps = {
 	readonly writeList: (
 		entries: readonly BondEntry[],
 		current: BondCheck,
-		localReceiver?: string,
+		localReceiver: string | undefined,
+		request: {
+			readonly receiver: string;
+			readonly purpose: "launch" | "refresh";
+		},
 	) => Promise<BindMapPublication>;
 	/** A Wi-Fi link whose radio has lost its access point (the carrier watch). */
 	readonly carrierLost?: (ifname: string) => boolean;
@@ -108,9 +112,11 @@ const defaultSrtlaIpPreparationDeps: SrtlaIpPreparationDeps = {
 	isLocal: isLocalIp,
 	localList: genSrtlaBondEntriesForLocalIpAddress,
 	bondedList: genSrtlaBondEntries,
-	writeList: (entries, current, localReceiver) =>
+	writeList: (entries, current, localReceiver, { receiver, purpose }) =>
 		publishSrtlaBond(entries, undefined, {
 			current,
+			receiver,
+			requireOwnPublication: purpose === "launch",
 			...(localReceiver === undefined ? {} : { localReceiver }),
 		}),
 	onSubnet: interfacesOnSubnet,
@@ -541,7 +547,10 @@ export async function prepareSrtlaIpAddresses(
 					rows: (rows: readonly BondEntry[]) =>
 						bond.rows(rows) && moves.holds(),
 				});
-	const publication = await deps.writeList(entries, current, localReceiver);
+	const publication = await deps.writeList(entries, current, localReceiver, {
+		receiver: srtlaAddr,
+		purpose,
+	});
 	moves?.settle(publication);
 	return publication;
 }

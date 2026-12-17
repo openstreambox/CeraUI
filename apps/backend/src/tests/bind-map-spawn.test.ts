@@ -7,8 +7,9 @@
  * stream, so the decision has to be made from a probe BEFORE the argument
  * vector exists — and every probe failure has to land on the legacy path.
  */
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 
+import { logger } from "../helpers/logger.ts";
 import type { BondEntry } from "../modules/streaming/bind-map.ts";
 import {
 	type BindMapSpawnDeps,
@@ -113,6 +114,29 @@ describe("pre-spawn bind-map gate", () => {
 		expect(await resolveBindMapArgs(EXEC, h.deps)).toEqual([]);
 		expect(h.probes).toBe(0);
 		expect(h.causes).toEqual(["mapping-write-failed"]);
+	});
+
+	test("a timeout after the IP list landed only reports the missing bind map", async () => {
+		const h = harness(
+			{
+				entries: TWINS,
+				publication: {
+					ok: false,
+					reason: "timed_out",
+					changed: false,
+					ipListLanded: true,
+				},
+			},
+			{ bindMap: true, bindMapSchemaVersion: 1 },
+		);
+		const warn = spyOn(logger, "warn").mockImplementation(() => logger);
+		try {
+			expect(await resolveBindMapArgs(EXEC, h.deps)).toEqual([]);
+			expect(h.causes).toEqual(["mapping-write-failed"]);
+			expect(warn).not.toHaveBeenCalled();
+		} finally {
+			warn.mockRestore();
+		}
 	});
 
 	test("no publication at all is still reported, not swallowed", async () => {
