@@ -43,6 +43,17 @@ export const RESCUE_CLEAR_MS = 10_000;
  * long scan is too old. The lock must last until the next scan has ended.
  */
 export const RESCUE_LOCK_MS = 25_000;
+/**
+ * A dead radio nothing else can rescue (both locks free, no third link) is
+ * reassociated where it is, at most this often.
+ */
+export const REVIVE_SPACING_MS = 10_000;
+/** Reassociations, locks and moves for one dead stretch, then it is given up. */
+export const REVIVE_TRIES = 4;
+/** Delivering this long ends the stretch, given up or not. */
+export const REVIVE_RESET_MS = 15_000;
+/** A driver fault this recent gets the radio reassociated once. */
+export const FAULT_FRESH_MS = 30_000;
 
 /** What a clear is decided on: activation, version and association. */
 export type ReadOf = Readonly<{
@@ -78,7 +89,14 @@ export type SteerRadio = Readonly<{
 	sent: number;
 	/** Associated, but its link delivers nothing while another one does. */
 	dead: DeadTrigger | null;
+	/** Its link delivered in the newest usable sender report. */
+	delivers: boolean;
+	/** When its driver last reported a firmware error, or null. */
+	fault: number | null;
 }>;
+
+/** A dead radio being reassociated or moved, or given up on. */
+export type SteerRevive = "trying" | "given-up";
 
 export type SteerWorld = Readonly<{
 	now: number;
@@ -140,6 +158,8 @@ export type SteerDecision = Readonly<{
 	 * where one was held: only a sighting ends that.
 	 */
 	scans: readonly string[];
+	/** Radios to reassociate where they are: their link died there. */
+	revive: readonly string[];
 	notes: readonly SteerNote[];
 }>;
 
@@ -154,6 +174,16 @@ type RadioRecord = {
 	/** The lock on it was first seen then. */
 	ownedSince: number | null;
 	clearedAt: number | null;
+	revive: Revive | null;
+	/** The last driver fault it was reassociated for. */
+	faultSeen: number | null;
+};
+
+type Revive = {
+	lastAt: number;
+	tries: number;
+	gaveUp: boolean;
+	aliveSince: number | null;
 };
 
 type Pair = Readonly<{ one: SteerRadio; two: SteerRadio }>;
@@ -168,8 +198,10 @@ export class SteerPolicy {
 	decide(world: SteerWorld): SteerDecision {
 		const { radios, now } = world;
 		const scans: string[] = [];
+		const revive: string[] = [];
 		const notes: SteerNote[] = [];
 		const nets = [...new Set(radios.map((r) => r.net))].sort();
+		this.unread(radios.map((r) => r.id));
 		for (const r of radios) this.follow(r, radios, now, !world.repairsOpen);
 		// A hold ends at the sighting, whether or not a move is ready just then:
 		// by the time one is, the sighting may be too old.
@@ -200,12 +232,23 @@ export class SteerPolicy {
 			if (one.at !== null && one.at === two.at && inView.size <= 1)
 				notes.push({ net, note: "one-bss" });
 		}
-		const intent = this.repair(world) ?? this.steer(world, pairs, scans);
-		return { intent, scans: [...new Set(scans)], notes };
+		const intent =
+			this.repair(world) ?? this.steer(world, pairs, scans, revive);
+		return {
+			intent,
+			scans: [...new Set(scans)],
+			revive: [...new Set(revive)],
+			notes,
+		};
 	}
 
 	/** An intent's request went out. */
 	sent(intent: SteerIntent, now: number): void {
+		// A lock for a rescue is on the partner; the try is the dead radio's.
+		if (intent.rule === "rescue" && intent.op !== "clear") {
+			const rv = this.records.get(intent.mover)?.revive;
+			if (rv != null) rv.tries += 1;
+		}
 		if (intent.op === "move") this.spacing.moved(intent.radio, now);
 		else this.spacing.sent(now);
 		if (intent.rule === "probe" && intent.op === "move")
@@ -232,6 +275,13 @@ export class SteerPolicy {
 		r.deadSince = null;
 	}
 
+	/** Whether a dead radio is being revived, or was given up on. */
+	revived(radio: string): SteerRevive | null {
+		const rv = this.records.get(radio)?.revive;
+		if (rv == null) return null;
+		return rv.gaveUp ? "given-up" : "trying";
+	}
+
 	/** The radio's lock, or its partner's, is too near its end to steer. */
 	cutOff(radio: string, now: number): boolean {
 		return [radio, this.pairOf.get(radio)].some((id) => {
@@ -246,6 +296,16 @@ export class SteerPolicy {
 			const at = id === undefined ? null : this.records.get(id)?.fadedAt;
 			return at != null && now - at >= LIFETIME_MS;
 		});
+	}
+
+	/**
+	 * Radios nobody could read this round, all but `read`. What they delivered
+	 * until now proves nothing about the gap, so that starts over. The tries
+	 * stay: coming back is no recovery.
+	 */
+	unread(read: readonly string[] = []): void {
+		for (const [id, { revive }] of this.records)
+			if (revive !== null && !read.includes(id)) revive.aliveSince = null;
 	}
 
 	private follow(
@@ -264,6 +324,9 @@ export class SteerPolicy {
 				deadSince: null,
 				ownedSince: null,
 				clearedAt: null,
+				// The tries outlive an activation, the delivery does not.
+				revive: rec?.revive ? { ...rec.revive, aliveSince: null } : null,
+				faultSeen: null,
 			};
 			this.records.set(r.id, rec);
 		}
@@ -290,6 +353,14 @@ export class SteerPolicy {
 		else rec.aloneSince ??= now;
 		if (r.dead === null) rec.deadSince = null;
 		else rec.deadSince ??= now;
+		const rv = rec.revive;
+		if (rv !== null) {
+			// Only delivery ends it: a missing report or a total outage does not.
+			if (!r.delivers || r.dead !== null) rv.aliveSince = null;
+			else rv.aliveSince ??= now;
+			if (rv.aliveSince !== null && now - rv.aliveSince >= REVIVE_RESET_MS)
+				rec.revive = null;
+		}
 		if (r.lock !== "owned") rec.ownedSince = null;
 		else rec.ownedSince ??= now;
 	}
@@ -336,6 +407,7 @@ export class SteerPolicy {
 		w: SteerWorld,
 		pairs: readonly Pair[],
 		scans: string[],
+		revive: string[],
 	): SteerIntent | null {
 		if (w.stream === "unavailable") return null;
 		if (!w.steeringOpen || w.wifiBusy) return null;
@@ -345,7 +417,7 @@ export class SteerPolicy {
 			(p) => p.one.dead === null && p.two.dead === null,
 		);
 		for (const [rule, on] of [
-			[(p: Pair) => this.rescue(w, p, scans), pairs],
+			[(p: Pair) => this.rescue(w, p, scans, revive), pairs],
 			[(p: Pair) => this.probe(w, p, scans), pairs],
 			[(p: Pair) => this.letGo(w, p, scans), whole],
 			[(p: Pair) => this.split(w, p, scans), whole],
@@ -364,6 +436,7 @@ export class SteerPolicy {
 		w: SteerWorld,
 		{ one, two }: Pair,
 		scans: string[],
+		revive: string[],
 	): SteerIntent | null {
 		if (w.stream !== "streaming") return null;
 		let clear: SteerIntent | null = null;
@@ -371,12 +444,41 @@ export class SteerPolicy {
 			[one, two],
 			[two, one],
 		] as const) {
-			if (r.dead === null || r.at === null) continue;
+			// The partner carries alone, and both locks are free: nothing else
+			// would bring this one back.
+			const alone =
+				!w.thirdLinkDelivers &&
+				partner.at !== null &&
+				partner.delivers &&
+				partner.dead === null &&
+				partner.lock !== "owned" &&
+				r.lock !== "owned";
+			if (r.dead === null) {
+				// One reassociation at a time, and only while the partner is
+				// settled where it is and delivers.
+				const settled =
+					partner.at !== null && partner.dead === null && partner.delivers;
+				if (revive.length === 0 && settled && this.faulted(r, w.now))
+					revive.push(r.id);
+				continue;
+			}
+			if (r.at === null) continue;
 			const off =
 				r.lock === "owned" && w.repairsOpen
 					? intentOf("rescue", "clear", r, null, r, partner)
 					: null;
-			const target = this.pick(r, partner, w.now, true);
+			const rv = this.record(r)?.revive ?? null;
+			// A revived radio leaves the AP its partner carries on, too.
+			const target = this.pick(r, partner, w.now, rv === null && !alone);
+			const stage = alone
+				? this.revive(r, w.now, revive)
+				: rv !== null && !this.budgetLeft(rv)
+					? "given-up"
+					: null;
+			if (stage === "given-up") {
+				clear ??= off;
+				continue;
+			}
 			if (target === null) {
 				scans.push(r.id);
 				if (this.clearsDead(r, partner, w.now)) clear ??= off;
@@ -392,6 +494,55 @@ export class SteerPolicy {
 		// Only when neither radio can be moved or locked now: the other one's
 		// rescue may need the lock a clear would take away.
 		return clear;
+	}
+
+	/**
+	 * A dead radio with both locks free and no third link: reassociate it where
+	 * it is first, since a driver that stopped sending often starts again on a
+	 * new association. It is not moved from here: with both locks free, the
+	 * partner would have to be locked in place first. After a few tries it is
+	 * given up, and stays so until it delivers again.
+	 */
+	private revive(r: SteerRadio, now: number, out: string[]): "given-up" | null {
+		const rec = this.record(r);
+		if (rec === undefined) return null;
+		rec.revive ??= {
+			lastAt: Number.NEGATIVE_INFINITY,
+			tries: 0,
+			gaveUp: false,
+			aliveSince: null,
+		};
+		const rv = rec.revive;
+		if (!this.budgetLeft(rv)) return "given-up";
+		if (now - rv.lastAt >= REVIVE_SPACING_MS && out.length === 0) {
+			out.push(r.id);
+			rv.tries += 1;
+			rv.lastAt = now;
+		}
+		return null;
+	}
+
+	/**
+	 * Reassociations, locks and moves all count against one budget, so a
+	 * stretch ends given up however many APs come into view.
+	 */
+	private budgetLeft(rv: Revive): boolean {
+		if (rv.tries >= REVIVE_TRIES) rv.gaveUp = true;
+		return !rv.gaveUp;
+	}
+
+	/**
+	 * A firmware error the driver reported and recovered from may leave the
+	 * radio associated and sending nothing. Reassociate it once per error,
+	 * before the silence shows.
+	 */
+	private faulted(r: SteerRadio, now: number): boolean {
+		const rec = this.record(r);
+		if (rec === undefined || r.fault === null || r.at === null) return false;
+		if (rec.faultSeen === r.fault || now - r.fault > FAULT_FRESH_MS)
+			return false;
+		rec.faultSeen = r.fault;
+		return true;
 	}
 
 	/**

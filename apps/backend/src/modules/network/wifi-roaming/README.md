@@ -193,6 +193,19 @@ out only if a second look, just before it is sent, still agrees.
   moves a locked radio that fades to a clearly better access point; `split` and
   `hold` put two radios of one network on two access points and lock each one
   where it is.
+- **A radio that stops sending** while its partner carries the stream alone
+  (the partner's link shows delivery in the sender's newest report), with both
+  locks free and no third link: the radio is reassociated where it is (the
+  Wi-Fi client's `Reattach`) at most every 10 s. It is not moved from there:
+  that would need the partner locked in place first. Reassociations, and
+  rescue locks and moves made for it later, share four tries; then it is given
+  up (`revive` in the status) until its own link has delivered for 15 s. One radio is reassociated at a time, and only while
+  another link delivers, read again just before the request; a radio just
+  reassociated counts only with what was confirmed after its reassociation.
+- **Driver faults** (`kernel-faults.ts`): an rtw89 `SER catches error` line in
+  the kernel log (`/dev/kmsg`, nothing from before the start and nothing older
+  than 30 s when read) has that radio reassociated once, even before its link
+  is seen dead, if its partner is settled on an access point and delivers.
 - **Which access points** (`steer-candidates.ts`): seen lately in
   NetworkManager's list, same network and security, strong enough, and not held
   after a failure there.
@@ -233,7 +246,7 @@ or locked.
 | | the box: `lock-mismatch`, `pin-changing`, `set-rejected`, `roam-pending`, `restart`, `start-sweep`, `radios-unreadable`, `admission`, `ap-age-unreadable` |
 | | the moment: `wifi-busy`, `no-report`, `operation-open`, `stopped` |
 | `stream` | `streaming`, `idle` or `unavailable` |
-| `radios` | per radio: `lock` (`free`, `owned`, or `fixed` for one that is not ours or not clear), `lockBssid`, `at`, `unsteerable` (`eap`, `hotspot`, `hotspot-mode`, `hotspot-unknown`, `not-admitted`, `twin`, `excluded`) and `gate` |
+| `radios` | per radio: `lock` (`free`, `owned`, or `fixed` for one that is not ours or not clear), `lockBssid`, `at`, `unsteerable` (`eap`, `hotspot`, `hotspot-mode`, `hotspot-unknown`, `not-admitted`, `twin`, `excluded`), `gate` and `revive` (`trying`, `given-up`, or null) |
 | `omitted` | radios whose admission is not known this round; they stop moves and locks |
 | `notes` | per network: `single`, `one-bss`, `extra-radio` |
 | `holds` | access points kept off after a failure, and for how long |
@@ -254,6 +267,9 @@ sender has not shown that it uses the current link list) and `first-minute` (too
 few reports since the stream began). `steer-notes` is written when the notes
 change, `steer-restart` during a start, `stale-sighting` when a move to an
 access point heard less than 18 s ago did not end there.
+`steer-driver-fault` is a fault from the kernel log, `steer-reattach` a
+reassociation and its outcome
+(`requested`, `spacing`, `refused`), `steer-revive-given-up` a radio given up.
 `steer-look` is one line for each request that was looked at after its tick: which
 rule or repair (`path`), what it asked for (`op`), `sent` or why not (`outcome`)
 and how long the look took (`ms`, at most 100 for a request that went out). It is
@@ -300,9 +316,9 @@ actuator is two files:
   name, so a call meant for a restarted daemon fails at the bus),
   NetworkManager's `GetDevices`, property reads, `GetAppliedConnection(0)`
   (no secrets), `RequestScan` with one SSID at most every 8 s per radio and
-  `Reapply`; the Wi-Fi client's properties only (to bind: `Interfaces`,
+  `Reapply`; the Wi-Fi client's properties (to bind: `Interfaces`,
   `Ifname`, `Networks`, `CurrentNetwork`; then `State`, `Scanning` and a
-  network's `Properties`); and `iw dev <radio> station dump`, held to those
+  network's `Properties`) and its `Reattach`, at most every 8 s per radio; and `iw dev <radio> station dump`, held to those
   exact arguments by the actuator's own guard test. It binds one activation
   by sysfs ifindex, permanent MAC, active connection and the client's one
   network, which must be its current network or, after a link loss under a
