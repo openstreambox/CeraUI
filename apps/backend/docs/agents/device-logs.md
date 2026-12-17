@@ -32,6 +32,10 @@ Download routes `/api/logs/export` and `/api/logs/bundle`: `src/rpc/server.ts:13
 Wire shapes: [logs wire contract](../../../../packages/rpc/docs/agents/device-logs-wire.md).
 Events: [device-events.md](device-events.md).
 
+The logger and support bundle mask Bearer credentials even when the value is a
+single word. Four fixed modem diagnostics are exempt from the Bearer matcher
+only. Bundle metadata and other redaction rules still apply.
+
 ## journalctl argv
 
 | Call site | argv | Source |
