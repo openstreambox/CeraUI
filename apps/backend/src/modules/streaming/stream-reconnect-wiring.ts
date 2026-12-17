@@ -163,7 +163,8 @@ async function build(): Promise<StreamReconnect> {
 		onOperatorStop: onOperatorStopIntent,
 		isStreaming: getIsStreaming,
 		beginRestart: () => beginConnectionRestart(),
-		start: (stillWanted) => restartStart(stillWanted, "link-recovery"),
+		start: (stillWanted, launchWanted) =>
+			restartStart(stillWanted, "link-recovery", launchWanted),
 		publish: (status) => broadcastMsg("status", { stream_reconnect: status }),
 		// A window that began with a Start reconnected nothing: it started.
 		announceReconnected: ({ firstStart }) =>

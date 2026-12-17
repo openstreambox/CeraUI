@@ -64,6 +64,7 @@ import {
 	classifyMeterIdentity,
 } from "./audio-card-vocabulary.ts";
 import { audioMixSourceId, getAudioMixActive } from "./audio-mix-status.ts";
+import { noteProgramAudioLevel } from "./capture-return-refresh.ts";
 import { supportsMeterDevicePreference } from "./cerastream-backend.ts";
 import {
 	closeEngineControl,
@@ -495,6 +496,8 @@ function handleEvent(event: EventParams): void {
 	if (event.type !== "audio-level") return;
 	// Ahead of the broadcast, so a throwing consumer cannot leave the feed unwatched.
 	armFrameAbsenceWatchdog(state.deps);
+	if (event.source?.owner === "streaming" || event.unavailable === true)
+		noteProgramAudioLevel(event.rms_db, event.unavailable === true);
 	try {
 		state.deps.broadcast(projectLevel(event, state.deps));
 	} catch (err) {
