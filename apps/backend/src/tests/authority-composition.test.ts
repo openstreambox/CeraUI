@@ -1,20 +1,57 @@
 import { expect, spyOn, test } from "bun:test";
 import { connect } from "@ceraui/cerastream";
-import {
-	newBoundStream,
-	type StopFacts,
+import type {
+	BoundStream,
+	StopFacts,
 } from "../modules/streaming/authority-stop.ts";
-import { CerastreamBackend } from "../modules/streaming/cerastream-backend.ts";
+import {
+	CerastreamBackend,
+	type CerastreamBackendDeps,
+} from "../modules/streaming/cerastream-backend.ts";
 import { recentRelaySession } from "../modules/streaming/recent-relay-session.ts";
 import { createStreamSessionOrchestrator } from "../modules/streaming/stream-session-orchestrator.ts";
 import * as registry from "../modules/streaming/streaming-engine.ts";
 import { stopGeneration } from "../modules/streaming/streamloop/session.ts";
 import {
 	authorityEnginePeer,
-	INSTANCE_A,
 	STREAM_X,
 	vacantFacts,
 } from "./helpers/authority-engine-peer.ts";
+
+const config = {
+	max_br: 8000,
+	balancer: "adaptive" as const,
+	pipeline: "test",
+};
+const destination = {
+	pipeline: "test",
+	host: "127.0.0.1",
+	port: 9000,
+	streamid: "test",
+};
+
+/** A backend on the fixture engine; `deps` replaces its connection or timers. */
+function engineBackend(
+	path: string,
+	deps: Partial<CerastreamBackendDeps> = {},
+): CerastreamBackend {
+	return new CerastreamBackend({
+		connect: (options) => connect({ ...options, socketPath: path }),
+		getConfig: () => config,
+		touchStreamMarker: () => {},
+		onSessionConnectionLost: () => {},
+		...deps,
+	});
+}
+
+/** Start the stream, so a Stop targets the one this backend bound: the only one it may write to. */
+async function bindStream(backend: CerastreamBackend): Promise<BoundStream> {
+	await backend.start(config, destination);
+	const target = backend.stopTarget();
+	if (target === undefined) throw new Error("the Start bound no stream");
+	expect(target.id).toBe(STREAM_X);
+	return target;
+}
 
 test("silence cannot clear an inherited hold on a nonvacant authority peer", async () => {
 	const engine = await authorityEnginePeer();
@@ -47,27 +84,26 @@ test("silence cannot clear an inherited hold on a nonvacant authority peer", asy
 
 test("a delayed authority connection cannot write after a queued Stop expires", async () => {
 	const engine = await authorityEnginePeer();
-	engine.setFacts({
-		state: "streaming",
-		stream_id: STREAM_X,
-		vacant: false,
-		settled: true,
-	});
 	engine.handleStop((_params, reply) => {
 		engine.setFacts(vacantFacts);
 		reply("released");
 	});
 	const connected = Promise.withResolvers<void>();
 	const release = Promise.withResolvers<void>();
-	const backend = new CerastreamBackend({
+	let held = false;
+	const backend = engineBackend(engine.path, {
 		connect: async (options) => {
-			connected.resolve();
-			await release.promise;
+			if (held) {
+				connected.resolve();
+				await release.promise;
+			}
 			return connect({ ...options, socketPath: engine.path });
 		},
 		// The unwritten flight still observes until its release deadline.
 		scheduleTimeout: (callback, ms) => setTimeout(callback, Math.min(ms, 50)),
 	});
+	const target = await bindStream(backend);
+	held = true;
 	const observer = spyOn(registry, "getStreamingBackend").mockReturnValue(
 		backend,
 	);
@@ -81,11 +117,7 @@ test("a delayed authority connection cannot write after a queued Stop expires", 
 			1,
 			true,
 			{
-				facts: {
-					authority: true,
-					cause: "operator",
-					target: newBoundStream(INSTANCE_A, STREAM_X, true),
-				},
+				facts: { authority: true, cause: "operator", target },
 			},
 			{
 				expired: () => expired,
@@ -152,30 +184,19 @@ test("vacant authority reconciliation retires owned children and reaches idle", 
 
 test("an authority Stop stamps the relay session's end in its sweep", async () => {
 	const engine = await authorityEnginePeer();
-	engine.setFacts({
-		state: "streaming",
-		stream_id: STREAM_X,
-		vacant: false,
-		settled: true,
-	});
 	engine.handleStop((_params, reply) => {
 		engine.setFacts(vacantFacts);
 		reply("released");
 	});
-	const backend = new CerastreamBackend({
-		connect: (options) => connect({ ...options, socketPath: engine.path }),
-	});
+	const backend = engineBackend(engine.path);
+	const target = await bindStream(backend);
 	const observer = spyOn(registry, "getStreamingBackend").mockReturnValue(
 		backend,
 	);
 	const stamped = spyOn(recentRelaySession, "stopped");
 	try {
 		await stopGeneration(1, true, {
-			facts: {
-				authority: true,
-				cause: "operator",
-				target: newBoundStream(INSTANCE_A, STREAM_X, true),
-			},
+			facts: { authority: true, cause: "operator", target },
 		});
 		expect(engine.stops()).toHaveLength(1);
 		expect(stamped).toHaveBeenCalledTimes(1);
@@ -187,17 +208,11 @@ test("an authority Stop stamps the relay session's end in its sweep", async () =
 
 test("a quarantined authority Stop runs its local cleanup without stamping the relay session's end", async () => {
 	const engine = await authorityEnginePeer();
-	engine.setFacts({
-		state: "streaming",
-		stream_id: STREAM_X,
-		vacant: false,
-		settled: true,
-	});
 	engine.handleStop((_params, reply) => reply("quarantined"));
-	const backend = new CerastreamBackend({
-		connect: (options) => connect({ ...options, socketPath: engine.path }),
+	const backend = engineBackend(engine.path, {
 		scheduleTimeout: (callback, ms) => setTimeout(callback, Math.min(ms, 50)),
 	});
+	const target = await bindStream(backend);
 	const observer = spyOn(registry, "getStreamingBackend").mockReturnValue(
 		backend,
 	);
@@ -205,11 +220,7 @@ test("a quarantined authority Stop runs its local cleanup without stamping the r
 	try {
 		const [outcome] = await Promise.allSettled([
 			stopGeneration(1, true, {
-				facts: {
-					authority: true,
-					cause: "operator",
-					target: newBoundStream(INSTANCE_A, STREAM_X, true),
-				},
+				facts: { authority: true, cause: "operator", target },
 			}),
 		]);
 		expect(outcome.status).toBe("rejected");
@@ -223,20 +234,14 @@ test("a quarantined authority Stop runs its local cleanup without stamping the r
 
 test("a person's press joining a queued Stop writes on its own deadline, not on the first caller's expired one", async () => {
 	const engine = await authorityEnginePeer();
-	engine.setFacts({
-		state: "streaming",
-		stream_id: STREAM_X,
-		vacant: false,
-		settled: true,
-	});
 	engine.handleStop((_params, reply) => {
 		engine.setFacts(vacantFacts);
 		reply("released");
 	});
 	const connected = Promise.withResolvers<void>();
 	const release = Promise.withResolvers<void>();
-	let held = true;
-	const backend = new CerastreamBackend({
+	let held = false;
+	const backend = engineBackend(engine.path, {
 		connect: async (options) => {
 			if (held) {
 				held = false;
@@ -250,8 +255,9 @@ test("a person's press joining a queued Stop writes on its own deadline, not on 
 	const facts: StopFacts = {
 		authority: true,
 		cause: "engine_loss",
-		target: newBoundStream(INSTANCE_A, STREAM_X, true),
+		target: await bindStream(backend),
 	};
+	held = true;
 	let expired = false;
 	const settled = backend.settleStop({ facts }, async () => {}, {
 		expired: () => expired,
@@ -269,12 +275,6 @@ test("a person's press joining a queued Stop writes on its own deadline, not on 
 
 test("a press's upgrade whose connection returns after the flight settled writes nothing", async () => {
 	const engine = await authorityEnginePeer();
-	engine.setFacts({
-		state: "streaming",
-		stream_id: STREAM_X,
-		vacant: false,
-		settled: true,
-	});
 	const received = Promise.withResolvers<() => void>();
 	engine.handleStop((_params, reply) => {
 		received.resolve(() => {
@@ -284,7 +284,7 @@ test("a press's upgrade whose connection returns after the flight settled writes
 	});
 	let gate: Promise<void> | undefined;
 	const gated = Promise.withResolvers<void>();
-	const backend = new CerastreamBackend({
+	const backend = engineBackend(engine.path, {
 		connect: async (options) => {
 			const hold = gate;
 			gate = undefined;
@@ -298,7 +298,7 @@ test("a press's upgrade whose connection returns after the flight settled writes
 	const facts: StopFacts = {
 		authority: true,
 		cause: "engine_loss",
-		target: newBoundStream(INSTANCE_A, STREAM_X, true),
+		target: await bindStream(backend),
 	};
 	const settled = backend.settleStop({ facts }, async () => {});
 	const answer = await received.promise;

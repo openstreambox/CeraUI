@@ -43,7 +43,7 @@
  * `isConnected()` exported here.
  */
 
-import WebSocket, { type RawData } from "ws";
+import type { RawData } from "ws";
 
 import type { RuntimeConfig } from "../../helpers/config-schemas.ts";
 import { logger } from "../../helpers/logger.ts";
@@ -160,7 +160,7 @@ function defaultCreateSocket(url: string, authToken?: string): ControlSocket {
 			: openOutboundWebSocket(url);
 	return {
 		send: (data, complete) => {
-			if (ws.readyState !== WebSocket.OPEN)
+			if (ws.readyState !== ws.OPEN)
 				throw new Error("control socket is not open");
 			ws.send(data, complete);
 		},
@@ -330,15 +330,21 @@ const notificationRelay = createNotificationPeerRelay(
 	() => {
 		const socket = state?.connected ? state.socket : undefined;
 		// The cloud path writes through sendFrame; the peer is read for back-pressure.
-		return socket && { bufferedAmount: socket.bufferedAmount, send() {} };
+		if (!socket) return undefined;
+		const { bufferedAmount } = socket;
+		const send = () => undefined;
+		return bufferedAmount === undefined ? { send } : { bufferedAmount, send };
 	},
 	{
 		readRevision: getNotificationRelayRevision,
 		// The relay needs to know at once whether the frame was taken. sendFrame
-		// settles later and logs a failed write; a reconnect forces a full resend.
+		// settles later and logs a failed write, a thrown send included; the
+		// next tick then sends the full state again.
 		sendFrame: (frame) => {
 			if (!isConnected()) return false;
-			void sendFrame(frame as Frame);
+			void sendFrame(frame as Frame).then((sent) => {
+				if (!sent) notificationRelay.resend();
+			});
 			return true;
 		},
 	},

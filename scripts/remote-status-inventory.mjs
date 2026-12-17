@@ -110,6 +110,8 @@ function decision(message, path) {
 			'stream_lifecycle',
 			'cellular_initializing',
 			'set_password',
+			'stop_restart_required',
+			'stop_restart_recovered',
 			'engine_bitrate.applied_kbps',
 			'engine_bitrate.ceiling_kbps',
 			'buffering.active',

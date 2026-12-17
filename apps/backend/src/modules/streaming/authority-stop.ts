@@ -12,11 +12,11 @@ import {
 import type { StopResult } from "@ceraui/rpc/schemas";
 import type { StreamStopCause } from "./armed-stream-marker.ts";
 import { STOP_DEADLINE_MS } from "./start-lifecycle-timing.ts";
+import type { StopRequestDeadline } from "./stop-request-deadline.ts";
 import {
 	RETIREMENT_OBSERVER_LIMIT_MS,
 	retirementStep,
 } from "./stop-retirement-state.ts";
-import type { StopRequestDeadline } from "./stop-request-deadline.ts";
 
 /** Release and local sweep, once the engine no longer reports the stream live. */
 export const STOP_RELEASE_DEADLINE_MS = 25_000;
@@ -53,7 +53,7 @@ export type StopFacts = {
 		readonly instance: string | undefined;
 		readonly settleAdmission?: (
 			request: StopRequest,
-			sweep: () => Promise<void>,
+			sweep: (released: boolean) => Promise<void>,
 		) => Promise<void> | undefined;
 		retirement?: LegacyStopProof;
 		settlement?: "released";
@@ -527,24 +527,28 @@ export function settleBound(
 			}
 			const step =
 				retirementStep[swept === "done" ? "swept" : "waiting"].matching;
+			const legacy = facts.legacy?.retirement;
+			const sameLegacyRelease =
+				!authority &&
+				legacy !== undefined &&
+				instance === legacy.instance &&
+				frame.stop_settlement?.attempt_id === legacy.attempt &&
+				frame.stop_settlement.outcome === "released";
+			// Only the initial verifier already has a successful reply from this peer.
+			const sameLegacyReply =
+				request.requireRelease !== true &&
+				!authority &&
+				facts.legacy !== undefined &&
+				instance === facts.legacy.instance;
+			// A successor's Idle hands admission back; it never proves the original
+			// stream was released, so its sweep neither stamps nor holds the sender.
+			const originalReleased =
+				sameAuthority || sameLegacyRelease || sameLegacyReply;
 			if (step === "release" && afterSweep) {
-				const legacy = facts.legacy?.retirement;
-				const sameLegacyRelease =
-					!authority &&
-					legacy !== undefined &&
-					instance === legacy.instance &&
-					frame.stop_settlement?.attempt_id === legacy.attempt &&
-					frame.stop_settlement.outcome === "released";
-				// Only the initial verifier already has a successful reply from this peer.
-				const sameLegacyReply =
-					request.requireRelease !== true &&
-					!authority &&
-					facts.legacy !== undefined &&
-					instance === facts.legacy.instance;
-				if (!sameAuthority && !sameLegacyRelease && !sameLegacyReply)
-					request.noteAdmissionHandback?.();
+				if (!originalReleased) request.noteAdmissionHandback?.();
 				finish({ kind: "released" });
-			} else if (step === "sweep" && swept === "no") startSweep(true);
+			} else if (step === "sweep" && swept === "no")
+				startSweep(originalReleased);
 			return;
 		}
 		if (authority) noteBoundStreamOwner(target, frame);

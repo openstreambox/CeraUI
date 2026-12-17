@@ -7,6 +7,7 @@ import {
 	type StartResult,
 } from "@ceraui/cerastream";
 import type { RuntimeConfig } from "../helpers/config-schemas.ts";
+import { StreamStopUnconfirmed } from "../modules/streaming/authority-stop.ts";
 import {
 	CerastreamBackend,
 	type CerastreamBackendDeps,
@@ -348,7 +349,9 @@ for (const state of ["starting", "streaming", "stopping"] as const) {
 		).toBe(true);
 		await backend.settle();
 		expect(stopped).toBe(false);
-		expect(failure).toMatchObject({ message: "stop_not_idle" });
+		// A non-idle acknowledgement leaves the stop unconfirmed, not failed.
+		expect(failure).toBeInstanceOf(StreamStopUnconfirmed);
+		expect(failure).toMatchObject({ message: "engine_stop_unknown" });
 		expect(trace).toContain("session:close");
 		expect(trace).toContain("stop:close");
 	});
@@ -357,7 +360,9 @@ for (const state of ["starting", "streaming", "stopping"] as const) {
 		const stop = fakeClient("stop", trace);
 		stop.stop = async () => ({ state });
 		const backend = backendWithTimers(async () => stop, new Map());
-		await expect(backend.confirmStop()).rejects.toThrow("stop_not_idle");
+		const refused = backend.confirmStop();
+		await expect(refused).rejects.toBeInstanceOf(StreamStopUnconfirmed);
+		await expect(refused).rejects.toThrow("engine_stop_unknown");
 		expect(trace).toContain("stop:close");
 	});
 }

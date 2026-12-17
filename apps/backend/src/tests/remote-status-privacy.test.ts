@@ -19,7 +19,10 @@ import { broadcastMsg, broadcastMsgExcept } from "../rpc/compat.ts";
 import { addClient, removeClient } from "../rpc/events.ts";
 import type { AppWebSocket } from "../rpc/types.ts";
 import { expectNoSourceStrings } from "./helpers/remote-outbound-assert.ts";
-import { disconnectRemote, useStubRemoteSocket } from "./helpers/remote-privacy-socket.ts";
+import {
+	disconnectRemote,
+	useStubRemoteSocket,
+} from "./helpers/remote-privacy-socket.ts";
 import {
 	OTHER_PASSWORD,
 	HOTSPOT_PASSWORD as PASSWORD,

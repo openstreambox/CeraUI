@@ -1816,7 +1816,7 @@ export class CerastreamBackend implements StreamingBackend {
 
 	private settleBoundStop(
 		request: StopRequest,
-		sweep: () => Promise<void>,
+		sweep: (released: boolean) => Promise<void>,
 		facts: StopFacts | undefined,
 		deadline?: StopRequestDeadline,
 	): Promise<void> | undefined {

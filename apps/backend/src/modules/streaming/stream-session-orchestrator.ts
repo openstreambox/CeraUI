@@ -71,11 +71,11 @@ import {
 	RESTORATION_START_DEADLINE_MS,
 	STOP_DEADLINE_MS,
 } from "./start-lifecycle-timing.ts";
-import { retirementState, retirementStep } from "./stop-retirement-state.ts";
 import {
 	type StopRequestDeadline,
 	stopRequestDeadline,
 } from "./stop-request-deadline.ts";
+import { retirementState, retirementStep } from "./stop-retirement-state.ts";
 import {
 	type ConfirmedLaunchSource,
 	type LaunchRollback,
@@ -510,6 +510,8 @@ export type ProfileRestart = {
 	readonly current: () => boolean;
 	/** The newest switch's restart returned: this release grants nothing more. */
 	readonly retire: () => void;
+	/** This call joined a grant another caller opened. */
+	readonly joined?: true;
 };
 
 export type StreamSessionOrchestrator = {
@@ -962,7 +964,7 @@ export function createStreamSessionOrchestrator(
 				: ({ result: "cancelled", attemptId, stopCause: "operator" } as const);
 
 		// The barrier is consulted BEFORE the duplicate-start check, because it is
-		// an internal origin waits for replay to finish: awaiting first means an
+		// the only gate whose internal answer is to WAIT: awaiting first means an
 		// internal origin is judged against the state replay left behind rather
 		// than the one it raced.
 		if (INTERNAL_LAUNCH_ORIGINS.has(request.origin)) {
@@ -2765,7 +2767,8 @@ export function createStreamSessionOrchestrator(
 		| undefined;
 	const stopForProfileRestart: StreamSessionOrchestrator["stopForProfileRestart"] =
 		() => {
-			if (profileRestart?.open() === true) return profileRestart.restart;
+			if (profileRestart?.open() === true)
+				return { ...profileRestart.restart, joined: true };
 			const cut = ownership.state === "starting" ? active : undefined;
 			if (cut === undefined && flight() === undefined) {
 				switch (ownership.state) {

@@ -393,6 +393,9 @@ test("live, a write without apply_now is only saved for the next start: the runn
 // `composition-geometry` and passes the save gate, so the apply-now dispatch
 // itself must see evidence from the current connection.
 function countingLiveGate(refresh?: () => Promise<void>) {
+	// A layout-only live edit goes onto the composition the running stream was
+	// launched with, so the stream here is one this process launched.
+	launchedWithSaved();
 	const sent: unknown[] = [];
 	setApplyNowGateForTest({
 		isStreamLive: () => true,
@@ -497,6 +500,7 @@ test("live, an applied placement clears a notice that the start went without its
 test("live, a refused placement leaves that notice in place", async () => {
 	const { bridge, shown } = noticeBridge();
 	postStartFeatureNotice(bridge, ["custom-layout"], false);
+	launchedWithSaved();
 	setApplyNowGateForTest({
 		isStreamLive: () => true,
 		dispatch: async () => ({
@@ -506,7 +510,8 @@ test("live, a refused placement leaves that notice in place", async () => {
 		}),
 	});
 	try {
-		await save({ composition_rect: PLACED, apply_now: true });
+		const result = await save({ composition_rect: PLACED, apply_now: true });
+		expect(result.configChange?.result).toBe("reverted");
 		expect(shown.has(START_FEATURES_NOTIFICATION)).toBe(true);
 	} finally {
 		resetStartFeatureNoticeForTest();

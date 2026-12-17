@@ -191,17 +191,17 @@ import {
 	StreamStartFailure,
 	typedStartFailure,
 } from "../../modules/streaming/start-failure-taxonomy.ts";
+import { noteLiveCompositionApplied } from "../../modules/streaming/start-feature-notice.ts";
+import {
+	startMayWaitForNetworkInput,
+	startWaitsForNetworkInput,
+} from "../../modules/streaming/start-without-input.ts";
 import { unconfirmedRetirement } from "../../modules/streaming/stop-retirement-state.ts";
 import {
 	assertStreamLaunchOwnership,
 	currentStreamLaunchOwner,
 	noteConfirmedLaunchSource,
 } from "../../modules/streaming/stream-launch-ownership.ts";
-import { noteLiveCompositionApplied } from "../../modules/streaming/start-feature-notice.ts";
-import {
-	startMayWaitForNetworkInput,
-	startWaitsForNetworkInput,
-} from "../../modules/streaming/start-without-input.ts";
 import { getStreamLifecycleState } from "../../modules/streaming/stream-lifecycle-status.ts";
 import {
 	captureLiveWriteFence,
@@ -1396,7 +1396,7 @@ export const setConfigProcedure = liveWriteProcedure
 			liveEvidence !== undefined &&
 			applyNowNeedsCurrentEvidence(liveEvidence)
 		) {
-			const refresh = getApplyNowGate().refreshSessionCapabilities;
+			const refresh = getApplyNowGate().prepareCaptureSelectionClear;
 			if (refresh !== undefined) await refresh();
 			if (applyNowNeedsCurrentEvidence(liveEvidence)) {
 				return {

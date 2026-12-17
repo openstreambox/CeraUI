@@ -457,7 +457,9 @@ test("a start without a balancer keeps the setting saved during relay lookup", a
 
 	expect(await started).toMatchObject({ success: true });
 	expect(engine.startRequests).toHaveLength(1);
-	expect(engine.startRequests[0]?.bitrate.balancer).toBe("aimd");
+	// The Start launches what was saved at the press; the later save is the
+	// next Start's, and this Start does not write over it.
+	expect(engine.startRequests[0]?.bitrate.balancer).toBe("adaptive");
 	expect(await disk()).toMatchObject({ balancer: "aimd" });
 });
 

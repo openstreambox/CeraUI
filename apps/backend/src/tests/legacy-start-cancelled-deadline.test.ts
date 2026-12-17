@@ -314,12 +314,18 @@ type StopRuntime = Parameters<
 	typeof createStreamSessionOrchestrator
 >[0]["stopRuntime"];
 
-/** The session's Stop: the backend's own, else a confirming one. */
+/**
+ * The session's Stop: the backend's own, else a confirming one. The request's
+ * retirement note and facts come before the deadline, as production passes them.
+ */
 function backendStop(backend: CerastreamBackend): StopRuntime {
-	return (_generation, _confirmUnknown, _request, deadline) =>
+	return (_generation, _confirmUnknown, request = {}, deadline) =>
 		new Promise<void>((resolve, reject) => {
-			if (!backend.stop(resolve, reject, deadline))
-				void backend.confirmStop(deadline).then(resolve, reject);
+			const { noteRetiring, facts } = request;
+			if (!backend.stop(resolve, reject, noteRetiring, facts, deadline))
+				void backend
+					.confirmStop(noteRetiring, facts, deadline)
+					.then(resolve, reject);
 		});
 }
 

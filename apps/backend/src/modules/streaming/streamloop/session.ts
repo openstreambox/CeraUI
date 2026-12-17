@@ -605,7 +605,10 @@ export function stopGeneration(
 				)
 					throw outcome.error;
 				try {
-					await sweep();
+					// The confirmed callback below already stamped the relay's end and,
+					// after an engine Stop, held the sender, so the sweep only retires
+					// local resources.
+					await sweep(false);
 					if (request.facts !== undefined) request.facts.swept = true;
 				} catch (error) {
 					logger.warn("legacy stop: local sweep failed", { error });
@@ -640,25 +643,30 @@ export function stopGeneration(
 			);
 		}
 
+		// The Stop is confirmed, whichever route sent it. Without an engine that
+		// stopped (an out-of-band confirmation) there is nothing to forward.
+		const confirmed = (hold: boolean) => {
+			recentRelaySession.stopped();
+			// Keep forwarding alive briefly after the engine has emitted its real SRT
+			// shutdown. Never synthesize a packet or infer shutdown from link loss.
+			if (
+				hold &&
+				getStreamingProcesses().some(
+					(process) => process.spawnfile === srtlaSendExec,
+				)
+			) {
+				setTimeout(() => {
+					void finish();
+				}, SENDER_STOP_HOLD_MS);
+			} else {
+				void finish();
+			}
+		};
+
 		// Bring the engine down first (it owns the engine-first shutdown ordering),
 		// then sweep the rest once it has exited.
 		const foundEngine = backend.stop(
-			() => {
-				recentRelaySession.stopped();
-				// Keep forwarding alive briefly after the engine has emitted its real SRT
-				// shutdown. Never synthesize a packet or infer shutdown from link loss.
-				if (
-					getStreamingProcesses().some(
-						(process) => process.spawnfile === srtlaSendExec,
-					)
-				) {
-					setTimeout(() => {
-						void finish();
-					}, SENDER_STOP_HOLD_MS);
-				} else {
-					void finish();
-				}
-			},
+			() => confirmed(true),
 			(error) => {
 				void finish({ ok: false, error });
 			},
@@ -684,6 +692,7 @@ export function stopGeneration(
 				() => confirmUnknown || request.facts?.cause === "operator",
 				request,
 				deadline,
+				confirmed,
 			);
 		}
 	});

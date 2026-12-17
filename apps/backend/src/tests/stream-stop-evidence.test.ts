@@ -2,7 +2,9 @@ import { expect, onTestFinished, spyOn, test } from "bun:test";
 import { connect } from "@ceraui/cerastream";
 import { CerastreamBackend } from "../modules/streaming/cerastream-backend.ts";
 import * as engineRuntime from "../modules/streaming/engine-runtime-state.ts";
+import { recentRelaySession } from "../modules/streaming/recent-relay-session.ts";
 import { createStreamSessionOrchestrator } from "../modules/streaming/stream-session-orchestrator.ts";
+import type { StreamingBackend } from "../modules/streaming/streaming-backend.ts";
 import * as registry from "../modules/streaming/streaming-engine.ts";
 import { stopGeneration } from "../modules/streaming/streamloop/session.ts";
 import { confirmUnownedEngineStop } from "../modules/streaming/streamloop/stop-evidence.ts";
@@ -96,4 +98,69 @@ test("a person's press during the unowned-engine probe makes that probe's Stop t
 		{ result: "stopped" },
 	]);
 	expect(engine.stops()).toEqual([{}]);
+});
+
+// A Stop that finds no engine session of its own confirms the stop through the
+// fallback route. An engine-confirmed Stop stamps the relay session's end, as
+// the owned route's engine-stopped callback does, and does so exactly once.
+test.each([
+	["unknown", "unowned legacy confirmStop stamps once"],
+	["streaming", "unowned legacy Stop of a streaming engine stamps once"],
+] as const)("%s: %s", async (runtime) => {
+	let stops = 0;
+	const backend = {
+		stop: (onStopped: () => void) => {
+			stops++;
+			// The first call is the owned route, which finds no session.
+			if (stops === 1) return false;
+			onStopped();
+			return true;
+		},
+		confirmStop: async () => {},
+		settleStop: () => undefined,
+		verifyLegacyStopAdmission: async () => "confirmed" as const,
+	} as unknown as StreamingBackend;
+	const selector = spyOn(registry, "getStreamingBackend").mockReturnValue(
+		backend,
+	);
+	const query = spyOn(
+		engineRuntime,
+		"queryEngineRuntimeStreaming",
+	).mockResolvedValue(runtime);
+	const stamped = spyOn(recentRelaySession, "stopped");
+	onTestFinished(() => {
+		selector.mockRestore();
+		query.mockRestore();
+		stamped.mockRestore();
+	});
+
+	await stopGeneration(1, true);
+
+	expect(stamped).toHaveBeenCalledTimes(1);
+	expect(stops).toBe(runtime === "streaming" ? 2 : 1);
+});
+
+test("an unowned Stop that finds the engine already idle stamps nothing", async () => {
+	const backend = {
+		stop: () => false,
+		settleStop: () => undefined,
+		verifyLegacyStopAdmission: async () => "confirmed" as const,
+	} as unknown as StreamingBackend;
+	const selector = spyOn(registry, "getStreamingBackend").mockReturnValue(
+		backend,
+	);
+	const query = spyOn(
+		engineRuntime,
+		"queryEngineRuntimeStreaming",
+	).mockResolvedValue("idle");
+	const stamped = spyOn(recentRelaySession, "stopped");
+	onTestFinished(() => {
+		selector.mockRestore();
+		query.mockRestore();
+		stamped.mockRestore();
+	});
+
+	await stopGeneration(1, true);
+
+	expect(stamped).not.toHaveBeenCalled();
 });

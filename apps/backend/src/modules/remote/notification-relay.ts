@@ -245,6 +245,7 @@ export interface NotificationRelayOptions {
  * The transport must refuse sends above its bounded socket high-water mark. */
 export class NotificationRelay {
 	private forcePending = false;
+	private undelivered = false;
 	private settled?: { revision: number; nextExpiryAt: number } | undefined;
 	private sent = new Map<string, RemoteNotice>();
 	/** Per id: when the remote side last had it, and its worst severity then. */
@@ -297,6 +298,13 @@ export class NotificationRelay {
 		}
 	}
 
+	/** A frame the transport took was not delivered after all: a later flush
+	 * sends the latest state again, within the frame interval. */
+	resend(): void {
+		this.undelivered = true;
+		this.settled = undefined;
+	}
+
 	flush(force = false): void {
 		this.forcePending ||= force;
 		try {
@@ -338,7 +346,7 @@ export class NotificationRelay {
 				[...this.sent.keys()].some((id) => !shown.has(id)) ||
 				shown.size !== this.sent.size ||
 				[...shown].some(([id, n]) => !sameContent(this.sent.get(id), n));
-			if (!this.forcePending && !changed) {
+			if (!this.forcePending && !this.undelivered && !changed) {
 				this.settled = settled;
 				return;
 			}
@@ -360,6 +368,7 @@ export class NotificationRelay {
 				this.sent = shown;
 				this.lastSentAt = now;
 				this.forcePending = false;
+				this.undelivered = false;
 				this.settled = settled;
 			}
 		} catch {
