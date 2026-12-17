@@ -127,7 +127,7 @@ export async function readUpdateDetails(
 	return {
 		...(kernel ? { kernel } : {}),
 		slots: slots
-			? slots.map((slot) => ({
+			? slots.map(({ installedAt: _, ...slot }) => ({
 					...slot,
 					version:
 						slot.state === "booted" && slot.version === null
