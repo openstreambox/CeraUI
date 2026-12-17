@@ -1,6 +1,7 @@
 import { dirname, join } from "node:path";
 import {
 	type UpdateSettings,
+	updateChannelUrlSchema,
 	updateSettingsInputSchema,
 	updateSettingsSchema,
 } from "@ceraui/rpc/schemas";
@@ -19,6 +20,7 @@ export const UPDATE_IMAGE_CHANNEL_FILE = "update-image-channel.json";
 const imageChannelSchema = z
 	.object({
 		schema: z.literal(1),
+		channelUrl: updateChannelUrlSchema.optional(),
 		channel: z.enum(["stable", "beta"]),
 		allowSystemDownloadsOverCellular: z.boolean().default(false),
 	})
@@ -100,11 +102,40 @@ async function readPreferences<T>(
 	}
 	const parsed = schema.safeParse(value);
 	if (!parsed.success) {
+		reportInvalidPreferences(filePath, parsed.error.issues);
 		throw new UpdateSettingsValidationError(
 			"Invalid persisted update settings",
 		);
 	}
+	reportedInvalid.delete(filePath);
 	return parsed.data;
+}
+
+// Every orchestrator tick re-reads these files, so a file another CeraUI wrote in
+// a shape this one rejects fails each tick. Name the file and the failing keys
+// once per distinct problem, for the support download.
+const reportedInvalid = new Map<string, string>();
+
+function reportInvalidPreferences(
+	filePath: string,
+	issues: z.ZodError["issues"],
+): void {
+	const problems = issues.map((issue) => {
+		const at = issue.path.map(String).join(".") || "(root)";
+		return issue.code === "unrecognized_keys"
+			? `${at}: unrecognized ${issue.keys.join(",")}`
+			: `${at}: ${issue.code}`;
+	});
+	const signature = problems.join("; ");
+	if (reportedInvalid.get(filePath) === signature) return;
+	reportedInvalid.set(filePath, signature);
+	logger.warn(
+		"Persisted update settings rejected; update checks stop until the file is fixed",
+		{
+			path: filePath,
+			problems,
+		},
+	);
 }
 
 /** Read the effective image channel without migrating or saving preferences. */
@@ -115,6 +146,30 @@ export async function readUpdateChannel(): Promise<UpdateSettings["channel"]> {
 		imageChannelSchema,
 	);
 	return image?.channel ?? updateSettingsSchema.parse({}).channel;
+}
+
+/**
+ * Package cellular consent from the primary settings file alone, read-only:
+ * no image-channel sidecar and no migration. A missing file is the factory
+ * state and gets the default; an unreadable or invalid one gives null, so a
+ * caller can insist on an unmetered uplink instead of guessing.
+ */
+export async function readPackageCellularConsent(
+	filePath = updateSettingsFilePath,
+): Promise<boolean | null> {
+	const revision = settingsRevision;
+	let consent: boolean | null;
+	try {
+		const settings = await readPreferences(filePath, updateSettingsSchema);
+		consent = (settings ?? updateSettingsSchema.parse({}))
+			.allowPackagesOverCellular;
+	} catch {
+		consent = null;
+	}
+	// A save during the read may have revoked consent; read again.
+	if (revision !== settingsRevision)
+		return readPackageCellularConsent(filePath);
+	return consent;
 }
 
 export async function loadUpdateSettings(
@@ -138,6 +193,7 @@ export async function loadUpdateSettings(
 			? {
 					...defaults,
 					channel: imageChannel.channel,
+					channelUrl: imageChannel.channelUrl,
 					allowSystemOverCellular:
 						imageChannel.allowSystemDownloadsOverCellular,
 				}
@@ -149,6 +205,7 @@ export async function loadUpdateSettings(
 		return {
 			...settings,
 			channel: imageChannel.channel,
+			channelUrl: imageChannel.channelUrl,
 			allowSystemOverCellular: imageChannel.allowSystemDownloadsOverCellular,
 		};
 
@@ -185,13 +242,18 @@ export function saveUpdateSettings(
 	settingsRevision++;
 	writeFileAtomicSync(
 		filePath,
-		JSON.stringify({ ...parsed.data, channel: "stable" }),
+		JSON.stringify({
+			...parsed.data,
+			channelUrl: undefined,
+			channel: "stable",
+		}),
 	);
 	writeFileAtomicSync(
 		imageChannelPath(filePath),
 		JSON.stringify({
 			schema: 1,
 			channel: parsed.data.channel,
+			channelUrl: parsed.data.channelUrl,
 			allowSystemDownloadsOverCellular: parsed.data.allowSystemOverCellular,
 		}),
 	);

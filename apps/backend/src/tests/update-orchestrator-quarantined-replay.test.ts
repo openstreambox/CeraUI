@@ -213,7 +213,7 @@ test.each([
 	if (reason === "downgrade_or_same")
 		f.signed.context.bootedVersion = "2026.11.0";
 	if (reason === "expired")
-		f.signed.context.now = Date.parse("2027-01-01T00:00:00Z");
+		f.signed.context.now = Date.parse("2100-01-01T00:00:00Z");
 	if (reason === "signature_invalid")
 		f.signed.verification.verifyCms = async () => {
 			throw new Error("invalid CMS fixture");
