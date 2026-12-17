@@ -41,6 +41,10 @@ export type DeviceLockResult<T> =
 /** In-flight registry: deviceId -> true while an operation holds the lock. */
 const inFlight = new Map<string, boolean>();
 
+export function isDeviceLocked(deviceId: string): boolean {
+	return inFlight.has(deviceId);
+}
+
 /**
  * Run `fn` while holding an exclusive lock on `deviceId`.
  *
