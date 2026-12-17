@@ -24,8 +24,7 @@
  * the one that shipped before any of this existed.
  */
 import { describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import {
@@ -44,6 +43,7 @@ import {
 	type CollectorFs,
 	createCollectorFs,
 } from "../modules/system/collectors/fs.ts";
+import { createTestTempDir } from "./helpers/test-temp-dir.ts";
 
 /** One policy's fixture content; `undefined` means the node is not written. */
 type PolicyFixture = {
@@ -64,7 +64,7 @@ async function fixtureRoot(
 	policies?: readonly PolicyFixture[],
 	cpuinfo?: string,
 ): Promise<string> {
-	const root = await mkdtemp(join(tmpdir(), "ceraui-cpufreq-"));
+	const root = createTestTempDir("ceraui-cpufreq-");
 	if (cpuinfo !== undefined) {
 		const path = join(root, CPUINFO_PATH);
 		await mkdir(dirname(path), { recursive: true });

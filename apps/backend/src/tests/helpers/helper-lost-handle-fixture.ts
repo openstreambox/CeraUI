@@ -1,6 +1,5 @@
 import { spyOn } from "bun:test";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { adoptTestProcess } from "../../../../../scripts/test-safety.ts";
@@ -9,6 +8,7 @@ import * as spawnPolicy from "../../helpers/spawn-policy.ts";
 import { setSysextEvidenceForTest } from "../../modules/addons/disruptive-sysext-step.ts";
 import { probeServiceCompletion } from "../../modules/system/disruptive-service-reservation.ts";
 import { helperDispatchFixture } from "./helper-dispatch-fixture.ts";
+import { createTestTempDir } from "./test-temp-dir.ts";
 
 export const HELPER_SURVIVORS = [
 	"jq",
@@ -47,8 +47,7 @@ print(json.dumps({'pid': p, 'pgid': os.getpgrp(), 'sid': os.getsid(0)}), flush=T
 `;
 
 export async function helperLostHandleFixture(error: unknown, actor = "jq") {
-	const f = helperDispatchFixture();
-	const dir = await mkdtemp(join(tmpdir(), "helper-lost-handle-"));
+	const dir = createTestTempDir("helper-lost-handle-");
 	const pidfile = join(dir, "launch.pid");
 	await writeFile(join(dir, "helper"), HELPER, { mode: 0o700 });
 	await writeFile(join(dir, "actor"), actor);
@@ -56,6 +55,7 @@ export async function helperLostHandleFixture(error: unknown, actor = "jq") {
 		join(dir, actor.split(":")[0] ?? "jq"),
 		'printf R > "$1/ready"\nread -r < "$1/release"\n',
 	);
+	const f = helperDispatchFixture();
 	let survivor = 0,
 		pgid = 0,
 		signals = 0,
@@ -191,7 +191,7 @@ export async function helperLostHandleFixture(error: unknown, actor = "jq") {
 				await setImmediate();
 			}
 		},
-		cleanup: async () => {
+		cleanup: () => {
 			if (survivor) {
 				try {
 					process.kill(survivor, "SIGKILL");
@@ -208,7 +208,6 @@ export async function helperLostHandleFixture(error: unknown, actor = "jq") {
 			}
 			f.reset();
 			unitPort.mockRestore();
-			await rm(dir, { recursive: true, force: true });
 		},
 	};
 }

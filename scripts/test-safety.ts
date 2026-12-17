@@ -18,7 +18,7 @@ import {
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
-import { basename, delimiter, join } from 'node:path';
+import { basename, delimiter, dirname, join, resolve } from 'node:path';
 import tls from 'node:tls';
 
 // Deliberately empty. Tests supply fake runners before reaching a spawn layer.
@@ -488,19 +488,43 @@ exit 97
 /** Shadow name-based signal and unit commands with recording stubs for every child. */
 function installPathStubs(): void {
 	if (stubRecord || process.platform === 'win32') return;
-	const dir = mkdtempSync(join(tmpdir(), 'ceraui-test-stubs-'));
-	stubRecord = join(dir, 'calls.log');
-	writeFileSync(stubRecord, '');
-	writePathStubs(dir, stubRecord, findOnPath('systemctl'));
-	process.env.PATH = `${dir}${delimiter}${process.env.PATH ?? ''}`;
-	process.once('exit', () => rmSync(dir, { recursive: true, force: true }));
+	const dir = mkdtempSync(resolve(tmpdir(), 'ceraui-test-stubs-'));
+	const recordFile = join(dir, 'calls.log');
+	try {
+		writeFileSync(recordFile, '');
+		writePathStubs(dir, recordFile, findOnPath('systemctl'));
+	} catch (error) {
+		rmSync(dir, { recursive: true, force: true });
+		throw error;
+	}
+	stubRecord = recordFile;
+	const path = process.env.PATH;
+	process.env.PATH = path === undefined ? dir : `${dir}${delimiter}${path}`;
+	process.once('exit', removeProcessSafetyStubs);
+}
+
+/** Release this guard's PATH stubs when a test file finishes. */
+export function removeProcessSafetyStubs(): void {
+	if (!stubRecord) return;
+	const dir = dirname(stubRecord);
+	rmSync(dir, { recursive: true, force: true });
+	stubRecord = undefined;
+	stubRecordOffset = 0;
+	process.off('exit', removeProcessSafetyStubs);
+	const path = process.env.PATH;
+	if (path === dir) delete process.env.PATH;
+	else if (path !== undefined)
+		process.env.PATH = path
+			.split(delimiter)
+			.filter((entry) => entry !== dir)
+			.join(delimiter);
 }
 
 export function installProcessSafetyGuard(): void {
+	installPathStubs();
 	if (processGuardInstalled) return;
 	processGuardInstalled = true;
 	process.env[OWNER_VARIABLE] = ownerToken;
-	installPathStubs();
 	const bun = globalThis.Bun;
 	if (bun) {
 		for (const key of ['spawn', 'spawnSync'] as const) {
