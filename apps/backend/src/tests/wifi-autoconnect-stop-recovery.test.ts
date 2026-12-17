@@ -26,7 +26,8 @@ import {
 	policyStop as stop,
 } from "./helpers/wifi-reconcile-fixture.ts";
 
-const f = autoconnectFixture();
+// Upstream arming cases run on a radio other than the image's setup radio.
+const f = autoconnectFixture("wlan2");
 const profile = () => {
 	const value = f.profiles.get(PROFILE);
 	if (!value) throw new Error("Missing fixture profile");
@@ -43,12 +44,12 @@ test.each([false, true])(
 		f.persistMode(MAC, "hotspot");
 		profile()["match.path"] = PORT;
 		if (limited)
-			f.witnesses.set("wlan0", {
+			f.witnesses.set(f.ifname, {
 				ifindex: 3,
 				phy: "/sys/devices/policy/phy0",
 				path: PORT,
 			});
-		f.list([`wlan0:wifi:connected:${PROFILE}`]);
+		f.list([`${f.ifname}:wifi:connected:${PROFILE}`]);
 		await f.discover();
 		const row = Object.values(getWifiInterfacesByMacAddress()).find(canHotspot);
 		if (!row) throw new Error("Missing fixture radio");
@@ -63,7 +64,7 @@ test.each([false, true])(
 		);
 		const disconnect = spyOn(nm, "nmDisconnect").mockImplementation(
 			async () => {
-				f.list(["wlan0:wifi:disconnected:"]);
+				f.list([`${f.ifname}:wifi:disconnected:`]);
 				return true;
 			},
 		);
@@ -80,7 +81,7 @@ test.each([false, true])(
 		row.conn = PROFILE;
 		row.activeConn = PROFILE;
 		row.activeMode = "ap";
-		f.list([`wlan0:wifi:connected:${PROFILE}`]);
+		f.list([`${f.ifname}:wifi:connected:${PROFILE}`]);
 		f.publications.length = 0;
 		accepted = true;
 		await f.discover();
@@ -99,11 +100,11 @@ test.each(["yes", "no"])(
 	async (autoconnect) => {
 		f.persistMode(MAC, "station");
 		profile()["connection.autoconnect"] = autoconnect;
-		f.list([`wlan0:wifi:connected:${PROFILE}`]);
+		f.list([`${f.ifname}:wifi:connected:${PROFILE}`]);
 		const disconnect = spyOn(nm, "nmDisconnect").mockImplementation(
 			async (_uuid, _path, _runId, _ifname, current) => {
 				if (!current?.()) return false;
-				f.list(["wlan0:wifi:disconnected:"]);
+				f.list([`${f.ifname}:wifi:disconnected:`]);
 				return true;
 			},
 		);
@@ -114,8 +115,9 @@ test.each(["yes", "no"])(
 			PROFILE,
 			ACTIVE_PATH,
 			RUN_ID,
-			"wlan0",
+			f.ifname,
 			expect.any(Function),
+			{ onDispatch: expect.any(Function) },
 		);
 		expect(observedWifiAdapterMode(f.row())).toBe("station");
 		expect(profile()["connection.autoconnect"]).toBe("no");
@@ -129,7 +131,7 @@ test("round3 owner Stop policy recovers on its scheduled retry while keeping sta
 	spyOn(time, "getms").mockImplementation(() => Date.now());
 	f.persistMode(MAC, "hotspot");
 	profile()["match.path"] = PORT;
-	f.list([`wlan0:wifi:connected:${PROFILE}`]);
+	f.list([`${f.ifname}:wifi:connected:${PROFILE}`]);
 	await f.discover();
 	wifiCancelScanRefresh();
 	f.row().conn = PROFILE;
@@ -141,7 +143,7 @@ test("round3 owner Stop policy recovers on its scheduled retry while keeping sta
 		accepted ? write(uuid, fields) : Promise.resolve(false),
 	);
 	const disconnect = jest.fn(async () => {
-		f.list(["wlan0:wifi:disconnected:"]);
+		f.list([`${f.ifname}:wifi:disconnected:`]);
 		return true;
 	});
 
@@ -160,7 +162,7 @@ test("round3 owner Stop policy recovers on its scheduled retry while keeping sta
 test("round3 owner a failed Stop disconnect keeps the existing failure and prior intent", async () => {
 	f.persistMode(MAC, "hotspot");
 	profile()["match.path"] = PORT;
-	f.list([`wlan0:wifi:connected:${PROFILE}`]);
+	f.list([`${f.ifname}:wifi:connected:${PROFILE}`]);
 	await f.discover();
 	f.row().conn = PROFILE;
 	f.row().activeConn = PROFILE;
@@ -175,7 +177,7 @@ test("round3 owner a failed Stop disconnect keeps the existing failure and prior
 
 test("round3 owner already-stopped limited adapter checks its station owner's profiles", async () => {
 	f.persistMode(MAC, "station");
-	f.witnesses.set("wlan0", {
+	f.witnesses.set(f.ifname, {
 		ifindex: 3,
 		phy: "/sys/devices/policy/phy0",
 		path: PORT,
