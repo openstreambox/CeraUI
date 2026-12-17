@@ -3,15 +3,22 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { getConfig } from "../modules/config.ts";
+import {
+	getConfig,
+	getConfigFilePath,
+	saveConfig,
+	setConfigFilePath,
+} from "../modules/config.ts";
 import {
 	type ArmedStreamConfig,
 	defaultArmedStreamMarkerDeps,
 	type LaunchedCapture,
+	noteStreamStopped,
 	pinLaunchedAudio,
 	pinLaunchedCapture,
 	readArmedStreamMarker,
 } from "../modules/streaming/armed-stream-marker.ts";
+import * as connection from "../modules/streaming/connection-restart.ts";
 import * as recovery from "../modules/streaming/network-input-recovery.ts";
 import { noteOperatorStopIntent } from "../modules/streaming/operator-stop-intent.ts";
 import * as wiring from "../modules/streaming/stream-reconnect-wiring.ts";
@@ -19,16 +26,17 @@ import {
 	armStreamRestoration,
 	captureArmedStreamConfig,
 } from "../modules/streaming/stream-restoration.ts";
+import * as streaming from "../modules/streaming/streaming.ts";
 import * as links from "../modules/streaming/streamloop/srtla-ip-preparation.ts";
 
 // "Keep trying" after a connection restart's window ran out rearms restoration.
 // That window's retries start from the saved settings, so the marker it arms has
 // to name the receiver the next retry dials. These drive the production window
-// and the real marker module; only the links (none are up, so no retry goes out)
-// and the marker's place on disk are stood in for.
+// and the real marker module. The tests control the links and any engine start.
 
 const ENDPOINT_A = { srtla_addr: "a.ingest.example", srtla_port: 5001 };
 const ENDPOINT_B = { srtla_addr: "b.ingest.example", srtla_port: 5002 };
+const ENDPOINT_C = { srtla_addr: "c.ingest.example", srtla_port: 5003 };
 
 const SAVED = {
 	...ENDPOINT_A,
@@ -63,17 +71,25 @@ const CAPTURE: LaunchedCapture = {
 type Saved = Record<string, unknown>;
 type Launched = NonNullable<Parameters<typeof pinLaunchedAudio>[0]>;
 let markerDir: string;
+let previousConfigPath: string;
 let previousConfig: Saved;
 let previousDeps: typeof defaultArmedStreamMarkerDeps;
+const spyOnLinkSources = () =>
+	spyOn(links, "receiverLinkSources").mockReturnValue([]);
+let linkSources: ReturnType<typeof spyOnLinkSources>;
 let spies: Array<{ mockRestore: () => void }> = [];
 
 /** The operator saves settings without applying them to a running stream. */
 function save(change: Saved): void {
 	Object.assign(getConfig() as unknown as Saved, change);
+	saveConfig();
 }
 
 /** What a Start does at dispatch: pin the request and the capture it sends. */
-function dispatch(sent: Partial<Launched> = {}): void {
+function dispatch(
+	sent: Partial<Launched> = {},
+	capture: LaunchedCapture = CAPTURE,
+): void {
 	const saved = getConfig();
 	pinLaunchedAudio({
 		...saved,
@@ -85,7 +101,7 @@ function dispatch(sent: Partial<Launched> = {}): void {
 		audio_physical_ids: { "USB microphone": "usb-1234" },
 		...sent,
 	});
-	pinLaunchedCapture(CAPTURE);
+	pinLaunchedCapture(capture);
 }
 
 /** The restart's Start did not start the stream and the window ran out. */
@@ -107,6 +123,8 @@ function armed(): ArmedStreamConfig {
 
 beforeEach(() => {
 	markerDir = mkdtempSync(join(tmpdir(), "ceraui-rearm-saved-"));
+	previousConfigPath = getConfigFilePath();
+	setConfigFilePath(join(markerDir, "config.json"));
 	previousDeps = { ...defaultArmedStreamMarkerDeps };
 	Object.assign(defaultArmedStreamMarkerDeps, {
 		markerPath: join(markerDir, "stream.armed.json"),
@@ -117,9 +135,10 @@ beforeEach(() => {
 		TOUCHED.filter((key) => key in config).map((key) => [key, config[key]]),
 	);
 	save(SAVED);
+	linkSources = spyOnLinkSources();
 	spies = [
 		// No link is up: Keep trying waits for one, so no retry goes out.
-		spyOn(links, "receiverLinkSources").mockReturnValue([]),
+		linkSources,
 		spyOn(recovery, "networkInputOfPipeline").mockReturnValue(undefined),
 	];
 	wiring.resetStreamReconnectForTest();
@@ -131,6 +150,7 @@ afterEach(() => {
 	wiring.resetStreamReconnectForTest();
 	pinLaunchedAudio(undefined);
 	pinLaunchedCapture(undefined);
+	setConfigFilePath(previousConfigPath);
 	for (const spy of spies) spy.mockRestore();
 	spies = [];
 	const config = getConfig() as unknown as Saved;
@@ -217,3 +237,154 @@ test("a commit still records the request that was sent, not a save made since", 
 
 	expect(armed()).toMatchObject(ENDPOINT_A);
 });
+
+test("an automatic connection window arms B as it opens and follows C before the next retry", async () => {
+	save({ auto_reconnect: true });
+	dispatch();
+	armStreamRestoration();
+	expect(armed()).toMatchObject(ENDPOINT_A);
+	save(ENDPOINT_B);
+	expect(armed()).toMatchObject(ENDPOINT_A);
+
+	await wiring.reconnectAfterRestartFailure({ totalLoss: true }, () => true);
+
+	expect(wiring.getStreamReconnectStatus()?.state).toBe("reconnecting");
+	expect(armed()).toMatchObject(ENDPOINT_B);
+	save(ENDPOINT_C);
+	expect(armed()).toMatchObject(ENDPOINT_C);
+});
+
+test("Keep trying follows a save while the renewed window is open", async () => {
+	dispatch();
+	save(ENDPOINT_B);
+	const token = await windowRanOut();
+	expect(await wiring.keepReconnecting(token)).toBe("reconnecting");
+	expect(armed()).toMatchObject(ENDPOINT_B);
+
+	save(ENDPOINT_C);
+
+	expect(armed()).toMatchObject(ENDPOINT_C);
+});
+
+test("an unchanged or failed save leaves the open window's marker alone", async () => {
+	save({ ...ENDPOINT_B, auto_reconnect: true });
+	await wiring.reconnectAfterRestartFailure({ totalLoss: true }, () => true);
+	const original = readArmedStreamMarker();
+	expect(original?.config).toMatchObject(ENDPOINT_B);
+
+	saveConfig();
+	expect(readArmedStreamMarker()).toEqual(original);
+
+	setConfigFilePath(join(markerDir, "missing-directory", "config.json"));
+	expect(() => save(ENDPOINT_C)).toThrow();
+	expect(readArmedStreamMarker()).toEqual(original);
+});
+
+test("a restoration window keeps its snapshot through saves and Keep trying", async () => {
+	save({ auto_reconnect: true });
+	dispatch();
+	const snapshot = captureArmedStreamConfig();
+	armStreamRestoration({ captureConfig: () => snapshot });
+	const original = readArmedStreamMarker();
+	const rearm = () => armStreamRestoration({ captureConfig: () => snapshot });
+	expect(
+		await wiring.reconnectAfterRestorationFailure(
+			{
+				start: async () => ({ result: "failed" }),
+				receiver: () => ENDPOINT_A.srtla_addr,
+				rearm,
+			},
+			() => true,
+			{ cause: "no_link" },
+		),
+	).toBe(true);
+
+	save(ENDPOINT_B);
+	const token = wiring.getStreamReconnectStatus()?.token ?? "";
+	expect(await wiring.keepReconnecting(token)).toBe("reconnecting");
+	save(ENDPOINT_C);
+
+	expect(original?.config).toMatchObject(ENDPOINT_A);
+	expect(readArmedStreamMarker()).toEqual(original);
+});
+
+test("operator Stop clears the marker and a later save cannot arm it again", async () => {
+	save({ ...ENDPOINT_B, auto_reconnect: true });
+	await wiring.reconnectAfterRestartFailure({ totalLoss: true }, () => true);
+	expect(armed()).toMatchObject(ENDPOINT_B);
+
+	noteOperatorStopIntent();
+	noteStreamStopped("operator");
+	save(ENDPOINT_C);
+
+	expect(wiring.getStreamReconnectStatus()).toBeNull();
+	expect(readArmedStreamMarker()).toBeUndefined();
+});
+
+test.each(["unchanged", "saved before playing", "saved after playing"])(
+	"the recovery tick before the retry's commit respects the dispatched receiver when settings are %s",
+	async (when) => {
+		const capture = { ...CAPTURE, pipeline: "rtmp" };
+		save({ pipeline: capture.pipeline });
+		dispatch({}, capture);
+		save(ENDPOINT_B);
+		const done = Promise.withResolvers<{ result: string }>();
+		const start = spyOn(connection, "restartStart").mockImplementation(() => {
+			dispatch({}, capture);
+			return done.promise;
+		});
+		const playing = spyOn(streaming, "getIsStreaming").mockReturnValue(false);
+		spies.push(start, playing);
+		const token = await windowRanOut();
+		linkSources.mockReturnValue(["192.0.2.2"]);
+		// The production reconnect instance only tries with links up.
+		try {
+			expect(await wiring.keepReconnecting(token)).toBe("reconnecting");
+			expect(start).toHaveBeenCalledTimes(1);
+			expect(armed()).toMatchObject(ENDPOINT_B);
+			if (when === "saved before playing") save(ENDPOINT_C);
+			playing.mockReturnValue(true);
+			if (when === "saved after playing") save(ENDPOINT_C);
+			expect(armed()).toMatchObject(
+				when === "saved before playing" ? ENDPOINT_C : ENDPOINT_B,
+			);
+			// Keep trying works with automatic reconnect disabled. Enable the
+			// recovery tick, which only acts when automatic reconnect is on.
+			save({ auto_reconnect: true });
+			let now = 100_000;
+			const stops: number[] = [];
+			const watch = recovery.createNetworkInputRecovery({
+				now: () => now,
+				wall: Date.now,
+				runningInput: () => "rtmp",
+				onAirLeg: () => "network",
+				isStreaming: streaming.getIsStreaming,
+				generation: () => 1,
+				framesAdvancing: () => false,
+				automatic: () => getConfig().auto_reconnect === true,
+				savedIsRunning: recovery.savedSettingsMatchActiveStream,
+				windowInput: wiring.getStreamReconnectInput,
+				watch: {
+					poll: async () => {},
+					publisher: () => ({ present: false }),
+					forget: () => {},
+				},
+				restart: () => "not_current",
+				stop: (generation) => {
+					stops.push(generation);
+					return "restarting";
+				},
+				inputReturned: wiring.noteInputReturnedForReconnect,
+				windowChanged: () => {},
+				log: () => {},
+			});
+			await watch.tick();
+			now += recovery.GONE_CONFIRM_MS;
+			await watch.tick();
+			expect(stops).toEqual(when === "unchanged" ? [1] : []);
+		} finally {
+			done.resolve({ result: "started" });
+			await done.promise;
+		}
+	},
+);
