@@ -44,6 +44,10 @@ import {
 	initSubscriptions,
 	resetState,
 } from "../lib/rpc/subscriptions.svelte";
+import {
+	getStreamHealthState,
+	resetStreamHealth,
+} from "../lib/stores/stream-health.svelte";
 
 function push(type: string, payload: unknown): void {
 	if (messageHandler === undefined) {
@@ -81,7 +85,29 @@ const addon = {
 
 beforeEach(() => {
 	resetState();
+	resetStreamHealth();
 	initSubscriptions();
+});
+
+it("clears the previous health verdict on a Stop and Start between health pushes", () => {
+	push("status", { is_streaming: true, stream_lifecycle: "streaming" });
+	push("health", {
+		state: "healthy",
+		process: { alive: true },
+		frames: { advancing: true, count: 60 },
+	});
+	expect(getStreamHealthState()).toBe("healthy");
+	push("status", { is_streaming: true, stream_lifecycle: "streaming" });
+	expect(getStreamHealthState()).toBe("healthy");
+
+	push("status", { is_streaming: false, stream_lifecycle: "idle" });
+	expect(getStreamHealthState()).toBe("unknown");
+	push("status", { stream_lifecycle: "starting" });
+	push("status", { is_streaming: true, stream_lifecycle: "streaming" });
+	expect(getStreamHealthState()).toBe("unknown");
+
+	push("health", { state: "healthy", frames: { advancing: true, count: 1 } });
+	expect(getStreamHealthState()).toBe("healthy");
 });
 
 describe("snapshot broadcast identity", () => {
