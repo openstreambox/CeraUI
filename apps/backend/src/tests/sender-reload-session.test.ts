@@ -159,11 +159,19 @@ beforeEach(() => {
 	linkSources = [];
 	sourceListeners = [];
 	resetStreamReconnectForTest();
-	spyOn(owner, "stopStreamSession").mockImplementation(async (cause) => {
-		restarts.push(`stop:${cause}`);
+	// The restart's claimed Stop: a `reconfigure` Stop this restart settles.
+	spyOn(owner, "stopForProfileRestart").mockImplementation(() => {
+		restarts.push("stop:reconfigure");
 		live = false;
-		return { result: "stopped" };
+		return {
+			stopped: Promise.resolve({ result: "stopped" }),
+			current: () => true,
+		};
 	});
+	spyOn(owner, "getStreamSessionSnapshot").mockImplementation(() => ({
+		state: live ? "streaming" : "idle",
+		generation: 0,
+	}));
 	spyOn(owner, "startStreamSession").mockImplementation(async (request) => {
 		restarts.push(`start:${request.origin}`);
 		restartingAtStart.push(isConnectionRestarting());
