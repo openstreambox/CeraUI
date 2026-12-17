@@ -18,8 +18,9 @@ widens it.
   hostname that resolves to the same address. The launch logs a warning that
   names the receiver and any interface on its subnet that is out of the bond
   (an `enx`/`wlx` name keeps only its vendor half, `maskMacDerivedIfname`).
-- Only an empty bond refuses a launch (`no_available_network_connections`); a
-  live refresh publishes the empty set to withdraw the last link.
+- An empty bond refuses a launch (`no_available_network_connections`); a live
+  refresh publishes the empty set to withdraw the last link. A launch also
+  refuses when publication could not land its selected IP list.
 
 Code: `modules/streaming/streamloop/srtla-ip-preparation.ts`
 (`prepareSrtlaIpAddresses`), `modules/streaming/srtla.ts`

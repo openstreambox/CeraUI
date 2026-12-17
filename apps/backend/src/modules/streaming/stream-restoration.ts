@@ -367,7 +367,7 @@ async function defaultLaunch(
 ): Promise<RestorationLaunchOutcome> {
 	const [
 		{ validateConfig },
-		{ resolveSrtla },
+		{ landedIpList, resolveSrtla },
 		{
 			followNetworkChanges,
 			prepareSrtlaIpAddresses,
@@ -376,7 +376,12 @@ async function defaultLaunch(
 		{ startStream },
 		{ restoredStartAudio },
 		{ startStreamSession },
-		{ StreamStartFailure, classifyStartFailure, typedStartFailure },
+		{
+			IP_LIST_WRITE_FAILED,
+			StreamStartFailure,
+			classifyStartFailure,
+			typedStartFailure,
+		},
 	] = await Promise.all([
 		import("./streaming.ts"),
 		import("./srtla.ts"),
@@ -442,26 +447,37 @@ async function defaultLaunch(
 			);
 			receiver = resolved.srtlaAddr;
 			if (preparedAddress !== resolved.srtlaAddr) {
-				await prepareSrtlaIpAddresses(resolved.srtlaAddr).catch(
-					(error: unknown) => {
-						if (
-							!(error instanceof Error) ||
-							error.message !== "no_available_network_connections"
-						)
-							throw error;
-						defaultLogger.warn("stream restoration: no link left to bond");
-						invalidConfig = true;
-						noLink = true;
-						throw new StreamStartFailure(
-							typedStartFailure(
-								attemptId,
-								"params",
-								"start_invalid",
-								error.message,
-							),
-						);
-					},
-				);
+				const publication = await prepareSrtlaIpAddresses(
+					resolved.srtlaAddr,
+				).catch((error: unknown) => {
+					if (
+						!(error instanceof Error) ||
+						error.message !== "no_available_network_connections"
+					)
+						throw error;
+					defaultLogger.warn("stream restoration: no link left to bond");
+					invalidConfig = true;
+					noLink = true;
+					throw new StreamStartFailure(
+						typedStartFailure(
+							attemptId,
+							"params",
+							"start_invalid",
+							error.message,
+						),
+					);
+				});
+				// An unlanded list is refused before spawning and prepared again on
+				// the next attempt.
+				if (!landedIpList(publication))
+					throw new StreamStartFailure(
+						typedStartFailure(
+							attemptId,
+							"params",
+							"start_invalid",
+							IP_LIST_WRITE_FAILED,
+						),
+					);
 				preparedAddress = resolved.srtlaAddr;
 			}
 			if (!current() || readEligibleConfig() === undefined) {
@@ -498,6 +514,7 @@ async function defaultLaunch(
 							undefined,
 							resolved.relaySelectionCurrent,
 							resolved.receiver,
+							resolved.srtlaAddr,
 						);
 					const launched = await send(launchConfig)
 						.catch((error: unknown) => {
@@ -996,6 +1013,9 @@ async function runOnce(
 		deps.logger.warn("stream restoration attempt failed", {
 			module: "streaming",
 			reason: launched.reason,
+			...(launched.failureCode === undefined
+				? {}
+				: { code: launched.failureCode }),
 			elapsedMs: attemptElapsedMs,
 			reconnecting,
 		});
