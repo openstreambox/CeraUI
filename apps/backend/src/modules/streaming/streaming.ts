@@ -57,6 +57,7 @@ import { getAudioMixActive, getAudioOffActive } from "./audio-mix-status.ts";
 import { getLastCapabilities, getSupportedTransports } from "./capabilities.ts";
 import { isCompositionSupported } from "./composition.ts";
 import { noteBitratePreferenceWrite, validateBitrate } from "./encoder.ts";
+import { resetHealthBroadcastState } from "./health.ts";
 import { AUDIO_CODECS } from "./pipeline-sources.ts";
 import { searchPipelines } from "./pipelines.ts";
 import { resolveSrtla } from "./srtla.ts";
@@ -115,6 +116,8 @@ export function updateStatus(status: boolean) {
 			}
 		}
 		isStreaming = status;
+		// The next tick must publish even when two sessions have the same verdict.
+		resetHealthBroadcastState();
 		if (!status) void notifyWifiAdapterModeEdge();
 		broadcastMsg("status", {
 			is_streaming: isStreaming,

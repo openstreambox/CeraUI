@@ -37,7 +37,7 @@ import { push as pushNotification } from "$lib/stores/notifications.svelte";
 
 /**
  * The render-ready health indicator. `idle` is the non-streaming posture;
- * `unknown` means no verdict has arrived or bond observation has been lost.
+ * `unknown` means frame or bond activity has yet to be confirmed.
  */
 export type HealthIndicator =
 	| "healthy"
