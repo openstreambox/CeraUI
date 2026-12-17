@@ -32,6 +32,7 @@ import {
 	resetActivePassthrough,
 } from "../active-passthrough.ts";
 import {
+	amendLaunchedAudio,
 	LAUNCHED_CAPTURE_KEYS,
 	pinLaunchedAudio,
 	pinLaunchedCapture,
@@ -463,6 +464,9 @@ export async function startStream(
 				LAUNCHED_CAPTURE_KEYS.map((key) => [key, launchConfig[key]]),
 			),
 		);
+		// Its layout goes with it: a rearm records the layout beside this capture,
+		// also when this Start fails before it pins its request below.
+		amendLaunchedAudio({ composition: launchConfig.composition });
 		// Live bitrate is read for ordinary dispatch; restoration uses the marker.
 		const dispatched =
 			configOverride === undefined

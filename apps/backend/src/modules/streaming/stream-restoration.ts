@@ -128,18 +128,29 @@ import type { EngineRuntimeState } from "./streaming-backend.ts";
  * apply an edit the operator explicitly deferred to their next start. The
  * snapshot is what makes restoration restore the stream that was interrupted.
  * The saved config stands in only when no launch of this process is pinned.
+ *
+ * `saved` is for the rearm of a window whose retries start from the saved
+ * settings (a connection restart's): no stream runs then, and the pin holds the
+ * request of an attempt that did not start one. That rearm records what the
+ * window's next retry starts. The audio stays that of the latest request sent,
+ * with its identity evidence. The capture stays that of the latest Start that
+ * got as far as pinning one, and so does the layout, which names inputs of that
+ * capture.
  */
-export function captureArmedStreamConfig(): ArmedStreamConfig {
+export function captureArmedStreamConfig(
+	from: "launched" | "saved" = "launched",
+): ArmedStreamConfig {
 	const launched = pinnedLaunchedAudio();
-	const config = launched ?? getConfig();
+	const audio = launched ?? getConfig();
+	const config = from === "saved" ? getConfig() : audio;
 	const snapshot: Record<string, unknown> = {};
 	const copy = (key: keyof ArmedStreamConfig): void => {
 		const value = (config as unknown as Record<string, unknown>)[key];
 		if (value !== undefined) snapshot[key] = value;
 	};
 	for (const key of ["delay", "acodec", "asrc", "audio_backend"] as const)
-		copy(key);
-	snapshot.audio_inputs = config.audio_inputs ?? null;
+		if (audio[key] !== undefined) snapshot[key] = audio[key];
+	snapshot.audio_inputs = audio.audio_inputs ?? null;
 	if (launched?.audio_physical_ids !== undefined)
 		snapshot.audio_physical_ids = launched.audio_physical_ids;
 	if (launched?.audio_unverified_ids !== undefined)
@@ -164,7 +175,9 @@ export function captureArmedStreamConfig(): ArmedStreamConfig {
 	copy("source_stable_id");
 	copy("selected_video_input");
 	copy("input_mode");
-	copy("composition");
+	// The layout goes with the capture below: a Start sets both before it sends
+	// anything, so they are the same attempt's.
+	if (audio.composition !== undefined) snapshot.composition = audio.composition;
 	copy("balancer");
 	copy("failover_rate_policy");
 	// The capture the Start dispatched, not a save made while it launched.
