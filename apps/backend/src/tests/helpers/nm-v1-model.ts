@@ -274,6 +274,8 @@ export class NmV1Model {
 	readonly calls: MethodCall[] = [];
 	readonly violations: string[] = [];
 	readonly scans: { device: string; ssids: Uint8Array[] }[] = [];
+	/** Client interfaces told to reassociate. */
+	readonly reattaches: string[] = [];
 	pendingRoams: PendingRoam[] = [];
 	/** Reapplies as NetworkManager handled them: device, outcome. */
 	readonly reapplies: {
@@ -884,6 +886,12 @@ export class NmV1Model {
 	}
 
 	private clientCall(call: MethodCall, args: DbusValue[]): MethodReply {
+		if (call.interface === WPA_IFACE && call.member === "Reattach") {
+			if (!this.clients.has(call.path))
+				throw busError("org.freedesktop.DBus.Error.UnknownObject", call.path);
+			this.reattaches.push(call.path);
+			return { signature: "", body: [] };
+		}
 		if (call.interface !== PROPS || call.member !== "Get") {
 			this.violations.push(`client call ${call.interface}.${call.member}`);
 			throw busError("org.freedesktop.DBus.Error.AccessDenied", "no");
