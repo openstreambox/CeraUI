@@ -848,6 +848,7 @@
 	"live.startFailure.updateRestartRequired": "Uma atualização do sistema está aguardando uma reinicialização, e o aparelho não pode iniciar uma transmissão até lá.",
 	"live.startFailure.next.restartForUpdate": "Reinicie o aparelho para aplicá-la e inicie a transmissão de novo.",
 	"notifications.streamStartUpdateRestartRequiredFailed": "Não foi possível iniciar: uma atualização do sistema está aguardando uma reinicialização. Reinicie o aparelho para aplicá-la e inicie de novo.",
+	"advanced.sshPasswordNotSet": "Esta senha ainda não está definida no dispositivo, por isso não serve para entrar. Redefina-a para obter uma nova.",
 	"network.modem.saveDisconnectedTitle": "Salvo, mas o modem não está conectado",
 	"network.modem.saveDisconnectedBody": "As configurações foram salvas, mas o modem ainda não se conectou com elas. Se continuar sem conexão, confira o APN e toque em Salvar para tentar de novo.",
 	"network.radio.next.restart": "Reinicie este modem. Ele fica offline por cerca de {seconds} s.",

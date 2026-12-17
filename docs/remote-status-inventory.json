@@ -20369,7 +20369,7 @@
 		}
 	],
 	"dependencies": {
-		"apps/backend/src/helpers/config-schemas.ts": "2bc43c89693d5c68dc85427cf7f7547cc9f800d8ff1b98595e48c23475563a6a",
+		"apps/backend/src/helpers/config-schemas.ts": "755dceef1034e6b75a5101240d07ef5e744cf3494b748617ca9c427ffde60212",
 		"apps/backend/src/main.ts": "deb7d46f1d13278c952429a2aa54880d6b4f638ba2063427f5ae8e2b79fef4aa",
 		"apps/backend/src/mocks/mock-service.ts": "6ae24e1466c4a9807583b680224b70b1151fee6e2109665fa3588a19b3f97ffd",
 		"apps/backend/src/mocks/providers/streaming.ts": "75b66fd2f9522b848218dba5f0338473434c0837c5878bab5d3747c12177c925",
@@ -20430,7 +20430,7 @@
 		"apps/backend/src/modules/system/readiness.ts": "6c2725aae677f8a4a22d0dcce028b4e0d42a83916d3b4f7ba6b94e67cfe03e22",
 		"apps/backend/src/modules/system/sensors.ts": "321c4fd3072cef066fd34b300b20c52fd1b9ba930bb23a0d5fb363cfbd9b9d2c",
 		"apps/backend/src/modules/system/software-updates.ts": "56299d73832143e8cf5e38f41078f0a61300c592113cc02069374c24b3ffd67d",
-		"apps/backend/src/modules/system/ssh.ts": "25d3f0b6e553297039110c02747f90364573e81e69167e154cf87fe8f714e84c",
+		"apps/backend/src/modules/system/ssh.ts": "f83e6b2f116f3ec88db86d667dd2e0eaee471777c08d9bb33a49de9bf336c399",
 		"apps/backend/src/modules/system/tailscale.ts": "b2731b7eed6258db2efef8de0187b03dbf66cdeed37cee035f4c5788dc7f2fdf",
 		"apps/backend/src/modules/system/update-orchestrator/runtime.ts": "1054cb8f311800c4952fbcaf21727c4af16f9c6bdeb8cfb8b6193e02019c0c97",
 		"apps/backend/src/modules/ui/notifications.ts": "27391dfacad50ec26b4ee77357d35bdd85fb067d39de88b6a5d4f0b4dd9a52b5",

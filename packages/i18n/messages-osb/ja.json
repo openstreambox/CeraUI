@@ -848,6 +848,7 @@
 	"live.startFailure.updateRestartRequired": "システム更新が再起動を待っているため、再起動するまで配信を開始できません。",
 	"live.startFailure.next.restartForUpdate": "本体を再起動して適用してから、もう一度配信を開始してください。",
 	"notifications.streamStartUpdateRestartRequiredFailed": "開始できません: システム更新が再起動を待っています。本体を再起動して適用してから、もう一度開始してください。",
+	"advanced.sshPasswordNotSet": "このパスワードはまだデバイスに設定されていないため、ログインできません。リセットすると新しいパスワードが作成されます。",
 	"network.modem.saveDisconnectedTitle": "保存しましたが、モデムは接続されていません",
 	"network.modem.saveDisconnectedBody": "設定は保存されましたが、モデムはまだこの設定で接続できていません。接続されないままの場合は、APN を確認し、もう一度「保存」を押して再試行してください。",
 	"network.radio.next.restart": "このモデムを再起動してください。約 {seconds} 秒オフラインになります。",

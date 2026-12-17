@@ -848,6 +848,7 @@
 	"live.startFailure.updateRestartRequired": "Ein Systemupdate wartet auf einen Neustart. Bis dahin kann das Gerät keinen Stream starten.",
 	"live.startFailure.next.restartForUpdate": "Starte das Gerät neu, um es zu übernehmen, und starte den Stream dann erneut.",
 	"notifications.streamStartUpdateRestartRequiredFailed": "Start nicht möglich: Ein Systemupdate wartet auf einen Neustart. Starte das Gerät neu, um es zu übernehmen, und starte dann erneut.",
+	"advanced.sshPasswordNotSet": "Dieses Passwort ist auf dem Gerät noch nicht gesetzt, eine Anmeldung damit ist daher nicht möglich. Setzen Sie es zurück, um ein neues zu erhalten.",
 	"network.modem.saveDisconnectedTitle": "Gespeichert, aber das Modem ist nicht verbunden",
 	"network.modem.saveDisconnectedBody": "Die Einstellungen wurden gespeichert, aber das Modem hat sich damit noch nicht verbunden. Bleibt es getrennt, prüfe den APN und drücke Speichern, um es erneut zu versuchen.",
 	"network.radio.next.restart": "Modem neu starten. Es ist etwa {seconds} s offline.",

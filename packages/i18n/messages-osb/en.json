@@ -851,6 +851,7 @@
 	"live.startFailure.updateRestartRequired": "A system update is waiting for a restart, and the device can't start a stream until then.",
 	"live.startFailure.next.restartForUpdate": "Restart the device to apply it, then start again.",
 	"notifications.streamStartUpdateRestartRequiredFailed": "Couldn't start: a system update is waiting for a restart. Restart the device to apply it, then start again.",
+	"advanced.sshPasswordNotSet": "This password is not set on the device yet, so it does not log in. Reset it to get a new one.",
 	"network.modem.saveDisconnectedTitle": "Saved, but the modem is not connected",
 	"network.modem.saveDisconnectedBody": "These settings were saved, but the modem has not connected with them yet. If it stays off, check the APN and press Save to try again.",
 	"network.radio.next.restart": "Restart this modem. It’s offline for about {seconds} s.",

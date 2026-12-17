@@ -848,6 +848,7 @@
 	"live.startFailure.updateRestartRequired": "시스템 업데이트가 재시작을 기다리고 있어 그때까지 스트림을 시작할 수 없습니다.",
 	"live.startFailure.next.restartForUpdate": "장치를 재시작해 적용한 다음 스트림을 다시 시작하세요.",
 	"notifications.streamStartUpdateRestartRequiredFailed": "시작할 수 없습니다: 시스템 업데이트가 재시작을 기다리고 있습니다. 장치를 재시작해 적용한 다음 다시 시작하세요.",
+	"advanced.sshPasswordNotSet": "이 비밀번호는 아직 기기에 설정되지 않아 로그인할 수 없습니다. 재설정하면 새 비밀번호가 만들어집니다.",
 	"network.modem.saveDisconnectedTitle": "저장했지만 모뎀이 연결되지 않았습니다",
 	"network.modem.saveDisconnectedBody": "설정은 저장되었지만 모뎀이 아직 이 설정으로 연결되지 않았습니다. 계속 연결되지 않으면 APN을 확인한 뒤 저장을 눌러 다시 시도하세요.",
 	"network.radio.next.restart": "이 모뎀을 다시 시작하세요. 약 {seconds}초 동안 오프라인입니다.",

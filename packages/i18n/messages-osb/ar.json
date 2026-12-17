@@ -848,6 +848,7 @@
 	"live.startFailure.updateRestartRequired": "ينتظر تحديث للنظام إعادة التشغيل، ولا يمكن للجهاز بدء بث حتى ذلك الحين.",
 	"live.startFailure.next.restartForUpdate": "أعد تشغيل الجهاز لتطبيقه، ثم ابدأ البث مجددًا.",
 	"notifications.streamStartUpdateRestartRequiredFailed": "تعذّر البدء: ينتظر تحديث للنظام إعادة التشغيل. أعد تشغيل الجهاز لتطبيقه، ثم ابدأ مجددًا.",
+	"advanced.sshPasswordNotSet": "كلمة المرور هذه غير معيّنة على الجهاز بعد، لذلك لا يمكن تسجيل الدخول بها. أعد تعيينها للحصول على كلمة مرور جديدة.",
 	"network.modem.saveDisconnectedTitle": "تم الحفظ، لكن المودم غير متصل",
 	"network.modem.saveDisconnectedBody": "تم حفظ هذه الإعدادات، لكن المودم لم يتصل بها بعد. إذا بقي غير متصل، تحقق من APN ثم اضغط حفظ للمحاولة مجددًا.",
 	"network.radio.next.restart": "أعد تشغيل هذا المودم. سيكون غير متصل لنحو {seconds} ث.",

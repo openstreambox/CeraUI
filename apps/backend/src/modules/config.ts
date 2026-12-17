@@ -22,6 +22,7 @@ import {
 } from "../helpers/config-loader.ts";
 import {
 	coerceLegacySource,
+	dropEmptySshPassword,
 	migrateAdaptiveBalancer,
 	RUNTIME_CONFIG_DEFAULTS,
 	type RuntimeConfig,
@@ -90,7 +91,7 @@ export async function loadConfig() {
 		RUNTIME_CONFIG_DEFAULTS,
 		{ parsed: raw },
 	);
-	const loaded = coerceLegacySource(result.data);
+	const loaded = dropEmptySshPassword(coerceLegacySource(result.data));
 	config = migrateAdaptiveBalancer(loaded);
 	authorityFailure = undefined;
 	// Write a moved balancer back at once, so the file says what the device
