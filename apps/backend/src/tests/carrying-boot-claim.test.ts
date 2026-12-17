@@ -1,17 +1,13 @@
-import { afterEach, expect, spyOn, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { setCarryingOtaProtection } from "../modules/streaming/ota-streaming-marker.ts";
-import {
-	CarryingTracker,
-	carryingTracker,
-} from "../modules/system/carrying.ts";
+import { CarryingTracker } from "../modules/system/carrying.ts";
 import {
 	carryingBootClaimPath,
 	claimFirstStartThisBoot,
-	initCarrying,
 } from "../modules/system/carrying-runtime.ts";
+import { runBackendTestFixture } from "./helpers/run-test-command.ts";
 
 const dirs: string[] = [];
 const scratch = () => {
@@ -46,18 +42,13 @@ test("a claim that cannot be written counts as a restart and keeps the hold", ()
 	expect(claimFirstStartThisBoot(missingParent)).toBe(false);
 });
 
-test("the first start of a boot takes no startup hold; a restart takes the two-minute hold", () => {
-	// Observed, not run: the shared tracker must not keep a hold for later files.
-	const start = spyOn(carryingTracker, "start").mockImplementation(() => {});
-	try {
-		initCarrying(true);
-		expect(start).not.toHaveBeenCalled();
-		initCarrying(false);
-		expect(start).toHaveBeenCalledTimes(1);
-	} finally {
-		start.mockRestore();
-		setCarryingOtaProtection(false);
-	}
+test("the first start of a boot takes no startup hold; a restart takes the two-minute hold", async () => {
+	// initCarrying owns process-lifetime state. Clearing the marker alone leaves
+	// the publisher convinced it is protected when the next file starts.
+	const { code, stderr } = await runBackendTestFixture(
+		new URL("./fixtures/carrying-boot-init.ts", import.meta.url),
+	);
+	expect(code, stderr).toBe(0);
 });
 
 test("without the hold, one quiet counter sample confirms idle", () => {
