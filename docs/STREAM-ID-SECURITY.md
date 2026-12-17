@@ -9,7 +9,11 @@ Previously created files gain these permissions on the next save.
 
 `streaming.setConfig` and `streaming.start` accept `srt_streamid` and
 `relay_streamid_override`: omission retains, a nonempty string replaces, and
-`""` clears. Config pulls, pushes, and applied replies omit these values and
+`""` clears. One omission does not retain: when the request moves the destination
+(a manual receiver, a managed slot, a stream ID of its own, another relay or
+another account), the saved `relay_streamid_override` is cleared, so the previous
+receiver's key never goes to the new one. Saving the same manual receiver or slot
+again clears it too. Config pulls, pushes, and applied replies omit these values and
 report `srt_streamid_configured` / `relay_streamid_override_configured` instead.
 Remote status and remote command results carry neither the IDs nor these flags:
 a remote viewer needs stream health, not whether a publish key is saved.

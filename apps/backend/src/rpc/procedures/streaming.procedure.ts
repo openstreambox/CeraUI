@@ -200,6 +200,7 @@ import {
 	startWaitsForNetworkInput,
 } from "../../modules/streaming/start-without-input.ts";
 import { unconfirmedRetirement } from "../../modules/streaming/stop-retirement-state.ts";
+import { dropsStreamIdOverride } from "../../modules/streaming/stream-id-override.ts";
 import {
 	assertStreamLaunchOwnership,
 	currentStreamLaunchOwner,
@@ -1522,6 +1523,9 @@ export const setConfigProcedure = liveWriteProcedure
 		if (input.bitrate_overlay !== undefined)
 			config.bitrate_overlay = input.bitrate_overlay;
 
+		// Decided on the destination saved until now, before it is overwritten.
+		const overrideDropped = dropsStreamIdOverride(config, input, "save");
+
 		if (input.relay_server) {
 			config.relay_server = input.relay_server;
 			config.srtla_addr = undefined;
@@ -1542,6 +1546,7 @@ export const setConfigProcedure = liveWriteProcedure
 
 		if (input.relay_streamid_override !== undefined)
 			config.relay_streamid_override = input.relay_streamid_override;
+		else if (overrideDropped) config.relay_streamid_override = "";
 		if (input.relay_protocol !== undefined)
 			config.relay_protocol = input.relay_protocol;
 
@@ -1610,7 +1615,7 @@ export const setConfigProcedure = liveWriteProcedure
 		if (input.srtla_port !== undefined) applied.srtla_port = config.srtla_port;
 		if (input.srt_streamid !== undefined)
 			applied.srt_streamid = config.srt_streamid;
-		if (input.relay_streamid_override !== undefined)
+		if (input.relay_streamid_override !== undefined || overrideDropped)
 			applied.relay_streamid_override = config.relay_streamid_override;
 		if (input.relay_protocol !== undefined)
 			applied.relay_protocol = config.relay_protocol;
