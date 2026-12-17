@@ -42,6 +42,7 @@ import {
 	applyObservedEngineDevices,
 	resetEngineDeviceCache,
 } from "../modules/streaming/sources.ts";
+import { reconcileStreamSession } from "../modules/streaming/stream-session-orchestrator.ts";
 import { updateStatus } from "../modules/streaming/streaming.ts";
 import {
 	setConfigProcedure,
@@ -146,7 +147,7 @@ describe("streaming source availability rejection (C7)", () => {
 		delete getConfig().last_streamed_source;
 		getConfig().last_seen_devices = [];
 	});
-	afterEach(() => {
+	afterEach(async () => {
 		getConfig().source = priorSource;
 		getConfig().pipeline = priorPipeline;
 		delete getConfig().last_streamed_source;
@@ -155,6 +156,8 @@ describe("streaming source availability rejection (C7)", () => {
 		setStreamingState(false);
 		updateStatus(false);
 		resetMockState();
+		// Let the shared session observe idle while mock mode is still active.
+		expect(await reconcileStreamSession()).toBe("idle");
 	});
 	afterAll(async () => {
 		stopMockService();
