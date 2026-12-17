@@ -16,6 +16,8 @@ import {
 	type InputReturnResult,
 	type KeepTryingResult,
 	type NetworkInputKind,
+	type ProfileStartFailure,
+	type ProfileTakeover,
 	type ReconnectStart,
 	type RestartFailure,
 	type RestorationFailure,
@@ -163,8 +165,12 @@ async function build(): Promise<StreamReconnect> {
 		onOperatorStop: onOperatorStopIntent,
 		isStreaming: getIsStreaming,
 		beginRestart: () => beginConnectionRestart(),
-		start: (stillWanted, launchWanted) =>
-			restartStart(stillWanted, "link-recovery", launchWanted),
+		// Without `local`: a window that is open rides through a cause on the box
+		// (a modem switching mode while the links are away) until its deadline.
+		start: async (stillWanted, launchWanted) => ({
+			result: (await restartStart(stillWanted, "link-recovery", launchWanted))
+				.result,
+		}),
 		publish: (status) => broadcastMsg("status", { stream_reconnect: status }),
 		// A window that began with a Start reconnected nothing: it started.
 		announceReconnected: ({ firstStart }) =>
@@ -273,6 +279,28 @@ export async function reconnectAfterRestartFailure(
 	const reconnect = await streamReconnect();
 	// An operator Stop while the window was being built: nothing opens.
 	if (stillWanted()) reconnect.afterRestartStartFailed(failure);
+}
+
+/**
+ * Taken before a profile push cuts the stream: did the streamer ask the window
+ * running then to keep trying?
+ */
+export function captureKeepTrying(): () => boolean {
+	return instance?.captureKeepTrying() ?? (() => false);
+}
+
+/**
+ * A profile push's Start failed after its Stop. `not_taken` leaves the failure
+ * to the push.
+ */
+export async function reconnectAfterProfileFailure(
+	failure: ProfileStartFailure,
+	stillWanted: () => boolean,
+): Promise<ProfileTakeover> {
+	const reconnect = await streamReconnect();
+	return stillWanted()
+		? reconnect.afterProfileStartFailed(failure)
+		: "not_taken";
 }
 
 /** What restoration hands the window: its launch and its snapshot's receiver. */

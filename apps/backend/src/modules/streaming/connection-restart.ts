@@ -19,10 +19,12 @@
   A restart whose Start does not start the new session hands it to the
   reconnect window (stream-reconnect.ts) before the restarting status drops, so
   no surface sees a gap: the window keeps the stream reconnecting until a link
-  is back, the streamer presses Stop, or the box's maximum retry time ran out,
-  and then leaves the notice with "Keep trying". A restart whose Stop did not
-  complete says so to every client, once the restarting status has dropped. An
-  operator Stop during the restart says nothing; the operator chose it.
+  or the receiver is back, the streamer presses Stop, or the box's maximum
+  retry time ran out, and then leaves the notice with "Keep trying". A cause on
+  the box itself (a capture device gone) leaves that notice at once. A restart
+  whose Stop did not complete says so to every client, once the restarting
+  status has dropped. An operator Stop during the restart says nothing; the
+  operator chose it.
 
   A restart after every link was lost (`totalLoss`) is not the stale-address
   case the cooldown guards: its Start cannot loop on an address that keeps
@@ -79,10 +81,15 @@ import {
 import { holdArmedStreamMarker } from "./armed-stream-marker.ts";
 import { beginConnectionRestart } from "./connection-restarting.ts";
 import type { StaleLinkOffer } from "./stale-link-notice.ts";
+import { isLocalStartFailure } from "./start-failure-cause.ts";
 import type { StreamLaunchOrigin } from "./stream-session-contract.ts";
 
 type StopOutcome = { readonly result: string; readonly reason?: string };
-type StartOutcome = { readonly result: string };
+type StartOutcome = {
+	readonly result: string;
+	/** It failed for a cause on the box itself: no window opens for it alone. */
+	readonly local?: boolean;
+};
 
 /** The restart's Stop and its claim: `current` only while its own Stop settled the session. */
 export type RestartStop = {
@@ -134,9 +141,9 @@ export type ConnectionRestartDeps = {
 	readonly announce: (kind: RestartAnnouncement) => void;
 	/**
 	 * The old session stopped and the new one did not start, and no operator
-	 * Stop came in between (`stillWanted`): the reconnect window takes over,
-	 * retrying on its own only after every link was lost (`totalLoss`, or no
-	 * link left). Runs before the restarting status drops.
+	 * Stop came in between (`stillWanted`): the reconnect window takes over. It
+	 * retries on its own unless the cause is on the box (`local`) with links up.
+	 * Runs before the restarting status drops.
 	 */
 	readonly reconnect: (
 		stillWanted: () => boolean,
@@ -144,6 +151,7 @@ export type ConnectionRestartDeps = {
 			readonly totalLoss: boolean;
 			readonly inputReturned?: boolean;
 			readonly inputLost?: boolean;
+			readonly local?: boolean;
 			/** The caller's launch check; the window asks it before every attempt. */
 			readonly launchCurrent?: () => boolean;
 		},
@@ -195,6 +203,7 @@ function runRestart(
 ): Promise<string> {
 	const end = deps.beginRestart();
 	let stoppedOld = false;
+	let local = false;
 	// `reconfigure`, not `operator`: this Stop is the first half of a restart,
 	// so restoration stays armed. An operator Stop during it still wins.
 	const intent = deps.captureStopIntent();
@@ -257,6 +266,7 @@ function runRestart(
 				claimLost = true;
 				return false;
 			}, launchWanted);
+			local = started.local === true;
 			deps.log("finished", { origin, generation, started: started.result });
 			// The claim went before admission (another Start, or a reconcile): the
 			// stream is no longer this restart's to bring back or to give up.
@@ -288,6 +298,8 @@ function runRestart(
 	})()
 		.catch((error: unknown) => {
 			deps.log("failed", { origin, error: String(error) });
+			// Broke on the box, before any answer from the receiver.
+			local = true;
 			return "failed";
 		})
 		.then(async (result) => {
@@ -299,6 +311,7 @@ function runRestart(
 						totalLoss,
 						...(inputReturned ? { inputReturned: true } : {}),
 						...(inputLost ? { inputLost: true } : {}),
+						...(local ? { local: true } : {}),
 						...(launchCurrent ? { launchCurrent } : {}),
 					}))().catch((error: unknown) =>
 					deps.log("reconnect failed to open", { error: String(error) }),
@@ -571,6 +584,8 @@ export async function restartStart(
 	let engineCancelled = false;
 	// `launchWanted` said no right before the launch: nothing went on air.
 	let launchRefused = false;
+	// The launch refused a saved setting, which its failure class does not say.
+	let refusedLocally = false;
 	try {
 		const started = await startStreamSession({
 			origin,
@@ -603,6 +618,7 @@ export async function restartStart(
 					attemptId,
 				);
 				if (!result.success) {
+					refusedLocally = result.local === true;
 					throw new StreamStartFailure(
 						result.failureClass !== undefined
 							? typedStartFailure(
@@ -616,10 +632,16 @@ export async function restartStart(
 				}
 			},
 		});
-		return engineCancelled || launchRefused ? { result: "cancelled" } : started;
+		if (engineCancelled || launchRefused) return { result: "cancelled" };
+		// Busy: another Start holds the session, so there is nothing to retry.
+		const local =
+			started.result === "busy" ||
+			(started.result === "failed" &&
+				(refusedLocally || isLocalStartFailure(started.failure)));
+		return { result: started.result, ...(local ? { local: true } : {}) };
 	} catch (error) {
 		logger.warn("connection restart start threw", { error });
-		return { result: "failed" };
+		return { result: "failed", local: true };
 	}
 }
 

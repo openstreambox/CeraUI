@@ -113,6 +113,7 @@ import {
 import { captureOperatorStopIntent } from "./operator-stop-intent.ts";
 import { otaStreamMarkerWrittenAt } from "./ota-streaming-marker.ts";
 import { awaitRecoveryBarrier } from "./recovery-barrier.ts";
+import { isLocalStartFailure } from "./start-failure-cause.ts";
 import type { RestorationFailure } from "./stream-reconnect.ts";
 import {
 	getStreamReconnectStatus,
@@ -741,31 +742,6 @@ const STREAM_HELD_STATES: ReadonlySet<LifecycleState> = new Set([
 	"reconfiguring",
 ]);
 
-/**
- * Start failures whose cause is on the box, not between it and the receiver: a
- * capture or audio input gone, a refused or incompatible request, an update, a
- * modem switching mode or still replaying its recovery. As after a connection
- * restart, they do not retry on their own: a returning link cannot fix them.
- */
-const LOCAL_START_FAILURES: ReadonlySet<StartFailureClass> = new Set([
-	"audio_source_unavailable",
-	"capture_source_unavailable",
-	"start_invalid",
-	"protocol_incompatible",
-	"update_in_progress",
-	"mutation_blocked",
-	"modem_transition_active",
-	"recovery_pending",
-]);
-
-/**
- * The engine refused the operator's preview encoder mode before the start
- * (`PREVIEW_ENCODE_REPLAY_FAILED` in streamloop/start-stream.ts, which this
- * module may not import eagerly). It is reported as `engine_internal`, but no
- * retry changes the answer.
- */
-const PREVIEW_MODE_REFUSED = "preview_encode_replay_failed";
-
 function failureCause(
 	launched: Extract<RestorationLaunchOutcome, { ok: false }>,
 ): RestorationFailure["cause"] {
@@ -773,12 +749,10 @@ function failureCause(
 	// Refused before the start for any other reason: the snapshot itself.
 	if (launched.reason === "config_invalid") return "local";
 	if (
-		// The same code also stands for an engine it could not reach, which a
-		// retry may well find back (`engine_unavailable`).
-		(launched.failureCode === PREVIEW_MODE_REFUSED &&
-			launched.failureClass === "engine_internal") ||
-		(launched.failureClass !== undefined &&
-			LOCAL_START_FAILURES.has(launched.failureClass))
+		isLocalStartFailure({
+			class: launched.failureClass,
+			code: launched.failureCode,
+		})
 	)
 		return "local";
 	return "remote";
