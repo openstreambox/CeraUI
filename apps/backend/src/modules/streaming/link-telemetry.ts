@@ -630,6 +630,11 @@ function snapshotStale(snapshot: Telemetry): boolean {
  *   - watching, never received a fresh snapshot   -> null (telemetry unavailable)
  *   - watching, last tick stale/absent (cached)   -> cached links, stale: true
  *   - watching, fresh snapshot                    -> live links, stale: false
+ *
+ * `active_links` is the sender's own count and is left out whenever that count
+ * is not a verdict: no control subscription, a bond still being reconfirmed
+ * after a gap, or a sender that has only just started and whose listed links
+ * have not come up yet (`SRTLA_REGISTRATION_GRACE_MS`).
  */
 export function buildLinkTelemetry(): LinkTelemetryMessage | null {
 	const mock = mockLinkTelemetryProvider?.();

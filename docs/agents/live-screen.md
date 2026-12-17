@@ -223,8 +223,10 @@ it at the existing five-second limit. After a gap in an otherwise healthy
 bond, require two all-up pushes no more than two seconds apart (the normal
 interval plus one missed push) to restore Healthy. A fresh report showing a
 link down still applies immediately, and one fresh all-up report after a
-confirmed link fault restores Healthy. This does not change rate freshness,
-the stats-file fallback or the sender wire format.
+confirmed link fault restores Healthy. A new sender's first reports are
+the exception, as described above: while links are still registering, bond
+activity is unknown for at most `SRTLA_REGISTRATION_GRACE_MS` (5 s). This does
+not change rate freshness, the stats-file fallback or the sender wire format.
 
 `telemetry-card` keeps `StreamTelemetryStrip` and `IngestStats` mounted in
 Details while live. It starts folded below 1024 px and remembers the choice in
