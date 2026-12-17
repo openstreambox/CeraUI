@@ -601,6 +601,71 @@ describe("subscribeStats", () => {
 		stop?.();
 	});
 
+	test("each push also hands over the sender's own per-link states", async () => {
+		const server = await startServer(socketPath("sublinks"), (frame) =>
+			frame.method === "subscribe"
+				? [
+						JSON.stringify({
+							jsonrpc: "2.0",
+							result: { subscription_id: "sub-0" },
+							id: frame.id,
+						}),
+					]
+				: null,
+		);
+		const client = await createControlClient({
+			socketPath: server.path,
+			timeoutMs: 2000,
+		});
+		const seen: Array<unknown> = [];
+		const stop = client?.subscribeStats((_snapshot, _activeLinks, stats) => {
+			seen.push(
+				stats?.links.map((link) => ({
+					iface: link.iface,
+					ip: link.ip,
+					connected: link.connected,
+					timed_out: link.timed_out,
+					stall_gated: link.stall_gated,
+				})),
+			);
+		});
+		await Bun.sleep(30);
+		const stats = statsResult() as { links: Record<string, unknown>[] };
+		// The first link is registered and in rotation, the second still registering.
+		Object.assign(stats.links[0] as object, { stall_gated: false });
+		Object.assign(stats.links[1] as object, {
+			connected: false,
+			stall_gated: true,
+		});
+		server.push(
+			JSON.stringify({
+				jsonrpc: "2.0",
+				method: "stats.update",
+				params: { subscription_id: "sub-0", data: stats },
+			}),
+		);
+		await Bun.sleep(30);
+		expect(seen).toEqual([
+			[
+				{
+					iface: "wwan0",
+					ip: "192.168.8.100",
+					connected: true,
+					timed_out: false,
+					stall_gated: false,
+				},
+				{
+					iface: "wwan1",
+					ip: "192.168.8.100",
+					connected: false,
+					timed_out: false,
+					stall_gated: true,
+				},
+			],
+		]);
+		stop?.();
+	});
+
 	test("an unparseable push surfaces null rather than a malformed snapshot", async () => {
 		const server = await startServer(socketPath("badpush"), (frame) =>
 			frame.method === "subscribe"
