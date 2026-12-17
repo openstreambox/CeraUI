@@ -21,6 +21,7 @@ import {
 } from "./os-stage-retry.ts";
 import { reduceOsUnlaunchedSettlement } from "./os-unlaunched-state.ts";
 import {
+	isRecordedInactiveSlotFailure,
 	isRecordedSyncFailure,
 	isRecordedSyncRefusal,
 	isTransientSyncFailure,
@@ -136,6 +137,10 @@ export function reduceOrchestrator(
 	state: OrchestratorState,
 	event: OrchestratorEvent,
 ): OrchestratorState {
+	if (event.type === "INACTIVE_SLOT_RECOVERED")
+		return state.inactiveSlotFailure
+			? { ...state, inactiveSlotFailure: undefined }
+			: state;
 	if (event.type === "OS_UNLAUNCHED_STAGE_SETTLED")
 		return reduceOsUnlaunchedSettlement(state, event);
 	if (
@@ -675,7 +680,10 @@ function reduceOsVerifying(
 ): OrchestratorState {
 	switch (event.type) {
 		case "OS_VERIFIED":
-			return enter(state, event.now, { phase: "sync-eligible" });
+			return enter(state, event.now, {
+				phase: "sync-eligible",
+				inactiveSlotFailure: undefined,
+			});
 		case "OS_ROLLBACK_DETECTED":
 			return enter(state, event.now, {
 				phase: "idle",
@@ -713,6 +721,7 @@ function reduceSyncing(
 			return enter(state, event.now, {
 				phase: "synced",
 				progress: null,
+				inactiveSlotFailure: undefined,
 				slotSync: { nextAttemptAt: null, consecutiveRefusals: 0 },
 			});
 		case "SYNC_REFUSED":
@@ -731,10 +740,21 @@ function reduceSyncing(
 			});
 		// A failed mirror is not evidence that the running version is bad.
 		case "SYNC_FAILED":
+			if (!event.inactiveSlotUnavailable)
+				return enter(state, event.now, {
+					phase: "failed",
+					progress: null,
+					failureReason: event.reason,
+				});
 			return enter(state, event.now, {
-				phase: "failed",
+				phase: "idle",
 				progress: null,
-				failureReason: event.reason,
+				failureReason: null,
+				inactiveSlotFailure: {
+					at: event.now,
+					reason: event.reason,
+					syncStartedAt: state.enteredAt,
+				},
 			});
 		default:
 			return state;
@@ -786,6 +806,22 @@ function reduceFailed(
 				{ ...state, phase: "idle", progress: null, failureReason: null },
 				event,
 			);
+		case "LEGACY_INACTIVE_SLOT_FAILURE": {
+			const reason = state.failureReason;
+			if (
+				reason === null ||
+				!isRecordedInactiveSlotFailure(reason) ||
+				state.osStageRecovery?.mode === "unsafe" ||
+				state.osStageRecovery?.activeAttemptId
+			)
+				return state;
+			return enter(state, event.now, {
+				phase: "idle",
+				progress: null,
+				failureReason: null,
+				inactiveSlotFailure: { at: state.enteredAt, reason },
+			});
+		}
 		case "SYNC_REFUSAL_RELEASED": {
 			if (!isRecordedSyncRefusal(state.failureReason)) return state;
 			const { recoveredNotice: _notice, ...rest } = state;

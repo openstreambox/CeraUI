@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { classifySlotSyncProbe } from "../modules/system/update-orchestrator/lock.ts";
 import {
+	loadOrchestratorState,
 	saveOrchestratorState,
 	setOrchestratorStateFilePathForTest,
 } from "../modules/system/update-orchestrator/persistence.ts";
@@ -18,6 +19,7 @@ import {
 import {
 	deps,
 	inactiveClean,
+	matching,
 	show,
 	syncing,
 	unitFailed,
@@ -33,7 +35,43 @@ afterEach(async () => {
 });
 
 describe("B1: the failure verdict is durable before the systemd record is cleared", () => {
-	test("a backend that dies inside reset-failed restarts failed, never synced from the surviving receipt", async () => {
+	test("startup settles a recorded mirror verdict when the agent write was interrupted", async () => {
+		root = await mkdtemp(join(tmpdir(), "ceraui-slot-sync-cut-"));
+		const file = join(root, "agent.json");
+		setOrchestratorStateFilePathForTest(file);
+		syncing();
+		saveOrchestratorState(getOrchestratorState());
+		const before = readFileSync(file);
+		setOrchestratorRuntimeDepsForTest(
+			deps({
+				persist: saveOrchestratorState,
+				inspectSlotSync: async () => classifySlotSyncProbe(unitFailed),
+			}).value,
+		);
+		await runOrchestratorTick();
+		// At the cut only the sidecar rename survived.
+		writeFileSync(file, before);
+		resetOrchestratorRuntimeForTest();
+		setOrchestratorStateFilePathForTest(file);
+		const restart = deps({
+			now: () => 100_000,
+			persist: saveOrchestratorState,
+			readSlotSyncEvidence: async () => ({
+				...matching,
+				receiptStateSha256: null,
+			}),
+			inspectSlotSync: async () => classifySlotSyncProbe(inactiveClean),
+		});
+		await startUpdateOrchestrator(restart.value);
+		await runOrchestratorTick();
+		expect(await loadOrchestratorState(file)).toMatchObject({
+			phase: "idle",
+			failureReason: null,
+			inactiveSlotFailure: { reason: "slot-sync failed (exit 1)" },
+		});
+	});
+
+	test("a backend that dies inside reset-failed restarts with a separate durable slot warning", async () => {
 		root = await mkdtemp(join(tmpdir(), "ceraui-slot-sync-b1-"));
 		const file = join(root, "agent.json");
 		setOrchestratorStateFilePathForTest(file);
@@ -52,10 +90,15 @@ describe("B1: the failure verdict is durable before the systemd record is cleare
 		setOrchestratorRuntimeDepsForTest(first.value);
 		await runOrchestratorTick();
 		expect(persistedAtReset).toBeDefined();
-		expect(JSON.parse(persistedAtReset ?? "{}").phase).toBe("failed");
-		expect(getOrchestratorState().failureReason).toBe(
-			"slot-sync failed (exit 1)",
-		);
+		expect(JSON.parse(persistedAtReset ?? "{}")).toMatchObject({
+			phase: "idle",
+			failureReason: null,
+		});
+		expect(
+			JSON.parse(readFileSync(`${file}.inactive-slot`, "utf8")),
+		).toMatchObject({
+			reason: "slot-sync failed (exit 1)",
+		});
 
 		// Restart from exactly the crash-time bytes. The cleared record now
 		// reads as a clean inactive unit and the receipt was published before
@@ -75,10 +118,11 @@ describe("B1: the failure verdict is durable before the systemd record is cleare
 		await runOrchestratorTick();
 		await runOrchestratorTick();
 		expect(phases).not.toContain("synced");
-		expect(getOrchestratorState().phase).toBe("failed");
-		expect(getOrchestratorState().failureReason).toBe(
-			"slot-sync failed (exit 1)",
-		);
+		expect(getOrchestratorState()).toMatchObject({
+			phase: "idle",
+			failureReason: null,
+			inactiveSlotFailure: { reason: "slot-sync failed (exit 1)" },
+		});
 		expect(second.cleanup).toEqual([]);
 	});
 
@@ -110,9 +154,10 @@ describe("B1: the failure verdict is durable before the systemd record is cleare
 			syncing();
 			await runOrchestratorTick();
 			const refused = reason === "slot-sync refused (exit 75)";
-			expect(getOrchestratorState().phase).toBe(refused ? "idle" : "failed");
-			expect(getOrchestratorState().failureReason).toBe(
-				refused ? null : reason,
+			expect(getOrchestratorState().phase).toBe("idle");
+			expect(getOrchestratorState().failureReason).toBeNull();
+			expect(getOrchestratorState().inactiveSlotFailure?.reason).toBe(
+				refused ? undefined : reason,
 			);
 			if (refused)
 				expect(getOrchestratorState()).toMatchObject({

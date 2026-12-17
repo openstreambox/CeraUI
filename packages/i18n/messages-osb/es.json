@@ -812,6 +812,7 @@
 	"notifications.startWaitExpiredNoInputEnded": "No llegó video a la entrada {protocol}. Ya no se está reintentando.",
 	"network.modem.saveDisconnectedTitle": "Guardado, pero el módem no está conectado",
 	"network.modem.saveDisconnectedBody": "Los ajustes se guardaron, pero el módem todavía no se ha conectado con ellos. Si sigue sin conexión, revisa el APN y pulsa Guardar para intentarlo de nuevo.",
+	"settings.updates.slots.backupUnavailable": "La partición de respaldo no está disponible. Este dispositivo funciona con normalidad. Podrás volver a la versión anterior cuando se repare la partición de respaldo o se complete una actualización del sistema.",
 	"network.radio.next.restart": "Reinicia este módem. Queda sin conexión unos {seconds} s.",
 	"network.restart.action": "Reiniciar módem",
 	"network.restart.busy": "Un módem se está reiniciando",

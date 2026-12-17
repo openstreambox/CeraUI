@@ -812,6 +812,7 @@
 	"notifications.startWaitExpiredNoInputEnded": "لم يصل أي فيديو إلى مدخل {protocol}. لا توجد محاولات الآن.",
 	"network.modem.saveDisconnectedTitle": "تم الحفظ، لكن المودم غير متصل",
 	"network.modem.saveDisconnectedBody": "تم حفظ هذه الإعدادات، لكن المودم لم يتصل بها بعد. إذا بقي غير متصل، تحقق من APN ثم اضغط حفظ للمحاولة مجددًا.",
+	"settings.updates.slots.backupUnavailable": "فتحة النظام الاحتياطية غير متاحة. يعمل هذا الجهاز بشكل طبيعي. لا يمكن الرجوع إلى الإصدار السابق حتى تُصلَح الفتحة الاحتياطية أو ينجح تحديث النظام.",
 	"network.radio.next.restart": "أعد تشغيل هذا المودم. سيكون غير متصل لنحو {seconds} ث.",
 	"network.restart.action": "إعادة تشغيل المودم",
 	"network.restart.busy": "يُعاد تشغيل مودم الآن",

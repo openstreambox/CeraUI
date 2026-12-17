@@ -50,6 +50,24 @@ for (const disk of ["before", "staged"] as const) {
 	});
 }
 
+test("publishing intent restores OTA state and retains the durable slot warning", async () => {
+	const f = crash();
+	const warning = { at: 1, reason: "slot-sync-incomplete" };
+	saveOrchestratorState(
+		{
+			...fromPersisted(f.intent.staged),
+			inactiveSlotFailure: warning,
+		},
+		f.file,
+	);
+	await startUpdateOrchestrator(f.deps);
+	expect(await loadOrchestratorState(f.file)).toEqual({
+		...fromPersisted(f.intent.before),
+		inactiveSlotFailure: warning,
+	});
+	expect(f.intentStore.read()).toBeNull();
+});
+
 test("launching intent left after durable rollback replays cleanup without a failed round", async () => {
 	// Given the exact pre-state already restored durably, before intent retirement.
 	const f = crash("launching", "before");

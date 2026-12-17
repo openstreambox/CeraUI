@@ -210,5 +210,6 @@ export const updateOrchestratorWireStateSchema = z.object({
 	/** Offer manual Check, including recovery. Older devices omit this decision. */
 	can_check_now: z.boolean().optional(),
 	rollbackAttemptId: z.uuid().optional(),
+	inactiveSlotUnavailable: z.literal(true).optional(),
 });
 export type UpdateOrchestratorWireState = z.infer<typeof updateOrchestratorWireStateSchema>;

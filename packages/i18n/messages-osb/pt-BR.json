@@ -812,6 +812,7 @@
 	"notifications.startWaitExpiredNoInputEnded": "Nenhum vídeo chegou na entrada {protocol}. Nada está sendo tentado agora.",
 	"network.modem.saveDisconnectedTitle": "Salvo, mas o modem não está conectado",
 	"network.modem.saveDisconnectedBody": "As configurações foram salvas, mas o modem ainda não se conectou com elas. Se continuar sem conexão, confira o APN e toque em Salvar para tentar de novo.",
+	"settings.updates.slots.backupUnavailable": "O slot de reserva do sistema está indisponível. Este dispositivo está funcionando normalmente. Só será possível voltar à versão anterior depois que o slot de reserva for reparado ou uma atualização do sistema for concluída com sucesso.",
 	"network.radio.next.restart": "Reinicie este modem. Ele fica offline por cerca de {seconds} s.",
 	"network.restart.action": "Reiniciar modem",
 	"network.restart.busy": "Um modem está reiniciando",
