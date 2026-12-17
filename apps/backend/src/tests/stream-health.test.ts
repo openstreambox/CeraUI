@@ -1,15 +1,23 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 
 import { call } from "@orpc/server";
+import * as config from "../modules/config.ts";
+import {
+	ingestLivenessForTest,
+	resetActiveEncodeLiveness,
+} from "../modules/streaming/active-passthrough.ts";
 import {
 	broadcastHealthIfChanged,
 	collectLivenessSources,
 	deriveFramesAdvancing,
 	deriveStreamHealth,
+	deriveVideoMissing,
 	FRAMES_FRESHNESS_MS,
 	HEALTH_EVENT_TYPE,
+	INCOMING_VIDEO_GRACE_MS,
 	type LivenessSources,
 	resetHealthBroadcastState,
+	setHealthClockForTest,
 	setHealthMonotonicClockForTest,
 	setLivenessSourcesForTest,
 } from "../modules/streaming/health.ts";
@@ -283,6 +291,327 @@ describe("deriveFramesAdvancing — real frame counter, never process liveness",
 		expect(deriveFramesAdvancing(true, undefined, true)).toBe(true);
 		expect(deriveFramesAdvancing(true, undefined, false)).toBe(false);
 		expect(deriveFramesAdvancing(true, undefined, undefined)).toBe(false);
+	});
+});
+
+describe("a camera feed that arrives as sound alone", () => {
+	const START = 1_000_000;
+	const GRACE = INCOMING_VIDEO_GRACE_MS;
+	const absentSince = (ms: number | undefined) => ({
+		incomingVideoAbsentSinceMs: ms,
+	});
+
+	test("is missing video once the engine has reported none for the grace period", () => {
+		const live = absentSince(START);
+		expect(deriveVideoMissing(live, START + GRACE - 1)).toBe(false);
+		expect(deriveVideoMissing(live, START + GRACE)).toBe(true);
+	});
+
+	test("is not missing video while the engine names some", () => {
+		expect(deriveVideoMissing(absentSince(undefined), START + 10 * GRACE)).toBe(
+			false,
+		);
+	});
+
+	test("counts again from the moment video stops being named", () => {
+		const lost = START + 60_000;
+		expect(deriveVideoMissing(absentSince(lost), lost + GRACE - 1)).toBe(false);
+		expect(deriveVideoMissing(absentSince(lost), lost + GRACE)).toBe(true);
+	});
+
+	test("is never judged for an engine that reports nothing", () => {
+		expect(deriveVideoMissing(undefined, START + 10 * GRACE)).toBe(false);
+	});
+
+	test("is degraded and says so, though every other signal is healthy", () => {
+		const health = deriveStreamHealth({ ...HEALTHY, videoMissing: true });
+		expect(health.state).toBe("degraded");
+		expect(health.reason).toEqual({
+			component: "frames",
+			detail: "The camera feed has sound but no video",
+		});
+	});
+
+	test("does not turn a dead or idle stream into a degraded one", () => {
+		expect(deriveStreamHealth({ ...DEAD, videoMissing: true }).state).toBe(
+			"dead",
+		);
+		expect(deriveStreamHealth({ ...IDLE, videoMissing: true }).state).toBe(
+			"idle",
+		);
+	});
+
+	describe("on the live path", () => {
+		let now = START;
+		let saved = "rtmp";
+		let frames = 0;
+		/** The incoming codec the engine names, or `null` while it names none. */
+		type Incoming = string | null;
+		/**
+		 * What the status says is on air. `camera` and `test-pattern` are the legs
+		 * a board lists for a camera feed read over SRT; `capture` is an HDMI
+		 * session. The rest are statuses that do not answer the question.
+		 */
+		type OnAir =
+			| "camera"
+			| "test-pattern"
+			| "capture"
+			| "no-active-input"
+			| "no-legs"
+			| "leg-not-listed"
+			| "leg-without-kind";
+		const NETWORK_LEGS = [
+			{ input_id: "srt_port_4000", kind: "network" },
+			{ input_id: "a", kind: "synthetic" },
+			{ input_id: "b", kind: "synthetic" },
+		];
+		const ON_AIR: Record<OnAir, Record<string, unknown>> = {
+			camera: { active_input: "srt_port_4000", switch_targets: NETWORK_LEGS },
+			"test-pattern": { active_input: "a", switch_targets: NETWORK_LEGS },
+			capture: {
+				active_input: "hdmi",
+				switch_targets: [{ input_id: "hdmi", kind: "capture" }],
+			},
+			"no-active-input": { switch_targets: NETWORK_LEGS },
+			"no-legs": { active_input: "srt_port_4000" },
+			"leg-not-listed": { active_input: "rtmp", switch_targets: NETWORK_LEGS },
+			"leg-without-kind": {
+				active_input: "srt_port_4000",
+				switch_targets: [{ input_id: "srt_port_4000" }],
+			},
+		};
+		type Engine = "current" | "before-frame-counter";
+		const status = (
+			frames_emitted: number,
+			incoming: Incoming,
+			onAir: OnAir,
+			engine: Engine,
+		) => ({
+			jsonrpc: "2.0",
+			method: "event",
+			params: {
+				type: "status",
+				seq: 1,
+				state: "streaming",
+				streaming: true,
+				active_encode: {
+					codec: "h265",
+					pipeline_playing: true,
+					...ON_AIR[onAir],
+					...(engine === "current" ? { frames_emitted } : {}),
+					// The engine leaves the field out until it knows a codec.
+					...(incoming === null ? {} : { input_codec: incoming }),
+				},
+			},
+		});
+		/**
+		 * One status a second up to `untilMs`; the counter rises unless `stalled`.
+		 * A page is watching and asks for the health after each one, unless
+		 * `unwatched`.
+		 */
+		function runUntil(
+			untilMs: number,
+			incoming: Incoming,
+			{
+				onAir = "camera" as OnAir,
+				stalled = false,
+				engine = "current" as Engine,
+				unwatched = false,
+			} = {},
+		): void {
+			while (now < untilMs) {
+				now += 1000;
+				if (!stalled) frames += 20;
+				ingestLivenessForTest(status(frames, incoming, onAir, engine), now);
+				if (!unwatched) collectLivenessSources();
+			}
+		}
+		/** A stream running since `START`, before the engine's first status. */
+		function withLiveStream(run: () => void) {
+			now = START;
+			frames = 0;
+			saved = "rtmp";
+			resetActiveEncodeLiveness();
+			setHealthClockForTest(() => now);
+			const spies = [
+				spyOn(streaming, "getIsStreaming").mockReturnValue(true),
+				spyOn(config, "getConfig").mockImplementation(
+					() => ({ pipeline: saved }) as ReturnType<typeof config.getConfig>,
+				),
+				spyOn(engine, "getStreamingBackend").mockReturnValue({
+					getTelemetry: () => null,
+				} as unknown as ReturnType<typeof engine.getStreamingBackend>),
+			];
+			try {
+				run();
+			} finally {
+				for (const spy of spies) spy.mockRestore();
+				setHealthClockForTest(null);
+				resetActiveEncodeLiveness();
+			}
+		}
+
+		test("sound alone stops counting as advancing frames after the grace period", () => {
+			withLiveStream(() => {
+				// The first status, one second in, dates the run.
+				runUntil(START + GRACE, null);
+				expect(collectLivenessSources()).toMatchObject({
+					framesAdvancing: true,
+				});
+				expect(collectLivenessSources().videoMissing).toBeUndefined();
+
+				runUntil(START + GRACE + 1000, null);
+				expect(collectLivenessSources()).toMatchObject({
+					framesAdvancing: false,
+					videoMissing: true,
+				});
+			});
+		});
+
+		test("a page that first looks late in the session sees it at once", () => {
+			withLiveStream(() => {
+				runUntil(START + 5 * GRACE, null, { unwatched: true });
+				expect(collectLivenessSources().videoMissing).toBe(true);
+			});
+		});
+
+		test("a feed with video stays healthy", () => {
+			withLiveStream(() => {
+				runUntil(START + 2 * GRACE, "h265");
+				const sources = collectLivenessSources();
+				expect(sources.framesAdvancing).toBe(true);
+				expect(sources.videoMissing).toBeUndefined();
+			});
+		});
+
+		test("video that stops while the sound goes on is reported", () => {
+			withLiveStream(() => {
+				runUntil(START + 60_000, "h265");
+				// The first status that names no codec dates the loss.
+				const lost = now + 1000;
+				runUntil(lost + GRACE - 1000, null);
+				expect(collectLivenessSources().videoMissing).toBeUndefined();
+				runUntil(lost + GRACE, null);
+				expect(collectLivenessSources().videoMissing).toBe(true);
+
+				runUntil(now + 1000, "h265");
+				expect(collectLivenessSources().videoMissing).toBeUndefined();
+			});
+		});
+
+		test("an engine too old to send the frame counter is not judged", () => {
+			withLiveStream(() => {
+				runUntil(START + 5 * GRACE, null, { engine: "before-frame-counter" });
+				const sources = collectLivenessSources();
+				expect(sources.framesAdvancing).toBe(true);
+				expect(sources.videoMissing).toBeUndefined();
+			});
+		});
+
+		test("a feed that brings nothing at all keeps the stalled-frames reason", () => {
+			withLiveStream(() => {
+				runUntil(START + 5 * GRACE, null, { stalled: true });
+				const sources = collectLivenessSources();
+				expect(sources.framesAdvancing).toBe(false);
+				expect(sources.videoMissing).toBeUndefined();
+				expect(deriveStreamHealth(sources).reason?.detail).not.toBe(
+					"The camera feed has sound but no video",
+				);
+			});
+		});
+
+		test("a capture source is not judged by the incoming codec", () => {
+			withLiveStream(() => {
+				runUntil(START + 5 * GRACE, null, { onAir: "capture" });
+				const sources = collectLivenessSources();
+				expect(sources.framesAdvancing).toBe(true);
+				expect(sources.videoMissing).toBeUndefined();
+			});
+		});
+
+		test.each([
+			"no-active-input",
+			"no-legs",
+			"leg-not-listed",
+			"leg-without-kind",
+		] as const)(
+			"a status that does not say which leg is on air is not judged (%s)",
+			(onAir) => {
+				withLiveStream(() => {
+					runUntil(START + 5 * GRACE, null, { onAir });
+					const sources = collectLivenessSources();
+					expect(sources.framesAdvancing).toBe(true);
+					expect(sources.videoMissing).toBeUndefined();
+				});
+			},
+		);
+
+		test("the test pattern on air is never a camera feed without video", () => {
+			withLiveStream(() => {
+				// Cut away from a camera that has delivered no video yet.
+				runUntil(START + 2000, null);
+				runUntil(START + 10 * GRACE, null, { onAir: "test-pattern" });
+				const sources = collectLivenessSources();
+				expect(sources.framesAdvancing).toBe(true);
+				expect(sources.videoMissing).toBeUndefined();
+			});
+		});
+
+		test("a cut back to the camera gives it the grace period again", () => {
+			withLiveStream(() => {
+				runUntil(START + 60_000, "h265");
+				runUntil(now + 60_000, null, { onAir: "test-pattern" });
+
+				// The first status back on the camera dates its time to come up.
+				const back = now + 1000;
+				runUntil(back, null);
+				expect(collectLivenessSources().videoMissing).toBeUndefined();
+				runUntil(back + GRACE - 1000, null);
+				expect(collectLivenessSources().videoMissing).toBeUndefined();
+
+				// A camera that takes a few seconds is never reported.
+				runUntil(now + 1000, "h265");
+				expect(collectLivenessSources().videoMissing).toBeUndefined();
+				runUntil(now + 5 * GRACE, "h265");
+				expect(collectLivenessSources().videoMissing).toBeUndefined();
+			});
+		});
+
+		test("a camera that stays without video after the cut back is reported after the grace period", () => {
+			withLiveStream(() => {
+				runUntil(START + 60_000, null, { onAir: "test-pattern" });
+				const back = now + 1000;
+				runUntil(back + GRACE - 1000, null);
+				expect(collectLivenessSources().videoMissing).toBeUndefined();
+				runUntil(back + GRACE, null);
+				expect(collectLivenessSources().videoMissing).toBe(true);
+			});
+		});
+
+		test("a switch from a capture source to the camera feed gets the grace period", () => {
+			withLiveStream(() => {
+				runUntil(START + 60_000, null, { onAir: "capture" });
+				const switched = now + 1000;
+				runUntil(switched + GRACE - 1000, null);
+				expect(collectLivenessSources().videoMissing).toBeUndefined();
+				runUntil(switched + GRACE, null);
+				expect(collectLivenessSources().videoMissing).toBe(true);
+			});
+		});
+
+		test("the source saved for the next start plays no part", () => {
+			withLiveStream(() => {
+				runUntil(START + GRACE + 1000, null);
+				expect(collectLivenessSources().videoMissing).toBe(true);
+				saved = "hdmi";
+				expect(collectLivenessSources().videoMissing).toBe(true);
+			});
+			withLiveStream(() => {
+				saved = "rtmp";
+				runUntil(START + 5 * GRACE, null, { onAir: "capture" });
+				expect(collectLivenessSources().videoMissing).toBeUndefined();
+			});
+		});
 	});
 });
 
