@@ -787,5 +787,8 @@
 	"network.view.modemsLooking": "모뎀을 찾는 중",
 	"network.view.modemsLookingBody": "아직 시작하는 중입니다. 모뎀을 찾으면 여기에 표시됩니다.",
 	"systemLogs.events.noPreviousBoot": "저널에 이전 부팅 기록이 없습니다.",
-	"systemLogs.events.timeUnverified": "시간 확인 안 됨"
+	"systemLogs.events.timeUnverified": "시간 확인 안 됨",
+	"notifications.streamAutostartBusyFailed": "자동 스트림 시작에 실패했습니다: 시작하려던 때 기기가 아직 다른 작업 중이었습니다. 스트림 시작을 누르면 방송이 시작됩니다. 자세한 내용은 설정 → 시스템 로그를 열어 확인하세요.",
+	"notifications.streamAutostartFailed": "자동 스트림 시작에 실패했습니다. {reason}",
+	"notifications.streamAutostartFailedGeneric": "자동 스트림 시작에 실패했습니다. 자세한 내용은 설정 → 시스템 로그를 열어 확인하세요."
 }

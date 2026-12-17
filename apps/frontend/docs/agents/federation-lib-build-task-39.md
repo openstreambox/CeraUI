@@ -48,6 +48,9 @@ via `bun run build:federation` from the CeraUI root (delegates to the frontend
   Tailwind's scan of `federation.css`. Hosted dialogs and their shared
   dependencies remain scanned. The same exclusion list rejects imports from
   those directories so a new component cannot silently lose its utility styles.
+  The shared notification store also drops its device-only boot failure
+  formatter in the hosted builds. Hosted dialogs never subscribe to boot
+  notices, so their signed catalog does not need the device's failure sentences.
 - **Device-only code**: `__DEVICE_AUDIO_DELAY__` is `true` in the SPA and unit-test
   configs and `false` here. `AudioDialog` builds its live-delay controller
   (`audio/liveAudioDelay.svelte.ts`) and `AudioDialogContent` renders its live
