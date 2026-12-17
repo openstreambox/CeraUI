@@ -79,7 +79,10 @@ import {
 	takePackageLaunchRefusal,
 	type UpdateStartOutcome,
 } from "../software-updates.ts";
-import { isStreamConfirmedIdle } from "../stream-liveness-source.ts";
+import {
+	isHeldOnlyByCarryingStartup,
+	isStreamConfirmedIdle,
+} from "../stream-liveness-source.ts";
 import {
 	readUpdateCapabilities,
 	UpdateCapabilityReadError,
@@ -3318,7 +3321,8 @@ type UnsafeRecordProof =
 	| "unreadable"
 	| OsStageUnsafeBlocker;
 
-/** A blocker other than a live or unreadable install: the person must act. */
+/** A blocker other than a live or unreadable install or the stream startup
+ * hold: the person must act. */
 function unsafeRecordStaysUnsafe(proof: UnsafeRecordProof | undefined): boolean {
 	return (
 		proof !== undefined &&
@@ -3326,7 +3330,8 @@ function unsafeRecordStaysUnsafe(proof: UnsafeRecordProof | undefined): boolean 
 		proof !== "confirmed" &&
 		proof !== "superseded" &&
 		proof !== "unreadable" &&
-		proof !== "install-live"
+		proof !== "install-live" &&
+		proof !== "stream-startup-hold"
 	);
 }
 
@@ -3554,6 +3559,14 @@ export async function recoverLegacyOsStage(
 		publishingIntentPending(deps.osAttemptIntentStore)
 	)
 		return "unreadable";
+	// Only the hold after a backend restart keeps the stream from reading idle:
+	// the caller can retry in about two minutes instead of stopping a stream.
+	if (
+		deps.isStreamLive() &&
+		!isDisruptiveActionPending() &&
+		isHeldOnlyByCarryingStartup()
+	)
+		return "stream-startup-hold";
 	if (deps.isStreamLive() || isDisruptiveActionPending()) return "install-live";
 	return maybeConfirmOsStageRecovery(support);
 }
