@@ -851,5 +851,6 @@
 	"live.updateRestartRequired.body": "新しいシステムバージョンは本体の再起動時に適用されます。それまで配信は開始できず、本体が自動で再起動することはありません。",
 	"live.startFailure.updateRestartRequired": "システム更新が再起動を待っているため、再起動するまで配信を開始できません。",
 	"live.startFailure.next.restartForUpdate": "本体を再起動して適用してから、もう一度配信を開始してください。",
-	"notifications.streamStartUpdateRestartRequiredFailed": "開始できません: システム更新が再起動を待っています。本体を再起動して適用してから、もう一度開始してください。"
+	"notifications.streamStartUpdateRestartRequiredFailed": "開始できません: システム更新が再起動を待っています。本体を再起動して適用してから、もう一度開始してください。",
+	"advanced.sshPasswordNotSet": "このパスワードはまだデバイスに設定されていないため、ログインできません。リセットすると新しいパスワードが作成されます。"
 }

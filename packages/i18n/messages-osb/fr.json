@@ -851,5 +851,6 @@
 	"live.updateRestartRequired.body": "La nouvelle version du système s'applique au redémarrage du boîtier. D'ici là, aucune diffusion ne peut démarrer, et le boîtier ne redémarre pas tout seul.",
 	"live.startFailure.updateRestartRequired": "Une mise à jour du système attend un redémarrage, et le boîtier ne peut pas démarrer de diffusion d'ici là.",
 	"live.startFailure.next.restartForUpdate": "Redémarre le boîtier pour l'appliquer, puis relance la diffusion.",
-	"notifications.streamStartUpdateRestartRequiredFailed": "Démarrage impossible : une mise à jour du système attend un redémarrage. Redémarrez le boîtier pour l'appliquer, puis relancez."
+	"notifications.streamStartUpdateRestartRequiredFailed": "Démarrage impossible : une mise à jour du système attend un redémarrage. Redémarrez le boîtier pour l'appliquer, puis relancez.",
+	"advanced.sshPasswordNotSet": "Ce mot de passe n'est pas encore défini sur l'appareil, il ne permet donc pas de se connecter. Réinitialisez-le pour en obtenir un nouveau."
 }

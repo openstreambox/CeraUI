@@ -851,5 +851,6 @@
 	"live.updateRestartRequired.body": "새 시스템 버전은 장치를 재시작할 때 적용됩니다. 그때까지 스트림을 시작할 수 없으며, 장치는 스스로 재시작하지 않습니다.",
 	"live.startFailure.updateRestartRequired": "시스템 업데이트가 재시작을 기다리고 있어 그때까지 스트림을 시작할 수 없습니다.",
 	"live.startFailure.next.restartForUpdate": "장치를 재시작해 적용한 다음 스트림을 다시 시작하세요.",
-	"notifications.streamStartUpdateRestartRequiredFailed": "시작할 수 없습니다: 시스템 업데이트가 재시작을 기다리고 있습니다. 장치를 재시작해 적용한 다음 다시 시작하세요."
+	"notifications.streamStartUpdateRestartRequiredFailed": "시작할 수 없습니다: 시스템 업데이트가 재시작을 기다리고 있습니다. 장치를 재시작해 적용한 다음 다시 시작하세요.",
+	"advanced.sshPasswordNotSet": "이 비밀번호는 아직 기기에 설정되지 않아 로그인할 수 없습니다. 재설정하면 새 비밀번호가 만들어집니다."
 }

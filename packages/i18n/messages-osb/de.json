@@ -851,5 +851,6 @@
 	"live.updateRestartRequired.body": "Die neue Systemversion wird übernommen, wenn das Gerät neu startet. Bis dahin können keine Streams starten, und das Gerät startet nicht von selbst neu.",
 	"live.startFailure.updateRestartRequired": "Ein Systemupdate wartet auf einen Neustart. Bis dahin kann das Gerät keinen Stream starten.",
 	"live.startFailure.next.restartForUpdate": "Starte das Gerät neu, um es zu übernehmen, und starte den Stream dann erneut.",
-	"notifications.streamStartUpdateRestartRequiredFailed": "Start nicht möglich: Ein Systemupdate wartet auf einen Neustart. Starte das Gerät neu, um es zu übernehmen, und starte dann erneut."
+	"notifications.streamStartUpdateRestartRequiredFailed": "Start nicht möglich: Ein Systemupdate wartet auf einen Neustart. Starte das Gerät neu, um es zu übernehmen, und starte dann erneut.",
+	"advanced.sshPasswordNotSet": "Dieses Passwort ist auf dem Gerät noch nicht gesetzt, eine Anmeldung damit ist daher nicht möglich. Setzen Sie es zurück, um ein neues zu erhalten."
 }

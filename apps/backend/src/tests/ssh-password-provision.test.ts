@@ -22,7 +22,9 @@ import { setup } from "../modules/setup.ts";
 import {
 	ensureSshPasswordProvisioned,
 	getSshPasswordHash,
+	resetSshAccountListReader,
 	type SshPasswordProvisionDeps,
+	setSshAccountListReader,
 	setSshPasswordHash,
 } from "../modules/system/ssh.ts";
 
@@ -52,6 +54,9 @@ beforeEach(() => {
 	savedSshUser = setup.ssh_user;
 	savedSshPass = getConfig().ssh_pass;
 	savedSshPasswordHash = getSshPasswordHash();
+	setSshAccountListReader(
+		() => "produser:x:1000:1000::/home/produser:/bin/sh\n",
+	);
 });
 
 afterEach(() => {
@@ -65,6 +70,7 @@ afterEach(() => {
 	setup.ssh_user = savedSshUser;
 	getConfig().ssh_pass = savedSshPass;
 	setSshPasswordHash(savedSshPasswordHash);
+	resetSshAccountListReader();
 });
 
 function enterProd(): void {
