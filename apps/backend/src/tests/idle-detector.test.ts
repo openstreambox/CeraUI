@@ -1,7 +1,7 @@
-import { afterEach, describe, expect, jest, test } from "bun:test";
+import { afterAll, afterEach, describe, expect, jest, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { call } from "@orpc/server";
 import {
 	getLastRemoteCommandAt,
@@ -27,8 +27,10 @@ import type { AppWebSocket, RPCContext } from "../rpc/types.ts";
 
 const minute = 60_000;
 const now = Date.parse("2026-09-24T00:30:00Z");
-const dir = mkdtempSync(join(tmpdir(), "ceraui-idle-"));
+const dir = mkdtempSync(resolve(tmpdir(), "ceraui-idle-"));
 const file = join(dir, "state.json");
+
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
 afterEach(() => {
 	jest.useRealTimers();
