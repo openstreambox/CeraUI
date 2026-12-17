@@ -11,7 +11,10 @@ import { admitAndPrepareStreamStart } from "../system/update-orchestrator/runtim
 import { notificationBroadcast } from "../ui/notifications.ts";
 import { notifyWifiAdapterModeEdge } from "../wifi/wifi-adapter-mode-events.ts";
 import { closeAdapterLeases } from "./adapter-leases.ts";
-import { noteStreamStopped } from "./armed-stream-marker.ts";
+import {
+	holdArmedStreamMarker,
+	noteStreamStopped,
+} from "./armed-stream-marker.ts";
 import { asrcProbeRemainingMs } from "./audio.ts";
 import {
 	broadcastConfigChangePhase,
@@ -24,7 +27,13 @@ import {
 	engineMainStartedAt,
 	engineStartedAfterMarker,
 	engineUnitStopped,
+	restartWedgedEngine,
+	runningEngine,
 } from "./engine-unit-state.ts";
+import {
+	createWedgeRecovery,
+	WEDGE_PROBE_ASK_MS,
+} from "./engine-wedge-recovery.ts";
 import {
 	beginLinkTeardownWait,
 	globalStreamHold,
@@ -73,6 +82,17 @@ import {
 	retireGenerationResources,
 	stopGeneration,
 } from "./streamloop/session.ts";
+
+const wedgeRecovery = createWedgeRecovery({
+	running: runningEngine,
+	ask: (onLateReply, current) =>
+		getStreamingBackend().askEngineSessionOnce(
+			WEDGE_PROBE_ASK_MS,
+			onLateReply,
+			current,
+		),
+	restart: restartWedgedEngine,
+});
 
 function recordEvent(publish: () => void): void {
 	try {
@@ -274,9 +294,19 @@ export const streamSessionProductionDeps: StreamSessionOrchestratorDeps = {
 		return engineStartedAfterMarker(await engineMainStartedAt(), written);
 	},
 	engineStopped: () => engineUnitStopped(),
+	probeWedgedStop: async (stop) =>
+		shouldUseMocks() ? "unknown" : wedgeRecovery.probe(stop),
+	restartWedgedEngine: async (stop) => {
+		if (shouldUseMocks()) throw new Error("engine_restart_unavailable");
+		// A sender left over would outlive the engine and hold the relay session.
+		if (ownedSessionProcessesRemain() || unownedSenderCensus() !== "absent")
+			throw new Error("sender_ownership_unproven");
+		await wedgeRecovery.restart(stop);
+	},
 	onStreamStopped: (cause) => {
 		noteStreamStopped(cause);
 	},
+	holdRestoration: () => holdArmedStreamMarker(),
 	onStopConfirmed: reportStreamEnded,
 	onStopFailed: () => recordEvent(() => emitEvent("stream_stop_failed", {})),
 	onFailedApplyStreamEnd: (stream) => {
