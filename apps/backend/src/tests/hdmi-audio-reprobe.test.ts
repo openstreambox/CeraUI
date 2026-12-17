@@ -9,12 +9,12 @@
  * udev `remove` then `change` for that card alone brings it back.
  */
 
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CaptureDevice, StreamSource } from "@ceraui/rpc/schemas";
-import { AUDIO_SOURCE_AUTO } from "@ceraui/rpc/schemas";
+import { AUDIO_SOURCE_AUTO, defaultAudioInput } from "@ceraui/rpc/schemas";
 
 import { getConfig } from "../modules/config.ts";
 import type { ScannedAlsaCard } from "../modules/streaming/alsa-card-scan.ts";
@@ -27,6 +27,7 @@ import {
 	engineListedCardIdsOf,
 	resolveAutoAsrc,
 } from "../modules/streaming/auto-audio.ts";
+import * as capabilities from "../modules/streaming/capabilities.ts";
 import {
 	ensureHdmiAudioCard,
 	HDMI_AUDIO_REPROBE_INTERVAL_MS,
@@ -545,9 +546,18 @@ describe("startStream with the HDMI audio card parked", () => {
 		return key;
 	}
 
+	function analogKey(): string {
+		const key = Object.keys(getAudioDevices()).find(
+			(id) => getAudioDevices()[id] === ANALOG,
+		);
+		if (key === undefined) throw new Error("analog card not listed");
+		return key;
+	}
+
 	async function start(
 		asrc: string,
 		ensure: (origin: "start") => Promise<HdmiAudioCardState>,
+		audioInputs?: ReturnType<typeof defaultAudioInput>[],
 	) {
 		getConfig().asrc = asrc;
 		return startStream(
@@ -562,7 +572,7 @@ describe("startStream with the HDMI audio card parked", () => {
 			},
 			"att_hdmi",
 			undefined,
-			acceptStartAudio(),
+			acceptStartAudio({ audio_inputs: audioInputs ?? null }),
 		);
 	}
 
@@ -605,6 +615,37 @@ describe("startStream with the HDMI audio card parked", () => {
 		expect(origins).toEqual(["start"]);
 	});
 
+	test("a saved HDMI mix leg re-probes the card before probing the analog primary", async () => {
+		const advertised = spyOn(
+			capabilities,
+			"getLastCapabilities",
+		).mockReturnValue({
+			...capabilities.MINIMAL_SAFE_CAPABILITIES,
+			audio_mix: {
+				max_inputs: 4,
+				max_tracks: 4,
+				gain_db_min: -60,
+				gain_db_max: 12,
+				delay_ms_max: 2000,
+			},
+		});
+		try {
+			const b = board({ listedAfter: 1 });
+			const result = await start(
+				analogKey(),
+				(origin) => ensureHdmiAudioCard(origin, b.deps),
+				[defaultAudioInput(hdmiKey())],
+			);
+			expect(b.triggers.map((args) => args[1])).toEqual([
+				"--action=remove",
+				"--action=change",
+			]);
+			expect(result).toMatchObject({ error: AUDIO_SOURCE_PROBE_FAILED });
+		} finally {
+			advertised.mockRestore();
+		}
+	});
+
 	test("a pipeline with the source's own audio never asks for the HDMI card", async () => {
 		const origins: string[] = [];
 		getConfig().asrc = hdmiKey();
@@ -629,12 +670,8 @@ describe("startStream with the HDMI audio card parked", () => {
 	});
 
 	test("another explicit input never waits for the HDMI card", async () => {
-		const analogKey = Object.entries(getAudioDevices()).find(
-			([, id]) => id === ANALOG,
-		)?.[0];
-		if (analogKey === undefined) throw new Error("analog card not listed");
 		const origins: string[] = [];
-		const result = await start(analogKey, async (origin) => {
+		const result = await start(analogKey(), async (origin) => {
 			origins.push(origin);
 			return "absent";
 		});
