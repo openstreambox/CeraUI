@@ -181,7 +181,9 @@ export function updateCachedRelays(relays: RelaysCache | undefined) {
 	if (relays === undefined) return clearCachedRelays();
 	if (isDeepStrictEqual(relays, relaysCache)) return false;
 	relaysCache = relays;
-	writeTextFileAtomic(RELAYS_CACHE_FILE, JSON.stringify(relays));
+	writeTextFileAtomic(RELAYS_CACHE_FILE, JSON.stringify(relays), {
+		mode: 0o600,
+	});
 	return true;
 }
 
