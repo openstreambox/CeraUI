@@ -239,6 +239,16 @@ export function reportStartTerminalFailure(
 	// reconnect window that keeps trying): a second, scarier notice would
 	// contradict it.
 	if (options.notify === false) return;
+	raiseStartTerminalNotice(diagnostic);
+}
+
+/**
+ * The start notice of a terminal failure, by itself: for a caller that held
+ * it back until it knew what the failure means (`holdTerminalNotice`).
+ */
+export function raiseStartTerminalNotice(
+	diagnostic: StartRetryDiagnostic,
+): void {
 	// Deliberately NOT persistent: a capture failure already has its own standing
 	// mechanism (`hdmi_error`, raised and retracted by the signal watcher), and a
 	// second permanent band for the same physical condition is one an operator

@@ -16,6 +16,11 @@ export const streamReconnectStatusSchema = z
 			remaining_ms: z.number().int().nonnegative(),
 			/** The network input the window waits for, while nothing publishes to it. */
 			input: networkInputSchema.optional(),
+			/**
+			 * The window began with a Start, and no stream ran before it: the box
+			 * waits to start, it does not reconnect. Absent for a stream that ran.
+			 */
+			first_start: z.literal(true).optional(),
 			token: z.string().min(1).max(128),
 		}),
 		z.object({
@@ -25,6 +30,8 @@ export const streamReconnectStatusSchema = z
 			input: networkInputSchema.optional(),
 			/** With `no_input`: the stream starts again by itself when the publisher returns. */
 			resumes: z.literal(true).optional(),
+			/** As above: the window that ran out began with a Start. */
+			first_start: z.literal(true).optional(),
 			token: z.string().min(1).max(128),
 		}),
 	])

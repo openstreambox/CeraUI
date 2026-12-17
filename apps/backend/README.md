@@ -656,7 +656,16 @@ retrying against an empty input floods the gateway's journal). The window then n
 the input (`stream_reconnect.input`), tries again when the publisher returns and
 otherwise once every 30 s, and ends as `no_input` with that input, not the links. After
 that end it starts again by itself when the publisher returns (`resumes`, for up to
-30 min); a Start made before the camera is there goes into the same window. With
+30 min); a Start made before the camera is there goes into the same window. Such a
+window had no stream before it and says so (`stream_reconnect.first_start`, published
+before `connection_restarting`): its stream is announced as "Stream started.", its end
+as a start that did not happen ("No video arrived on the RTMP input."), and the
+terminal start notice of that Start is held until the device knows whether it waits
+(`holdTerminalNotice`), so no start failure shows for a Start that then waits. The end
+of a window the Start at boot opened is that Start's ending: the persistent
+`stream_autostart_failed` notice with "Keep trying" and one `stream_autostart_failed`
+event (`wait_ended_no_input`, `wait_ended_no_link`, `wait_ended_start_failed`), in
+place of `connection_restart_failed`. With
 `auto_reconnect` off none of this runs: no automatic stop, no promise in the text, and
 the end state says that nothing is retrying. The publisher signal is the gateway's
 journal (`network/ingest-publisher.ts`, one bounded `journalctl` per second, only
