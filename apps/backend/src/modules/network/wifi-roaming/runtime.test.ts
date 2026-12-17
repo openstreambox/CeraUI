@@ -34,15 +34,20 @@ import {
 	STOP_DEADLINE_MS,
 } from "./runtime.ts";
 import type { SenderPort, SenderView } from "./sender-port.ts";
+import type { SteerStatus } from "./steer-coordinator.ts";
 
 describe("when the observer starts", () => {
-	test("off unless the level is observe, and never next to the two-radio coordinator", () => {
+	test("off unless the level asks for it, and never next to the two-radio coordinator", () => {
 		expect(roamingBlocker(undefined, false)).toBe("off");
 		expect(roamingBlocker({ level: "off" }, false)).toBe("off");
 		expect(roamingBlocker({ level: "observe" }, true)).toBe(
 			"two-radio-coordinator-enabled",
 		);
 		expect(roamingBlocker({ level: "observe" }, false)).toBeNull();
+		expect(roamingBlocker({ level: "steer" }, true)).toBe(
+			"two-radio-coordinator-enabled",
+		);
+		expect(roamingBlocker({ level: "steer" }, false)).toBeNull();
 	});
 });
 
@@ -163,6 +168,156 @@ describe("the observer runtime", () => {
 			"radio-added",
 			"seen-bssids",
 		]);
+	});
+
+	test("below steer nothing of it shows in the status", async () => {
+		const f = fakeDeps();
+		const rt = createObserverRuntime(f.deps);
+		await rt.round();
+		expect(JSON.parse(f.statuses.at(-1) as string)).not.toHaveProperty("steer");
+		await rt.stop();
+	});
+
+	test("at steer each round hands over what was read, and the status shows it", async () => {
+		const gate = Promise.withResolvers<void>();
+		const rounds: unknown[][] = [];
+		let waiting = "restart";
+		const f = fakeDeps({
+			steer: {
+				round: (...a) => {
+					rounds.push(a);
+				},
+				reply: () => undefined,
+				stop: () => gate.promise,
+				status: () => ({ waiting }) as unknown as SteerStatus,
+			},
+		});
+		const rt = createObserverRuntime(f.deps);
+		await rt.round();
+		expect(rounds).toEqual([[await f.deps.radios.read(), rt.status()]]);
+		const doc = () => JSON.parse(f.statuses.at(-1) as string);
+		expect(doc()).toMatchObject({
+			level: "steer",
+			state: "observing",
+			radios: [{ ifname: "wlan1" }],
+			steer: { waiting: "restart" },
+		});
+		f.clock.now = 7_000;
+		rt.note({ event: "steer-sent", rule: "split" });
+		// The final status waits until the locks are off.
+		const stop = rt.stop();
+		await Bun.sleep(5);
+		expect(doc().state).toBe("observing");
+		waiting = "stopped";
+		gate.resolve();
+		await stop;
+		expect(doc()).toMatchObject({
+			state: "stopped",
+			steer: { waiting: "stopped" },
+		});
+		expect(f.journal.map((l) => JSON.parse(l)).at(-1)).toEqual({
+			at: 7_000,
+			event: "steer-sent",
+			rule: "split",
+		});
+	});
+
+	test("switched off, the rounds go on until the locks are off, and then all of it stops", async () => {
+		const gate = Promise.withResolvers<void>();
+		const whys: string[] = [];
+		const f = fakeDeps({
+			steer: {
+				round: () => undefined,
+				reply: () => undefined,
+				stop: (why) => {
+					whys.push(why);
+					return why === "stop" ? Promise.resolve() : gate.promise;
+				},
+				status: () => ({}) as SteerStatus,
+			},
+		});
+		const rt = createObserverRuntime(f.deps);
+		await rt.round();
+		const off = rt.flagOff();
+		void rt.flagOff();
+		f.clock.now += STATUS_REFRESH_MS;
+		const written = f.statuses.length;
+		await rt.round();
+		expect(f.statuses).toHaveLength(written + 1);
+		expect(f.cleared()).toBe(false);
+		expect(whys).toEqual(["flag-off"]);
+		gate.resolve();
+		await off;
+		expect(f.cleared()).toBe(true);
+		expect(JSON.parse(f.statuses.at(-1) as string).state).toBe("stopped");
+		expect(whys).toEqual(["flag-off", "stop"]);
+	});
+
+	test("a shutdown while it is being switched off does not wait for it", async () => {
+		const gate = Promise.withResolvers<void>();
+		const whys: string[] = [];
+		const f = fakeDeps({
+			steer: {
+				round: () => undefined,
+				reply: () => undefined,
+				stop: async (why) => {
+					whys.push(why);
+					if (why === "flag-off") await gate.promise;
+				},
+				status: () => ({}) as SteerStatus,
+			},
+		});
+		const rt = createObserverRuntime(f.deps);
+		await rt.round();
+		const off = rt.flagOff();
+		await rt.stop();
+		expect(whys).toEqual(["flag-off", "stop"]);
+		expect(JSON.parse(f.statuses.at(-1) as string).state).toBe("stopped");
+		const n = f.statuses.length;
+		gate.resolve();
+		await off;
+		expect(whys).toEqual(["flag-off", "stop"]);
+		expect(f.statuses).toHaveLength(n);
+	});
+
+	test("a second stop waits for the first", async () => {
+		const gate = Promise.withResolvers<void>();
+		const f = fakeDeps();
+		f.deps.io.writeStatus = () => gate.promise;
+		const rt = createObserverRuntime(f.deps);
+		void rt.stop();
+		let over = false;
+		const second = rt.stop().then(() => {
+			over = true;
+		});
+		await Bun.sleep(5);
+		expect(over).toBe(false);
+		gate.resolve();
+		await second;
+	});
+
+	test("switched off at a level that moves nothing, it just stops", async () => {
+		const f = fakeDeps();
+		const rt = createObserverRuntime(f.deps);
+		await rt.round();
+		await rt.flagOff();
+		expect(f.cleared()).toBe(true);
+		expect(JSON.parse(f.statuses.at(-1) as string).state).toBe("stopped");
+	});
+
+	test("steering that does not stop cleanly does not keep the rest", async () => {
+		const f = fakeDeps({
+			steer: {
+				round: () => undefined,
+				reply: () => undefined,
+				stop: () => Promise.reject(new Error("bus")),
+				status: () => ({}) as SteerStatus,
+			},
+		});
+		const rt = createObserverRuntime(f.deps);
+		await rt.round();
+		await rt.stop();
+		expect(JSON.parse(f.statuses.at(-1) as string).state).toBe("stopped");
 	});
 
 	test("rounds never overlap: a tick during a round joins it", async () => {

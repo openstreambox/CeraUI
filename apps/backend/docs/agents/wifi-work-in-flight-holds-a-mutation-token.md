@@ -23,7 +23,10 @@ still does that.
   `runGuardedDetached` (Connect, joins, Forget) until the handler's lock-held
   work ends; `beginOperatorChange` in `wifi.ts` until the operator's choice is
   recorded, which happens after the lock is released; hotspot reconfiguration
-  until its transaction ends; a hotspot start's profile prune.
+  until its transaction ends; a hotspot start's profile prune; switching
+  Wi-Fi roaming off (`roaming-off`) until its locks are off the radios. The
+  roaming code leaves that source out of its own snapshot
+  (`wifiMutationSnapshot("roaming-off")`), or its sweep would wait for itself.
 - **A hotspot activation awaiting confirmation** (`registerPendingConfirmation`)
   holds `hotspot-activation` until it is confirmed, given up (including a
   borrowed AP leg's hand-back), superseded by a new transition or replaced.

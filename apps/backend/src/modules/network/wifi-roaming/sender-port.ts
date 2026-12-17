@@ -56,6 +56,8 @@ export type SenderPortDeps = Readonly<{
 	connect(owner: OwnedSender): Promise<SenderReadClient | null>;
 	/** Every interface and its current source addresses. */
 	interfaces(): readonly RadioAddresses[];
+	/** Every reply of the owned sender as it came; null once it is gone. */
+	reply?(stats: SenderStats | null): void;
 }>;
 
 /** How every link of the last reply maps onto the interfaces. */
@@ -165,7 +167,18 @@ export function createSenderPort(deps: SenderPortDeps): SenderPort {
 	let view: SenderView = UNKNOWN;
 	let closed = false;
 
+	/** The sender the last reply came from. */
+	let repliedBy: string | null = null;
+
+	/** Says once that the sender which last replied is not the owned one now. */
+	const noteOwner = () => {
+		if (repliedBy === null || deps.owner()?.lifetime === repliedBy) return;
+		repliedBy = null;
+		deps.reply?.(null);
+	};
+
 	const drop = () => {
+		noteOwner();
 		client?.close();
 		client = null;
 		clientLifetime = null;
@@ -182,6 +195,7 @@ export function createSenderPort(deps: SenderPortDeps): SenderPort {
 
 	const read = async () => {
 		try {
+			noteOwner();
 			const owner = deps.owner();
 			if (!owner) {
 				drop();
@@ -228,6 +242,8 @@ export function createSenderPort(deps: SenderPortDeps): SenderPort {
 				drop();
 				return;
 			}
+			repliedBy = clientLifetime;
+			deps.reply?.(stats);
 			const print = fingerprint(stats);
 			const at = print === lastPrint && lastAt !== null ? lastAt : deps.now();
 			lastPrint = print;

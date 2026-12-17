@@ -146,6 +146,7 @@ import {
 	sysfsOperational,
 } from "./modules/network/wifi-carrier-watch.ts";
 import {
+	configureWifiRoaming,
 	initWifiRoaming,
 	stopWifiRoaming,
 } from "./modules/network/wifi-roaming/runtime.ts";
@@ -208,6 +209,7 @@ import {
 import { refreshAndBroadcastSources } from "./modules/streaming/sources.ts";
 import { runStreamRestoration } from "./modules/streaming/stream-restoration.ts";
 import {
+	getStreamSessionSnapshot,
 	reconcileStreamSession,
 	streamLiveness,
 } from "./modules/streaming/stream-session-orchestrator.ts";
@@ -484,6 +486,7 @@ await guardNonCritical("control-channel", initControlChannel);
 
 async function initConfiguredWifiRoaming(): Promise<void> {
 	const config = getConfig();
+	configureWifiRoaming({ stream: getStreamSessionSnapshot });
 	await initWifiRoaming(config.wifi_roaming, config.two_radio_enabled === true);
 }
 

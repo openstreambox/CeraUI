@@ -16,10 +16,15 @@ import {
 	beginRoamingMoveSession,
 	cancelRoamingMoveMark,
 	clearRoamingMoveMarks,
+	deliversFreshly,
 	deliveryReportOf,
 	endRoamingMoveSession,
 	type ListEntry,
+	MOVE_KEEP_ACK_MS,
+	MOVE_KEEP_REPORT_MS,
 	MOVE_MARK_EXPIRY_MS,
+	MOVE_MARK_TICK_MS,
+	MOVE_POLL_MS,
 	MOVE_READMIT_RETRY_MS,
 	MOVE_READMIT_SETTLE_MS,
 	MOVE_READMIT_SLOW_MS,
@@ -31,6 +36,7 @@ import {
 	releaseRoamingMoveMark,
 	renewRoamingMoveMark,
 	resetRoamingMoveMarkForTest,
+	roamingDeliveryReport,
 	roamingMoveCarriedBy,
 	roamingMoveListsHold,
 	roamingMoveMarkState,
@@ -478,9 +484,194 @@ describe("G20: the mark is reversed", () => {
 		);
 	});
 
-	test("no new report for a second: the survivor's evidence runs out", () => {
+	test("no new report: the mark ends once the report is too old to keep it", () => {
 		markedOut();
-		advance(1_000);
+		// The report was 100 ms old when the link went out.
+		advance(MOVE_KEEP_REPORT_MS - 250);
+		expect(roamingMoveMarkState(MOVER.iface)).toMatchObject({
+			state: "marked",
+		});
+		advance(250);
+		expect(roamingMoveMarkState(MOVER.iface)).toMatchObject({
+			reason: "survivor-lost",
+		});
+	});
+
+	test("a survivor whose ACK was too old in the report itself ends the mark", () => {
+		markedOut();
+		noteRoamingDeliveryReport(
+			stats([fresh(PARTNER, { ackAgeMs: MOVE_KEEP_ACK_MS })], {
+				sampleAgeMs: 0,
+			}),
+		);
+		// The modem is gone from the report; the partner is exactly at the limit.
+		expect(roamingMoveMarkState(MOVER.iface)).toMatchObject({
+			state: "marked",
+		});
+		clock += 1;
+		noteRoamingDeliveryReport(
+			stats([fresh(PARTNER, { ackAgeMs: MOVE_KEEP_ACK_MS + 1 })], {
+				sampleAgeMs: 0,
+			}),
+		);
+		expect(roamingMoveMarkState(MOVER.iface)).toMatchObject({
+			reason: "survivor-lost",
+		});
+	});
+
+	test("a healthy survivor passes every check between two reports; the strict rule would not", () => {
+		// The sender samples once a second and hands out that sample until the
+		// next. The partner's last ACK was 300 ms old when it was sampled.
+		const partner = { ...fresh(PARTNER), ackAgeMs: 300 };
+		noteRoamingDeliveryReport(
+			stats([fresh(MOVER), partner], { sampleAgeMs: 0 }),
+		);
+		expect(setRoamingMoveMark(MOVER.iface)).toEqual({ ok: true });
+		expect(publish([MOVER, PARTNER])).toEqual(names([PARTNER]));
+		const strict: boolean[] = [];
+		for (let checks = 0; checks < 4; checks++) {
+			clock += MOVE_MARK_TICK_MS;
+			ticker?.();
+			expect(roamingMoveMarkState(MOVER.iface)).toMatchObject({
+				state: "marked",
+			});
+			const report = roamingDeliveryReport();
+			const link = report?.links.find((l) => l.iface === PARTNER.iface);
+			if (report === undefined || link === undefined) throw new Error("report");
+			strict.push(deliversFreshly(link, report, clock));
+		}
+		expect(strict).toEqual([true, true, false, false]);
+	});
+
+	/**
+	 * The sender samples every second and hands that sample out until the next;
+	 * this process asks every `pollMs`, `phase` later. The partner's link ACKs
+	 * every 100 ms until `diesAt`. Returns when the mark ended.
+	 */
+	function runSampled(
+		diesAt: number,
+		pollMs: number,
+		phase: number,
+		until: number,
+	): number | undefined {
+		resetRoamingMoveMarkForTest();
+		beginRoamingMoveSession(7);
+		const start = 1_000_000;
+		clock = start;
+		const reply = (): SenderStats => {
+			const sampled = Math.floor((clock - start) / 1_000) * 1_000;
+			const lastAck = Math.min(Math.floor(sampled / 100) * 100, diesAt);
+			const links = [fresh(PARTNER, { ackAgeMs: sampled - lastAck })];
+			return stats(links, { sampleAgeMs: clock - start - sampled });
+		};
+		noteRoamingDeliveryReport(reply());
+		expect(setRoamingMoveMark(MOVER.iface)).toEqual({ ok: true });
+		const decision = applyRoamingMoveMarks([MOVER, PARTNER], live);
+		decision.settle({ ok: true, generation: 5 });
+		expect(decision.entries).toHaveLength(1);
+		noteRoamingListAdopted(5);
+		while (clock - start < until) {
+			clock += 10;
+			if ((clock - start - phase) % pollMs === 0)
+				noteRoamingDeliveryReport(reply());
+			if ((clock - start) % MOVE_MARK_TICK_MS === 0) ticker?.();
+			if (roamingMoveMarkState(MOVER.iface)?.state !== "marked")
+				return clock - start;
+		}
+		return undefined;
+	}
+
+	test("a partner that dies right after a report is noticed within 2.5 s", () => {
+		let worst = 0;
+		for (let diesAt = 0; diesAt < 1_000; diesAt += 50)
+			for (let phase = 0; phase < MOVE_POLL_MS; phase += 10) {
+				const noticed = runSampled(diesAt, MOVE_POLL_MS, phase, 10_000);
+				if (noticed === undefined) throw new Error("never noticed");
+				worst = Math.max(worst, noticed - diesAt);
+			}
+		expect(worst).toBeLessThanOrEqual(2_500);
+		// The number itself, so a change to any of the limits shows up here.
+		expect(worst).toBe(2_240);
+	});
+
+	test("a healthy survivor keeps the mark, whatever the phase of the polls", () => {
+		for (let phase = 0; phase < MOVE_POLL_MS; phase += 10)
+			expect(
+				runSampled(Number.MAX_SAFE_INTEGER, MOVE_POLL_MS, phase, 15_000),
+			).toBeUndefined();
+		// Asking once a second is too slow: the stored sample gets too old.
+		expect(
+			runSampled(Number.MAX_SAFE_INTEGER, 1_000, 900, 15_000),
+		).toBeDefined();
+	});
+
+	test("with no new sample at all the partner's death is noticed at 1.5 s plus a check", () => {
+		noteRoamingDeliveryReport(
+			stats([fresh(MOVER), fresh(PARTNER, { ackAgeMs: 0 })], {
+				sampleAgeMs: 0,
+			}),
+		);
+		setRoamingMoveMark(MOVER.iface);
+		publish([MOVER, PARTNER]);
+		const died = clock;
+		while (roamingMoveMarkState(MOVER.iface)?.state === "marked") {
+			clock += MOVE_MARK_TICK_MS;
+			ticker?.();
+		}
+		expect(clock - died).toBe(MOVE_KEEP_REPORT_MS + MOVE_MARK_TICK_MS);
+	});
+
+	test("taking a link out keeps the strict rule", () => {
+		// Good enough to keep a mark (300 ms in an 800 ms old report), not to set
+		// one out.
+		noteRoamingDeliveryReport(
+			stats([fresh(MOVER), fresh(PARTNER, { ackAgeMs: 300 })], {
+				sampleAgeMs: 800,
+			}),
+		);
+		expect(setRoamingMoveMark(MOVER.iface)).toEqual({ ok: true });
+		expect(publish([MOVER, PARTNER])).toEqual(names([MOVER, PARTNER]));
+		expect(roamingMoveMarkState(MOVER.iface)).toMatchObject({
+			reason: "no-survivor",
+		});
+	});
+
+	test("a later list of a link that is already out uses the keeping rule", () => {
+		markedOut();
+		clock += 1_000;
+		expect(publish([MOVER, PARTNER, MODEM], 2)).toEqual(
+			names([PARTNER, MODEM]),
+		);
+		expect(roamingMoveMarkState(MOVER.iface)).toMatchObject({
+			state: "marked",
+		});
+	});
+
+	test("a later list is written and reloaded by the keeping rule too", () => {
+		markedOut();
+		clock += 1_000;
+		const decision = applyRoamingMoveMarks([MOVER, PARTNER, MODEM], live);
+		expect(decision.entries).toHaveLength(2);
+		expect(decision.holds()).toBe(true);
+		clock += 500;
+		expect(decision.holds()).toBe(false);
+	});
+
+	test("a survivor with nothing confirmed yet keeps nothing out", () => {
+		markedOut();
+		noteRoamingDeliveryReport(
+			stats([fresh(PARTNER, { ackAgeMs: null })], { sampleAgeMs: 0 }),
+		);
+		expect(roamingMoveMarkState(MOVER.iface)).toMatchObject({
+			reason: "survivor-lost",
+		});
+	});
+
+	test("a pulled survivor ends the mark whatever the ages", () => {
+		markedOut();
+		noteRoamingDeliveryReport(
+			stats([fresh(PARTNER, { gate: "pulled" })], { sampleAgeMs: 0 }),
+		);
 		expect(roamingMoveMarkState(MOVER.iface)).toMatchObject({
 			reason: "survivor-lost",
 		});
@@ -819,21 +1010,30 @@ describe("addresses, families and clocks at the edges", () => {
 		expect(roamingReadmissionHold()).toBe(false);
 	});
 
-	test("G19: the writer's check fails once the mark ended or its survivor went stale", () => {
+	test("G19: the writer's check fails once the mark ended", () => {
 		noteRoamingDeliveryReport(stats([fresh(MOVER), fresh(PARTNER)]));
 		setRoamingMoveMark(MOVER.iface);
 		const decision = applyRoamingMoveMarks([MOVER, PARTNER], live);
 		expect(decision.holds()).toBe(true);
-		// 1 s later with no new report: the survivor's evidence has run out.
-		clock += 1_000;
-		expect(decision.holds()).toBe(false);
-		noteRoamingDeliveryReport(stats([fresh(PARTNER)], { sampleAgeMs: 0 }));
-		const next = applyRoamingMoveMarks([MOVER, PARTNER], live);
-		expect(next.holds()).toBe(true);
 		cancelRoamingMoveMark(MOVER.iface);
-		expect(next.holds()).toBe(false);
+		expect(decision.holds()).toBe(false);
 		// Without a mark the check never refuses.
 		expect(applyRoamingMoveMarks([MOVER, PARTNER], live).holds()).toBe(true);
+	});
+
+	test("G19: a refused first list ends the mark at the next check, even when the keeping rule would pass", () => {
+		noteRoamingDeliveryReport(stats([fresh(MOVER), fresh(PARTNER)]));
+		setRoamingMoveMark(MOVER.iface);
+		const decision = applyRoamingMoveMarks([MOVER, PARTNER], live);
+		clock += 1_000;
+		expect(decision.holds()).toBe(false);
+		expect(roamingMoveListsHold()).toBe(false);
+		// A new good report does not bring the refused list back.
+		noteRoamingDeliveryReport(stats([fresh(PARTNER)], { sampleAgeMs: 0 }));
+		expect(roamingMoveMarkState(MOVER.iface)).toMatchObject({
+			reason: "survivor-lost",
+		});
+		expect(publish([MOVER, PARTNER])).toEqual(names([MOVER, PARTNER]));
 	});
 
 	test("G20: once the sender adopted a newer list, the older one no longer limits survivors", () => {

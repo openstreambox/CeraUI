@@ -15,6 +15,8 @@ import {
 	classifyReply,
 	commitOf,
 	confirmWrite,
+	type DecidedOn,
+	decidedOn,
 	dpkgStatusVersion,
 	FENCE_KEY,
 	type FenceAttempt,
@@ -36,9 +38,11 @@ import {
 	type Sample,
 	type SentWrite,
 	type Settings,
+	sameRoster,
 	serializeOwned,
 	settingsBssid,
 	settingsUserData,
+	settingsWifi,
 	singleAssociation,
 } from "./actuator-rules.ts";
 
@@ -300,15 +304,79 @@ describe("read before write", () => {
 			k1: [],
 			k2: [],
 		});
-		expect(admitWrite({ kind: "clear" }, lost, owned)).toMatchObject({
+		expect(admitWrite(clearOf(lost), lost, owned)).toMatchObject({
 			kind: "clear",
 			target: null,
 			va: 11n,
 		});
-		expect(admitWrite({ kind: "clear" }, lost, null)).toBe("not-owned");
-		expect(admitWrite({ kind: "clear" }, sample(), owned)).toBe("not-locked");
+		expect(admitWrite(clearOf(lost), lost, null)).toBe("not-owned");
+		expect(admitWrite(clearOf(sample()), sample(), owned)).toBe("not-locked");
 		const other = sample({ a: applied(12n, O) });
-		expect(admitWrite({ kind: "clear" }, other, owned)).toBe("not-owned");
+		expect(admitWrite(clearOf(other), other, owned)).toBe("not-owned");
+	});
+
+	const clearOf = (s: Sample) => ({ kind: "clear", on: decidedOn(s) }) as const;
+
+	test("a clear only on the activation, version and association it was decided on", () => {
+		const here = sample({ a: applied(11n, O) });
+		const { on } = clearOf(here);
+		const admit = (change: Partial<DecidedOn>, s = here, pair = owned) =>
+			admitWrite({ kind: "clear", on: { ...on, ...change } }, s, pair);
+		expect(admit({})).toMatchObject({ kind: "clear", va: 11n });
+		for (const change of [
+			{ conn: "/other" },
+			{ v: 10n },
+			{ association: `${X} 5` },
+			{ association: null },
+			{ association: "lost" },
+			{ association: "" },
+		])
+			expect([change, admit(change)]).toEqual([change, "association-changed"]);
+		const there = here.k2.map((e) => ({ ...e, mac: X }));
+		expect(admit({}, { ...here, k1: there, k2: there })).toBe(
+			"association-changed",
+		);
+		// A new one on the same access point is another.
+		const again = here.k2.map((e) => ({ ...e, assocAtMs: 777 }));
+		expect(admit({}, { ...here, k1: again, k2: again })).toBe(
+			"association-changed",
+		);
+	});
+
+	test("no association, or one without a date, is equal to nothing, not even itself", () => {
+		const here = sample({ a: applied(11n, O) });
+		for (const assocAtMs of [null, 0]) {
+			const k = here.k2.map((e) => ({ ...e, assocAtMs }));
+			const s = { ...here, k1: k, k2: k };
+			expect(admitWrite(clearOf(s), s, owned)).toBe("association-unknown");
+		}
+		const none = { ...here, k1: [], k2: [] };
+		expect(admitWrite(clearOf(none), none, owned)).toBe("association-unknown");
+		// Two of them, one without a date.
+		const two = [...here.k2, { ...here.k2[0], assocAtMs: null } as never];
+		const s = { ...here, k1: two, k2: two };
+		expect(admitWrite(clearOf(s), s, owned)).toBe("association-unknown");
+	});
+
+	test("a lost link is compared as lost, whatever the kernel lists; a peer is no association", () => {
+		const here = sample({ a: applied(11n, O) });
+		const gone = { ...here, state: "disconnected", k1: [], k2: [] };
+		const listed = { ...here, state: "disconnected" };
+		expect(decidedOn(gone)).toEqual(decidedOn(listed));
+		expect(admitWrite(clearOf(gone), listed, owned)).toMatchObject({
+			kind: "clear",
+		});
+		expect(admitWrite(clearOf(gone), here, owned)).toBe("association-changed");
+		expect(admitWrite(clearOf(here), gone, owned)).toBe("association-changed");
+		const peer = {
+			mac: Y,
+			authorized: true,
+			tdls: true,
+			assocAtMs: null,
+		};
+		expect(decidedOn({ ...here, k2: [...here.k2, peer] })).toEqual(
+			decidedOn(here),
+		);
 	});
 });
 
@@ -657,5 +725,88 @@ describe("the owned file", () => {
 				}),
 			),
 		).toBeNull();
+	});
+});
+
+describe("the network an applied connection is for", () => {
+	const wifi = (
+		props: [string, ReturnType<typeof variant>][],
+		security: [string, ReturnType<typeof variant>][] = [],
+		extra: Settings = [],
+	): Settings => [
+		["802-11-wireless", props],
+		["802-11-wireless-security", security],
+		...extra,
+	];
+
+	test("its SSID bytes, band, channel and key management", () => {
+		const ssid = new Uint8Array([0xff, 0x00, 0x41]);
+		expect(
+			settingsWifi(
+				wifi(
+					[
+						["ssid", variant("ay", ssid)],
+						["band", variant("s", "a")],
+						["channel", variant("u", 36)],
+					],
+					[["key-mgmt", variant("s", "sae")]],
+				),
+			),
+		).toEqual({ ssid, band: "a", channel: 36, keyMgmt: "sae", eap: false });
+		expect(settingsWifi(wifi([["band", variant("s", "bg")]])).band).toBe("bg");
+	});
+
+	test("what is unset or of no use reads as unset", () => {
+		const unset = {
+			ssid: new Uint8Array(),
+			band: null,
+			channel: null,
+			keyMgmt: "",
+			eap: false,
+		};
+		expect(settingsWifi([])).toEqual(unset);
+		expect(
+			settingsWifi(
+				wifi([
+					["band", variant("s", "x")],
+					["channel", variant("u", 0)],
+				]),
+			),
+		).toEqual(unset);
+	});
+
+	test("enterprise authentication, by its key management or its setting", () => {
+		for (const k of ["wpa-eap", "wpa-eap-suite-b-192", "ieee8021x"])
+			expect(settingsWifi(wifi([], [["key-mgmt", variant("s", k)]])).eap).toBe(
+				true,
+			);
+		expect(settingsWifi(wifi([], [], [["802-1x", []]])).eap).toBe(true);
+		for (const k of ["wpa-psk", "sae", "owe", "none"])
+			expect(settingsWifi(wifi([], [["key-mgmt", variant("s", k)]])).eap).toBe(
+				false,
+			);
+	});
+});
+
+describe("the Wi-Fi client's interfaces", () => {
+	const one = { path: "/i/1", ifname: "wlan0", ifindex: 3 };
+	const two = { path: "/i/2", ifname: "wlan1", ifindex: 4 };
+	const box = (...interfaces: (typeof one)[]) => ({
+		client: ":1.7",
+		interfaces,
+	});
+
+	test("are the same in any order, and not with any part of one changed", () => {
+		expect(sameRoster(box(one, two), box(two, one))).toBe(true);
+		expect(sameRoster(box(), box())).toBe(true);
+		const other = { path: "/i/9", ifname: "wlan9", ifindex: 9 };
+		for (const key of ["path", "ifname", "ifindex"] as const)
+			expect([
+				key,
+				sameRoster(box(one, two), box(one, { ...two, [key]: other[key] })),
+			]).toEqual([key, false]);
+		expect(sameRoster(box(one), box(one, two))).toBe(false);
+		expect(sameRoster(box(one, two), box(one))).toBe(false);
+		expect(sameRoster(box(one), { ...box(one), client: ":1.8" })).toBe(false);
 	});
 });

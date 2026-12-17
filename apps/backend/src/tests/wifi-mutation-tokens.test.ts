@@ -74,6 +74,7 @@ import {
 	wifiDisconnectProcedure,
 	wifiForgetProcedure,
 } from "../rpc/procedures/wifi.procedure.ts";
+import { createTurnOffWifiRoamingProcedure } from "../rpc/procedures/wifi-roaming.procedure.ts";
 import type { AppWebSocket, RPCContext } from "../rpc/types.ts";
 import { MAC as AP_MAC, firstAp } from "./helpers/wifi-first-ap-fixture.ts";
 import {
@@ -290,6 +291,60 @@ describe("every Wi-Fi command procedure takes a token at entry", () => {
 			expect(chains.get(name)).not.toContain("wifiMutation(");
 		});
 	}
+});
+
+/** Commands that change Wi-Fi from a file of their own. */
+const ROAMING = await Bun.file(
+	new URL("../rpc/procedures/wifi-roaming.procedure.ts", import.meta.url),
+).text();
+
+describe("switching Wi-Fi roaming off", () => {
+	beforeEach(() => resetWifiMutationTokensForTests());
+	afterEach(() => resetWifiMutationTokensForTests());
+
+	test("the token is the first middleware after the login check, the only command in the file", () => {
+		expect(ROAMING.match(/\.handler\(/g)).toHaveLength(1);
+		expect([...ROAMING.matchAll(/\.use\((.*)\)$/gm)].map((m) => m[1])).toEqual([
+			"authMiddleware",
+			'wifiMutation("roaming-off")',
+		]);
+	});
+
+	for (const fails of [false, true])
+		test(`holds a token from the request until the locks are off${fails ? ", also when that fails" : ""}`, async () => {
+			const settings = gate<void>();
+			const cleanup = gate<void>();
+			const config = { wifi_roaming: { level: "steer" as "steer" | "off" } };
+			const reply = call(
+				createTurnOffWifiRoamingProcedure({
+					settings: async () => {
+						await settings.promise;
+						return { getConfig: () => config, saveConfig: () => undefined };
+					},
+					turnOff: () => cleanup.promise,
+				}),
+				undefined,
+				{ context: makeContext() },
+			);
+			await until(() => sources().length > 0);
+			expect(sources()).toEqual(["roaming-off"]);
+			expect(config.wifi_roaming.level).toBe("steer");
+
+			settings.resolve();
+			expect(await reply).toEqual({ success: true });
+			// Answered, with the cleanup still running.
+			expect(sources()).toEqual(["roaming-off"]);
+			expect(wifiMutationSnapshot("roaming-off")).toEqual({
+				outstanding: [],
+				generation: 0,
+				lastReleaseMs: undefined,
+			});
+
+			if (fails) cleanup.reject(new Error("bus"));
+			else cleanup.resolve();
+			await until(() => sources().length === 0);
+			expect(wifiMutationSnapshot().lastReleaseMs).toBeDefined();
+		});
 });
 
 describe("command procedures", () => {
