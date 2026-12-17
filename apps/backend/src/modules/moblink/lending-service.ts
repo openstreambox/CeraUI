@@ -81,3 +81,7 @@ export const lendingService = {
 /** Changes nothing else in its settings, and ends the lending at once. */
 export const switchLendingOff = () =>
 	run("moblink-lend", ["off"], { timeout: 20_000 });
+
+/** Also takes back a start that systemd has not got to yet. */
+export const stopLending = () =>
+	run("systemctl", ["stop", UNIT], { timeout: 20_000 });

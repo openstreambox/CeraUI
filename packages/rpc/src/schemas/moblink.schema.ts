@@ -53,9 +53,18 @@ export function normaliseLendingStream(value: string): string | null {
 export function lendingPasswordProblem(value: string): 'empty' | 'long' | 'characters' | undefined {
 	const password = value.trim();
 	if (password === '') return 'empty';
-	if (password.length > LENDING_PASSWORD_MAX) return 'long';
+	// The service counts characters. An emoji is one, but has a `length` of two.
+	if ([...password].length > LENDING_PASSWORD_MAX) return 'long';
 	return CONTROL_CHARACTER_RE.test(password) ? 'characters' : undefined;
 }
+
+/** Repeated entries don't count towards the limit, as in the service. */
+const unrepeated = (max: number) => (list: string[], context: z.RefinementCtx) => {
+	const entries = [...new Set(list)];
+	if (entries.length <= max) return entries;
+	context.addIssue({ code: 'custom', message: `more than ${max} entries` });
+	return z.NEVER;
+};
 
 const lendingStreamsSchema = z.union([
 	z.literal('auto'),
@@ -69,16 +78,11 @@ const lendingStreamsSchema = z.union([
 			}),
 		)
 		.min(1)
-		.max(LENDING_STREAMS_MAX)
-		.transform((list) => [...new Set(list)]),
+		.transform(unrepeated(LENDING_STREAMS_MAX)),
 ]);
 const lendingModemsSchema = z.union([
 	z.literal('all'),
-	z
-		.array(z.string().regex(LENDING_MODEM_RE))
-		.min(1)
-		.max(LENDING_MODEMS_MAX)
-		.transform((list) => [...new Set(list)]),
+	z.array(z.string().regex(LENDING_MODEM_RE)).min(1).transform(unrepeated(LENDING_MODEMS_MAX)),
 ]);
 
 /** An absent field keeps what is stored. The password is never sent back. */

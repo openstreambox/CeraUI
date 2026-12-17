@@ -55,7 +55,10 @@ export interface LendingDeps {
 	now: () => number;
 }
 
-/** An empty list names nothing usable. It never stands for "any" or "every". */
+/**
+ * An empty list is still to be chosen. It never stands for "any" or "every",
+ * and lending can't be turned on with it.
+ */
 interface Settings {
 	enabled: boolean;
 	password: string | undefined;
@@ -74,20 +77,12 @@ const DEFAULTS: Settings = {
 	modems: "all",
 };
 
-/**
- * The service refuses an empty list even while lending is off. Turned off
- * without a usable one, this comment keeps "nothing chosen" for turning on.
- */
-const unchosen = (key: "STREAMS" | "MODEMS") => `# ${key}: to be chosen again`;
-
 /** Reads the service's `KEY=value` settings as far as they make sense. */
 export function parseLendingSettings(text: string): StoredSettings {
 	const values = new Map<string, string>();
-	const comments = new Set<string>();
 	let invalid = false;
 	for (const raw of text.split("\n")) {
 		const line = raw.trim();
-		if (line.startsWith("#")) comments.add(line);
 		if (line === "" || line.startsWith("#")) continue;
 		const at = line.indexOf("=");
 		const key = line.slice(0, Math.max(at, 0)).trim();
@@ -109,12 +104,17 @@ export function parseLendingSettings(text: string): StoredSettings {
 		read: (value: string) => string | null,
 	): Any | string[] => {
 		const value = values.get(key) ?? any;
-		if (value === any)
-			return lend === "off" && comments.has(unchosen(key)) ? [] : any;
-		const names = value.split(/\s+/).map(read);
+		if (value === any) return any;
+		const names = value === "" ? [] : value.split(/\s+/).map(read);
 		const usable = names.filter((name) => name !== null);
-		if (usable.length < names.length || usable.length > max) invalid = true;
-		return usable.slice(0, max);
+		const chosen = [...new Set(usable)];
+		if (
+			usable.length < names.length ||
+			chosen.length > max ||
+			(chosen.length === 0 && lend !== "off")
+		)
+			invalid = true;
+		return chosen;
 	};
 	const typed = values.get("PASSWORD") || undefined;
 	const password =
@@ -135,22 +135,15 @@ export function parseLendingSettings(text: string): StoredSettings {
 }
 
 export function formatLendingSettings(settings: Settings): string {
-	const list = (
-		key: "STREAMS" | "MODEMS",
-		any: string,
-		value: string | string[],
-	) =>
-		value.length === 0
-			? [unchosen(key), `${key}=${any}`]
-			: [`${key}=${[value].flat().join(" ")}`];
+	const list = (value: string | string[]) => [value].flat().join(" ");
 	return [
 		"# Saving in the web interface replaces this file.",
 		`LEND=${settings.enabled ? "on" : "off"}`,
 		...(settings.password === undefined
 			? []
 			: [`PASSWORD=${settings.password}`]),
-		...list("STREAMS", "auto", settings.streams),
-		...list("MODEMS", "all", settings.modems),
+		`STREAMS=${list(settings.streams)}`,
+		`MODEMS=${list(settings.modems)}`,
 		"",
 	].join("\n");
 }
@@ -398,14 +391,7 @@ export class ModemLending {
 	}
 
 	async set(input: MoblinkLendingSettings): Promise<MoblinkLendingResult> {
-		return this.exclusive(() =>
-			this.change((current) => ({
-				enabled: input.enabled,
-				password: input.password ?? current.password,
-				streams: input.streams ?? current.streams,
-				modems: input.modems ?? current.modems,
-			})),
-		);
+		return this.exclusive(() => this.change(input));
 	}
 
 	/** One change at a time, told apart from one that was never finished. */
@@ -423,12 +409,18 @@ export class ModemLending {
 	}
 
 	private async change(
-		next: (current: Settings) => Settings,
+		input: MoblinkLendingSettings,
 	): Promise<MoblinkLendingResult> {
 		if (!this.deps.installed()) return { success: false, error: "unavailable" };
 		let settings: Settings;
 		try {
-			settings = next(this.stored()?.settings ?? DEFAULTS);
+			const current = this.stored()?.settings ?? DEFAULTS;
+			settings = {
+				enabled: input.enabled,
+				password: input.password ?? current.password,
+				streams: input.streams ?? current.streams,
+				modems: input.modems ?? current.modems,
+			};
 			if (settings.enabled && settings.password === undefined)
 				return { success: false, error: "password-required" };
 			const { streams, modems } = settings;
@@ -442,7 +434,14 @@ export class ModemLending {
 		}
 		if (settings.password !== undefined) {
 			try {
-				await this.deps.old.handOver(() => {
+				await this.deps.old.handOver((file) => {
+					// One saved later, by an image without this service, is the only
+					// copy. Nothing but a new password takes its place.
+					if (
+						input.password === undefined &&
+						fs.readFileSync(file, "utf8") !== settings.password
+					)
+						return false;
 					this.secure();
 					return true;
 				});
@@ -530,25 +529,43 @@ export class ModemLending {
 	}
 }
 
+/** The lending service on a device that has no page for it. */
+export interface HiddenLending {
+	present: () => boolean;
+	/** In its settings, whatever it does right now. */
+	switchedOn: () => boolean;
+	switchOff: () => Promise<unknown>;
+	/** Returns once the service has ended, also when it was not running. */
+	stop: () => Promise<unknown>;
+}
+
 /**
  * Starts the one relay owner of this device: the lending service where it has a
- * page, else this backend. Lending that was switched on without a page ends
- * first, or the stream would get the same modems twice.
+ * page, else this backend. Without a page the service ends first, or the stream
+ * would get the same modems twice. Its settings alone don't prove that: an
+ * earlier switch-off can have been cut short before the service stopped.
  */
 export async function restoreRelay(deps: {
 	lending: Pick<ModemLending, "installed" | "adopt">;
 	owner: Pick<MoblinkOwner, "restore">;
-	strayLending: () => boolean;
-	switchLendingOff: () => Promise<unknown>;
+	hidden: HiddenLending;
 	health: LendingDeps["health"];
 }): Promise<void> {
 	if (deps.lending.installed()) return deps.lending.adopt();
-	if (deps.strayLending()) {
+	const { hidden } = deps;
+	if (hidden.present()) {
 		try {
-			await deps.switchLendingOff();
-			logger.warn(
-				"modem lending: switched off, this device has no page for it",
-			);
+			if (hidden.switchedOn()) {
+				logger.warn(
+					"modem lending: switching it off, this device has no page for it",
+				);
+				// Settings it can't write it moves away, which ends the lending too.
+				await hidden.switchOff().catch((error) => {
+					logger.warn(`modem lending: switching it off reported: ${error}`);
+				});
+			}
+			await hidden.stop();
+			if (hidden.switchedOn()) throw new Error("its settings still say on");
 		} catch (error) {
 			logger.error(`modem lending: not switched off: ${error}`);
 			deps.health(true);

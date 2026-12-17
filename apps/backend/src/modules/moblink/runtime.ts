@@ -12,6 +12,7 @@ import {
 	hasEncoder,
 	lendingInstalled,
 	lendingService,
+	stopLending,
 	switchLendingOff,
 } from "./lending-service";
 import { MoblinkOwner } from "./owner";
@@ -24,12 +25,13 @@ import { createRelayRunner } from "./relay-runner";
 const lendingOwnsRelay = () =>
 	!shouldUseMocks() && hasEncoder() && lendingInstalled();
 
-/** The service lends although no page here shows it. */
+const hiddenLending = () =>
+	!shouldUseMocks() && !hasEncoder() && lendingInstalled();
+let hiddenLendingEnded = false;
+
+/** The service lends, or may still lend, although no page here shows it. */
 const strayLending = () =>
-	!shouldUseMocks() &&
-	!hasEncoder() &&
-	lendingInstalled() &&
-	lendingSwitchedOn();
+	hiddenLending() && (!hiddenLendingEnded || lendingSwitchedOn());
 
 /**
  * Provisioning asserts this backend is the sole relay supervisor. Where the
@@ -106,7 +108,14 @@ export const restoreMoblink = (): Promise<void> =>
 	restoreRelay({
 		lending: modemLending(),
 		owner: moblinkOwner,
-		strayLending,
-		switchLendingOff,
+		hidden: {
+			present: hiddenLending,
+			switchedOn: lendingSwitchedOn,
+			switchOff: switchLendingOff,
+			stop: async () => {
+				await stopLending();
+				hiddenLendingEnded = true;
+			},
+		},
 		health,
 	});

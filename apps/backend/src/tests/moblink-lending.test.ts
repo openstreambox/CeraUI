@@ -202,9 +202,35 @@ describe("settings file", () => {
 			streams: ["192.0.2.10:7800"],
 			modems: ["3-1.1", PHONE.name, "wwan0"],
 		};
-		expect(parseLendingSettings(formatLendingSettings(settings))).toEqual({
-			...settings,
-			invalid: false,
+		for (const change of [
+			{},
+			{ password: "😀".repeat(128) },
+			{ modems: Array.from({ length: 32 }, (_, i) => `usb${i}`) },
+			{ enabled: false, streams: [], modems: [] },
+		]) {
+			const written = { ...settings, ...change };
+			expect(parseLendingSettings(formatLendingSettings(written))).toEqual({
+				...written,
+				invalid: false,
+			});
+		}
+	});
+
+	test("turning off keeps everything else, also what the service refuses", async () => {
+		const f = fixture();
+		const password = "😀".repeat(65);
+		const modems = Array.from({ length: 33 }, (_, i) => `usb${i}`);
+		f.byHand(
+			`LEND=on\nPASSWORD=${password}\nMODEMS=${modems.join(" ")} usb0\n`,
+		);
+		expect((await f.lending.status()).settings_invalid).toBe(true);
+		await f.lending.set({ enabled: false });
+		expect(parseLendingSettings(readFileSync(f.file, "utf8"))).toEqual({
+			enabled: false,
+			password,
+			streams: "auto",
+			modems,
+			invalid: true,
 		});
 	});
 
@@ -268,14 +294,14 @@ describe("settings file", () => {
 		expect(f.calls).not.toContain("restart");
 
 		// Off stays off without a choice, and turning on still asks for one. The
-		// service itself only sees values that it takes.
+		// service takes an empty value while it is off, and refuses to turn it on.
 		for (let save = 0; save < 2; save++) {
 			expect(await f.lending.set({ enabled: false })).toEqual({
 				success: true,
 			});
 			const text = readFileSync(f.file, "utf8");
 			expect(text).toMatch(/^LEND=off$/m);
-			expect(text).toMatch(/^MODEMS=all$/m);
+			expect(text).toMatch(/^MODEMS=$/m);
 			const { state, settings, settings_invalid } = await f.lending.status();
 			expect(settings_invalid).toBeUndefined();
 			expect(state).toBe("off");
@@ -305,16 +331,15 @@ describe("settings file", () => {
 			streams: [],
 			modems: "all",
 		});
-		expect(text).toMatch(/^STREAMS=auto$/m);
+		expect(text).toMatch(/^STREAMS=$/m);
 		expect(parseLendingSettings(text)).toMatchObject({
 			streams: [],
 			modems: "all",
 			invalid: false,
 		});
-		// Turned on by hand, the service goes by the value, so the page does too.
 		expect(
 			parseLendingSettings(text.replace("LEND=off", "LEND=on")),
-		).toMatchObject({ streams: "auto", invalid: false });
+		).toMatchObject({ streams: [], invalid: true });
 	});
 
 	test("an empty password field keeps the stored password, also in a damaged file", async () => {
@@ -1180,10 +1205,17 @@ describe("the credential saved before the service existed", () => {
 		f.byHand("LEND=off\nPASSWORD=other\n");
 		await f.lending.adopt();
 		expect(readFileSync(f.file, "utf8")).toBe("LEND=off\nPASSWORD=other\n");
-		expect(existsSync(f.oldFile)).toBe(true);
-		// Saving on the page decides it.
-		await f.lending.set({ enabled: true, ...AUTO });
+		expect(readFileSync(f.oldFile, "utf8")).toBe("earlier-secret");
+		// Nothing else holds it, so a save without a password leaves it alone too.
+		for (const enabled of [false, true]) {
+			await f.lending.set({ enabled });
+			expect(readFileSync(f.oldFile, "utf8")).toBe("earlier-secret");
+			expect(heldLendingPassword(f.directory)).toBe("other");
+		}
+		// A new password takes the place of both.
+		await f.lending.set({ enabled: true, password: "new" });
 		expect(existsSync(f.oldFile)).toBe(false);
+		expect(heldLendingPassword(f.directory)).toBe("new");
 	});
 
 	test("stays where it is when the service could not take it as it is", async () => {
@@ -1199,7 +1231,11 @@ describe("the credential saved before the service existed", () => {
 });
 
 describe("the one relay of a device without an encoder", () => {
-	async function start(settings?: string, offFails = false) {
+	const LENDS = "LEND=on\nPASSWORD=secret\n";
+	async function start(
+		settings: string | undefined,
+		{ present = true, offFails = "", stopFails = false } = {},
+	) {
 		const f = fixture();
 		f.state.installed = false;
 		if (settings !== undefined) f.byHand(settings);
@@ -1207,25 +1243,59 @@ describe("the one relay of a device without an encoder", () => {
 		await restoreRelay({
 			lending: f.lending,
 			owner: { restore: async () => void calls.push("restore") },
-			strayLending: () => lendingSwitchedOn(f.directory),
-			switchLendingOff: async () => {
-				calls.push("off");
-				if (offFails) throw new Error("command failed");
+			hidden: {
+				present: () => present,
+				switchedOn: () => lendingSwitchedOn(f.directory),
+				switchOff: async () => {
+					calls.push("off");
+					if (offFails !== "nothing changed") rmSync(f.file);
+					if (offFails) throw new Error(offFails);
+				},
+				stop: async () => {
+					calls.push("stop");
+					if (stopFails) throw new Error("did not stop");
+				},
 			},
 			health: (bad) => void calls.push(bad ? "degraded" : "healthy"),
 		});
 		return calls;
 	}
 
-	test("starts as before where nothing lends", async () => {
-		for (const settings of [undefined, "", "LEND=off\nPASSWORD=secret\n"])
-			expect(await start(settings)).toEqual(["restore"]);
+	test("starts as before where the service is missing", async () => {
+		expect(await start(undefined, { present: false })).toEqual(["restore"]);
+		// Its settings outlive an image without it.
+		expect(await start(LENDS, { present: false })).toEqual(["restore"]);
 	});
 
-	test("starts only after lending has ended", async () => {
-		const lends = "LEND=on\nPASSWORD=secret\n";
-		expect(await start(lends)).toEqual(["off", "restore"]);
-		expect(await start(lends, true)).toEqual(["off", "degraded"]);
+	test("starts only after the service has ended, whatever its settings say", async () => {
+		// Off in the settings is also what a switch-off leaves that was cut short
+		// before the service stopped.
+		for (const settings of [undefined, "", "LEND=off\nPASSWORD=secret\n"]) {
+			expect(await start(settings)).toEqual(["stop", "restore"]);
+			expect(await start(settings, { stopFails: true })).toEqual([
+				"stop",
+				"degraded",
+			]);
+		}
+		expect(await start(LENDS)).toEqual(["off", "stop", "restore"]);
+		expect(await start(LENDS, { stopFails: true })).toEqual([
+			"off",
+			"stop",
+			"degraded",
+		]);
+	});
+
+	test("starts when only the lending's settings were lost, not while they say on", async () => {
+		expect(await start(LENDS, { offFails: "settings moved away" })).toEqual([
+			"off",
+			"stop",
+			"restore",
+		]);
+		expect(await start(LENDS, { offFails: "nothing changed" })).toEqual([
+			"off",
+			"stop",
+			"degraded",
+		]);
 	});
 
 	test("is not this backend's where the service has its page", async () => {
@@ -1238,8 +1308,12 @@ describe("the one relay of a device without an encoder", () => {
 		await restoreRelay({
 			lending: f.lending,
 			owner: { restore: never },
-			strayLending: never,
-			switchLendingOff: never,
+			hidden: {
+				present: never,
+				switchedOn: never,
+				switchOff: never,
+				stop: never,
+			},
 			health: never,
 		});
 		expect(f.calls).toContain("restart");

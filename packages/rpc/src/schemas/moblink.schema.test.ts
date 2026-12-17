@@ -50,9 +50,11 @@ describe('stream addresses', () => {
 
 test('a password is judged after trimming, and may not hold control characters', () => {
 	expect(lendingPasswordProblem(' secret ')).toBeUndefined();
-	expect(lendingPasswordProblem('a'.repeat(128))).toBeUndefined();
+	for (const character of ['a', 'ß', '😀']) {
+		expect(lendingPasswordProblem(character.repeat(128))).toBeUndefined();
+		expect(lendingPasswordProblem(character.repeat(129))).toBe('long');
+	}
 	expect(lendingPasswordProblem('   ')).toBe('empty');
-	expect(lendingPasswordProblem('a'.repeat(129))).toBe('long');
 	expect(lendingPasswordProblem('one\ntwo')).toBe('characters');
 	expect(lendingPasswordProblem('one\ttwo')).toBe('characters');
 });
@@ -89,11 +91,26 @@ describe('lending input', () => {
 			expect(moblinkLendingInputSchema.safeParse({ ...base, modems: [name] }).success).toBe(false);
 	});
 
+	const streams = Array.from({ length: 9 }, (_, index) => `192.0.2.${index + 1}`);
+	const modems = Array.from({ length: 33 }, (_, index) => `usb${index}`);
+
+	test('the limits are for different entries', () => {
+		const most = { streams: streams.slice(0, 8), modems: modems.slice(0, 32) };
+		expect(
+			moblinkLendingInputSchema.parse({
+				...base,
+				streams: [...most.streams, 'ws://192.0.2.1:7777'],
+				modems: [...most.modems, 'usb0'],
+			}),
+		).toEqual({ ...base, ...most });
+	});
+
 	test('empty lists, too many entries and names that break the file are refused', () => {
 		for (const change of [
 			{ streams: [] },
 			{ modems: [] },
-			{ streams: Array.from({ length: 9 }, (_, index) => `192.0.2.${index + 1}`) },
+			{ streams },
+			{ modems },
 			{ modems: ['usb0 usb1'] },
 			{ modems: ['usb0\nLEND=on'] },
 			{ modems: ['3-1.1', 'all'] },

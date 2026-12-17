@@ -35,11 +35,12 @@ Settings > Lend modems appears only on an image that has both the command and
 the unit, and not on a phone-only device. That one keeps its single password
 field and the relay the backend owns, because its stream may run through that
 relay, and `setLending` is refused there. An image may still bring the package:
-it does nothing without a settings file. If somebody switched it on by hand, the
-backend runs `moblink-lend off` at its start, before its own relay, so two relays
-never log in side by side. The settings stay, only `LEND=` changes. If switching
-it off fails, the backend's relay stays off until the next start and Box health
-says so.
+it does nothing without a settings file. At every start, and before its own
+relay, the backend switches it off with `moblink-lend off` if the settings say
+on, and then stops the unit whatever they say, so two relays never log in side by
+side. The settings stay, only `LEND=` changes. If the unit can't be stopped, or
+the settings still say on, the backend's relay stays off until the next start and
+Box health says so.
 
 Modems are chosen by the name `moblink-lend modems --json` gives them: the USB
 port, or port and model for a phone, such as `3-1.3@04e8:6863`. The page shows
@@ -52,8 +53,8 @@ Saving in the page replaces the settings file, so comments and unknown lines in
 a hand-edited file are lost. The page shows what it could read and says when the
 file does not fit. An empty `MODEMS=` or `STREAMS=`, or one with no usable name,
 is shown as no choice, never as "all" or "automatic": lending cannot be saved as
-on until something is chosen. Switched off in that state, the file gets the
-default, which the service needs, and a comment that keeps the choice open.
+on until something is chosen. Switched off in that state, the file keeps the
+empty value, which the service accepts only while lending is off.
 
 If the restart fails, or the backend dies before it, the service may still lend
 by the settings before. The page then shows what the service really does, says
@@ -97,11 +98,13 @@ to anyone else, and file and directories are synced to storage; if any of that
 fails it stays, and the next start tries again. Settings that already exist win, and the old file then stays
 unless they hold the same password. A password the service cannot use (longer than 128
 characters, or with leading or trailing spaces or control characters) also stays
-where it is, with a warning in the log at each start. Saving a password in the
-page removes the old file.
+where it is, with a warning in the log at each start. Saving a new password in the
+page removes the old file. Saving anything else removes it only if it holds the
+same password.
 
 An older image does not read the new settings. After a rollback lending is off
-there, and the password has to be entered again.
+there, and the password has to be entered again. One saved there is kept after
+the next update until a new one is entered in the page.
 
 ### Where the password goes
 
