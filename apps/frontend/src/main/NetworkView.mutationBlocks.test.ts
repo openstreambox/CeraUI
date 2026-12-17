@@ -187,6 +187,14 @@ async function confirm(): Promise<void> {
 	await settle();
 }
 
+async function waitForConfirmationFocus(): Promise<void> {
+	// The dialog takes focus asynchronously after it opens. Let that finish
+	// before a synthetic click closes it while it is still mounted.
+	await vi.waitFor(() =>
+		expect(dialog()?.contains(document.activeElement)).toBe(true),
+	);
+}
+
 /** Runs one press and lets exactly its declared bound pass. */
 async function withinBound(
 	surface: ModemAsyncSurfaceId,
@@ -531,6 +539,7 @@ describe("Keep current settings", () => {
 		device.set(DONGLE_KEY, { matches: false });
 		await open();
 		await press(DONGLE_KEY, "keep");
+		await waitForConfirmationFocus();
 		await confirm();
 
 		expect(rpcFake.acknowledgeMutation.mock.calls).toEqual([
@@ -1449,6 +1458,7 @@ describe("a modem that leaves while its confirmation is open", () => {
 		device.set(DONGLE_KEY, { checkable: true });
 		await open();
 		await press(DONGLE_KEY, "keep");
+		await waitForConfirmationFocus();
 		device.set(DONGLE_KEY, { present: false });
 		await roster({ "0": MODEM });
 
