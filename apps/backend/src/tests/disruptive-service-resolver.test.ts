@@ -140,6 +140,62 @@ test("shutdown cancellation fences a late successful completion probe", async ()
 	expect(isDisruptiveActionPending()).toBe(true);
 });
 
+for (const outcome of ["completed", "failed"] as const) {
+	test(`a timed-out power arm reports completion only when the probe says ${outcome === "completed" ? "it completed" : "completed"}`, async () => {
+		// Given a reboot arm whose client times out and whose unit later settles.
+		const callbacks: (() => Promise<void>)[] = [];
+		setDisruptiveRetryClockForTest({
+			schedule: (run) => {
+				callbacks.push(run);
+				return () => {};
+			},
+		});
+		let settled = false;
+		let completions = 0;
+		await expect(
+			withServiceReservation(
+				async () => {
+					throw new SpawnTimeoutError("arm");
+				},
+				{
+					unit: "arm.service",
+					shutdownAction: "reboot",
+					decision: () => ({ allowed: true }),
+					onCompleted: () => {
+						completions++;
+					},
+				},
+				async () => (settled ? outcome : "in-flight"),
+			),
+		).rejects.toBeInstanceOf(SpawnTimeoutError);
+		// When the in-flight answer is followed by the settled one.
+		expect(completions).toBe(0);
+		settled = true;
+		await callbacks.shift()?.();
+		// Then only confirmed completion reports it, and only then does the
+		// reboot hold stay; a failed unit releases it without the report.
+		expect(completions).toBe(outcome === "completed" ? 1 : 0);
+		expect(isDisruptiveActionPending()).toBe(outcome === "completed");
+	});
+}
+
+test("a successful power arm reports completion once", async () => {
+	// Given a reboot arm whose client returns normally.
+	let completions = 0;
+	// When the shared seam completes it.
+	await withServiceReservation(async () => {}, {
+		unit: "arm.service",
+		shutdownAction: "reboot",
+		decision: () => ({ allowed: true }),
+		onCompleted: () => {
+			completions++;
+		},
+	});
+	// Then the completion is reported and the reboot hold stays.
+	expect(completions).toBe(1);
+	expect(isDisruptiveActionPending()).toBe(true);
+});
+
 test("positive service exception releases without probing or scheduling", async () => {
 	// Given a real positive command failure, not a client timeout.
 	let probes = 0;

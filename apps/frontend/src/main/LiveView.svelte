@@ -471,7 +471,8 @@ function startFailedMessage(code: string): string {
 // names WHAT failed and a suffix the retry state; the engine's raw diagnostic is
 // never concatenated (operators have no console; it stays in System Logs).
 // `capture_source_unavailable` is selected by its typed cause, and
-// `update_in_progress` says to start again once the update finishes.
+// `update_in_progress` says to start again once the update finishes, or, when
+// the update waits for a restart, offers Restart box.
 
 // Show error toast if start failed. Prefer the typed failure (class + retry
 // state); fall back to the legacy code-string reason. A terminal revert sets
@@ -543,7 +544,7 @@ function startFailureToast(failure: NonNullable<typeof streamingStartFailure>) {
 				close();
 			},
 			primary: {
-				label: m[`live.startFailure.action.${step}`](),
+				label: m[`live.startFailure.action.${step === 'restartForUpdate' ? 'restartBox' : step}`](),
 				activate: (onBlocked?: () => void) => {
 					if (step === 'tryAgain') {
 						if (!intent || retryQueued) return false;
@@ -580,6 +581,10 @@ function startFailureToast(failure: NonNullable<typeof streamingStartFailure>) {
 					}
 					if (step === 'restartBox') {
 						if (!canActInSession() || startAssessment.decision.state !== 'ready') return false;
+						powerOpen = true;
+					} else if (step === 'restartForUpdate') {
+						// The update's own refusal blocks Start; the restart is what ends it.
+						if (!canActInSession()) return false;
 						powerOpen = true;
 					} else if (!isCurrent()) {
 						return false;
@@ -888,6 +893,7 @@ function readStartInputs() {
 		audioSources: statusFieldIsCurrent('audio_sources') ? status?.audio_sources : undefined,
 		audioIds: statusFieldIsCurrent('asrcs') ? status?.asrcs : undefined,
 		updateRefused: updateRefusal?.source === 'live',
+		updateRestartRequired: updateRefusal?.restartRequired === true,
 		lifecycle: connected ? getStatus(true)?.stream_lifecycle : undefined,
 		optimism: startWaitingForAudioPick ? 'starting' : streamingOptimismState,
 		streaming: isStreaming,
@@ -1625,7 +1631,7 @@ const configRows = $derived<ConfigRow[]>([
 		     disclosures. Absorbs the old onboarding checklist, no-server empty-state,
 		     ServerReadiness and StreamSettingsCard. -->
 		{#if updateRefusal}
-			<UpdateRefusalBand refusal={updateRefusal} />
+			<UpdateRefusalBand onRestart={() => (powerOpen = true)} refusal={updateRefusal} />
 		{/if}
 		<IdleCockpit
 			bind:this={idleCockpit}

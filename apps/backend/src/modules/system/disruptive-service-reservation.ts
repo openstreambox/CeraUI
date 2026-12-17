@@ -29,6 +29,8 @@ export type ServiceReservationScope = {
 	readonly shutdownAction?: PowerAction;
 	readonly positiveFailure?: (error: unknown) => boolean;
 	readonly settlement?: "evidence-required";
+	/** Runs once the action is known to have completed, now or after a late probe. */
+	readonly onCompleted?: () => void;
 };
 export type ServiceCompletionProbe = (
 	scope: ServiceReservationScope,
@@ -115,6 +117,7 @@ async function resolveUncertainService(
 		switch (result) {
 			case "completed":
 				reservation.releaseAfterCompletion();
+				scope.onCompleted?.();
 				return true;
 			case "failed":
 				reservation.releaseAfterFailure();
@@ -152,7 +155,10 @@ export async function withServiceReservation<T>(
 		const result = await fn();
 		if (scope.settlement === "evidence-required")
 			await resolveUncertainService(admission.reservation, scope, probe);
-		else admission.reservation.releaseAfterCompletion();
+		else {
+			admission.reservation.releaseAfterCompletion();
+			scope.onCompleted?.();
+		}
 		return result;
 	} catch (error) {
 		if (

@@ -86,6 +86,21 @@ describe("goLiveUpdateRefusal — the live orchestrator state wins", () => {
 		expect(band?.etaMinutes).toBeUndefined();
 	});
 
+	it("refuses outside the update phases while an activation waits for a restart", () => {
+		expect(
+			goLiveUpdateRefusal(
+				{ ...wire("os-activation-armed"), startAwaitsRestart: true },
+				undefined,
+			),
+		).toEqual({
+			phase: "os-activation-armed",
+			percent: undefined,
+			etaMinutes: undefined,
+			source: "live",
+			restartRequired: true,
+		});
+	});
+
 	it("drops a stale refusal once the live state has moved on", () => {
 		expect(
 			goLiveUpdateRefusal(
@@ -112,6 +127,18 @@ describe("goLiveUpdateRefusal — an older backend without the pushed state", ()
 			percent: 100,
 			source: "refusal",
 		});
+	});
+
+	it("keeps a refusal that waits for a restart marked as such", () => {
+		expect(
+			goLiveUpdateRefusal(
+				undefined,
+				refusal({
+					updatePhase: "os-activation-armed",
+					updateRestartRequired: true,
+				}),
+			)?.restartRequired,
+		).toBe(true);
 	});
 
 	it("renders nothing for any other failure class", () => {

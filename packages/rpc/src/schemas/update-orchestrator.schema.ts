@@ -211,5 +211,8 @@ export const updateOrchestratorWireStateSchema = z.object({
 	can_check_now: z.boolean().optional(),
 	rollbackAttemptId: z.uuid().optional(),
 	inactiveSlotUnavailable: z.literal(true).optional(),
+	// An activation without a reboot ran in this process: Start stays refused
+	// until the device restarts, whatever the phase says.
+	startAwaitsRestart: z.literal(true).optional(),
 });
 export type UpdateOrchestratorWireState = z.infer<typeof updateOrchestratorWireStateSchema>;
