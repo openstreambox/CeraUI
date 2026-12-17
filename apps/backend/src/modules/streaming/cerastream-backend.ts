@@ -1898,6 +1898,8 @@ export class CerastreamBackend implements StreamingBackend {
 			schedule: this.deps.scheduleTimeout,
 			cancel: this.deps.cancelTimeout,
 			warn: (message, meta) => this.deps.logger.warn(message, meta),
+			showsNoSession: async (client) =>
+				(await askEngineSession(client)) === "none",
 		};
 	}
 

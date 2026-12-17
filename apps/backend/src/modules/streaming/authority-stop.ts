@@ -230,6 +230,11 @@ export type AuthorityIo = {
 	readonly schedule: (callback: () => void, delayMs: number) => Timer;
 	readonly cancel: (timer: Timer) => void;
 	readonly warn: (message: string, meta: Record<string, unknown>) => void;
+	/**
+	 * Whether the peer's own session read on this connection reports no
+	 * running session. Only read where the peer never re-sends its Idle.
+	 */
+	readonly showsNoSession: (client: CerastreamClient) => Promise<boolean>;
 };
 
 export function engineStopCause(cause: StreamStopCause | undefined): StopCause {
@@ -748,8 +753,30 @@ export function settleBound(
 					},
 				},
 			);
-			if (done || client !== next) observed.close();
-			else subscription = observed;
+			if (done || client !== next) {
+				observed.close();
+				return;
+			}
+			subscription = observed;
+			if (checkingHandback && !snapshot) {
+				// A peer without status snapshots sends status only on a change, so
+				// an Idle that settled before this subscription never arrives. Its
+				// reply here follows every status it sent before, and no session in
+				// it is that Idle.
+				const idle = await io.showsNoSession(next);
+				if (done || client !== next) return;
+				if (!idle) {
+					finish({ kind: "unconfirmed", reason: "release_unproven" });
+					return;
+				}
+				judge(
+					{ type: "status", seq: 0, state: "idle", streaming: false },
+					afterSweep,
+					authority,
+					sameAuthority,
+					instance,
+				);
+			}
 		} catch {
 			if (client === next) retry();
 		}

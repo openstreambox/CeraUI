@@ -55,6 +55,10 @@ import {
 	streamLiveness,
 } from "../modules/streaming/stream-session-orchestrator.ts";
 import { getIsStreaming } from "../modules/streaming/streaming.ts";
+import {
+	initShutdownProtection,
+	resetShutdownProtectionForTest,
+} from "../modules/system/shutdown-protection.ts";
 
 afterEach(async () => {
 	const query = spyOn(
@@ -100,6 +104,8 @@ type Field = {
 	 * and on each later one. Settles once each observer it answered hung up.
 	 */
 	readonly answers: () => Promise<void>;
+	/** Whether the host's logind shutdown block is held. */
+	readonly shutdownBlocked: () => boolean;
 };
 
 async function liveStreamOnEngine(
@@ -112,14 +118,24 @@ async function liveStreamOnEngine(
 		readonly scoped?: boolean;
 		/** Every RPC method the engine was asked, in order. */
 		readonly methods?: string[];
+		/** The engine sends no status on a subscription from the start. */
+		readonly silent?: boolean;
 	} = {},
 ): Promise<Field> {
 	const dir = await mkdtemp(join(tmpdir(), "elsr"));
 	const socketPath = join(dir, "s");
 	const previousConfig = getConfigFilePath();
 	setConfigFilePath(join(dir, "config.json"));
+	let shutdownBlocked = false;
+	resetShutdownProtectionForTest();
+	initShutdownProtection(() => {
+		shutdownBlocked = true;
+		return () => {
+			shutdownBlocked = false;
+		};
+	});
 	const mutations: string[] = [];
-	let engine: Engine = { streaming: false, silent: false };
+	let engine: Engine = { streaming: false, silent: hooks.silent === true };
 	let startedAt: number | undefined;
 	let breakControl: (() => Promise<void>) | undefined;
 	let sendStatus: () => void = () => {};
@@ -349,6 +365,7 @@ async function liveStreamOnEngine(
 		for (const client of clients) await client.close();
 		server.stop(true);
 		setConfigFilePath(previousConfig);
+		resetShutdownProtectionForTest();
 		await rm(dir, { recursive: true, force: true });
 	});
 
@@ -396,6 +413,7 @@ async function liveStreamOnEngine(
 			for (const [status] of observers) status();
 			await Promise.all(observers.map(([, hungUp]) => hungUp));
 		},
+		shutdownBlocked: () => shutdownBlocked,
 	};
 }
 
@@ -484,11 +502,12 @@ test("restoration that meets the silent engine in time makes its one attempt fro
 });
 
 /**
- * Since main's Stop settlement (#823), idle after a handback is not proof of
- * release. A silent engine never reports one, so the operator's Stop runs to
- * the Stop deadline and reports it unconfirmed: the session stays
- * reconciling, armed and marked, and no stream end is recorded. Only an
- * engine that answers again releases it, as the next test needs.
+ * A silent engine never re-sends an Idle that settled before the Stop's
+ * release check subscribed, so the check reads the engine's own session. One
+ * that still names a session, or cannot report one, leaves the operator's
+ * Stop unconfirmed: the session stays reconciling, armed, marked and
+ * shutdown-blocked, and no stream end is recorded. Only an engine that
+ * answers again releases it.
  */
 const UNCONFIRMED_STOP_TEST_MS = STOP_DEADLINE_MS + 5_000;
 async function expectUnconfirmedStop(field: Field): Promise<void> {
@@ -496,22 +515,53 @@ async function expectUnconfirmedStop(field: Field): Promise<void> {
 	try {
 		expect(await stopStreamSession("operator")).toEqual({
 			result: "stop_failed",
-			reason: "stop_timeout",
+			reason: "release_unproven",
 		});
 		expect(getStreamSessionSnapshot().state).toBe("reconciling");
 		expect(getIsStreaming()).toBe(true);
 		expect(existsSync(otaStreamingMarkerPath())).toBe(true);
+		expect(field.shutdownBlocked()).toBe(true);
 		expect(
 			emit.mock.calls.filter(([code]) => code === "stream_stopped"),
 		).toEqual([]);
 	} finally {
 		emit.mockRestore();
-		// Its Idle ends the Stop's pending release check; the reconcile an
-		// engine reconnect runs then takes it as the admission handback.
+		// The reconcile an engine reconnect runs takes its Idle as the
+		// admission handback.
 		await field.answers();
 		await reconcileStreamSession();
 	}
 	expect(getStreamSessionSnapshot().state).toBe("idle");
+}
+
+/**
+ * A silent engine that answers the operator's Stop with Idle and reports no
+ * session settles it once the sweep ran. The marker and the shutdown block
+ * go with it.
+ */
+async function expectConfirmedStop(field: Field): Promise<void> {
+	const emit = spyOn(events, "emitEvent");
+	let confirmed = false;
+	try {
+		expect(await stopStreamSession("operator")).toEqual({ result: "stopped" });
+		expect(field.mutations.at(-1)).toBe("stop");
+		expect(getStreamSessionSnapshot().state).toBe("idle");
+		expect(getIsStreaming()).toBe(false);
+		expect(existsSync(otaStreamingMarkerPath())).toBe(false);
+		expect(field.shutdownBlocked()).toBe(false);
+		expect(
+			emit.mock.calls.filter(([code]) => code === "stream_stopped"),
+		).toHaveLength(1);
+		confirmed = true;
+	} finally {
+		emit.mockRestore();
+		if (!confirmed) {
+			// Release a held session as the unconfirmed case does, so the next
+			// test starts from Idle and reports its own failure, not a busy Start.
+			await field.answers();
+			await reconcileStreamSession();
+		}
+	}
 }
 
 test(
@@ -530,10 +580,11 @@ test(
 		expect(getStreamSessionSnapshot().state).toBe("reconciling");
 		expect(getIsStreaming()).toBe(true);
 		expect(existsSync(otaStreamingMarkerPath())).toBe(true);
+		expect(field.shutdownBlocked()).toBe(true);
 		expect(field.launches()).toBe(0);
 
-		// The band's Stop cannot confirm a release from a silent engine.
-		await expectUnconfirmedStop(field);
+		// The band's Stop reaches the engine, which answers it with Idle.
+		await expectConfirmedStop(field);
 	},
 	UNCONFIRMED_STOP_TEST_MS,
 );
@@ -574,9 +625,10 @@ test(
 
 		expect(getStreamSessionSnapshot().state).not.toBe("idle");
 		expect(existsSync(otaStreamingMarkerPath())).toBe(true);
+		expect(field.shutdownBlocked()).toBe(true);
 		expect(field.launches()).toBe(0);
 		senderGone();
-		await expectUnconfirmedStop(field);
+		await expectConfirmedStop(field);
 	},
 	UNCONFIRMED_STOP_TEST_MS,
 );
@@ -596,6 +648,17 @@ test(
 		expect(getStreamSessionSnapshot().state).toBe("reconciling");
 		expect(existsSync(otaStreamingMarkerPath())).toBe(true);
 		await expectUnconfirmedStop(field);
+	},
+	UNCONFIRMED_STOP_TEST_MS,
+);
+
+test(
+	"an operator Stop on an engine that never re-sends its Idle settles and lifts the shutdown block",
+	async () => {
+		const field = await liveStreamOnEngine({ silent: true });
+		expect(getStreamSessionSnapshot().state).toBe("streaming");
+		expect(field.shutdownBlocked()).toBe(true);
+		await expectConfirmedStop(field);
 	},
 	UNCONFIRMED_STOP_TEST_MS,
 );

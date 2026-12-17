@@ -288,12 +288,12 @@
 				{
 					"path": "stop_restart_required",
 					"types": ["false", "true"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+					"decision": "needed: typed scalar or closed enum"
 				},
 				{
 					"path": "stop_restart_recovered",
 					"types": ["false", "true"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+					"decision": "needed: typed scalar or closed enum"
 				}
 			]
 		},
@@ -310,12 +310,12 @@
 				{
 					"path": "stop_restart_required",
 					"types": ["false", "true"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+					"decision": "needed: typed scalar or closed enum"
 				},
 				{
 					"path": "stop_restart_recovered",
 					"types": ["false", "true"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+					"decision": "needed: typed scalar or closed enum"
 				}
 			]
 		},
@@ -332,12 +332,12 @@
 				{
 					"path": "stop_restart_required",
 					"types": ["false", "true"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+					"decision": "needed: typed scalar or closed enum"
 				},
 				{
 					"path": "stop_restart_recovered",
 					"types": ["false", "true"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+					"decision": "needed: typed scalar or closed enum"
 				}
 			]
 		},
@@ -1333,6 +1333,245 @@
 			"message": "\"status\"",
 			"fields": [
 				{
+					"path": "updating",
+					"types": ["null"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "update_state.kind",
+					"types": [
+						"\"idle\"",
+						"\"checking\"",
+						"\"check_failed\"",
+						"\"available\"",
+						"\"downloading\"",
+						"\"installing\"",
+						"\"update_preflight_failed\"",
+						"\"success\"",
+						"\"failed\""
+					],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "update_state.checked_at",
+					"types": ["undefined", "number"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "update_state.reachability",
+					"types": ["undefined"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "update_state.reachability.ipv4",
+					"types": [
+						"\"ok\"",
+						"\"unknown\"",
+						"\"blocked\"",
+						"\"no_route\"",
+						"\"dns_failed\"",
+						"\"captive\"",
+						"\"probe_unavailable\"",
+						"\"credentials_invalid\""
+					],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "update_state.reachability.ipv6",
+					"types": [
+						"\"ok\"",
+						"\"unknown\"",
+						"\"blocked\"",
+						"\"no_route\"",
+						"\"dns_failed\"",
+						"\"captive\"",
+						"\"probe_unavailable\"",
+						"\"credentials_invalid\""
+					],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "update_state.reachability.used",
+					"types": ["\"any\"", "\"ipv4\"", "\"ipv6\"", "\"none\""],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "update_state.reason",
+					"types": [
+						"\"refresh_failed\"",
+						"\"discovery_failed\"",
+						"\"repos_unreachable\"",
+						"\"captive_portal\"",
+						"\"dpkg_interrupted\"",
+						"string"
+					],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "update_state.identity.version",
+					"types": ["string"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "update_state.identity.packages[]",
+					"types": ["string"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "update_state.package_count",
+					"types": ["number"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "update_state.download_size",
+					"types": ["undefined", "string"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "update_state.packages",
+					"types": ["undefined"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "update_state.packages[].name",
+					"types": ["string"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "update_state.packages[].version",
+					"types": ["undefined", "string"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "update_state.packages[].origin",
+					"types": ["undefined", "string"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "update_state.packages[].layer",
+					"types": ["undefined", "\"app\"", "\"platform\""],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "update_state.packages[].kept_back",
+					"types": ["undefined", "true"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "update_state.packages[].actionable",
+					"types": ["undefined", "false", "true"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "update_state.actionable_count",
+					"types": ["undefined", "number"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "update_state.progress.downloading",
+					"types": ["number"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "update_state.progress.unpacking",
+					"types": ["number"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "update_state.progress.setting_up",
+					"types": ["number"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "update_state.progress.total",
+					"types": ["number"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "update_state.progress.percent",
+					"types": ["undefined", "number"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "update_state.progress.targets",
+					"types": ["undefined"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "update_state.progress.targets[].name",
+					"types": ["string"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "update_state.progress.targets[].version",
+					"types": ["string"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "update_state.progress.targets[].arch",
+					"types": ["string"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "update_state.progress.targets[].from",
+					"types": ["undefined", "string"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "update_state.progress.run",
+					"types": ["undefined", "number"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "update_state.progress.result",
+					"types": ["undefined", "string", "number"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "update_state.identity",
+					"types": ["undefined"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "update_state.preflight_reason",
+					"types": [
+						"\"insufficient_space\"",
+						"\"apt_config_failed\"",
+						"\"archive_path_invalid\"",
+						"\"probe_failed\"",
+						"\"probe_no_uri_rows\"",
+						"\"probe_uri_size_malformed\"",
+						"\"probe_delta_malformed\"",
+						"\"stat_failed\"",
+						"\"statfs_failed\"",
+						"\"value_out_of_range\"",
+						"\"pre_clean_failed\""
+					],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "update_state.cleanup_warning",
+					"types": ["undefined", "\"post_clean_failed\""],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "update_state.failure_id",
+					"types": ["undefined", "string"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "update_state.retryable",
+					"types": ["undefined", "true"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				}
+			]
+		},
+		{
+			"source": "apps/backend/src/modules/system/software-updates.ts",
+			"call": "broadcastMsg",
+			"message": "\"status\"",
+			"fields": [
+				{
 					"path": "available_updates",
 					"types": ["null"],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
@@ -2961,245 +3200,6 @@
 				{
 					"path": "updating.result",
 					"types": ["string", "0"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "update_state.kind",
-					"types": [
-						"\"idle\"",
-						"\"checking\"",
-						"\"check_failed\"",
-						"\"available\"",
-						"\"downloading\"",
-						"\"installing\"",
-						"\"update_preflight_failed\"",
-						"\"success\"",
-						"\"failed\""
-					],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "update_state.checked_at",
-					"types": ["undefined", "number"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "update_state.reachability",
-					"types": ["undefined"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "update_state.reachability.ipv4",
-					"types": [
-						"\"ok\"",
-						"\"unknown\"",
-						"\"blocked\"",
-						"\"no_route\"",
-						"\"dns_failed\"",
-						"\"captive\"",
-						"\"probe_unavailable\"",
-						"\"credentials_invalid\""
-					],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "update_state.reachability.ipv6",
-					"types": [
-						"\"ok\"",
-						"\"unknown\"",
-						"\"blocked\"",
-						"\"no_route\"",
-						"\"dns_failed\"",
-						"\"captive\"",
-						"\"probe_unavailable\"",
-						"\"credentials_invalid\""
-					],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "update_state.reachability.used",
-					"types": ["\"any\"", "\"ipv4\"", "\"ipv6\"", "\"none\""],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "update_state.reason",
-					"types": [
-						"\"refresh_failed\"",
-						"\"discovery_failed\"",
-						"\"repos_unreachable\"",
-						"\"captive_portal\"",
-						"\"dpkg_interrupted\"",
-						"string"
-					],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "update_state.identity.version",
-					"types": ["string"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "update_state.identity.packages[]",
-					"types": ["string"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "update_state.package_count",
-					"types": ["number"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "update_state.download_size",
-					"types": ["undefined", "string"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "update_state.packages",
-					"types": ["undefined"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "update_state.packages[].name",
-					"types": ["string"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "update_state.packages[].version",
-					"types": ["undefined", "string"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "update_state.packages[].origin",
-					"types": ["undefined", "string"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "update_state.packages[].layer",
-					"types": ["undefined", "\"app\"", "\"platform\""],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "update_state.packages[].kept_back",
-					"types": ["undefined", "true"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "update_state.packages[].actionable",
-					"types": ["undefined", "false", "true"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "update_state.actionable_count",
-					"types": ["undefined", "number"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "update_state.progress.downloading",
-					"types": ["number"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "update_state.progress.unpacking",
-					"types": ["number"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "update_state.progress.setting_up",
-					"types": ["number"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "update_state.progress.total",
-					"types": ["number"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "update_state.progress.percent",
-					"types": ["undefined", "number"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "update_state.progress.targets",
-					"types": ["undefined"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "update_state.progress.targets[].name",
-					"types": ["string"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "update_state.progress.targets[].version",
-					"types": ["string"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "update_state.progress.targets[].arch",
-					"types": ["string"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "update_state.progress.targets[].from",
-					"types": ["undefined", "string"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "update_state.progress.run",
-					"types": ["undefined", "number"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "update_state.progress.result",
-					"types": ["undefined", "string", "number"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "update_state.identity",
-					"types": ["undefined"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "update_state.preflight_reason",
-					"types": [
-						"\"insufficient_space\"",
-						"\"apt_config_failed\"",
-						"\"archive_path_invalid\"",
-						"\"probe_failed\"",
-						"\"probe_no_uri_rows\"",
-						"\"probe_uri_size_malformed\"",
-						"\"probe_delta_malformed\"",
-						"\"stat_failed\"",
-						"\"statfs_failed\"",
-						"\"value_out_of_range\"",
-						"\"pre_clean_failed\""
-					],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "update_state.cleanup_warning",
-					"types": ["undefined", "\"post_clean_failed\""],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "update_state.failure_id",
-					"types": ["undefined", "string"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
-					"path": "update_state.retryable",
-					"types": ["undefined", "true"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				}
-			]
-		},
-		{
-			"source": "apps/backend/src/modules/system/software-updates.ts",
-			"call": "broadcastMsg",
-			"message": "\"status\"",
-			"fields": [
-				{
-					"path": "updating",
-					"types": ["null"],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
 				},
 				{
@@ -10943,6 +10943,11 @@
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
 				},
 				{
+					"path": "update_orchestrator.inactiveSlotUnavailable",
+					"types": ["undefined", "true"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
 					"path": "ssh",
 					"types": ["undefined"],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
@@ -12025,12 +12030,12 @@
 				{
 					"path": "stop_restart_required",
 					"types": ["false", "true"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+					"decision": "needed: typed scalar or closed enum"
 				},
 				{
 					"path": "stop_restart_recovered",
 					"types": ["false", "true"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+					"decision": "needed: typed scalar or closed enum"
 				},
 				{
 					"path": "stop_authority",
@@ -17180,6 +17185,11 @@
 					"path": "update_orchestrator.rollbackAttemptId",
 					"types": ["undefined", "string"],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "update_orchestrator.inactiveSlotUnavailable",
+					"types": ["undefined", "true"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
 				}
 			]
 		},
@@ -20350,7 +20360,7 @@
 		"apps/backend/src/modules/streaming/audio.ts": "250a8895dd30e02a46009a88b5b62b638ab325563f4ef82aa370f15920fa52dd",
 		"apps/backend/src/modules/streaming/auto-audio.ts": "2df481e49704f2998dae50fc328b9bcccfe79983352308df41d614c3309fda96",
 		"apps/backend/src/modules/streaming/capabilities.ts": "4ef50d3ab986628b127be8bb2a548438e3f60dc6b76a580ef586d8b8455adc3e",
-		"apps/backend/src/modules/streaming/cerastream-backend.ts": "1c26110e511f5fd1e336072850fbbd9f274a241bcc70a7397a5783f708bad7a9",
+		"apps/backend/src/modules/streaming/cerastream-backend.ts": "e712dc8475cd68a739a4915d05bd69a603e55ae9336961995031db3bf79a1319",
 		"apps/backend/src/modules/streaming/config-change-bridge.ts": "00a2e3edfe2a5972969d1a8e29263489fb4dfea7aaf0257f9e70a43e6164dd34",
 		"apps/backend/src/modules/streaming/connection-restarting.ts": "61efbdeb6bfa9a171a1225473cd0b0eaa43679033ffee7496fe8c47f4ca82c25",
 		"apps/backend/src/modules/streaming/devices.ts": "451e0a5c23063f83f2e7024267dd4156910f735a4203e8e889de07b80cf4aec3",
@@ -20382,7 +20392,7 @@
 		"apps/backend/src/modules/system/software-updates.ts": "56299d73832143e8cf5e38f41078f0a61300c592113cc02069374c24b3ffd67d",
 		"apps/backend/src/modules/system/ssh.ts": "25d3f0b6e553297039110c02747f90364573e81e69167e154cf87fe8f714e84c",
 		"apps/backend/src/modules/system/tailscale.ts": "b2731b7eed6258db2efef8de0187b03dbf66cdeed37cee035f4c5788dc7f2fdf",
-		"apps/backend/src/modules/system/update-orchestrator/runtime.ts": "3018a19cd64bc1cd414591e6c3b28ffab75799659628ca62d4c686d6e8e696bf",
+		"apps/backend/src/modules/system/update-orchestrator/runtime.ts": "a6aa4baed451768dbe6c1397295ef4bb96bc1da2818a60870aad18f1954a71be",
 		"apps/backend/src/modules/ui/notifications.ts": "27391dfacad50ec26b4ee77357d35bdd85fb067d39de88b6a5d4f0b4dd9a52b5",
 		"apps/backend/src/modules/ui/status.ts": "c98e5c1840c12c039004a8fc3eed45768a8994bab8b04ebe7acff32b4ec1e72f",
 		"apps/backend/src/modules/wifi/wifi-adapter-mode-outcome.ts": "e2c3ce9b12f5eba0d9a91779327bb0990eb240656dcf5aa8d6b160e974700cac",
@@ -20394,7 +20404,7 @@
 		"apps/backend/src/rpc/compat.ts": "72b36615b97ab0a66ff668280a088fcef088de4dbf9c4546bd8694bf0373969c",
 		"apps/backend/src/rpc/config-broadcast.ts": "9301d4256ee85dc5f0fe1a1d5af1f058ad39aa085bf4e9cccb007ecbf0f22e77",
 		"apps/backend/src/rpc/procedures/network.procedure.ts": "a44dfdcbe37ac32f9c65392671072332b072e50b841344e13dc467954d207640",
-		"apps/backend/src/rpc/procedures/streaming.procedure.ts": "1c1d7e096191c210d1d015067eae93d942eef82be1c871916fa30bd6ff306f3d",
+		"apps/backend/src/rpc/procedures/streaming.procedure.ts": "4936ac9169c5ab90e49dbdf48d9b484178f63ae97a87e5f43e2209a50e21e0b7",
 		"bun.lock": "916d8be76dbfdd751f7c9478cedf6694d1270da2f198a800801e9664f9eddfbc",
 		"packages/rpc/src/schemas/addons.schema.ts": "4d03862d5f9a8a2353a37ece742a96213d926e0e7ddc735b98329959dbb22ae6",
 		"packages/rpc/src/schemas/audio-level.schema.ts": "eb4bd01a1d605776e8f11eab8c8acb5f8333c6868e0bbab5802a4118f507a225",
@@ -20411,10 +20421,10 @@
 		"packages/rpc/src/schemas/relay.schema.ts": "75c9b2c3e5fe91e86fc9a57280c597f9590e35ce2c1a6739c3af6ba4a22453f5",
 		"packages/rpc/src/schemas/sources-visibility.schema.ts": "254330ea41e6a19f57b8f1959e1bec7f996d7283dc7deb75f740fcbed4659313",
 		"packages/rpc/src/schemas/sources.schema.ts": "7ba666e38cfd64c5627aa8d5bbf7013bec162ae43f9c4dcdfb7cbe3c7f75eb88",
-		"packages/rpc/src/schemas/status.schema.ts": "ece8a15cc3fe6d5d6f1abb4bbef2e8cd875122b32f1423f390b8192abdbf62a0",
-		"packages/rpc/src/schemas/streaming.schema.ts": "8b050ffb704ed09579b1d5f03a484efca4bc36627c0a23bc1549b28e25769ea7",
+		"packages/rpc/src/schemas/status.schema.ts": "1cca84ea5696a03f8f0927ab44d87ba9ba902ebb08c2dca3c0d6ad5301f27ef9",
+		"packages/rpc/src/schemas/streaming.schema.ts": "503f86935993ed6f9a9b260fc00a385c3096b1e055308d703b691782792a4f34",
 		"packages/rpc/src/schemas/system.schema.ts": "8578407a6b6647c678be7d19a977a3d795fc62f6767ba5cd1f91c0cb937085e9",
-		"packages/rpc/src/schemas/update-orchestrator.schema.ts": "ac5e6859c7723d4381f1502246d9778262c663d80d06b5b2eb5aaf1796da5613",
+		"packages/rpc/src/schemas/update-orchestrator.schema.ts": "b57b331176794f639fd24a5de409bef99cb161039aeb29486a2d7a0508b16a85",
 		"packages/rpc/src/schemas/usb-devices.schema.ts": "0d840933a0d31877d51fd2bf6b91469ec890e96103714c2ee9bf4aaa539cdb7c",
 		"packages/rpc/src/schemas/usb-helper.schema.ts": "08cbf5027f8a0b6ce74de10472ba28efacdd2dfb873846b7eaacf5aaa28713a0",
 		"packages/rpc/src/schemas/wifi.schema.ts": "534af056676dd8aacb0fb9bc6496b1f6714446b9c289028b16bce7c9f33bd20b"

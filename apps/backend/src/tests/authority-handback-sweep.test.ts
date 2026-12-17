@@ -55,6 +55,7 @@ function io(
 		schedule: (callback, ms) => setTimeout(callback, Math.min(ms, 1_000)),
 		cancel: (timer) => clearTimeout(timer),
 		warn: () => {},
+		showsNoSession: async () => false,
 	};
 }
 

@@ -125,6 +125,20 @@ const first = (named: Record<string, Promise<unknown>>) =>
 		Object.entries(named).map(([name, promise]) => promise.then(() => name)),
 	);
 
+/**
+ * A flight that only a fired deadline can settle gets that deadline after a
+ * quiet wait, so a hang fails on its outcome rather than on the test timeout.
+ */
+async function unaided<T>(
+	flight: Promise<T>,
+	clock: ReturnType<typeof fakeClock>,
+	deadlineMs: number,
+): Promise<T> {
+	if ((await first({ flight, quiet: Bun.sleep(3_000) })) === "quiet")
+		clock.fire(deadlineMs);
+	return flight;
+}
+
 const config = {
 	max_br: 8000,
 	balancer: "adaptive" as const,
@@ -149,6 +163,7 @@ async function stage(
 		readonly legacyRetiring?: boolean;
 		readonly legacyUntypedRefusal?: boolean;
 		readonly instance?: string | undefined;
+		readonly statusSnapshot?: boolean;
 		readonly beforeConnect?: () => void;
 		readonly onConnect?: (client: Awaited<ReturnType<typeof connect>>) => void;
 		readonly retire?: Promise<void>;
@@ -1899,6 +1914,61 @@ test.each(["streaming", "stopping"] as const)(
 		expect(s.engine.stops()).toHaveLength(2);
 	},
 );
+
+/** A pre-0.22 engine: no lifecycle authority, no instance, status only on change. */
+const legacyQuiet = {
+	authority: false,
+	instance: undefined,
+	statusSnapshot: false,
+} as const;
+
+test("legacy engine without status snapshots / an operator Stop confirms on its Idle reply, the sweep and no session", async () => {
+	const s = await stage(legacyQuiet);
+	expect((await s.start()).result).toBe("started");
+	expect(s.marked()).toBe(true);
+	expect(
+		await unaided(s.session.stop("operator"), s.clock, STOP_DEADLINE_MS),
+	).toEqual({ result: "stopped" });
+	expect(s.session.snapshot().state).toBe("idle");
+	expect(s.marked()).toBe(false);
+	expect(s.confirmedStops).toMatchObject([{ cause: "operator" }]);
+	expect(s.engine.stops()).toEqual([{}]);
+	expect(s.sweeps).toHaveLength(1);
+	expect((await s.start()).result).toBe("started");
+});
+
+test("legacy engine without status snapshots / a Stop with a hold present settles once teardown is done and the pipeline is gone", async () => {
+	const s = await stage(legacyQuiet);
+	expect((await s.start()).result).toBe("started");
+	// A session the engine still reports behind its Idle reply leaves the
+	// admission check unproven, so the Stop is held.
+	const release = s.holdSweep();
+	const stopped = s.session.stop("operator");
+	await s.sweepStarted;
+	s.engine.setFacts(liveY, false);
+	release();
+	expect(await unaided(stopped, s.clock, STOP_DEADLINE_MS)).toMatchObject({
+		result: "stop_failed",
+	});
+	expect(s.marked()).toBe(true);
+	expect(await s.start()).toMatchObject({ result: "busy" });
+	// Teardown finished without an edge this process heard.
+	s.engine.setFacts(vacantFacts, false);
+	expect(
+		await unaided(s.session.stop("operator"), s.clock, STOP_DEADLINE_MS),
+	).toEqual({
+		result: "stop_failed",
+		reason: "release_unproven",
+		confirmation: "unconfirmed",
+	});
+	expect(s.session.snapshot().state).toBe("idle");
+	expect(s.marked()).toBe(false);
+	expect(s.log).toContain("handback-unconfirmed");
+	expect(s.confirmedStops).toEqual([]);
+	expect(s.engine.stops()).toEqual([{}]);
+	expect(s.sweeps).toHaveLength(1);
+	expect((await s.start()).result).toBe("started");
+});
 
 test("a replacement's vacant Idle during the initial legacy sweep reopens admission without confirming the Stop", async () => {
 	const s = await stage({ authority: false, instance: undefined });
