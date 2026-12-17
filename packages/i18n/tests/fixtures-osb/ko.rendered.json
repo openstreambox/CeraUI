@@ -4,5 +4,6 @@
 	"live.networkIngest.subtitle": "송출 기기를 CeraUI에 표시된 송출 주소와 같은 네트워크에 연결하세요.",
 	"network.view.totalBandwidth": "전체 트래픽",
 	"settings.deviceHealth.cores.headlineEncoding": "인코더 사용 중",
-	"settings.pairing.scanToPair": "또는 이 QR 코드를 스캔하여 바로 페어링하세요."
+	"settings.pairing.scanToPair": "또는 이 QR 코드를 스캔하여 바로 페어링하세요.",
+	"wifiSelector.error.connectionFailedDescription": "Wi-Fi 네트워크에 연결할 수 없습니다. 다시 시도하거나 다른 네트워크를 선택하세요."
 }

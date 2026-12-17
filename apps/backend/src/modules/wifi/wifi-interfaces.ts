@@ -278,9 +278,10 @@ export type BaseWifiInterface = {
 	  `4G-UFI-611A`: the delete succeeded and the UI was indistinguishable from a
 	  Forget that had done nothing.
 
-	  It stays OFF the wire. The frontend acts on one uuid and the schema is
-	  unchanged; only `wifiForget` reads this, because only Forget means "remove
-	  this network", where connect/disconnect mean "act on this connection".
+	  It stays OFF the wire. The frontend acts on one uuid per SSID and the schema
+	  is unchanged: the active profile if it is listed here, else the one in
+	  `saved`. Forget reads all of them, because it means "remove this network",
+	  where connect/disconnect mean "act on this connection".
 	*/
 	savedAll: Record<SSID, ConnectionUUID[]>;
 	removed?: true;
@@ -532,6 +533,27 @@ export function resetWifiInterfaceDiscoveryForTest(): void {
 	nonWifiIfnames.clear();
 	apFallbackLogged.clear();
 	apEvidenceRechecked.clear();
+	savedListsStale = false;
+}
+
+/*
+  Saved profiles bound by interface name belong to the old name, so a row that
+  takes another name drops its saved list. The flag makes discovery rebuild the
+  lists, and stays set until a rebuild has read every profile and committed.
+*/
+let savedListsStale = false;
+
+function renameWifiInterface(
+	wifiInterface: WifiInterface,
+	ifname: string,
+): boolean {
+	if (wifiInterface.ifname === ifname) return false;
+	wifiInterface.ifname = ifname;
+	wifiInterface.saved = {};
+	wifiInterface.savedAll = {};
+	wifiInterface.savedKeyMgmt = {};
+	savedListsStale = true;
+	return true;
 }
 
 export function recordDegradedWifiInterface(
@@ -551,7 +573,7 @@ export function recordDegradedWifiInterface(
 		(registryKey === undefined || registryKey === previous?.[0])
 	) {
 		delete existing.removed;
-		existing.ifname = ifname;
+		renameWifiInterface(existing, ifname);
 		existing.degradedReason = reason;
 		return existing;
 	}
@@ -1358,8 +1380,7 @@ async function discoverWifiDevices({
 							if (permanentMacResolved) delete wifiInterface.degradedReason;
 							else wifiInterface.degradedReason = "permanent-mac-unresolved";
 
-							if (ifname !== wifiInterface.ifname) {
-								wifiInterface.ifname = ifname;
+							if (renameWifiInterface(wifiInterface, ifname)) {
 								statusChange = true;
 							}
 							const conn = connectionWithAddress();
@@ -1821,10 +1842,12 @@ async function discoverWifiDevices({
 	}
 	withdrawStaleRows();
 
-	if (newDevices) {
+	if (newDevices || savedListsStale) {
 		await wifiUpdateSavedConns(
 			signal,
-			undefined,
+			() => {
+				savedListsStale = false;
+			},
 			undefined,
 			readInventory,
 			admitted,

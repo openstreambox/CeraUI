@@ -4,5 +4,6 @@
 	"live.networkIngest.subtitle": "Connect the sender to the network for the publish address shown in CeraUI.",
 	"network.view.totalBandwidth": "All traffic",
 	"settings.deviceHealth.cores.headlineEncoding": "Encoder busy",
-	"settings.pairing.scanToPair": "Or scan this QR code to pair instantly."
+	"settings.pairing.scanToPair": "Or scan this QR code to pair instantly.",
+	"wifiSelector.error.connectionFailedDescription": "Unable to connect to the Wi-Fi network. Try again, or choose another network."
 }
