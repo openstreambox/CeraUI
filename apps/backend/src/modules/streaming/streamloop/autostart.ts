@@ -182,6 +182,7 @@ export async function autoStartStream(
 				startAudio,
 				config,
 				c.relaySelectionCurrent,
+				c.receiver,
 			);
 			if (!launched.success) {
 				throw new StreamStartFailure(

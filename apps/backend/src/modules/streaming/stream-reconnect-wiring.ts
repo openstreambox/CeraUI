@@ -9,6 +9,7 @@
 import { randomUUID } from "node:crypto";
 
 import { logger } from "../../helpers/logger.ts";
+import { onConfigSaved } from "../config-save-listeners.ts";
 import { onOperatorStopIntent } from "./operator-stop-intent.ts";
 import {
 	createStreamReconnect,
@@ -29,6 +30,8 @@ let building: Promise<StreamReconnect> | undefined;
 /** The links a launch would bond for `receiver`; set by `build`. */
 let linkSourcesFor: (receiver: string | undefined) => readonly string[] =
 	() => [];
+
+onConfigSaved(() => instance?.savedLaunchChanged());
 
 /** The window's state for every status snapshot; `null` without one. */
 export function getStreamReconnectStatus(): StreamReconnectStatus | null {
@@ -73,7 +76,12 @@ async function build(): Promise<StreamReconnect> {
 		{ restartStart, CONNECTION_RESTART_FAILED },
 		{ broadcastMsg },
 		{ notificationBroadcast, notificationRemove },
-		{ clearArmedStreamMarker, holdArmedStreamMarker },
+		{
+			clearArmedStreamMarker,
+			holdArmedStreamMarker,
+			matchesArmedStreamConfig,
+			readArmedStreamMarker,
+		},
 		{ armStreamRestoration, captureArmedStreamConfig },
 		{
 			networkInputOfPipeline,
@@ -167,12 +175,17 @@ async function build(): Promise<StreamReconnect> {
 		publisherAway: networkInputPublisherAway,
 		inputLikelyEmpty: networkInputLikelyEmpty,
 		disarmRestoration: () => clearArmedStreamMarker(),
-		// This window's retries start from the saved settings, so its rearm records
-		// those, not the request of an attempt that did not start the stream.
 		rearmRestoration: () => {
-			armStreamRestoration({
-				captureConfig: () => captureArmedStreamConfig("saved"),
-			});
+			const marker = readArmedStreamMarker();
+			if (marker?.plannedShutdown !== undefined) return;
+			const config = captureArmedStreamConfig("saved");
+			if (
+				marker !== undefined &&
+				marker.attempt === undefined &&
+				matchesArmedStreamConfig(marker.config, config)
+			)
+				return;
+			armStreamRestoration({ captureConfig: () => config });
 		},
 		holdRestoration: () => holdArmedStreamMarker(),
 		log: (event, meta) => logger.info("stream reconnect", { event, ...meta }),

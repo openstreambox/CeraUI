@@ -32,10 +32,9 @@ import {
 	resetActivePassthrough,
 } from "../active-passthrough.ts";
 import {
-	amendLaunchedAudio,
 	LAUNCHED_CAPTURE_KEYS,
 	pinLaunchedAudio,
-	pinLaunchedCapture,
+	pinPreparedCapture,
 } from "../armed-stream-marker.ts";
 import {
 	type AudioIdentityEvidence,
@@ -93,11 +92,13 @@ import {
 import {
 	assertStreamLaunchOwnership,
 	currentProfileRestart,
+	currentStreamLaunchOwner,
 	noteConfirmedLaunchSource,
 	recordAcceptedStreamProfile,
 } from "../stream-launch-ownership.ts";
 import { streamProfileOf } from "../stream-profile.ts";
 import { getStreamingBackend } from "../streaming-engine.ts";
+import type { StreamReceiverSelection } from "../transport/resolve-endpoint.ts";
 import { srtlaSendExec } from "./exec-paths.ts";
 import { resolveLaunchConfig } from "./launch-config.ts";
 import { resolveProcessError } from "./process-error-patterns.ts";
@@ -203,7 +204,9 @@ export async function maybeProbeAudioSource(
  * is not that — a save with no `apply_now` persists a restart-requiring field
  * while the live session keeps encoding the previous one, so restoring from disk
  * would apply an edit the operator deferred to their next start. Absent (every
- * other caller), the live config is read exactly as before.
+ * other caller), the live capture config is read here. When a caller has
+ * selected a receiver, that selection travels with the destination used by
+ * the sender.
  *
  * `startAudio` is the audio configuration the Start was pressed with. Nothing here
  * reads the saved one: a save made meanwhile counts for the next Start. It has no
@@ -220,6 +223,7 @@ export async function startStream(
 	startAudio: StartAudio,
 	snapshot?: RuntimeConfig,
 	relaySelectionCurrent?: () => boolean,
+	receiver?: StreamReceiverSelection,
 ): Promise<StartStreamResult> {
 	assertStreamLaunchOwnership();
 	// The press's own snapshot when it pinned one, else the saved config.
@@ -229,6 +233,7 @@ export async function startStream(
 			...configOverride,
 			composition: configOverride.composition,
 		}),
+		...receiver,
 		...startAudio.config,
 	});
 	// The capture this Start checks below is the one it launches.
@@ -458,15 +463,16 @@ export async function startStream(
 		});
 		assertStreamLaunchOwnership();
 
-		// Its commit records this capture, whatever is saved by then.
-		pinLaunchedCapture(
-			Object.fromEntries(
-				LAUNCHED_CAPTURE_KEYS.map((key) => [key, launchConfig[key]]),
-			),
+		const capture = Object.fromEntries(
+			LAUNCHED_CAPTURE_KEYS.map((key) => [key, launchConfig[key]]),
 		);
-		// Its layout goes with it: a rearm records the layout beside this capture,
-		// also when this Start fails before it pins its request below.
-		amendLaunchedAudio({ composition: launchConfig.composition });
+		// A rearm can use this capture and layout even if Start fails before
+		// dispatch. Until then, the preceding request and its capture stay paired.
+		const pinDispatchedCapture = pinPreparedCapture(
+			capture,
+			launchConfig.composition,
+		);
+		const ownsLaunch = currentStreamLaunchOwner();
 		// Live bitrate is read for ordinary dispatch; restoration uses the marker.
 		const dispatched =
 			configOverride === undefined
@@ -537,6 +543,7 @@ export async function startStream(
 						audio_physical_ids: resolved.audio_physical_ids,
 						audio_unverified_ids: resolved.audio_unverified_ids,
 					});
+					pinDispatchedCapture();
 					return { asrc: resolved.asrc, audio_inputs: resolved.audio_inputs };
 				},
 			},
@@ -544,6 +551,9 @@ export async function startStream(
 		);
 		noteConfirmedLaunchSource(dispatched);
 		recordAcceptedStreamProfile(dispatchedProfile);
+		// Adapters without a dispatch callback can pin on success. A cancellation
+		// leaves the outcome and cleanup to the session supervisor.
+		if (ownsLaunch()) pinDispatchedCapture();
 	} catch (error) {
 		await transaction.rollback();
 		if (

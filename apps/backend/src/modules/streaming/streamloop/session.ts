@@ -483,6 +483,7 @@ export async function start(
 			startAudio,
 			c.snapshot,
 			c.relaySelectionCurrent,
+			c.receiver,
 		);
 	} catch (err) {
 		if (sessionResources?.generation === generation) {

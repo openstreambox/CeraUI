@@ -42,6 +42,7 @@ function fixture(
 	let nextStart: (() => Promise<StartResult>) | undefined = options.start;
 	/** Restoration's marker, by name: the session's own until something arms another. */
 	const markers: { armed: string | undefined } = { armed: "session" };
+	let nextMarker = "rearmed";
 	const deps: StreamReconnectDeps = {
 		now: () => clock,
 		schedule: (run, ms) => {
@@ -97,7 +98,7 @@ function fixture(
 			calls.push("disarm-restoration");
 		},
 		rearmRestoration: () => {
-			markers.armed = "rearmed";
+			markers.armed = nextMarker;
 			calls.push("rearm-restoration");
 		},
 		holdRestoration: () => {
@@ -137,6 +138,9 @@ function fixture(
 		calls,
 		markers,
 		published,
+		setNextMarker: (marker: string) => {
+			nextMarker = marker;
+		},
 		wanted,
 		advance,
 		flush,
@@ -445,7 +449,35 @@ describe("the reconnect window after every link was lost", () => {
 		});
 		f.lose();
 		await f.advance(EDGE_SPACING_MS);
-		expect(f.calls).toContain("spend-restoration:session");
+		expect(f.calls).toContain("spend-restoration:rearmed");
+		expect(f.markers.armed).toBeUndefined();
+	});
+
+	test("the deadline clears the latest marker after saves rearm the window", async () => {
+		const f = fixture({ maxMs: 30_000 });
+		f.lose();
+		expect(f.markers.armed).toBe("rearmed");
+		f.setNextMarker("receiver B");
+		f.reconnect.savedLaunchChanged();
+		f.setNextMarker("receiver C");
+		f.reconnect.savedLaunchChanged();
+		expect(f.markers.armed).toBe("receiver C");
+		await f.advance(30_000);
+		expect(f.reconnect.status()?.state).toBe("expired");
+		expect(f.markers.armed).toBeUndefined();
+	});
+
+	test("a cancelled retry spends the newest marker after a save", async () => {
+		const f = fixture({
+			links: ["10.0.0.2"],
+			start: async () => ({ result: "cancelled" }),
+		});
+		f.lose();
+		f.setNextMarker("receiver B");
+		f.reconnect.savedLaunchChanged();
+		expect(f.markers.armed).toBe("receiver B");
+		await f.advance(2_000);
+		expect(f.calls).toContain("spend-restoration:receiver B");
 		expect(f.markers.armed).toBeUndefined();
 	});
 
