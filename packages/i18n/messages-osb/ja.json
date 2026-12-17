@@ -762,5 +762,7 @@
 	"network.view.wifiLooking": "WiFiアダプターを検索中",
 	"network.view.wifiLookingBody": "起動処理が続いています。アダプターが見つかり次第、ここに表示されます。",
 	"network.view.modemsLooking": "モデムを検索中",
-	"network.view.modemsLookingBody": "起動処理が続いています。モデムが見つかり次第、ここに表示されます。"
+	"network.view.modemsLookingBody": "起動処理が続いています。モデムが見つかり次第、ここに表示されます。",
+	"network.modem.saveDisconnectedTitle": "保存しましたが、モデムは接続されていません",
+	"network.modem.saveDisconnectedBody": "設定は保存されましたが、モデムはまだこの設定で接続できていません。接続されないままの場合は、APN を確認し、もう一度「保存」を押して再試行してください。"
 }

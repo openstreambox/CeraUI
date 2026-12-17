@@ -762,5 +762,7 @@
 	"network.view.wifiLooking": "WiFi अडैप्टर खोजे जा रहे हैं",
 	"network.view.wifiLookingBody": "स्टार्टअप अभी चल रहा है। अडैप्टर मिलते ही यहाँ दिखेगा।",
 	"network.view.modemsLooking": "मॉडेम खोजे जा रहे हैं",
-	"network.view.modemsLookingBody": "स्टार्टअप अभी चल रहा है। मॉडेम मिलते ही यहाँ दिखेगा।"
+	"network.view.modemsLookingBody": "स्टार्टअप अभी चल रहा है। मॉडेम मिलते ही यहाँ दिखेगा।",
+	"network.modem.saveDisconnectedTitle": "सेव हो गया, लेकिन मॉडेम कनेक्ट नहीं है",
+	"network.modem.saveDisconnectedBody": "ये सेटिंग्स सेव हो गई हैं, लेकिन मॉडेम अभी तक इनके साथ कनेक्ट नहीं हुआ है। अगर यह बंद ही रहे, तो APN जाँचें और दोबारा कोशिश करने के लिए सेव दबाएँ।"
 }

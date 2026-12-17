@@ -192,6 +192,7 @@ function settingsDeps(
 			>,
 		enforceAcrossProfiles: async () => 0,
 		disconnect: async () => undefined,
+		connect: async () => true,
 		setNetworkTypes: async (_id, allowed, preferred) => {
 			modeWrites.push({ allowed, preferred });
 			return true;

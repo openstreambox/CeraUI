@@ -762,5 +762,7 @@
 	"network.view.wifiLooking": "جارٍ البحث عن محوّلات WiFi",
 	"network.view.wifiLookingBody": "ما زال بدء التشغيل جاريًا. سيظهر المحوّل هنا فور العثور عليه.",
 	"network.view.modemsLooking": "جارٍ البحث عن مودمات",
-	"network.view.modemsLookingBody": "ما زال بدء التشغيل جاريًا. سيظهر المودم هنا فور العثور عليه."
+	"network.view.modemsLookingBody": "ما زال بدء التشغيل جاريًا. سيظهر المودم هنا فور العثور عليه.",
+	"network.modem.saveDisconnectedTitle": "تم الحفظ، لكن المودم غير متصل",
+	"network.modem.saveDisconnectedBody": "تم حفظ هذه الإعدادات، لكن المودم لم يتصل بها بعد. إذا بقي غير متصل، تحقق من APN ثم اضغط حفظ للمحاولة مجددًا."
 }

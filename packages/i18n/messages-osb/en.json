@@ -762,5 +762,7 @@
 	"network.view.wifiLooking": "Looking for Wi-Fi adapters",
 	"network.view.wifiLookingBody": "Still starting up. An adapter appears here as soon as it is found.",
 	"network.view.modemsLooking": "Looking for modems",
-	"network.view.modemsLookingBody": "Still starting up. A modem appears here as soon as it is found."
+	"network.view.modemsLookingBody": "Still starting up. A modem appears here as soon as it is found.",
+	"network.modem.saveDisconnectedTitle": "Saved, but the modem is not connected",
+	"network.modem.saveDisconnectedBody": "These settings were saved, but the modem has not connected with them yet. If it stays off, check the APN and press Save to try again."
 }

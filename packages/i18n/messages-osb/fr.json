@@ -762,5 +762,7 @@
 	"network.view.wifiLooking": "Recherche d'adaptateurs WiFi",
 	"network.view.wifiLookingBody": "Le démarrage est encore en cours. Un adaptateur apparaîtra ici dès qu'il sera trouvé.",
 	"network.view.modemsLooking": "Recherche de modems",
-	"network.view.modemsLookingBody": "Le démarrage est encore en cours. Un modem apparaîtra ici dès qu'il sera trouvé."
+	"network.view.modemsLookingBody": "Le démarrage est encore en cours. Un modem apparaîtra ici dès qu'il sera trouvé.",
+	"network.modem.saveDisconnectedTitle": "Enregistré, mais le modem n'est pas connecté",
+	"network.modem.saveDisconnectedBody": "Les réglages ont été enregistrés, mais le modem ne s'est pas encore connecté avec eux. S'il reste déconnecté, vérifiez l'APN et appuyez sur Enregistrer pour réessayer."
 }

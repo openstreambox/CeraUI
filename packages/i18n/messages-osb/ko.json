@@ -762,5 +762,7 @@
 	"network.view.wifiLooking": "WiFi 어댑터를 찾는 중",
 	"network.view.wifiLookingBody": "아직 시작하는 중입니다. 어댑터를 찾으면 여기에 표시됩니다.",
 	"network.view.modemsLooking": "모뎀을 찾는 중",
-	"network.view.modemsLookingBody": "아직 시작하는 중입니다. 모뎀을 찾으면 여기에 표시됩니다."
+	"network.view.modemsLookingBody": "아직 시작하는 중입니다. 모뎀을 찾으면 여기에 표시됩니다.",
+	"network.modem.saveDisconnectedTitle": "저장했지만 모뎀이 연결되지 않았습니다",
+	"network.modem.saveDisconnectedBody": "설정은 저장되었지만 모뎀이 아직 이 설정으로 연결되지 않았습니다. 계속 연결되지 않으면 APN을 확인한 뒤 저장을 눌러 다시 시도하세요."
 }

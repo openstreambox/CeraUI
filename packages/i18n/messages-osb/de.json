@@ -762,5 +762,7 @@
 	"network.view.wifiLooking": "WLAN-Adapter werden gesucht",
 	"network.view.wifiLookingBody": "Der Start läuft noch. Ein Adapter erscheint hier, sobald er gefunden wurde.",
 	"network.view.modemsLooking": "Modems werden gesucht",
-	"network.view.modemsLookingBody": "Der Start läuft noch. Ein Modem erscheint hier, sobald es gefunden wurde."
+	"network.view.modemsLookingBody": "Der Start läuft noch. Ein Modem erscheint hier, sobald es gefunden wurde.",
+	"network.modem.saveDisconnectedTitle": "Gespeichert, aber das Modem ist nicht verbunden",
+	"network.modem.saveDisconnectedBody": "Die Einstellungen wurden gespeichert, aber das Modem hat sich damit noch nicht verbunden. Bleibt es getrennt, prüfe den APN und drücke Speichern, um es erneut zu versuchen."
 }

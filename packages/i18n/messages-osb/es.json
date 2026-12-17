@@ -762,5 +762,7 @@
 	"network.view.wifiLooking": "Buscando adaptadores WiFi",
 	"network.view.wifiLookingBody": "El inicio aún no ha terminado. Un adaptador aparecerá aquí en cuanto se encuentre.",
 	"network.view.modemsLooking": "Buscando módems",
-	"network.view.modemsLookingBody": "El inicio aún no ha terminado. Un módem aparecerá aquí en cuanto se encuentre."
+	"network.view.modemsLookingBody": "El inicio aún no ha terminado. Un módem aparecerá aquí en cuanto se encuentre.",
+	"network.modem.saveDisconnectedTitle": "Guardado, pero el módem no está conectado",
+	"network.modem.saveDisconnectedBody": "Los ajustes se guardaron, pero el módem todavía no se ha conectado con ellos. Si sigue sin conexión, revisa el APN y pulsa Guardar para intentarlo de nuevo."
 }
