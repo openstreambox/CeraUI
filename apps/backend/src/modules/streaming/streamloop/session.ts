@@ -76,6 +76,7 @@ import {
 	classifyStartFailure,
 	StreamStartFailure,
 } from "../start-failure-taxonomy.ts";
+import type { StopRequestDeadline } from "../stop-request-deadline.ts";
 import {
 	assertStreamLaunchOwnership,
 	currentStreamLaunchOwner,
@@ -535,6 +536,7 @@ export function stopGeneration(
 	generation: number,
 	confirmUnknown = false,
 	request: StopRequest = {},
+	deadline?: StopRequestDeadline,
 ): Promise<void> {
 	// The adoption check closes before the engine stops (the retirement after
 	// the stop repeats it harmlessly); the interface and USB listeners stay
@@ -623,6 +625,7 @@ export function stopGeneration(
 			},
 			request.noteRetiring,
 			request.facts,
+			deadline,
 		);
 
 		if (!foundEngine) {
@@ -641,6 +644,7 @@ export function stopGeneration(
 				undefined,
 				() => confirmUnknown || request.facts?.cause === "operator",
 				request,
+				deadline,
 			);
 		}
 	});
