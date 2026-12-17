@@ -2,10 +2,12 @@ import type { LifecycleState } from "@ceraui/rpc/schemas";
 import { getStreamLifecycleState } from "../streaming/stream-lifecycle-status.ts";
 import { streamLiveness } from "../streaming/stream-liveness.ts";
 import { getIsStreaming } from "../streaming/streaming.ts";
+import { carryingTracker, getCarryingLiveness } from "./carrying.ts";
 import type { StreamLiveness } from "./disruptive-action-gate.ts";
 import { isStreamReconciliationCompleted } from "./stream-reconciliation-latch.ts";
 
 export type StreamLivenessEvidence = {
+	readonly carrying?: StreamLiveness;
 	readonly reconciled: boolean;
 	readonly live: boolean;
 	readonly lifecycle: LifecycleState;
@@ -16,22 +18,65 @@ export type StreamLivenessEvidence = {
 export function deriveStreamLiveness(
 	evidence: StreamLivenessEvidence,
 ): StreamLiveness {
+	if (evidence.carrying === "streaming") return "streaming";
 	if (evidence.live) return "streaming";
+	if (evidence.carrying === "unknown") return "unknown";
 	const confirmedIdle = evidence.reconciled && evidence.lifecycle === "idle";
 	return confirmedIdle && evidence.sentinel === "absent" ? "idle" : "unknown";
 }
 
 let testSource: (() => StreamLiveness) | undefined;
 
-export function getStreamLiveness(): StreamLiveness {
+export function getStreamLiveness(
+	options: { readonly waiveCarryingStartupHold?: boolean } = {},
+): StreamLiveness {
 	if (testSource) return testSource();
 	const leaf = streamLiveness();
 	return deriveStreamLiveness({
+		carrying: options.waiveCarryingStartupHold
+			? carryingTracker.read(performance.now(), true)
+			: getCarryingLiveness(),
 		reconciled: isStreamReconciliationCompleted(),
 		live: getIsStreaming() || leaf === "streaming",
 		lifecycle: getStreamLifecycleState(),
 		sentinel: leaf === "idle" ? "absent" : "unknown",
 	});
+}
+
+/**
+ * Only the carrying startup hold keeps the stream from reading idle: this
+ * backend restarted within the boot less than two minutes ago, and nothing else
+ * (the encoder, client traffic still qualifying) says busy. Refusal copy reads
+ * it to say "just restarted" instead of "busy streaming"; admission never
+ * reads it.
+ */
+export function isHeldOnlyByCarryingStartup(): boolean {
+	return (
+		getStreamLiveness() !== "idle" &&
+		getStreamLiveness({ waiveCarryingStartupHold: true }) === "idle"
+	);
+}
+
+/** What the box's own stream session alone says, without client carrying
+ * evidence: idle, still waiting only for the startup reconciliation, or not yet
+ * confirmed stopped. Refusal copy reads it to say which part of an unknown
+ * answer is still being checked; admission never reads it. */
+export type OwnStreamState = "idle" | "reconciling" | "unconfirmed";
+
+export function getOwnStreamState(): OwnStreamState {
+	if (testSource) return testSource() === "idle" ? "idle" : "unconfirmed";
+	const leaf = streamLiveness();
+	const evidence: StreamLivenessEvidence = {
+		reconciled: isStreamReconciliationCompleted(),
+		live: getIsStreaming() || leaf === "streaming",
+		lifecycle: getStreamLifecycleState(),
+		sentinel: leaf === "idle" ? "absent" : "unknown",
+	};
+	if (deriveStreamLiveness(evidence) === "idle") return "idle";
+	return !evidence.reconciled &&
+		deriveStreamLiveness({ ...evidence, reconciled: true }) === "idle"
+		? "reconciling"
+		: "unconfirmed";
 }
 
 export function isStreamConfirmedIdle(): boolean {
