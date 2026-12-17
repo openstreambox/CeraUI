@@ -7,6 +7,7 @@ import {
 	type ChangeConfigResult,
 } from "@ceraui/cerastream";
 import {
+	COMPOSITION_GEOMETRY_FEATURE,
 	CONFIG_CHANGE_EVENT,
 	CONFIG_CHANGE_REASON_DEADLINE,
 	CONFIG_CHANGE_REASON_ENGINE_LOST,
@@ -25,6 +26,7 @@ import { changeMockComposition } from "../../mocks/providers/streaming.ts";
 import { broadcastMsg } from "../../rpc/compat.ts";
 import { getCurrentCapabilities } from "./capabilities.ts";
 import type { CerastreamBackend } from "./cerastream-backend.ts";
+import { compositionNeedsGeometry } from "./composition.ts";
 import {
 	dispatchConfigChangeReceipt,
 	getStagedConfigChange,
@@ -180,6 +182,7 @@ export function classifyConfigChangeDispatchError(
 
 export type ApplyNowGate = {
 	readonly isStreamLive: () => boolean;
+	/** Read capabilities on the live session's connection when none are current. */
 	readonly prepareCaptureSelectionClear?: () => Promise<void>;
 	readonly dispatch: (
 		delta: StreamConfigChangeDelta,
@@ -187,12 +190,42 @@ export type ApplyNowGate = {
 	) => Promise<ConfigChangeResult>;
 };
 
-/** The in-repo @ceraui/cerastream binding permits the syntax; only a live engine permits the clear. */
-export function supportsCaptureSelectionClear(): boolean {
+/** A feature the current engine connection itself advertised. */
+function currentEngineAdvertises(feature: string): boolean {
 	const caps = getCurrentCapabilities();
 	return (
 		caps?.engineUnavailable === false &&
-		caps.features?.includes(CAPTURE_SELECTION_CLEAR_FEATURE) === true
+		caps.features?.includes(feature) === true
+	);
+}
+
+/** The in-repo @ceraui/cerastream binding permits the syntax; only a live engine permits the clear. */
+export function supportsCaptureSelectionClear(): boolean {
+	return currentEngineAdvertises(CAPTURE_SELECTION_CLEAR_FEATURE);
+}
+
+/**
+ * A live custom placement needs the running engine's own `composition-geometry`.
+ * The save gate reads the last snapshot, which can outlive the engine it came
+ * from (a retired connection, a failed refresh).
+ */
+export function supportsLiveCompositionGeometry(): boolean {
+	return currentEngineAdvertises(COMPOSITION_GEOMETRY_FEATURE);
+}
+
+/** Whether an apply-now delta needs evidence from the current engine connection. */
+export function applyNowNeedsCurrentEvidence(
+	delta: Pick<
+		StreamConfigChangeDelta,
+		"input_mode" | "input_id" | "composition"
+	>,
+): boolean {
+	return (
+		((delta.input_mode === null || delta.input_id === null) &&
+			!supportsCaptureSelectionClear()) ||
+		(delta.composition != null &&
+			compositionNeedsGeometry(delta.composition) &&
+			!supportsLiveCompositionGeometry())
 	);
 }
 
@@ -228,8 +261,7 @@ export function createApplyNowGate(
 			? {}
 			: { prepareCaptureSelectionClear }),
 		dispatch: (delta, stageId) =>
-			(delta.input_mode === null || delta.input_id === null) &&
-			!supportsCaptureSelectionClear()
+			applyNowNeedsCurrentEvidence(delta)
 				? Promise.resolve({
 						result: "rejected",
 						reason: "change_config_unsupported",

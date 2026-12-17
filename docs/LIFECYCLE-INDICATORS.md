@@ -371,6 +371,17 @@ attempt cannot replace a newer accepted hello. A new engine instance re-arms
 the warning even if the restart happened between probes. For older peers
 without an instance ID, current transport loss can re-arm it. Cache
 invalidation, timeouts, and deliberate socket closure do not re-arm it.
+Only an engine schema newer than the bindings (or one that does not parse) sets
+the flag: an older engine's fields all parse and newer features are gated on its
+`features` tokens, so nothing shown is approximate. A start's audio mix and
+custom layout are checked against the engine receiving the start (a bounded read
+on that connection), and a live custom placement needs geometry evidence from the
+running engine; a start that leaves either out (or whose saved mix assembly
+already left out for an engine known to lack a mixer) falls back to the audio the
+config sends without a mix and raises a `stream-start-features` warning
+notification (a catalog key with the dropped features as tokens, which the UI
+renders as a localized list); a composition change applied on air removes its
+layout part.
 `apps/frontend/src/lib/streaming/go-live-readiness.ts` surfaces the flag as an
 advisory (non-blocking) readiness warning.
 **Status: EXISTS**

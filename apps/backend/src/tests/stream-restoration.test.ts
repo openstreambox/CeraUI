@@ -38,9 +38,11 @@ import {
 } from "../modules/streaming/armed-stream-marker.ts";
 import { noteOperatorStopIntent } from "../modules/streaming/operator-stop-intent.ts";
 import * as srtla from "../modules/streaming/srtla.ts";
+import { StreamStartFailure } from "../modules/streaming/start-failure-taxonomy.ts";
 import {
 	armStreamRestoration,
 	type RestorationLaunchOutcome,
+	type RestorationRetry,
 	type RestorationRunOutcome,
 	runStreamRestoration,
 	type StreamRestorationDeps,
@@ -166,10 +168,18 @@ describe("a refused restoration releases the adapter holders", () => {
 				}),
 				spyOn(orchestrator, "startStreamSession").mockImplementation(
 					async (request) => {
-						await request
+						const refusal = await request
 							.launch({ attemptId: "restore" } as never)
-							.catch(() => {});
-						return { result: "failed" } as never;
+							.then(
+								() => undefined,
+								(error: unknown) => error,
+							);
+						// A failed result carries the launcher's typed failure.
+						return {
+							result: "failed",
+							attemptId: "restore",
+							failure: (refusal as StreamStartFailure).failure,
+						} as never;
 					},
 				),
 			];
@@ -179,6 +189,8 @@ describe("a refused restoration releases the adapter holders", () => {
 					runtimeState: async () => "idle",
 					lifecycleState: () => "idle",
 					awaitRecovery: async () => {},
+					// The reconnect window is not under test: no retry reopens holders.
+					reconnect: async () => false,
 					publish: () => {},
 					now: () => 1_000,
 				});
@@ -370,10 +382,12 @@ describe("a restored stream keeps following network changes", () => {
 				spyOn(streaming, "getIsStreaming").mockReturnValue(true),
 				spyOn(streaming, "validateConfig").mockResolvedValue({
 					pipeline: {} as never,
-					srtlaAddr: "203.0.113.1",
+					srtlaAddr: "receiver.example",
 					srtlaPort: 5000,
 					streamid: "constructed",
 				}),
+				// The receiver name resolves to a private address; the sender gets it.
+				spyOn(srtla, "resolveSrtla").mockResolvedValue("10.20.30.40"),
 				spyOn(launch, "startStream").mockResolvedValue(
 					outcome === "refused"
 						? {
@@ -386,24 +400,40 @@ describe("a restored stream keeps following network changes", () => {
 				),
 				spyOn(orchestrator, "startStreamSession").mockImplementation(
 					async (request) => {
-						await request
+						const refusal = await request
 							.launch({ attemptId: "restore", generation: 91 } as never)
-							.catch(() => {});
+							.then(
+								() => undefined,
+								(error: unknown) => error,
+							);
+						if (outcome !== "refused") return { result: "started" } as never;
+						// The launcher refuses with a typed failure, as the orchestrator reports it.
+						expect(refusal).toBeInstanceOf(StreamStartFailure);
 						return {
-							result: outcome === "refused" ? "failed" : "started",
+							result: "failed",
+							attemptId: "restore",
+							failure: (refusal as StreamStartFailure).failure,
 						} as never;
 					},
 				),
 			];
 			try {
-				await runStreamRestoration({
+				const restored = await runStreamRestoration({
 					marker: markerDeps(),
 					runtimeState: async () => "idle",
 					lifecycleState: () => "idle",
 					awaitRecovery: async () => {},
+					// The reconnect window is not under test; whether an earlier test
+					// built it must not change this outcome.
+					reconnect: async () => false,
 					publish: () => {},
 					now: () => 1_000,
 				});
+				expect(restored).toMatchObject(
+					outcome === "refused"
+						? { result: "failed", reason: "start_failed" }
+						: { result: "recovered" },
+				);
 				if (outcome === "retired") {
 					await session.retireGenerationResources(91);
 				}
@@ -415,6 +445,9 @@ describe("a restored stream keeps following network changes", () => {
 				const follows = outcome === "live" ? 1 : 0;
 				expect(prepare).toHaveBeenCalledTimes(follows);
 				expect(reload).toHaveBeenCalledTimes(follows);
+				// The follower refreshes for the endpoint the sender was given.
+				for (const [address] of prepare.mock.calls)
+					expect(address).toBe("10.20.30.40");
 			} finally {
 				await session.retireGenerationResources(91);
 				for (const spy of spies) spy.mockRestore();
@@ -719,15 +752,40 @@ type RunHarness = {
 	readonly launches: ArmedStreamConfig[];
 	readonly published: RestorationRunOutcome[];
 	readonly waits: number[];
+	/** Each launch's `current`, read when it ran. */
+	readonly launchCurrent: boolean[];
+	/** Whether each launch was quiet (the reconnect window's). */
+	readonly launchQuiet: boolean[];
+	/** What the reconnect window was handed, with the run's `current`. */
+	readonly handed: Array<{
+		retry: RestorationRetry;
+		receiver: () => string | undefined;
+		rearm: () => void;
+		current: () => boolean;
+		cause: string;
+	}>;
+	/** Opens or closes a reconnect window for the next run. */
+	readonly setWindowOpen: (open: boolean) => void;
 };
 
 function harness(options: {
 	runtimeStates?: EngineRuntimeState[];
 	lifecycleStates?: LifecycleState[];
 	launchOutcome?: RestorationLaunchOutcome;
+	launchOutcomes?: RestorationLaunchOutcome[];
 	stepMs?: number;
+	/** Whether the reconnect window takes a failed attempt over (default no). */
+	reconnect?: boolean | (() => Promise<boolean>);
+	windowOpen?: boolean;
+	onLaunch?: () => void;
+	onRuntimeState?: () => void;
 }): RunHarness {
 	const launches: ArmedStreamConfig[] = [];
+	const launchCurrent: boolean[] = [];
+	const launchQuiet: boolean[] = [];
+	const handed: RunHarness["handed"] = [];
+	let windowOpen = options.windowOpen ?? false;
+	const outcomes = [...(options.launchOutcomes ?? [])];
 	const published: RestorationRunOutcome[] = [];
 	const waits: number[] = [];
 	const runtimeStates = [...(options.runtimeStates ?? ["idle"])];
@@ -739,20 +797,43 @@ function harness(options: {
 		launches,
 		published,
 		waits,
+		launchCurrent,
+		launchQuiet,
+		handed,
+		setWindowOpen: (open) => {
+			windowOpen = open;
+		},
 		deps: {
 			marker: markerDeps(),
-			runtimeState: async () =>
-				(runtimeStates.length > 1
-					? runtimeStates.shift()
-					: runtimeStates[0]) as EngineRuntimeState,
+			runtimeState: async () => {
+				options.onRuntimeState?.();
+				return (
+					runtimeStates.length > 1 ? runtimeStates.shift() : runtimeStates[0]
+				) as EngineRuntimeState;
+			},
 			lifecycleState: () =>
 				(lifecycleStates.length > 1
 					? lifecycleStates.shift()
 					: lifecycleStates[0]) as LifecycleState,
-			launch: async (config) => {
+			launch: async (config, current, launchOptions) => {
 				launches.push(config);
-				return options.launchOutcome ?? { ok: true };
+				launchQuiet.push(launchOptions?.quiet === true);
+				options.onLaunch?.();
+				launchCurrent.push(current());
+				return outcomes.shift() ?? options.launchOutcome ?? { ok: true };
 			},
+			reconnect: async (handOver, current, failure) => {
+				handed.push({
+					retry: handOver.start,
+					receiver: handOver.receiver,
+					rearm: handOver.rearm,
+					current,
+					cause: failure.cause,
+				});
+				const take = options.reconnect ?? false;
+				return typeof take === "function" ? take() : take;
+			},
+			reconnectWindowOpen: () => windowOpen,
 			publish: (outcome) => published.push(outcome),
 			wait: async (ms) => {
 				waits.push(ms);
@@ -971,6 +1052,347 @@ describe("the runner — adopt vs restore vs neither", () => {
 		expect(attempt?.elapsedMs).toBe(45_000);
 		expect(attempt?.withinBound).toBe(false);
 		expect(RESTORATION_BOUND_MS).toBe(30_000);
+	});
+});
+
+describe("a failed attempt goes on in the reconnect window", () => {
+	test("a start that failed is handed over, and the window retries the same snapshot", async () => {
+		plant();
+		const h = harness({
+			launchOutcomes: [
+				{ ok: false, reason: "start_failed" },
+				{ ok: false, reason: "start_failed" },
+				{ ok: true },
+			],
+			reconnect: true,
+		});
+		const outcome = await runStreamRestoration(h.deps, "engine_restart");
+
+		expect(outcome).toEqual({
+			result: "reconnecting",
+			reason: "start_failed",
+			elapsedMs: 0,
+		});
+		// Published once, as handed over: no one-shot failure beside the window.
+		expect(h.published).toEqual([outcome]);
+		expect(h.handed).toHaveLength(1);
+		expect(h.handed[0]?.cause).toBe("remote");
+		// The marker is still spent: a later run does not add its own attempt.
+		expect(onDisk()?.attempt).toMatchObject({ outcome: "failed" });
+
+		const retry = h.handed[0]?.retry as RestorationRetry;
+		expect(await retry(() => true)).toEqual({ result: "start_failed" });
+		expect(await retry(() => true)).toEqual({ result: "started" });
+		expect(h.launches).toHaveLength(3);
+		for (const launched of h.launches)
+			expect(launched).toMatchObject(SAMPLE_CONFIG);
+		// The run's own attempt says why it failed; the window's retries
+		// leave that to the window's status.
+		expect(h.launchQuiet).toEqual([false, true, true]);
+	});
+
+	test("no link left at the attempt is handed over as such; any other refusal before the start is the snapshot's own", async () => {
+		// `no_available_network_connections` is thrown before the start, by the
+		// link preparation: the launch says so instead of leaving the window to
+		// guess from links it samples later.
+		plant();
+		const h = harness({
+			launchOutcome: { ok: false, reason: "config_invalid", noLink: true },
+			reconnect: true,
+		});
+		expect((await runStreamRestoration(h.deps)).result).toBe("reconnecting");
+		expect(h.handed.map((handed) => handed.cause)).toEqual(["no_link"]);
+		plant();
+		const invalid = harness({
+			launchOutcome: { ok: false, reason: "config_invalid" },
+			reconnect: true,
+		});
+		await runStreamRestoration(invalid.deps);
+		expect(invalid.handed.map((handed) => handed.cause)).toEqual(["local"]);
+	});
+
+	test("the window gets the receiver the launch resolved, and rearms with the snapshot, not the saved config", async () => {
+		plant();
+		const h = harness({
+			launchOutcome: {
+				ok: false,
+				reason: "start_failed",
+				receiver: "relay.example.net",
+			},
+			reconnect: true,
+		});
+		await runStreamRestoration(h.deps);
+		// A selected relay overrides the snapshot's own address.
+		expect(h.handed[0]?.receiver()).toBe("relay.example.net");
+		plant();
+		const unresolved = harness({
+			launchOutcome: { ok: false, reason: "start_failed" },
+			reconnect: true,
+		});
+		await runStreamRestoration(unresolved.deps);
+		expect(unresolved.handed[0]?.receiver()).toBe(SAMPLE_CONFIG.srtla_addr);
+		// The window disarmed restoration when it ran out; Keep trying rearms.
+		clearArmedStreamMarker(markerDeps());
+		h.handed[0]?.rearm();
+		const rearmed = onDisk();
+		expect(rearmed?.config).toMatchObject(SAMPLE_CONFIG);
+		expect(rearmed?.attempt).toBeUndefined();
+	});
+
+	test("while a reconnect window is open, a run launches nothing and leaves the marker alone", async () => {
+		plant();
+		const h = harness({ windowOpen: true });
+		expect(await runStreamRestoration(h.deps)).toEqual({
+			result: "blocked",
+			reason: "reconnect_window",
+		});
+		expect(h.launches).toHaveLength(0);
+		expect(h.published).toEqual([]);
+		expect(onDisk()?.attempt).toBeUndefined();
+		// The window closed (the stream is back or the streamer stopped it).
+		h.setWindowOpen(false);
+		expect((await runStreamRestoration(h.deps)).result).toBe("recovered");
+	});
+
+	test("each retry's resolved receiver is what the window judges links for next", async () => {
+		plant();
+		const h = harness({
+			launchOutcomes: [
+				{ ok: false, reason: "start_failed", receiver: "relay-a.example.net" },
+				{ ok: false, reason: "start_failed", receiver: "relay-b.example.net" },
+			],
+			reconnect: true,
+		});
+		await runStreamRestoration(h.deps);
+		const handed = h.handed[0];
+		if (handed === undefined) throw new Error("nothing was handed over");
+		expect(handed.receiver()).toBe("relay-a.example.net");
+		await handed.retry(() => true);
+		expect(handed.receiver()).toBe("relay-b.example.net");
+	});
+
+	test("a window that opens during the read that reaches the deadline wins: nothing is spent or published", async () => {
+		plant();
+		let reads = 0;
+		const h = harness({
+			runtimeStates: ["unknown"],
+			reconnect: true,
+			// pollIntervalMs 1 s, unknownDeadlineMs 10 s, one second per wait:
+			// the eleventh read is the one a give-up would follow.
+			onRuntimeState: () => {
+				reads += 1;
+				if (reads === 11) h.setWindowOpen(true);
+			},
+		});
+		expect(await runStreamRestoration(h.deps)).toEqual({
+			result: "blocked",
+			reason: "reconnect_window",
+		});
+		expect(h.launches).toHaveLength(0);
+		expect(h.published).toEqual([]);
+		expect(onDisk()?.attempt).toBeUndefined();
+	});
+
+	test("a window that opens during the run's own launch fences it, and the run stands down", async () => {
+		plant();
+		const h = harness({
+			launchOutcome: { ok: false, reason: "start_cancelled" },
+			reconnect: true,
+			// A connection restart's window opens while the launch prepares.
+			onLaunch: () => h.setWindowOpen(true),
+		});
+		expect(await runStreamRestoration(h.deps)).toEqual({
+			result: "blocked",
+			reason: "reconnect_window",
+		});
+		// The launch was told not to start, after its last await.
+		expect(h.launchCurrent).toEqual([false]);
+		expect(h.handed).toHaveLength(0);
+		expect(h.published).toEqual([]);
+		expect(onDisk()?.attempt).toBeUndefined();
+	});
+
+	test("an engine the preview replay could not reach is not a cause on the box", async () => {
+		plant();
+		const h = harness({
+			launchOutcomes: [
+				{
+					ok: false,
+					reason: "start_failed",
+					failureClass: "engine_unavailable",
+					failureCode: "preview_encode_replay_failed",
+				},
+				{
+					ok: false,
+					reason: "start_failed",
+					failureClass: "engine_unavailable",
+					failureCode: "preview_encode_replay_failed",
+				},
+			],
+			reconnect: true,
+		});
+		await runStreamRestoration(h.deps);
+		expect(h.handed.map((handed) => handed.cause)).toEqual(["remote"]);
+		const retry = h.handed[0]?.retry as RestorationRetry;
+		expect(await retry(() => true)).toEqual({ result: "start_failed" });
+	});
+
+	test("a retry that fails for a cause on the box says so, so the window stops on its own", async () => {
+		plant();
+		const h = harness({
+			launchOutcomes: [
+				{ ok: false, reason: "start_failed", failureClass: "engine_internal" },
+				{
+					ok: false,
+					reason: "start_failed",
+					failureClass: "capture_source_unavailable",
+				},
+				{
+					ok: false,
+					reason: "start_failed",
+					failureClass: "engine_internal",
+					failureCode: "preview_encode_replay_failed",
+				},
+				{ ok: false, reason: "start_failed", failureClass: "engine_internal" },
+			],
+			reconnect: true,
+		});
+		await runStreamRestoration(h.deps);
+		const retry = h.handed[0]?.retry as RestorationRetry;
+		expect(await retry(() => true)).toEqual({
+			result: "start_failed",
+			local: true,
+		});
+		expect(await retry(() => true)).toEqual({
+			result: "start_failed",
+			local: true,
+		});
+		expect(await retry(() => true)).toEqual({ result: "start_failed" });
+	});
+
+	test.each([
+		["engine_internal", "remote"],
+		["start_timeout", "remote"],
+		["engine_unavailable", "remote"],
+		["audio_source_unavailable", "local"],
+		["capture_source_unavailable", "local"],
+		["start_invalid", "local"],
+		["modem_transition_active", "local"],
+		["recovery_pending", "local"],
+	] as const)(
+		"a start that failed as %s tells the window its cause is %s",
+		async (failureClass, cause) => {
+			plant();
+			const h = harness({
+				launchOutcome: { ok: false, reason: "start_failed", failureClass },
+				reconnect: true,
+			});
+			await runStreamRestoration(h.deps);
+			expect(h.handed.map((handed) => handed.cause)).toEqual([cause]);
+		},
+	);
+
+	test.each(["start_busy", "start_cancelled"] as const)(
+		"a %s launch keeps the one-shot failure and opens no window",
+		async (reason) => {
+			plant();
+			const h = harness({
+				launchOutcome: { ok: false, reason },
+				reconnect: true,
+			});
+			const outcome = await runStreamRestoration(h.deps);
+
+			expect(outcome).toEqual({ result: "failed", reason, elapsedMs: 0 });
+			expect(h.handed).toHaveLength(0);
+			expect(h.published).toEqual([outcome]);
+		},
+	);
+
+	test("a window that does not take it over leaves the one-shot failure", async () => {
+		plant();
+		const h = harness({
+			launchOutcome: { ok: false, reason: "start_failed" },
+			reconnect: false,
+		});
+		const outcome = await runStreamRestoration(h.deps);
+
+		expect(outcome.result).toBe("failed");
+		expect(h.published).toEqual([outcome]);
+	});
+
+	test("a window that throws while opening leaves the one-shot failure", async () => {
+		plant();
+		const h = harness({
+			launchOutcome: { ok: false, reason: "start_failed" },
+			reconnect: () => Promise.reject(new Error("window build failed")),
+		});
+		const outcome = await runStreamRestoration(h.deps);
+
+		expect(outcome.result).toBe("failed");
+		expect(h.published).toEqual([outcome]);
+	});
+
+	test("an operator Stop during the attempt opens no window and publishes nothing", async () => {
+		plant();
+		const h = harness({
+			launchOutcome: { ok: false, reason: "start_failed" },
+			reconnect: true,
+			onLaunch: noteOperatorStopIntent,
+		});
+		expect(await runStreamRestoration(h.deps)).toEqual({
+			result: "blocked",
+			reason: "start_cancelled",
+		});
+		expect(h.handed).toHaveLength(0);
+		expect(h.published).toEqual([]);
+	});
+
+	test("an operator Stop while the window opens wins: nothing is published as reconnecting", async () => {
+		plant();
+		const h = harness({
+			launchOutcome: { ok: false, reason: "start_failed" },
+			reconnect: async () => {
+				noteOperatorStopIntent();
+				return true;
+			},
+		});
+		expect(await runStreamRestoration(h.deps)).toEqual({
+			result: "blocked",
+			reason: "start_cancelled",
+		});
+		expect(h.published).toEqual([]);
+	});
+
+	test("the window's retry does not start after an operator Stop, nor when the window no longer wants it", async () => {
+		plant();
+		const h = harness({
+			launchOutcome: { ok: false, reason: "start_failed" },
+			reconnect: true,
+		});
+		await runStreamRestoration(h.deps);
+		const retry = h.handed[0]?.retry as RestorationRetry;
+
+		await retry(() => false);
+		noteOperatorStopIntent();
+		await retry(() => true);
+		// The run's own attempt, then the window's two: neither may start.
+		expect(h.launchCurrent).toEqual([true, false, false]);
+	});
+
+	test("a retry whose launch throws reports a failure instead of rejecting", async () => {
+		plant();
+		let throwing = false;
+		const h = harness({
+			launchOutcome: { ok: false, reason: "start_failed" },
+			reconnect: true,
+			onLaunch: () => {
+				if (throwing) throw new Error("engine socket gone");
+			},
+		});
+		await runStreamRestoration(h.deps);
+		const retry = h.handed[0]?.retry as RestorationRetry;
+		throwing = true;
+		expect(await retry(() => true)).toEqual({ result: "failed" });
 	});
 });
 

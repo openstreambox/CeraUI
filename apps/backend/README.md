@@ -152,7 +152,20 @@ bun run check
 bun run test
 ```
 
-The package's `test` script runs `bun test --parallel` on the pinned Bun 1.4.5.
+The package's `test` script runs `bun test --parallel` on the pinned Bun 1.4.5
+with a private `TMPDIR`. The preload cleans each worker's fixture root, including
+the process safety stubs. Use `tmpdir()` for fixtures so they stay under that root.
+The test script checks that the run's temp directory is empty before removing it
+and fails if the workers leave any entries. The test preload records Node
+filesystem and Bun file writes aimed at shared temp paths outside the run's
+tree. The runner fails on those records even if a test catches the write error.
+Use `bun scripts/test-with-temp.mjs` from the backend directory to run a subset
+without the package script's default parallel option. Run with umask `022`
+because receipt fixtures exercise the production checks for group-writable files.
+Nested test runners inherit the owning worker's temp tree even when the parent
+starts with plain `bun test`, so replays can write to fixtures owned by that worker.
+Plain Bun workers also reject writes to shared temp paths and report caught
+violations during teardown. Use the wrapper for cleanup if a worker fails to import.
 Parallel execution was adopted on 1.4.2 after five smoke runs and twenty consecutive
 clean full-suite runs. Files run
 in isolated worker globals across worker processes, but filesystem paths are still shared. Tests that
@@ -616,7 +629,29 @@ The merge occurs in the shared streamloop update seam, so UI starts and control-
 reconnects have the same semantics.
 
 All start origins share `stream-session-orchestrator.ts`; UI, autostart, remote
-control, and set-profile cannot launch parallel engine sessions. The backend
+control, set-profile, and the automatic connection restart (`link-recovery`, which
+waits for the modem replay barrier like autostart) cannot launch parallel engine
+sessions. While a supervised connection restart runs, `status.connection_restarting`
+is `true`, so the gap between its Stop and Start reads as a restart, not as a stop. A restart
+whose Start does not start the new session hands it to the reconnect window
+(`stream-reconnect.ts`) before that flag drops. Stream restoration hands it a failed
+attempt the same way, links up or not, unless the cause is on the box; the window then
+retries restoration's launch with the snapshot the stream was running, and restoration
+stands down while any window is open. After every link was lost (a total-loss
+restart, or no link left), until an operator Stop, it starts the
+stream again when a link source appears (netif `sourcesChange`, which a Wi-Fi carrier
+mark clearing and a modem bearer getting its address raise, or a committed USB-net scan),
+with a bounded backoff while links are up and a quiet probe every 30 s without one, for
+up to `auto_reconnect_max_s` (default 120 s; `auto_reconnect: false` turns it off).
+`status.stream_reconnect` publishes `reconnecting` with the time left, or `expired`;
+on expiry, or at once for a restart that failed for another reason while links are up,
+the persistent `connection_restart_failed` notice offers "Keep trying"
+(`streaming.keepReconnecting`, another full window that runs even with the setting off
+and rearms restoration) and stream restoration is disarmed. Each attempt's Start checks
+for an operator Stop after its last await, so a Stop is never overtaken. A restart after every link was lost bypasses the five-minute stale-address
+cooldown. A restart whose Stop did not complete leaves that notice saying so. An
+operator Stop during the restart or the window leaves none, and the next committed
+session removes it. The backend
 publishes additive `status.stream_lifecycle` transitions and keeps legacy
 `is_streaming=false` until the engine confirms the stream. Boot/reconnect
 reconciliation adopts a stream that survived a backend process restart. A timeout,

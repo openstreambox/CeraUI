@@ -31,8 +31,8 @@
 //
 // `get-capabilities` is the additive method #9 on the published
 // `CerastreamClient` surface. A `schema_version` skew is informational only
-// (additive within `cerastream-ipc/1`, mirroring `probeEngine`): it warns and
-// flags the response, never throws.
+// (additive within `cerastream-ipc/1`, mirroring `probeEngine`): it is logged,
+// flags the response only when the engine is newer, and never throws.
 
 import {
 	type CaptureCap,
@@ -58,10 +58,12 @@ import {
 } from "./engine-control-loss.ts";
 import {
 	beginEngineSchemaObservation,
+	classifyEngineSchemaSkew,
 	noteEngineSchemaLoss,
 	observeEngineSchema,
 	recordEngineSchemaSocket,
 	resetEngineSchemaSkew,
+	skewMayHideCapabilities,
 } from "./engine-schema-skew.ts";
 
 /**
@@ -69,8 +71,9 @@ import {
  * {@link GetCapabilitiesResult} plus the freshness flags the UI renders:
  *  - `engineUnavailable` — the snapshot is NOT live (cached or minimal).
  *  - `engineStarting` — there has been no live snapshot this run (minimal only).
- *  - `schemaVersionMismatch` — the engine reported a different `schema_version`
- *    than the bindings; additive-only, the data is still served.
+ *  - `schemaVersionMismatch` — the engine reported a `schema_version` newer
+ *    than the bindings (or one that does not parse), so some engine fields may
+ *    be stripped; the data is still served. An older engine is not flagged.
  */
 export type CapabilitiesResult = Omit<
 	GetCapabilitiesResult,
@@ -396,12 +399,19 @@ function foldDeviceModes(
  * Best-effort `device_modes` resolution: a failed/throwing `list-devices` NEVER
  * blocks the capability broadcast — it is logged and `device_modes` is omitted.
  */
+/** `fetchEngineDevices` was not queried: the last scan still stands. */
+const DEVICES_NOT_QUERIED = Symbol("devices-not-queried");
+
 async function resolveDeviceModes(
 	deps: CapabilitiesServiceDeps,
-): Promise<Record<string, DeviceModeGroup> | undefined> {
+): Promise<
+	Record<string, DeviceModeGroup> | undefined | typeof DEVICES_NOT_QUERIED
+> {
 	try {
 		const devices = await deps.fetchEngineDevices();
-		return devices === undefined ? undefined : foldDeviceModes(devices);
+		return devices === undefined
+			? DEVICES_NOT_QUERIED
+			: foldDeviceModes(devices);
 	} catch (err) {
 		if (isEngineControlLoss(err)) throw err;
 		deps.logger.warn(
@@ -441,6 +451,23 @@ function retainedCapabilities(): CapabilitiesResult {
 			transports: [...BASE_TRANSPORTS],
 		}
 	);
+}
+
+/**
+ * The acquired client's own capability answer, kept local: nothing is published
+ * to the shared snapshot, so a caller authorizing a request to this client acts
+ * on this client's word only. Throws like the underlying read.
+ */
+export async function readSessionCapabilities(
+	client: CerastreamClient,
+): Promise<GetCapabilitiesResult> {
+	const { caps } = await defaultFetchEngineCapabilities({
+		current: () => true,
+		session: client,
+		logger: defaultLogger,
+		bindings: SCHEMA_VERSION,
+	});
+	return caps;
 }
 
 /** Read the acquired client's capabilities without closing it or scanning devices. */
@@ -515,9 +542,14 @@ async function resolveCapabilities(
 			network_embedded_audio: networkEmbeddedAudio,
 		} = await deps.fetchEngineCapabilities();
 		if (!ownsRead()) return retainedCapabilities();
-		// Additive-only within the protocol major (ADR-0002): warn + flag, but
-		// still serve: degrade, never crash, on version skew.
-		const mismatch = schemaVersion !== deps.bindingsSchemaVersion;
+		// Additive-only within the protocol major (ADR-0002): log, but still
+		// serve: degrade, never crash, on version skew. Only a skew that can hide
+		// engine capabilities (a newer, different-major or unparsable engine
+		// schema) is flagged to the UI. An older engine's newer features are
+		// gated on its own `features` tokens.
+		const mismatch = skewMayHideCapabilities(
+			classifyEngineSchemaSkew(schemaVersion, deps.bindingsSchemaVersion),
+		);
 		// Synthetic fetchers do not negotiate a socket. The live path already
 		// recorded the hello before any further RPC.
 		if (attempt !== undefined)
@@ -543,8 +575,14 @@ async function resolveCapabilities(
 				),
 			},
 		};
-		const deviceModes = await resolveDeviceModes(deps);
+		const resolvedModes = await resolveDeviceModes(deps);
 		if (!ownsRead()) return retainedCapabilities();
+		// A read that skips list-devices (a session client's refresh) keeps the
+		// modes the last scan found instead of erasing them.
+		const deviceModes =
+			resolvedModes === DEVICES_NOT_QUERIED
+				? lastCapabilities?.device_modes
+				: resolvedModes;
 		lastKnownGood = caps;
 		lastTransports = deriveTransports(transports);
 		lastNetworkEmbeddedAudio = networkEmbeddedAudio;

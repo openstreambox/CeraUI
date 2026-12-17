@@ -86,6 +86,7 @@ export type ConfigParameters = {
 	audio_inputs?: RuntimeConfig["audio_inputs"] | null;
 	bitrate_overlay?: boolean | undefined;
 	max_br?: number | undefined;
+	balancer?: RuntimeConfig["balancer"];
 	resolution?: Resolution | undefined;
 	framerate?: Framerate | undefined;
 	autostart?: boolean | undefined;
@@ -210,8 +211,10 @@ export async function validateConfig(
 			"start: dropping composition — engine has not advertised the feature",
 			{ module: "streaming", dropped: validated.composition.layout },
 		);
+		// Only the validated copy loses it: callers such as boot autostart pass
+		// the live config, and the start must still see the operator saved one,
+		// so the engine adapter can say the stream runs without it.
 		delete validated.composition;
-		delete params.composition;
 	}
 
 	// audio codec
@@ -349,6 +352,7 @@ export async function updateConfig(
 		noteBitratePreferenceWrite(config);
 		config.max_br = params.max_br;
 	}
+	if (requestedParams.balancer !== undefined) config.balancer = params.balancer;
 	if (writtenLatency === undefined && config.srt_latency === saved.srt_latency)
 		config.srt_latency = params.srt_latency;
 	config.bitrate_overlay = params.bitrate_overlay;
@@ -375,11 +379,14 @@ export async function updateConfig(
 		config.relay_account = params.relay_account;
 		config.srt_streamid = undefined;
 	} else {
-		if (params.srt_streamid) {
+		if (params.srt_streamid !== undefined) {
 			config.srt_streamid = params.srt_streamid;
 		}
 		config.relay_account = undefined;
 	}
+
+	if (params.relay_streamid_override !== undefined)
+		config.relay_streamid_override = params.relay_streamid_override;
 
 	if (!params.relay_server || !params.relay_account) {
 		convertManualToRemoteRelay();
