@@ -129,7 +129,7 @@ describe("registerSavedWifiConnection", () => {
 	});
 });
 
-type ProfileFields = [string, string, string];
+type ProfileFields = [string, string, string, string?, string?];
 const REFRESH_OLD = "00000000-0000-4000-8000-000000000001";
 const REFRESH_NEW = "00000000-0000-4000-8000-000000000002";
 const REFRESH_BOUND = "00000000-0000-4000-8000-000000000003";
@@ -297,6 +297,7 @@ describe("wifiUpdateSavedConns publication ownership", () => {
 				"802-11-wireless.ssid",
 				"802-11-wireless.mac-address",
 				"802-11-wireless-security.key-mgmt",
+				"connection.interface-name",
 			],
 			undefined,
 			false,
@@ -382,6 +383,23 @@ describe("wifiUpdateSavedConns publication ownership", () => {
 		expect(replacement.savedAll).toEqual({
 			"Replacement network": [REFRESH_BOUND],
 		});
+	});
+
+	it("does not publish profiles read for an interface renamed while the list is pending", async () => {
+		const list = f.deferList();
+		const run = f.run();
+		f.a.ifname = "wlan5";
+		f.profiles.set(REFRESH_NEW, [
+			"infrastructure",
+			"Bound by name",
+			"",
+			"",
+			"wlan0",
+		]);
+		list.resolve([wirelessRow(REFRESH_NEW)]);
+		await run;
+		expect(f.a.saved).toBe(f.previousA.saved);
+		expect(f.a.savedAll).toBe(f.previousA.savedAll);
 	});
 
 	it("retains the previous pair after the existing list retries are exhausted", async () => {

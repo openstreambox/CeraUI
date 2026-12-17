@@ -437,20 +437,23 @@ type ParsedWifiScanRow = {
 	ssid: string;
 	signal: number;
 	security: string;
-	chan: number;
+	/** Centre frequency in MHz, from nmcli's FREQ column ("2437 MHz"). */
+	freq: number;
 };
 
 // Parse one nmcli `device wifi list` terse row. A malformed row would otherwise
-// store NaN signal/chan — a wrong value silently broadcast to the UI; instead we
+// store NaN signal/freq — a wrong value silently broadcast to the UI; instead we
 // log only the parse failure and return null so callers skip the private row.
-// Format: IN-USE:BSSID:SSID:MODE:CHAN:RATE:SIGNAL:BARS:SECURITY[:DEVICE]
+// Format: IN-USE:BSSID:SSID:MODE:FREQ:RATE:SIGNAL:BARS:SECURITY[:DEVICE]
+// FREQ, not CHAN: the UI shows the band, and channel numbers repeat across
+// 2.4, 5 and 6 GHz.
 export function parseWifiScanRow(raw: string): ParsedWifiScanRow | null {
 	const [
 		active,
 		bssid,
 		ssid,
 		_mode,
-		chan,
+		freq,
 		_rate,
 		signal,
 		_bars,
@@ -473,8 +476,8 @@ export function parseWifiScanRow(raw: string): ParsedWifiScanRow | null {
 	if (ssid == null || ssid === "") return null;
 
 	const signalValue = Number.parseInt(signal ?? "", 10);
-	const chanValue = Number.parseInt(chan ?? "", 10);
-	if (Number.isNaN(signalValue) || Number.isNaN(chanValue)) {
+	const freqValue = Number.parseInt(freq ?? "", 10);
+	if (Number.isNaN(signalValue) || Number.isNaN(freqValue)) {
 		logger.warn("wifiUpdateScanResult: skipping unparseable nmcli scan row");
 		return null;
 	}
@@ -485,7 +488,7 @@ export function parseWifiScanRow(raw: string): ParsedWifiScanRow | null {
 		ssid,
 		signal: signalValue,
 		security: security ?? "unknown",
-		chan: chanValue,
+		freq: freqValue,
 		...(device ? { device } : {}),
 	};
 }
@@ -499,7 +502,7 @@ export async function wifiUpdateScanResult(
 	const wifiNetworks = await pollWithBackoff(
 		() =>
 			nmScanResults(
-				"IN-USE,BSSID,SSID,MODE,CHAN,RATE,SIGNAL,BARS,SECURITY,DEVICE",
+				"IN-USE,BSSID,SSID,MODE,FREQ,RATE,SIGNAL,BARS,SECURITY,DEVICE",
 			),
 		{
 			signal,
@@ -538,7 +541,7 @@ export async function wifiUpdateScanResult(
 	for (const wifiNetwork of wifiNetworks) {
 		const parsed = parseWifiScanRow(wifiNetwork);
 		if (!parsed) continue;
-		const { active, ssid, signal, security, chan, device } = parsed;
+		const { active, ssid, signal, security, freq, device } = parsed;
 		const bssid = wifiStationAllowsBlankPassword(security)
 			? normalizeMacAddress(parsed.bssid)
 			: undefined;
@@ -568,7 +571,7 @@ export async function wifiUpdateScanResult(
 				...(bssid ? { bssid } : {}),
 				signal,
 				security,
-				freq: chan,
+				freq,
 			} satisfies WifiNetwork);
 		}
 	}
