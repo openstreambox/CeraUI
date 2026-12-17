@@ -11,3 +11,15 @@ export type StopRequestDeadline = {
 	readonly expired: () => boolean;
 	readonly remainingMs: () => number;
 };
+
+/** A caller's own deadline, starting now. */
+export function stopRequestDeadline(
+	ms: number,
+	now: () => number = () => performance.now(),
+): StopRequestDeadline {
+	const end = now() + ms;
+	return {
+		expired: () => now() >= end,
+		remainingMs: () => Math.max(0, end - now()),
+	};
+}
