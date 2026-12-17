@@ -677,7 +677,9 @@ for an operator Stop after its last await, so a Stop is never overtaken. A resta
 cooldown. A restart whose Stop did not complete leaves that notice saying so. When that
 Stop ran into its deadline and the engine proves wedged, the backend first restarts the
 engine process and the restart goes on to its Start
-([engine seam](docs/agents/streaming-engine-seam.md#wedged-engine-after-a-connection-restart-stop-exists)).
+([engine seam](docs/agents/streaming-engine-seam.md#wedged-engine-after-a-timed-out-stop-exists)).
+An operator Stop that times out on a wedged engine gets the same recovery and starts
+nothing afterwards, also when it arrives during the restart's own Stop or recovery.
 An
 operator Stop during the restart or the window leaves none, nor does an attempt whose
 Start was cancelled (a Stop, another Start, or the engine), which ends the window without

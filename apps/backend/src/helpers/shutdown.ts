@@ -26,6 +26,11 @@ export function bindEngineRecoveryShutdown(stop?: () => void): void {
 	shutdownEngineRecovery = stop;
 }
 
+/** True from the first termination signal on: nothing new may start. */
+export function isShuttingDown(): boolean {
+	return shuttingDown;
+}
+
 async function settleCleanup(
 	name: string,
 	cleanup: () => Promise<void> | void,
