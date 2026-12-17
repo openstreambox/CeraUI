@@ -38,7 +38,7 @@ test.each([false, true])(
 	"Stop clears its inherited marker on later status and reconnect, post-Down proof unavailable=%s",
 	async (guarded) => {
 		const f = await firstAp();
-		stubRemoteWifiStatus();
+		const closeRemote = stubRemoteWifiStatus();
 		const config = getConfig();
 		const previousKey = config.remote_key;
 		config.remote_key = "synthetic-remote-key";
@@ -167,6 +167,7 @@ test.each([false, true])(
 			disconnectRemote();
 			resetStatusRelay();
 			cancelWifiAdapterReconciliation();
+			closeRemote();
 			config.remote_key = previousKey;
 			await f.restore();
 		}
