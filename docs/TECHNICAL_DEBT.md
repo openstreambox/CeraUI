@@ -227,6 +227,16 @@ the SPA splits the catalog into lazy namespace chunks where the federation bundl
 so the SPA pays the ten-locale tax per namespace rather than all at once. It is recorded
 separately because the remedies and the exit measurements differ.
 
+**2026-12-17: Modem lending page (#453) and smaller changes (#433, #440 and #373).**
+The composed production build with Bun 1.4.5 measured **1,682,937 B SPA gzip**
+and **1,883,763 B precache gzip**, exceeding the previous caps by **26,348 B**
+and **26,451 B**. Without #453 the same build measured **1,658,829 B** and
+**1,859,611 B**, so the lending page accounts for about 24 KB of each: 16 KB is
+its 72 messages in ten languages, the rest is the dialog, its helpers and the
+shared controls now split into chunks of their own. Nothing is bundled twice.
+Raise each cap by **27 KiB**, which leaves about 1 KiB. The resulting caps are
+**1,684,237 B SPA gzip** and **1,884,960 B precache gzip**.
+
 **2026-12-12: Backup-slot warning and SSH public keys (#424 and #425).**
 The composed production build with Bun 1.4.5 measured **1,655,640 B SPA gzip**
 and **1,856,428 B precache gzip**, exceeding the previous caps by **9,291 B**
