@@ -698,6 +698,13 @@ const rescanInFlight = new Map<WifiScanKey, Promise<void>>();
 */
 const WIFI_SCAN_ALL_KEY = "*";
 
+export function wifiScanInFlightForDevice(device: WifiInterfaceId): boolean {
+	return (
+		rescanInFlight.has(WIFI_SCAN_ALL_KEY) ||
+		rescanInFlight.has(wifiScanKeyForDevice(device))
+	);
+}
+
 /** The identity a scan is coalesced and stamped on. */
 export type WifiScanKey = WifiAdapterLockKey;
 
