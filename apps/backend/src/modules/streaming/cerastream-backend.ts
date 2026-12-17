@@ -76,7 +76,6 @@ import {
 	type ConnectOptions,
 	changeConfigResultSchema,
 	connect,
-	DEFAULT_BALANCER,
 	DEFAULT_CONFIG_PATH,
 	DEFAULT_MAX_BITRATE,
 	DEFAULT_MIN_BITRATE,
@@ -118,7 +117,10 @@ import {
 	toEngineResolution,
 } from "@ceraui/rpc/schemas";
 import type { z } from "zod";
-import type { RuntimeConfig } from "../../helpers/config-schemas.ts";
+import {
+	DEVICE_DEFAULT_BALANCER,
+	type RuntimeConfig,
+} from "../../helpers/config-schemas.ts";
 import { logger as defaultLogger } from "../../helpers/logger.ts";
 import { ENGINE_STATE_RECONCILE_TIMEOUT } from "../../helpers/timing-constants.ts";
 import { getConfig, saveConfig } from "../config.ts";
@@ -3415,7 +3417,7 @@ export class CerastreamBackend implements StreamingBackend {
 			bitrate: {
 				min_bitrate: DEFAULT_MIN_BITRATE,
 				max_bitrate: config.max_br ?? DEFAULT_MAX_BITRATE,
-				balancer: config.balancer ?? DEFAULT_BALANCER,
+				balancer: config.balancer ?? DEVICE_DEFAULT_BALANCER,
 			},
 			...this.encodeInputAudioFields(
 				config,
@@ -3469,7 +3471,7 @@ export class CerastreamBackend implements StreamingBackend {
 			bitrate: {
 				min_bitrate: DEFAULT_MIN_BITRATE,
 				max_bitrate: config.max_br ?? DEFAULT_MAX_BITRATE,
-				balancer: config.balancer ?? DEFAULT_BALANCER,
+				balancer: config.balancer ?? DEVICE_DEFAULT_BALANCER,
 			},
 			...this.encodeInputAudioFields(config, config.pipeline),
 		};
@@ -3487,7 +3489,7 @@ export class CerastreamBackend implements StreamingBackend {
 			bitrate: {
 				min_bitrate: DEFAULT_MIN_BITRATE,
 				max_bitrate: config.max_br ?? DEFAULT_MAX_BITRATE,
-				balancer: config.balancer ?? DEFAULT_BALANCER,
+				balancer: config.balancer ?? DEVICE_DEFAULT_BALANCER,
 			},
 			srt: { latency_ms: config.srt_latency ?? DEFAULT_SRT_LATENCY },
 		};

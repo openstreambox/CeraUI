@@ -239,6 +239,13 @@ describe("EncoderDialog — Save sends exactly what the operator changed", () =>
 		expect(await saveRequest(onSave)).toEqual({ balancer: "fixed" });
 	});
 
+	it("switching adaptive bitrate on from fixed saves the aimd default", async () => {
+		reactiveConfig.value = { ...SAVED, balancer: "fixed" } as never;
+		const onSave = mount();
+		await fireEvent.click(q("encoder-adaptive"));
+		expect(await saveRequest(onSave)).toEqual({ balancer: "aimd" });
+	});
+
 	it("turning on the format switch and picking H.264 sends only the codec", async () => {
 		const onSave = mount();
 		await fireEvent.click(q("encoder-format-manual"));

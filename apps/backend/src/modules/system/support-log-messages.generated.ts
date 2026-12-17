@@ -805,9 +805,13 @@ export const SUPPORT_LOG_TEMPLATES: readonly (readonly string[])[] = [
 		"config.json: no 'source' field — derived source ",
 		" from legacy pipeline/selected_video_input for the device-first source model",
 	],
+	[
+		'config.json: stored balancer "adaptive" moved to the default "aimd" (one time)',
+	],
 	["config: background load failed"],
 	["config: config.json readable again; boot continues"],
 	["config: config.json unreadable; serving without it"],
+	["config: could not save the balancer move to aimd; the next save writes it"],
 	["config: damaged config.json archived; first-run settings"],
 	["config: damaged config.json could not be archived"],
 	["connection restart start threw"],

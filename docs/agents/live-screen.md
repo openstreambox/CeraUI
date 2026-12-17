@@ -538,8 +538,8 @@ must keep that ABI.
   it off saves `video_codec: null`, which returns the device to the automatic
   format.
 - The switch `encoder-adaptive` ("Adapt bitrate to the network") is on for a
-  saved balancer of `adaptive`, `aimd` or none and writes `fixed` or `adaptive`
-  only when the operator flips it. It is disabled while live, beside the
+  saved balancer of `adaptive`, `aimd` or none and writes `fixed` or `aimd`
+  (the device default) only when the operator flips it. It is disabled while live, beside the
   "Applies on next start" text.
 - The switch `encoder-camera-stream` ("Send the camera's stream untouched") is
   shown only with adaptive bitrate off, on an engine that lists

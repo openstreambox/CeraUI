@@ -141,7 +141,21 @@ Unknown algorithms fail input validation before persistence. Remote
 
 `streaming.start` saves an explicit `balancer` during start configuration and
 sends it as `bitrate.balancer` in the engine's start request. When the request
-omits it, the engine request uses the saved balancer or the default if unset.
+omits it, the engine request uses the saved balancer, or `aimd` if none is
+saved. `aimd` is the device default (`DEVICE_DEFAULT_BALANCER` in
+`config-schemas.ts`) in runtime defaults and at every engine request: start,
+the persisted engine config and reload. It replaces the engine package's
+`DEFAULT_BALANCER` (`adaptive`), which can hold the bitrate at the floor after
+a link cut. The encoder dialog writes `aimd` when adaptive bitrate is switched
+on.
+
+Loading `config.json` moves a stored `adaptive` to `aimd` once and sets
+`balancer_aimd_migrated: true`, because a stored `adaptive` cannot tell an
+operator's choice from the old default. A moved balancer is written back at
+load, changing only those two keys in the file as read; otherwise the marker
+reaches disk with the next save. Once the marker is
+set, an `adaptive` chosen again is kept. `fixed` and `aimd` are never changed.
+Coverage: `balancer-default-aimd.test.ts`.
 
 `video_codec: null` clears the saved codec; omission leaves the saved selection
 alone. Disk and config messages retain an optional, non-null codec. The next
@@ -156,8 +170,8 @@ lists `video-passthrough-on` in `get-capabilities.features`; otherwise a saved
 `force` included, starts as `auto`, which every engine re-encodes, so nothing
 changes for a device until the operator turns it on, whichever package updates
 first. A CeraUI that predates `on` drops it on load and falls back to the `auto`
-default. Loading saved settings does not rewrite values, and runtime defaults are
-unchanged. Coverage: `streaming-format-settings.test.ts`,
+default. Apart from the one-time balancer move, loading saved settings does not
+rewrite values. Coverage: `streaming-format-settings.test.ts`,
 `on-air-baseline.test.ts` and `cerastream-start-assembly.test.ts`.
 
 `unset_only: ["resolution" | "framerate"]` with `encode_seen: { source,

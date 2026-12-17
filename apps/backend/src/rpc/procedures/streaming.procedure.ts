@@ -57,7 +57,10 @@ import {
 	switchInputOutputSchema,
 } from "@ceraui/rpc/schemas";
 import { os } from "@orpc/server";
-import type { RuntimeConfig } from "../../helpers/config-schemas.ts";
+import {
+	DEVICE_DEFAULT_BALANCER,
+	type RuntimeConfig,
+} from "../../helpers/config-schemas.ts";
 import { logger } from "../../helpers/logger.ts";
 import {
 	publicStreamIds,
@@ -593,7 +596,7 @@ export const streamingStartProcedure = authedProcedure
 						bitrate: {
 							min_bitrate: 500,
 							max_bitrate: config.max_br ?? 5000,
-							balancer: config.balancer ?? "adaptive",
+							balancer: config.balancer ?? DEVICE_DEFAULT_BALANCER,
 						},
 						...(audio === undefined ? {} : { audio }),
 						...(composition === undefined ? {} : { composition }),
