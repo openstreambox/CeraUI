@@ -10,7 +10,7 @@
 -->
 <script lang="ts">
 import { getLocale, m } from '@ceraui/i18n/svelte';
-import { type TailscaleState, WORLD_REGULATORY_DOMAIN } from '@ceraui/rpc/schemas';
+import { type MoblinkLending, type TailscaleState, WORLD_REGULATORY_DOMAIN } from '@ceraui/rpc/schemas';
 import {
 	Blocks,
 	ChevronRight,
@@ -28,6 +28,7 @@ import {
 	RefreshCw,
 	Rocket,
 	ScrollText,
+	Share2,
 	SquareTerminal,
 	Usb,
 	Waypoints,
@@ -56,6 +57,7 @@ import {
 import { getLinkNames } from '$lib/stores/link-names.svelte';
 import { currentNavigation } from '$lib/stores/navigation.svelte';
 import { cn } from '$lib/utils';
+import { lendingHeadline, lendingLabel } from './dialogs/modem-lending';
 import { deviceCountSentence } from './network/device-counts';
 import { devicesSummary } from './network/devices-model';
 import { consumeDevicesOpen, type DevicesOrigin } from './network/devices-open.svelte';
@@ -73,6 +75,7 @@ import ThermalNotice from './settings/ThermalNotice.svelte';
 const PasswordDialog = lazyDialog(() => import('./dialogs/PasswordDialog.svelte'));
 const CloudRemoteDialog = lazyDialog(() => import('./dialogs/CloudRemoteDialog.svelte'));
 const NetworkIngestDialog = lazyDialog(() => import('./dialogs/NetworkIngestDialog.svelte'));
+const ModemLendingDialog = lazyDialog(() => import('./dialogs/ModemLendingDialog.svelte'));
 const SshDialog = lazyDialog(() => import('./dialogs/SshDialog.svelte'));
 const RemoteAccessDialog = lazyDialog(() => import('./dialogs/RemoteAccessDialog.svelte'));
 const LogsDialog = lazyDialog(() => import('./dialogs/LogsDialog.svelte'));
@@ -163,6 +166,41 @@ const REMOTE_ACCESS_STATE: Partial<Record<TailscaleState, () => string>> = {
 const remoteAccessDesc = $derived(
 	(tailscale && REMOTE_ACCESS_STATE[tailscale.state]?.()) ?? m["settings.index.remoteAccessDesc"](),
 );
+
+// Modem lending appears only on images that ship its service. The device is
+// asked directly: once when this page opens, then rarely, and again when the
+// dialog closes. A refused or failed request never shows a state it can't vouch
+// for, and an older backend simply has no entry.
+const MODEM_LENDING_POLL_MS = 30_000;
+let modemLendingOpen = $state(false);
+let modemLendingInstalled = $state(false);
+let modemLending = $state.raw<MoblinkLending>();
+const modemLendingDesc = $derived(
+	modemLending ? lendingLabel(lendingHeadline(modemLending)) : m["settings.lending.desc"](),
+);
+$effect(() => {
+	if (modemLendingOpen) return;
+	let stopped = false;
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const load = async () => {
+		let answer: MoblinkLending | undefined;
+		try {
+			answer = await rpc.moblink.getLending();
+		} catch {
+			answer = undefined;
+		}
+		if (stopped) return;
+		modemLending = answer;
+		if (answer) modemLendingInstalled = answer.installed;
+		// Only a plain "not installed" is final; a lost connection may come back.
+		if (answer?.installed !== false) timer = setTimeout(load, MODEM_LENDING_POLL_MS);
+	};
+	void load();
+	return () => {
+		stopped = true;
+		clearTimeout(timer);
+	};
+});
 
 // Autostart streaming. The switch is pessimistic (AsyncSwitch never flips
 // optimistically): `autostart` follows the authoritative config broadcast, and
@@ -264,6 +302,10 @@ const groups = $derived<Group[]>([
 		entries: [
 			{ key: 'cloud', title: m["settings.index.cloudRemote"](), desc: m["settings.index.cloudRemoteDesc"](), icon: Cloud },
 			{ key: 'networkIngest', title: m["settings.dialogs.sources.title"](), desc: m["settings.dialogs.sources.description"](), icon: Radio },
+			// A device without an encoder lends its links in its own setup instead.
+			...(modemLendingInstalled && getStatus()?.phone_box !== true
+				? [{ key: 'modemLending', title: m["settings.lending.title"](), desc: modemLendingDesc, icon: Share2 }]
+				: []),
 		],
 	},
 	{
@@ -366,6 +408,9 @@ function openEntry(entry: Entry) {
 			return;
 		case 'ssh':
 			sshOpen = true;
+			return;
+		case 'modemLending':
+			modemLendingOpen = true;
 			return;
 		case 'remoteAccess':
 			remoteAccessOpen = true;
@@ -617,6 +662,7 @@ let now = $state(Date.now());
 <LazyDialog dialog={PasswordDialog} bind:open={passwordOpen} />
 <LazyDialog dialog={CloudRemoteDialog} bind:open={cloudOpen} />
 <LazyDialog dialog={NetworkIngestDialog} bind:open={networkIngestOpen} />
+<LazyDialog dialog={ModemLendingDialog} bind:open={modemLendingOpen} />
 <LazyDialog dialog={SshDialog} bind:open={sshOpen} />
 <LazyDialog dialog={RemoteAccessDialog} bind:open={remoteAccessOpen} />
 <LazyDialog context={logsContext} dialog={LogsDialog} bind:open={logsOpen} />

@@ -27,9 +27,11 @@ import {
 } from "./helpers/device-query.ts";
 
 // Synthetic values, one per SRT credential the train adds beside upstream's.
-// The Moblin relay password is written to its own file on save and never read
-// back, so the backend holds no value to match; the moblink-owner and
-// moblink-relay tests pin that it has no route into the journal either.
+// Where this backend runs the Moblin relay itself, the password is written to its
+// own file on save and never read back, so there is no value to match; the
+// moblink-owner and moblink-relay tests pin that it has no route into the journal
+// either. With the lending service installed its password is held (see
+// moblink-lending.test.ts).
 const passphrase = "train srt pass!71";
 const forward = 'fwd "listener"\\52';
 const relay = "train-forward-relay-key-38";

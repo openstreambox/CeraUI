@@ -69,6 +69,9 @@ import type {
 	LogRetention,
 	LogStorage,
 	LogStorageOutput,
+	MoblinkLending,
+	MoblinkLendingInput,
+	MoblinkLendingResult,
 	MoblinkResult,
 	MoblinkStatus,
 	ModemBandsInput,
@@ -895,6 +898,8 @@ export interface TypedRPC {
 		getStatus: () => Promise<MoblinkStatus>;
 		setCredential: (input: { password: string }) => Promise<MoblinkResult>;
 		clearCredential: () => Promise<MoblinkResult>;
+		getLending: () => Promise<MoblinkLending>;
+		setLending: (input: MoblinkLendingInput) => Promise<MoblinkLendingResult>;
 	};
 	events: {
 		list: (input: EventListInput) => Promise<EventListOutput>;
