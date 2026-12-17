@@ -45,15 +45,7 @@ const one = async (b: Box) => {
 };
 
 describe("a radio that cannot be read", () => {
-	test("none can: each of them is unread", async () => {
-		const b = await split();
-		const unread = spyOn(b.co.gate, "unread");
-		b.act.wifiRadios = async () => null;
-		await b.round();
-		expect(unread.mock.calls).toEqual([[ID0], [ID1]]);
-	});
-
-	for (const [name, gap] of [
+	const gaps = [
 		[
 			"no radio",
 			(b: Box) => {
@@ -66,7 +58,16 @@ describe("a radio that cannot be read", () => {
 				spyOn(b.co["deps"], "boottimeMs").mockReturnValue(undefined);
 			},
 		],
-	] as const)
+	] as const;
+	test("none can: each of them is unread", async () => {
+		const b = await split();
+		const unread = spyOn(b.co.gate, "unread");
+		b.act.wifiRadios = async () => null;
+		await b.round();
+		expect(unread.mock.calls).toEqual([[ID0], [ID1]]);
+	});
+
+	for (const [name, gap] of gaps)
 		test(`${name} can be read: a reassociated radio's delivery starts over`, async () => {
 			const b = await carrying();
 			const w = await one(b);
@@ -93,6 +94,40 @@ describe("a radio that cannot be read", () => {
 			expect(policy.revived(ID0)).toBe("trying");
 			at(28, false);
 			expect(policy.revived(ID0)).toBeNull();
+		});
+
+	for (const [name, gap] of gaps)
+		test(`${name} can be read: a stalled radio's delivery starts over`, async () => {
+			const b = keep(await Box.split({ mode: "rescue" }));
+			b.startStream();
+			await b.run(5_000);
+			const w = await one(b);
+			const { policy } = b.co;
+			const at = (s: number, stalled: boolean) =>
+				policy.decide({
+					...w,
+					now: w.now + s * 1000,
+					radios: w.radios.map((r) => ({
+						...r,
+						// No other access point to move to: it can only scan, twice.
+						aps: [],
+						delivers: true,
+						dead: null,
+						stalled:
+							r.id === ID0 && stalled && r.at !== null
+								? { origin: r.at, at: w.now + s * 1000 }
+								: null,
+					})),
+				}).scans;
+			expect(at(0, true)).toContain(ID0);
+			expect(at(30, true)).toContain(ID0);
+			for (let s = 31; s <= 41; s++) at(s, false);
+			gap(b);
+			await b.round();
+			for (let s = 42; s <= 56; s++) at(s, false);
+			expect(at(90, true)).not.toContain(ID0);
+			for (let s = 91; s <= 106; s++) at(s, false);
+			expect(at(140, true)).toContain(ID0);
 		});
 
 	test("on another activation than the list says", async () => {
