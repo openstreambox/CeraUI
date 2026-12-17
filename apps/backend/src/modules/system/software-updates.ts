@@ -383,6 +383,7 @@ export async function runAptCommand(
 let availableIdentity: UpdateIdentity | null = null;
 let currentUpdateIdentity: UpdateIdentity | null = null;
 let lastUpdateFailure: UpdateFailure | null = null;
+let installDiscoveryFailure: UpdateFailure | undefined;
 let lastUpdateSucceeded = false;
 let lastPreflightFailure: UpdatePreflightReason | null = null;
 let lastCleanupWarning: Extract<
@@ -462,6 +463,7 @@ export function resetSoftwareUpdateState(): void {
 	softUpdateStatus = null;
 	currentUpdateIdentity = null;
 	lastUpdateFailure = null;
+	installDiscoveryFailure = undefined;
 	lastUpdateSucceeded = false;
 	lastCheckFailure = null;
 	lastPreflightFailure = null;
@@ -721,6 +723,7 @@ async function getCapableUpdateSize(
 		runAptCommand(argv, timeoutMs, undefined, effects);
 	if (stale()) return "discovery_failed";
 	aptAllMode = true;
+	aptAllRefusal = null;
 	pendingPackageSuccess.assertEffectsAllowed();
 	await reconcileAptChannel("capable");
 	if (stale()) return "discovery_failed";
@@ -799,10 +802,13 @@ async function getCapableUpdateSize(
 			);
 		pendingPackageSuccess.assertEffectsAllowed();
 		aptAllRefusal = null;
-		// A successful discovery supersedes an image-source install that never
-		// launched: the rediscovered offer is what the device shows again.
-		if (activeImageAptSource() !== undefined && packageFailedBeforeLaunch()) {
+		// A successful check rediscovers the offer after a pre-launch failure.
+		if (
+			lastUpdateFailure === installDiscoveryFailure ||
+			(activeImageAptSource() !== undefined && packageFailedBeforeLaunch())
+		) {
 			lastUpdateFailure = null;
+			installDiscoveryFailure = undefined;
 			lastPreflightFailure = null;
 		}
 		actionableAllPackages = result.actionable;
@@ -1321,11 +1327,14 @@ type AttemptEnd = {
 };
 
 /**
- * Image apt source: the one terminal frame of an attempt the fence just ended
- * before its unit launched. The cleared progress and the failure go out
- * together; a later successful discovery supersedes it.
+ * Publish a pre-launch failure and clear progress in the same frame. Keep the
+ * outcome under the launch fence's attempt or the default path's launch ticket.
  */
-function publishAttemptEnd(reason: string, end: AttemptEnd = {}): void {
+function publishAttemptEnd(
+	reason: string,
+	end: AttemptEnd = {},
+	key: object | null = launchFence.current(),
+): void {
 	lastUpdateSucceeded = false;
 	lastCleanupWarning = undefined;
 	lastPreflightFailure = end.preflight ?? null;
@@ -1336,19 +1345,19 @@ function publishAttemptEnd(reason: string, end: AttemptEnd = {}): void {
 		delayedStartTimer.clear(delayedSoftwareUpdateStart);
 		delayedSoftwareUpdateStart = undefined;
 	}
+	const wire = getUpdateState();
+	if (key !== null) attemptEnds.set(key, wire);
 	end.notify?.();
-	broadcastMsg("status", { updating: null, update_state: getUpdateState() });
-	publishedAttemptEnd = JSON.stringify(getUpdateState());
-	const attempt = launchFence.current();
-	if (attempt !== null) attemptEnds.set(attempt, getUpdateState());
+	broadcastMsg("status", { updating: null, update_state: wire });
+	publishedAttemptEnd = JSON.stringify(wire);
 }
 
-// Image apt source: how each install ended before its unit launched, kept
+// How each install ended before its unit launched, kept
 // with that install until whoever started it has taken it. What the wire
 // shows may change first (the Packages card's own recheck clears a failure
 // and finds the offer again, a later start replaces the install in
 // progress); what is kept for an attempt does not.
-let attemptEnds = new WeakMap<InstallAttempt, UpdateState>();
+let attemptEnds = new WeakMap<object, UpdateState>();
 
 /** Image apt source: the install in progress, as the launch fence knows it. */
 export function packageInstallAttempt(): InstallAttempt | null {
@@ -1356,15 +1365,11 @@ export function packageInstallAttempt(): InstallAttempt | null {
 }
 
 /**
- * Image apt source: the terminal state of `attempt`, if it ended before its
- * unit launched and that has not been taken yet. Taken once, by whoever
- * started that attempt: the orchestrator records its refusal from it.
+ * Take the terminal state of a pre-launch failure once, by attempt or ticket.
  */
-export function takePackageAttemptEnd(
-	attempt: InstallAttempt,
-): UpdateState | null {
-	const state = attemptEnds.get(attempt) ?? null;
-	attemptEnds.delete(attempt);
+export function takePackageAttemptEnd(key: object): UpdateState | null {
+	const state = attemptEnds.get(key) ?? null;
+	attemptEnds.delete(key);
 	return state;
 }
 
@@ -2790,6 +2795,8 @@ async function prepareSoftwareUpdate(
 	attempt: InstallAttempt | null = null,
 ): Promise<boolean> {
 	pendingPackageSuccess.assertEffectsAllowed();
+	const startingStatus = softUpdateStatus;
+	const ticket = launchTicket;
 	// Image apt source, read after every wait: the attempt goes on only while
 	// it is pending, updates are on and no stream is up. Anything else ends it
 	// here as a refusal, and an attempt that ended already writes nothing more.
@@ -2852,15 +2859,17 @@ async function prepareSoftwareUpdate(
 		);
 		if (stopped()) return false;
 		if (discovery !== null) {
-			// Image apt source: `failed` at once, never the standing offer first.
-			if (refused(aptAllRefusal?.reason ?? "discovery_failed")) return false;
-			if (softUpdateStatus)
-				softUpdateStatus.result = aptAllRefusal?.reason ?? "discovery_failed";
-			softUpdateStatus = null;
-			broadcastMsg("status", {
-				updating: null,
-				update_state: getUpdateState(),
-			});
+			const reason = aptAllRefusal?.reason ?? "discovery_failed";
+			if (refused(reason)) return false;
+			if (startingStatus !== null && softUpdateStatus === startingStatus) {
+				// The orchestrator uses the ID to link the failure to its event.
+				const failure = {
+					reason,
+					...(ticket === null ? {} : { failure_id: randomUUID() }),
+				};
+				installDiscoveryFailure = failure;
+				publishAttemptEnd(reason, { failure }, ticket);
+			}
 			return false;
 		}
 	}
