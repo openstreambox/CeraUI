@@ -11,9 +11,20 @@ interface Props {
 	 * role=status statement of what the device knows.
 	 */
 	unconfirmed?: boolean;
+	/**
+	 * A supervised connection restart is between its Stop and its Start. The
+	 * operator stopped nothing, so the chip says the connection is restarting
+	 * instead of "Not streaming".
+	 */
+	restarting?: boolean;
+	/**
+	 * After every link was lost: still reconnecting, or the window ran out and
+	 * nothing retries until the streamer picks "Keep trying" or Stop.
+	 */
+	reconnect?: 'reconnecting' | 'expired' | null;
 }
 
-const { isStreaming, stopping = false, unconfirmed = false }: Props = $props();
+const { isStreaming, stopping = false, unconfirmed = false, restarting = false, reconnect = null }: Props = $props();
 </script>
 
 <!-- Header: stream status + title only (T12 demotion). The server destination now
@@ -35,6 +46,19 @@ const { isStreaming, stopping = false, unconfirmed = false }: Props = $props();
 			></span>
 			{stopping ? m["live.stopping"]() : m["live.streamingActive"]()}
 		</span>
+	{:else if restarting}
+		<span
+			class="text-muted-foreground flex shrink-0 items-center gap-2 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold tracking-wide uppercase"
+			role="status"
+			data-testid="live-header-restarting"
+		>
+			<span class={['bg-status-warning h-2 w-2 shrink-0 rounded-full', reconnect !== 'expired' && 'motion-safe:animate-pulse']}></span>
+			{reconnect === 'reconnecting'
+				? m["live.reconnectingChip"]()
+				: reconnect === 'expired'
+					? m["live.reconnectExpiredChip"]()
+					: m["live.restartingConnection"]()}
+		</span>
 	{:else if !unconfirmed}
 		<span
 			class="text-muted-foreground flex shrink-0 items-center gap-2 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold tracking-wide uppercase"
@@ -49,7 +73,7 @@ const { isStreaming, stopping = false, unconfirmed = false }: Props = $props();
 	     competes for the row, so the subtitle stays visible. -->
 	<div class="min-w-0">
 		<h1 tabindex="-1" class={['text-2xl font-bold tracking-tight', isStreaming && !unconfirmed && 'max-sm:not-focus:sr-only']}>{m["live.title"]()}</h1>
-		<p class={['text-muted-foreground text-sm', (isStreaming || !unconfirmed) && 'sr-only sm:not-sr-only']}>{m["live.description"]()}</p>
+		<p class={['text-muted-foreground text-sm', (isStreaming || restarting || !unconfirmed) && 'sr-only sm:not-sr-only']}>{m["live.description"]()}</p>
 	</div>
 </header>
 

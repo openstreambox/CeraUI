@@ -270,7 +270,7 @@ describe.each([
 		vi.doMock(
 			join(root, "lib/components/preview/PreviewCanvas.svelte"),
 			async () => ({
-				default: (await import("../fixtures/Noop.svelte")).default,
+				default: (await import("../fixtures/PreviewCanvasStub.svelte")).default,
 			}),
 		);
 		page = {
@@ -494,7 +494,9 @@ describe.each([
 	it("keeps streaming.reloadAudioDelay scoped to the Audio Settings dialog", () => {
 		const sources = (readdirSync(root, { recursive: true }) as string[])
 			.filter((file) => /^(lib|main)\/.*\.(ts|svelte)$/.test(file))
-			.filter((file) => !file.endsWith(".test.ts"));
+			.filter((file) => !file.endsWith(".test.ts"))
+			// The train's per-procedure session gate table names every procedure.
+			.filter((file) => file !== "lib/rpc/session-gate-policy.ts");
 		const callers = sources.filter((file) =>
 			readFileSync(join(root, file), "utf8").includes("reloadAudioDelay"),
 		);

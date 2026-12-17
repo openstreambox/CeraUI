@@ -117,7 +117,12 @@ contract is unchanged.
 ### Frontend presentation
 
 `EncoderStatus.svelte` routes non-empty blocks to a compact `MediaLoadHint` at
-the existing three mount sites. It displays each MPP core's load **and**
+the existing three mount sites, with one exception: the Live page's encoder
+cell (`StreamTelemetryStrip`, `encodersOnly`) keeps the two-core legacy bars
+whenever the legacy view is instrumented, muted with the same last-reading
+notice when the block sample is stale, and opens the same `MediaLoadDialog`
+from its Media details button. Without an instrumented legacy view it shows
+the hint like the other sites. It displays each MPP core's load **and**
 utilization in aligned columns, grouped by the reported block; RGA shows its
 load alone. Counts are derived from the arrays, not from a silicon table. No
 block percentage is clamped, averaged or drawn on a misleading 0–100 bar.
