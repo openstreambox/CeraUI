@@ -18,6 +18,7 @@ import {
 	type RuntimeConfig,
 	runtimeConfigSchema,
 } from "../../../../backend/src/helpers/config-schemas";
+import { dropsStreamIdOverride } from "../../../../backend/src/modules/streaming/stream-id-override.ts";
 import { buildServerDialogInput } from "../../main/dialogs/server/server-dialog-commands";
 
 vi.mock("../../../../backend/src/helpers/logger.ts", () => ({
@@ -562,6 +563,7 @@ function receiverWritesFromSetConfig() {
 	const latency = statements.find(
 		(node) => condition(node) === "input.srt_latency !== undefined",
 	);
+	const overrideDecision = statements[first - 1];
 	const receiverWrites = statements.slice(first, last + 1);
 	const expectedConditions = [
 		"input.relay_server",
@@ -574,6 +576,7 @@ function receiverWritesFromSetConfig() {
 		first < 0 ||
 		last - first !== 4 ||
 		!latency ||
+		!overrideDecision?.getText(source).startsWith("const overrideDropped =") ||
 		receiverWrites.some(
 			(node, index) => condition(node) !== expectedConditions[index],
 		)
@@ -582,18 +585,20 @@ function receiverWritesFromSetConfig() {
 			"Receiver-write boundaries changed; review before running the transition fixture",
 		);
 	}
-	const receiverStatements = [latency, ...receiverWrites].map((node) =>
-		node.getText(source),
+	const receiverStatements = [latency, overrideDecision, ...receiverWrites].map(
+		(node) => node.getText(source),
 	);
 	return new Function(
 		"config",
 		"input",
 		"SRTLA_MIN_LATENCY_MS",
+		"dropsStreamIdOverride",
 		receiverStatements.join("\n"),
 	) as (
 		config: RuntimeConfig,
 		input: StreamingConfigInput,
 		floor: number,
+		dropsOverride: typeof dropsStreamIdOverride,
 	) => void;
 }
 
@@ -625,6 +630,7 @@ describe("receiver destination save and reload transitions", () => {
 					persisted,
 					streamingSetConfigInputSchema.parse(input),
 					SRTLA_MIN_LATENCY_MS,
+					dropsStreamIdOverride,
 				);
 				const loaded = await loadJsonConfig(
 					"receiver-transition.json",
