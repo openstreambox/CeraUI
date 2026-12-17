@@ -28,6 +28,7 @@ import {
 	type BoundStream,
 	needsMatchingStopRelease,
 	peerChanged,
+	STOP_CALLER_WAIT_MS,
 	type StopFacts,
 	StopPeerReplaced,
 	type StopRequest,
@@ -67,7 +68,10 @@ import {
 	STOP_DEADLINE_MS,
 } from "./start-lifecycle-timing.ts";
 import { retirementState, retirementStep } from "./stop-retirement-state.ts";
-import type { StopRequestDeadline } from "./stop-request-deadline.ts";
+import {
+	type StopRequestDeadline,
+	stopRequestDeadline,
+} from "./stop-request-deadline.ts";
 import {
 	type ConfirmedLaunchSource,
 	type LaunchRollback,
@@ -221,7 +225,7 @@ export type StreamSessionOrchestratorDeps = {
 	/** The stream a Stop admitted now may write to. */
 	readonly stopTarget?: () => BoundStream | undefined;
 	/** A person's press joined the running Stop: its flight writes `operator`. */
-	readonly upgradeStop?: () => void;
+	readonly upgradeStop?: (deadline: StopRequestDeadline) => void;
 	readonly retireRuntime?: (generation: number) => Promise<void>;
 	readonly queryRuntime: () => Promise<EngineRuntimeState>;
 	readonly onRuntimeObserved?: () => void;
@@ -604,9 +608,12 @@ export function createStreamSessionOrchestrator(
 	// control connection was lost. Its engine session is this process's own,
 	// even though the retirement ended the sender that carried it.
 	let lossRetiredGeneration: number | undefined;
-	// On an authority peer, the stream that generation carried: recovery may
-	// Stop only that stream, never one the engine has since bound.
-	let lossRetiredStream: string | undefined;
+	// Whether that generation ran on an authority peer, and the engine instance
+	// and stream it carried there: recovery may Stop only that same binding,
+	// never one the engine has since bound, and never through the legacy route
+	// once the peer no longer speaks authority.
+	let lossRetiredAuthority = false;
+	let lossRetiredBinding: { instance: string; id: string } | undefined;
 	// When that loss was retired. The Stop it authorizes is bounded by the
 	// one-shot restoration window: later evidence of a streaming session no
 	// longer shows the same session, so it stays protected.
@@ -1550,8 +1557,12 @@ export function createStreamSessionOrchestrator(
 			active?.launchAdmitted === true && active.generation === owner.generation
 				? owner.generation
 				: undefined;
-		lossRetiredStream =
-			deps.streamAuthority?.() === true ? deps.stopTarget?.()?.id : undefined;
+		lossRetiredAuthority = deps.streamAuthority?.() === true;
+		const lostTarget = lossRetiredAuthority ? deps.stopTarget?.() : undefined;
+		lossRetiredBinding =
+			lostTarget === undefined
+				? undefined
+				: { instance: lostTarget.instance, id: lostTarget.id };
 		lossRetiredAt = undefined;
 		const retirement = deps.retireRuntime?.(owner.generation);
 		if (retirement !== undefined) loss.retirement = retirement;
@@ -1590,7 +1601,9 @@ export function createStreamSessionOrchestrator(
 		flight: Promise<StopResult>,
 		cause: StreamStopCause | undefined,
 	): Promise<StopResult> => {
-		if (cause === "operator") deps.upgradeStop?.();
+		// The joining press is a new caller: its write runs on its own deadline.
+		if (cause === "operator")
+			deps.upgradeStop?.(stopRequestDeadline(STOP_CALLER_WAIT_MS));
 		return flight;
 	};
 
@@ -2028,13 +2041,17 @@ export function createStreamSessionOrchestrator(
 			)
 				lossRetiredGeneration = undefined;
 			const authority = deps.streamAuthority?.() === true;
+			const target = authority ? deps.stopTarget?.() : undefined;
+			const sameBinding = authority
+				? target !== undefined &&
+					lossRetiredBinding?.instance === target.instance &&
+					lossRetiredBinding.id === target.id
+				: !lossRetiredAuthority;
 			if (
 				lossRetiredGeneration !== undefined &&
 				lossRetiredGeneration === owner.generation &&
 				deps.canReconcileIdle?.() !== false &&
-				(!authority ||
-					(lossRetiredStream !== undefined &&
-						deps.stopTarget?.()?.id === lossRetiredStream))
+				sameBinding
 			) {
 				// The record stays until the Stop has settled the session.
 				const state = await retireOwnedSession(owner, false);
