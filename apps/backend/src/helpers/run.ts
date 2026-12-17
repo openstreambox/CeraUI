@@ -176,6 +176,9 @@ export const ALLOWED: Set<string> = new Set<string>([
 	// Optional remote access (modules/system/tailscale.ts). The auth key goes to
 	// stdin only, through runWithStdin.
 	"tailscale",
+	// Optional modem lending (modules/moblink/lending-service.ts): only the list of
+	// modems it could lend. Its password never goes near a command line.
+	"moblink-lend",
 ]);
 
 /**

@@ -1,4 +1,4 @@
-import { moblinkOwner } from "../modules/moblink/runtime";
+import { moblinkOwner, modemLending } from "../modules/moblink/runtime";
 import { createMoblinkProcedures } from "./procedures/moblink.procedure";
 import { runtimeAllowsDevelopment } from "./runtime-mode.ts";
 /**
@@ -225,7 +225,7 @@ import type { RPCContext } from "./types.ts";
 const base = os.$context<RPCContext>();
 
 const stableRoutes = {
-	moblink: base.router(createMoblinkProcedures(moblinkOwner)),
+	moblink: base.router(createMoblinkProcedures(moblinkOwner, modemLending)),
 	ui: base.router({ heartbeat: heartbeatProcedure }),
 	logs: base.router({
 		query: queryLogsProcedure,

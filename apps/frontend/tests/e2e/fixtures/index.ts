@@ -9,7 +9,7 @@ import { test as base, type Page } from '@playwright/test';
 
 import { ensureAuthenticated } from '../helpers/index.js';
 import { BackendRpc } from './backend-rpc.js';
-import { startWorkerBackend, type WorkerBackend } from './backend.js';
+import { type StartWorkerBackendOptions, startWorkerBackend, type WorkerBackend } from './backend.js';
 import { PageRpc } from './page-rpc.js';
 
 export { expect } from '@playwright/test';
@@ -27,13 +27,16 @@ function ciPreviewOrigin(): string {
 	return `http://localhost:${ciPreviewPort()}`;
 }
 
+type DeviceOptions = Pick<StartWorkerBackendOptions, 'usbCalmNotice' | 'modemLending'>;
+
 type WorkerFixtures = {
 	backendScenario: string;
-	backendHost: { start(usbCalmNotice: boolean): Promise<WorkerBackend> };
+	backendHost: { start(options: DeviceOptions): Promise<WorkerBackend> };
 };
 
 type Fixtures = {
 	usbCalmNotice: boolean;
+	modemLending: boolean;
 	workerBackend: WorkerBackend;
 	backendRpc: BackendRpc;
 	authedPage: Page;
@@ -49,6 +52,8 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
 	backendScenario: ['multi-modem-wifi', { scope: 'worker', option: true }],
 	// Test-scoped because each test acquires a fresh backend.
 	usbCalmNotice: [false, { option: true }],
+	// An image with the modem lending service installed.
+	modemLending: [false, { option: true }],
 
 	// Keep the process until the next test acquires a backend: auth.spec.ts has
 	// an explicit serial flow that retains its own page without requesting fixtures.
@@ -57,9 +62,9 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
 			let backend: WorkerBackend | undefined;
 			try {
 				await use({
-					async start(usbCalmNotice) {
+					async start(options) {
 						await backend?.stop();
-						backend = await startWorkerBackend({ scenario: backendScenario, usbCalmNotice });
+						backend = await startWorkerBackend({ scenario: backendScenario, ...options });
 						return backend;
 					},
 				});
@@ -71,8 +76,8 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
 	],
 	// Test-scoped acquisition resets process globals, timers AND CWD state through
 	// the existing stop/seed/start path before either a page or an RPC client uses it.
-	workerBackend: async ({ backendHost, usbCalmNotice }, use, testInfo) => {
-		const backend = await backendHost.start(usbCalmNotice);
+	workerBackend: async ({ backendHost, usbCalmNotice, modemLending }, use, testInfo) => {
+		const backend = await backendHost.start({ usbCalmNotice, modemLending });
 		testInfo.annotations.push({
 			type: 'backend-port',
 			description: String(backend.port),

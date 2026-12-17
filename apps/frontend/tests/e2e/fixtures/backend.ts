@@ -251,6 +251,7 @@ export interface StartWorkerBackendOptions {
 	/** MOCK_SCENARIO to boot this worker's backend with (default multi-modem-wifi). */
 	scenario?: string;
 	usbCalmNotice?: boolean;
+	modemLending?: boolean;
 	port?: number;
 }
 
@@ -310,6 +311,7 @@ async function spawnWorkerBackend(
 		NODE_ENV: "development",
 		MOCK_SCENARIO: scenario,
 		CERAUI_MOCK_USB_CALM: options.usbCalmNotice ? "1" : "0",
+		CERAUI_MOCK_MODEM_LENDING: options.modemLending ? "1" : "0",
 		PORT: String(port),
 		PREVIEW_PORT: "0",
 		// The host and sibling devices must never share this worker's OTA guard.
