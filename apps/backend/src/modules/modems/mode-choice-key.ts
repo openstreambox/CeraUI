@@ -27,9 +27,14 @@
  * Fail closed: a key file with the wrong size, owner permissions or type is NOT
  * replaced — replacing it would silently orphan every saved choice. The caller
  * gets `undefined` and saves nothing; deleting the file resets the store.
+ *
+ * What nothing here can notice: a key file replaced by hand with another valid
+ * key. Everything stored under tags of the earlier key is then left behind
+ * unreadable. Whoever stores something under a tag can file the key's id
+ * ({@link modeChoiceKeyId}) with it, to tell later which key it belongs to.
  */
 
-import { randomBytes } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import {
 	closeSync,
 	constants,
@@ -136,9 +141,37 @@ function createKey(dir: string, file: string): Uint8Array {
 	return key;
 }
 
+let mayCreate: (() => boolean) | undefined;
+
+/**
+ * Asked before a key is created where none exists. A "no" leaves the device
+ * without a key for now, and the next call asks again.
+ *
+ * A new key gives every modem a new tag, so what was stored under tags of an
+ * earlier key can never be read again. Whoever stores such things clears them
+ * first and says yes here afterwards: a stop between the two steps then leaves
+ * neither, never leftovers under a key that is gone.
+ */
+export function setModeChoiceKeyCreationGate(gate?: () => boolean): void {
+	mayCreate = gate;
+}
+
+/** Whether a call with `create` would make a new key: no key file exists. */
+export function modeChoiceKeyIsMissing(): boolean {
+	const dir = modeChoiceDir();
+	if (cached?.dir === dir) return false;
+	try {
+		return readKey(join(dir, MODE_CHOICE_KEY_FILE)) === undefined;
+	} catch {
+		// A file that is there but cannot be used is never replaced.
+		return false;
+	}
+}
+
 /**
  * The key, creating it on first use when `create` is set. `undefined` when it
- * does not exist (and `create` is false) or cannot be used.
+ * does not exist (and `create` is false, or its creation has to wait) or
+ * cannot be used.
  */
 export function loadModeChoiceKey(
 	options: { create?: boolean } = {},
@@ -150,6 +183,7 @@ export function loadModeChoiceKey(
 		if (options.create === true) ensurePrivateModeChoiceDir(dir);
 		let key = readKey(file);
 		if (key === undefined && options.create === true) {
+			if (mayCreate !== undefined && !mayCreate()) return undefined;
 			try {
 				key = createKey(dir, file);
 			} catch (error) {
@@ -174,8 +208,32 @@ export function loadModeChoiceKey(
 	}
 }
 
+let namedKey: { key: Uint8Array; id: string } | undefined;
+
+/**
+ * Eight hex digits that name the key in use, for telling apart what was stored
+ * under this key and under another. `undefined` without a usable key; never
+ * creates one.
+ *
+ * A keyed hash of a fixed label, so it says nothing about the key and nothing
+ * about anything else made with it.
+ */
+export function modeChoiceKeyId(): string | undefined {
+	const key = loadModeChoiceKey();
+	if (key === undefined) return undefined;
+	if (namedKey?.key !== key) {
+		const id = createHmac("sha256", key)
+			.update("ceraui-device-key-id\0")
+			.digest("hex")
+			.slice(0, 8);
+		namedKey = { key, id };
+	}
+	return namedKey.id;
+}
+
 /** Tests only: forget the in-memory copy. */
 export function resetModeChoiceKeyCache(): void {
 	cached = undefined;
 	warnedFor = undefined;
+	namedKey = undefined;
 }
