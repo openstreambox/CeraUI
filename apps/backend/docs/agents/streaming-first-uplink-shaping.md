@@ -18,12 +18,27 @@ The streaming hierarchy is root `prio`: tc band 1 is the design's zero-indexed
 local band 0 and carries only `fq_codel`; tc band 2 is selected by the steering
 `CLIENT_FLOW` fwmark/mask and alone receives CAKE `bandwidth`, or HTB `rate == ceil`
 plus an `fq_codel` leaf when the bounded CAKE child apply is refused. AIMD uses RTT
-inflation, NAK delta, and sustained client-child backlog on a 5 s cadence. All
+inflation (1.35 times the baseline and at least 10 ms above it), NAK delta, and
+sustained client-child backlog on a 5 s cadence. All
 constants are in `SHAPER_CONFIG`; current `bitrate_bps` is never treated as capacity.
 
 Root ownership is fail-closed: recognized kernel defaults may be recorded and
 replaced under reserved handle `ca00:`; that handle is restart-idempotent; a custom
-foreign root produces `shaper_unavailable` before any mutation. Removed interfaces
+foreign root produces `shaper_unavailable` for that interface before any mutation on
+it, rechecked every apply. Each apply reads the live tree (qdiscs, plus fwmark filters
+while streaming) and compares its structure with the plan. Because the kernel refuses
+a kind change at one handle, a mismatch (idle ↔ streaming, CAKE ↔ HTB, mark change,
+externally removed child) deletes the owned root before installing the new tree, a
+failed install removes the partial tree, and matching ticks run only the commands
+that changed. Release deletes only a live owned root, restores the recorded kind
+with `tc qdisc add ... root handle ca0f:` only over the unnamed `0:` default or a
+device that lists no root (the kernel refuses that add over any named root), retries
+a failed read once (a cut-off or unrecognized listing is a failed read, never "no
+root"), fails while `ca00:` is still the root after the delete, and keeps the
+record until the restore succeeds. The first
+recorded root survives rollback and the HTB fallback. Tick failures are logged through
+`UplinkShaperFailureReporter`: once per change, a reminder at most every 5 minutes,
+and retry backoff after repeated identical failures. Removed interfaces
 and module shutdown restore their recorded roots. The persistent `uplink-shaper`
 wire state reports the realized CAKE/HTB algorithm or `priorityDegraded: true` while
 steering and sharing continue independently. Full command, ownership, controller,

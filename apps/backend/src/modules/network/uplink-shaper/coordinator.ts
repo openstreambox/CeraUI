@@ -23,6 +23,8 @@ export class UplinkShaperCoordinator {
 	readonly #states = new Map<string, UplinkControllerState>();
 	#streaming = false;
 	#applicationPending = true;
+	/** The uplinks of the last successful application. */
+	#appliedUplinks: string | undefined;
 	#running: Promise<void> = Promise.resolve();
 
 	constructor(deps: UplinkShaperCoordinatorDeps) {
@@ -40,8 +42,17 @@ export class UplinkShaperCoordinator {
 
 	async #applyUpdate(update: ShaperUpdate): Promise<void> {
 		const edge = update.streaming !== this.#streaming;
+		const uplinkKey = update.sharedUplinks
+			.map((uplink) => `${uplink.ifname}:${uplink.mark}`)
+			.sort()
+			.join(",");
+		// Idle with no shared uplink applies once more after a change, so the
+		// interfaces just left out are released.
 		this.#applicationPending ||=
-			edge || update.streaming || update.sharedUplinks.length > 0;
+			edge ||
+			update.streaming ||
+			update.sharedUplinks.length > 0 ||
+			uplinkKey !== this.#appliedUplinks;
 		const mode = update.streaming ? "streaming" : "idle";
 		const enteringStreaming = update.streaming && !this.#streaming;
 		const telemetry = new Map(
@@ -77,6 +88,7 @@ export class UplinkShaperCoordinator {
 			await this.#deps.apply({ mode, uplinks });
 			this.#applicationPending = false;
 			this.#streaming = update.streaming;
+			this.#appliedUplinks = uplinkKey;
 		}
 	}
 
