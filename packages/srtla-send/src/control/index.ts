@@ -247,6 +247,13 @@ export const senderLinkStatsSchema = z.object({
 	payload_gate_age_ms: z.number().int().min(0).optional().catch(undefined),
 });
 
+const appliedBindMapSchema = z.object({
+	generation: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+	ips_file_sha256: z.string().regex(/^[0-9a-f]{64}$/),
+});
+
+export type AppliedBindMap = z.output<typeof appliedBindMapSchema>;
+
 export const senderStatsSchema = z.object({
 	mode: z.string(),
 	/** The answering sender process, so a reused control path cannot speak for it. */
@@ -281,6 +288,9 @@ export const senderStatsSchema = z.object({
 	links: z.array(senderLinkStatsSchema),
 	bind_map_status: bindMapStatusSchema.optional(),
 	disposition: bindMapDispositionSchema.optional(),
+	// Omission indicates an older sender. Invalid evidence is explicit unknown,
+	// like null from a sender that has no committed map.
+	applied_bind_map: appliedBindMapSchema.nullish().catch(null),
 });
 
 export type SenderLinkStats = z.output<typeof senderLinkStatsSchema>;
