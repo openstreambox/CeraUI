@@ -2,6 +2,10 @@ import { logger } from "../../../helpers/logger.ts";
 import { spawnWithTimeout } from "../../../helpers/spawn-policy.ts";
 import { updatePinController } from "../update-transport/pin.ts";
 import {
+	type OsStageOperatorRefusal,
+	operatorStageRefusal,
+} from "./os-stage-admission-diagnostics.ts";
+import {
 	acquireOsStageControlLease,
 	type OsStageControlLease,
 } from "./os-stage-control-lease.ts";
@@ -242,6 +246,23 @@ export async function isOsStageReady(): Promise<boolean> {
 		snapshot.targetInactive &&
 		!snapshot.activationArmed
 	);
+}
+
+/** Why stage admission refuses, when that reason is one to show an operator. */
+export async function explainOsStageNotReady(
+	observe: typeof observeRaucStage = observeRaucStage,
+): Promise<OsStageOperatorRefusal | undefined> {
+	try {
+		if (!admissionReady || (await readOsStageJob())) return undefined;
+		return operatorStageRefusal(
+			await observe({ processes: new Set(), resources: new Set() }),
+		);
+	} catch (error) {
+		logger.warn("update-orchestrator: OS stage refusal unexplained", {
+			error,
+		});
+		return undefined;
+	}
 }
 
 /**
