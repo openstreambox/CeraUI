@@ -200,8 +200,7 @@ message-format plugin reads.
 
 ### Add a key
 
-1. Add shared keys to `messages/en.json` and fork-only keys to
-   `messages-osb/en.json`.
+1. Add fork-only keys to `messages-osb/en.json`. `messages/` holds upstream's keys.
 2. Add the same key to the corresponding files for the other nine locales.
    The locale-parity gate checks the merged key set. The translation-quality
    gate rejects new values copied from English (see [the ratchet](#translation-quality-ratchet)).
@@ -380,3 +379,6 @@ with the upstream commit this tree is based on:
 ```sh
 git diff <upstream commit> -- packages/i18n/messages
 ```
+
+`messages/` is an exact copy of upstream's files, so the command prints nothing.
+Keep an upstream key there even when this fork no longer shows it.

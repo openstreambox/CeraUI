@@ -11,12 +11,6 @@
 			"text": "Parcela"
 		}
 	},
-	"live.ingest.idleHint": {
-		"es": {
-			"upstream": "Añade enlaces celulares, Wi-Fi o Ethernet en Red para empezar a agrupar. La telemetría de ingesta aparece aquí cuando la transmisión está activa.",
-			"text": "Añade enlaces de red móvil, Wi-Fi o Ethernet en Red para empezar a agrupar. La telemetría de ingesta aparece aquí cuando el directo está activo."
-		}
-	},
 	"live.glance.detailsHint": {
 		"en": {
 			"upstream": "Encoder, latency, retransmits and link allocation",
