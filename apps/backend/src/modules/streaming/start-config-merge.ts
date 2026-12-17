@@ -3,6 +3,8 @@ import {
 	streamingConfigInputSchema,
 } from "@ceraui/rpc/schemas";
 
+import { dropsStreamIdOverride } from "./stream-id-override.ts";
+
 function definedFields(input: StreamingConfigInput): StreamingConfigInput {
 	return Object.fromEntries(
 		Object.entries(input).filter(([, value]) => value !== undefined),
@@ -37,6 +39,10 @@ export function mergePersistedStartConfig(
 	} else if (requested.srt_streamid !== undefined) {
 		effective.relay_account = undefined;
 	}
+
+	// Empty, not absent: an absent one would leave the saved override in place.
+	if (dropsStreamIdOverride(persisted, requested, "start"))
+		effective.relay_streamid_override = "";
 
 	return effective;
 }
