@@ -578,7 +578,9 @@ rule in the maintenance probes.
 - **OS agent** (`os-manifest.ts`, `os-agent.ts`; needs `apt-all-packages` +
   `rauc-verity-streaming`). `checkOsChannel()` fetches
   `channels/<channel>/<board>.json` and `.sig` as `ota_uid` under
-  `updatePinController.run("os", ...)`; `validateSignedOsManifest()` accepts only
+  `updatePinController.run("os", ...)`. Missing JSON reports an unpublished
+  channel. Missing `.sig` beside published JSON fails the check.
+  `validateSignedOsManifest()` accepts only
   a CMS verified against `/etc/rauc/ceralive-keyring.pem` with codeSigning and
   no emailProtection, and a signer CN plus RFC2253 issuer DN that form one pair in
   `MANIFEST_SIGNER_IDENTITIES` (`os-manifest-signer.ts`): `CeraLive OTA Manifest
@@ -592,14 +594,14 @@ rule in the maintenance probes.
   kernel sidecar check uses the same pairs.
   Discovery uses `discoverSignedOsManifest()` after the same trust/identity
   checks: an unexpired current version is successful with no candidate at any
-  serial watermark. A consumed pointer at exactly the stored serial is also no
-  candidate if positively older than booted and not quarantined. Expired or
-  untrusted pointers and replayed newer targets still refuse. No discovery writes
-  the serial watermark; staging freshly revalidates through strict admission,
-  preserving `serial_replayed` before `downgrade_or_same`. Trusted-current
-  discovery clears only the two obsolete equality/replay OS-check refusals via
-  `clearUpdateNotice()` and its normal remove-frame publication. Success resets
-  the check clock to normal cadence, not failure backoff. Coverage:
+  serial watermark. An unexpired older pointer also completes the check at any
+  serial when it passes the quarantine check. Expired or untrusted pointers and
+  replayed newer targets still refuse. No discovery writes the serial watermark.
+  Staging freshly revalidates through strict admission, preserving
+  `serial_replayed` before `downgrade_or_same`. Successful current and older
+  checks clear the downgrade OS-check refusal via `clearUpdateNotice()` and its
+  normal remove-frame publication. An exact current version also clears the
+  replay refusal. Success resets the check clock to normal cadence. Coverage:
   `tests/os-manifest.test.ts`, `tests/os-agent-runtime.test.ts`.
   `tests/os-stage-strict-entry.test.ts` drives real `stageOsBundle` with injected
   I/O/job effects: current, replayed-newer, expired and quarantined fresh pointers
