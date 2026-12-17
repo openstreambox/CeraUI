@@ -375,8 +375,25 @@ interface NotificationStore {
 export function selectPersistent(
 	active: Iterable<ActiveNotification>,
 ): ActiveNotification[] {
-	return Array.from(active)
-		.filter((n) => n.isPersistent)
+	const persistent = Array.from(active).filter((n) => n.isPersistent);
+	// The params-phase no-signal refusal comes from the onboard HDMI probe.
+	// The boot notice explains the same fault and also says what failed. Keep
+	// the sensor notice in the store so it can return if the boot notice clears.
+	const onboardHdmiBootFailure = persistent.some(
+		(n) =>
+			n.key === AUTOSTART_FAILED_NOTICE_KEY &&
+			n.params?.phase === "params" &&
+			n.params.class === "capture_source_unavailable" &&
+			n.params.captureCause === "no_signal",
+	);
+	return persistent
+		.filter(
+			(n) =>
+				!onboardHdmiBootFailure ||
+				n.name !== "hdmi_error" ||
+				n.key !== undefined ||
+				n.text !== "No HDMI signal detected",
+		)
 		.sort((a, b) => b.receivedAt - a.receivedAt);
 }
 
