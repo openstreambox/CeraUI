@@ -137,6 +137,25 @@ evidence, not regression baselines. This proves rendering over the host mock
 backend; real interruption, durable acknowledgement and replay are owned by the
 backend runtime/ledger tests, and installed-board qualification remains separate.
 
+### Production chunk boundaries
+
+The SPA keeps its lazy dialog and i18n namespace boundaries. Development tools
+are removed through `import.meta.env.DEV`; they must not receive a manual
+application chunk. A manual chunk also gathers shared dependencies before dead
+code is removed, which can pull production views and libraries into one large
+file even when the development tools themselves are absent.
+
+The production build rejects all Vite warnings, including any chunk over the
+unchanged 1,159 kB raw-size threshold. The separate bundle report also checks
+aggregate, precache, initial-route and largest-chunk gzip sizes. Inspect both
+checks when changing chunk boundaries: splitting a file can reduce its largest
+chunk while increasing aggregate transfer size.
+
+The eSIM image decoder (`jsqr`) has its own `vendor-qr-reader` chunk. Its
+dynamic import runs after an image is selected; keep it separate from the
+startup vendor group so opening the app does not download the decoder. It
+remains in the offline precache, so this split primarily reduces startup JS.
+
 ### Other Commands
 
 The separately hosted Encoder/Audio/Server bundles are built with
@@ -153,6 +172,31 @@ federation run `bun scripts/ci/bundle-report.mjs` to check both size budgets.
 | `bun run --filter frontend test:e2e` | Run Playwright E2E tests |
 | `biome check .` (from workspace root) | Lint/format via Biome (single toolchain) |
 | `bun run --filter frontend preview` | Preview production build locally |
+
+### Presentation fixtures
+
+The phone Home browser specs use `tests/e2e/fixtures/phone-home.ts` to compile
+an isolated presentation harness once per opted-in Playwright worker. Only the
+mount tests request `loadPhoneHome` and call it after navigation and authentication.
+It inserts JavaScript and inline CSS into that document only, without routes or
+init scripts. Real-app tests never execute the harness. Its separate module graph
+uses the shipped persist and variants aliases; the fixture is not part of the shipped frontend
+and needs no source-module URLs from the dev server. Keep functional E2E pages
+on the production-preview contract and retain the source-reference guard in
+`bun run test:build-check-shape`.
+
+Before starting preview or workers, generate i18n once and compile its runtime
+with the shipped strategy (the dev server also sets this strategy):
+
+```bash
+bun run --filter @ceraui/i18n generate:i18n
+bun run --filter frontend prepare:phone-home
+```
+
+The fixture validates the runtime source as Vite loads it and fails on missing or
+mismatched strategy, including the default cookie strategy. Workers never rewrite
+the shared output. Keep generation and app builds outside concurrent test workers.
+`bun run lint:phone-home` explicitly covers the browser fixture files.
 
 ### Unit-test projects [EXISTS]
 
@@ -259,7 +303,8 @@ src/
   list read says so with a retry ([contract](docs/agents/an-update-action-outcome-is-decided-by-evidence.md)).
   No raw backend message or new OS-stage reason is rendered. A `streaming`
   refusal says the stream is running OR its state is unconfirmed, through the
-  additive key `general.updateReasonStreamingUnconfirmed`; the frozen
+  additive key `general.updateReasonClientTraffic`, which asks connected devices
+  as well as the box to stop streaming; the frozen
   `general.updateReasonStreaming` keeps the rendered oracle's text.
 
 - **Unresolved Live Stop**: each press of the unconfirmed-state Stop owns its
