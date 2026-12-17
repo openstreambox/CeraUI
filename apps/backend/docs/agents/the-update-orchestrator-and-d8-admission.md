@@ -678,10 +678,11 @@ rule in the maintenance probes.
   runtime also asks RAUC whether the other slot holds an install still waiting
   for activation (`activationPendingGate()`), which an install armed outside
   the updater leaves behind with the phase `idle`; a positive `pending` holds
-  the mirror back as `os-install-pending`. `slot-sync-unit-absent` and
-  `slot-sync-incomplete` are transient: the
-  failed-state recovery releases them to idle with a mirror retry on the
-  refusal back-off below (`SYNC_FAILURE_RETRY_SCHEDULED`). An `absent` CONFIRMATION probe (the second read,
+  the mirror back as `os-install-pending`. Failed-state recovery can release
+  `slot-sync-unit-absent` to idle with a mirror retry on the refusal back-off
+  (`SYNC_FAILURE_RETRY_SCHEDULED`). For `slot-sync-incomplete`, startup keeps
+  automatic mirroring on hold and publishes the inactive-slot warning unless
+  a later mirror passes the guarded proof. An `absent` CONFIRMATION probe (the second read,
   after a matching receipt) gives no verdict; the next poll's first probe
   decides. An `inactive-clean` read without this run's receipt waits out
   the same grace and is then re-probed, and the receipt re-read, before it

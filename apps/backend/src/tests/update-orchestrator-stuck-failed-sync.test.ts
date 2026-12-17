@@ -1,5 +1,13 @@
 import { afterEach, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { SlotSyncProbeState } from "../modules/system/update-orchestrator/lock.ts";
+import {
+	loadOrchestratorState,
+	saveOrchestratorState,
+	setOrchestratorStateFilePathForTest,
+} from "../modules/system/update-orchestrator/persistence.ts";
 import {
 	getOrchestratorState,
 	getOrchestratorWireState,
@@ -7,6 +15,7 @@ import {
 	runOrchestratorTick,
 	setOrchestratorRuntimeDepsForTest,
 	setOrchestratorStateForTest,
+	startUpdateOrchestrator,
 } from "../modules/system/update-orchestrator/runtime.ts";
 import {
 	parseBothSlotStatus,
@@ -103,6 +112,48 @@ test("a later matching successful mirror supersedes the recorded interruption", 
 			n.name.startsWith("update:slot-sync-recovered:"),
 		),
 	).toBe(true);
+});
+
+test("startup holds an incomplete mirror with a clean unit and a bad target", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "incomplete-mirror-"));
+	setOrchestratorStateFilePathForTest(join(dir, "agent.json"));
+	try {
+		const incomplete = { ...failed, failureReason: "slot-sync-incomplete" };
+		saveOrchestratorState(incomplete);
+		let starts = 0;
+		const deps = fakeDeps({
+			now: () => Date.parse("2026-10-19T15:20:00Z"),
+			readPersistedState: loadOrchestratorState,
+			persist: saveOrchestratorState,
+			readSlotSyncEvidence: async () => ({
+				...evidence,
+				receiptCompletedAt: "2026-10-19T14:59:59Z",
+			}),
+			inspectSlotSync: async () => ({ kind: "inactive-clean" }),
+			readRootSlots: async () =>
+				slots.map((slot) =>
+					slot.state === "inactive" ? { ...slot, bootStatus: "bad" } : slot,
+				),
+			readBootedVersion: async () => "2026.10.69",
+			startSlotSync: async () => {
+				starts++;
+			},
+		});
+		await startUpdateOrchestrator(deps);
+		expect(getOrchestratorWireState()).toMatchObject({
+			phase: "idle",
+			inactiveSlotUnavailable: true,
+		});
+		expect((await loadOrchestratorState())?.inactiveSlotFailure).toEqual({
+			at: failureAt,
+			reason: "slot-sync-incomplete",
+		});
+		await runOrchestratorTick();
+		expect(starts).toBe(0);
+	} finally {
+		setOrchestratorStateFilePathForTest(null);
+		rmSync(dir, { force: true, recursive: true });
+	}
 });
 
 test("idle publishes slot health until a later mirror proves both slots good", async () => {
