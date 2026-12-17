@@ -58,6 +58,7 @@ import {
 	setOtaStreamingMarker,
 } from "../modules/streaming/ota-streaming-marker.ts";
 import { STOP_DEADLINE_MS } from "../modules/streaming/start-lifecycle-timing.ts";
+import * as launchOwnership from "../modules/streaming/stream-launch-ownership.ts";
 import * as restoration from "../modules/streaming/stream-restoration.ts";
 import {
 	getStreamSessionSnapshot,
@@ -1061,6 +1062,27 @@ test.each(["legacy", "attempt-scoped"] as const)(
 		expect(methods.includes("prepare-start")).toBe(kind === "attempt-scoped");
 		expect(seen).toHaveLength(1);
 		expect(seen[0]).toBeGreaterThan(longAgo.getTime() + 60_000);
+		expect(await stopStreamSession("operator")).toEqual({ result: "stopped" });
+	},
+);
+
+/**
+ * A failed Start that never noted it may be written settles on a silent
+ * engine's answer naming no session (stream-start-deadline-silent-engine
+ * .test.ts), so every Start must note it before it goes out.
+ */
+test.each(["legacy", "attempt-scoped"] as const)(
+	"each Start notes it may be written before it goes out (%s)",
+	async (kind) => {
+		const noted = spyOn(launchOwnership, "noteStartMayBeWritten");
+		onTestFinished(() => noted.mockRestore());
+		const notedAtStart: number[] = [];
+		await liveStreamOnEngine({
+			scoped: kind === "attempt-scoped",
+			onStart: () => notedAtStart.push(noted.mock.calls.length),
+		});
+		expect(notedAtStart).toHaveLength(1);
+		expect(notedAtStart[0]).toBeGreaterThan(0);
 		expect(await stopStreamSession("operator")).toEqual({ result: "stopped" });
 	},
 );

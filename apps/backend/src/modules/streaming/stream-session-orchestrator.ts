@@ -132,6 +132,8 @@ export type StreamLaunchContext = {
 	readonly profileRestart?: { firstWritten?: StreamProfile };
 	/** The engine cancelled this launch's Start (`start_cancelled`). */
 	readonly noteEngineCancelled?: () => void;
+	/** This launch may write a Start to the engine from here on. */
+	readonly noteStartMayBeWritten?: () => void;
 };
 
 type SessionStartResult = StartResult & {
@@ -580,6 +582,12 @@ type ActiveAttempt = {
 	readonly generation: number;
 	cancelled: boolean;
 	launchAdmitted: boolean;
+	/** Some launch of this Start reached the point of writing a Start. */
+	startMayBeWritten?: true;
+	/** This Start failed with the engine's state left unknown. */
+	failedUnresolved?: true;
+	/** The engine reported a session during this Start that is not its own. */
+	otherSessionSeen?: true;
 	/** The facts of the Stop that cancelled this Start. */
 	cancelFacts?: StopFacts;
 	shutdownAdmission?: AbortController | undefined;
@@ -1556,6 +1564,11 @@ export function createStreamSessionOrchestrator(
 					noteEngineCancelled: () => {
 						engineCancelledLaunches.add(launchNumber);
 					},
+					// Recorded even after the deadline cancelled the launch: a Start
+					// written late still counts.
+					noteStartMayBeWritten: () => {
+						attempt.startMayBeWritten = true;
+					},
 				};
 				// An automatic Start can outlive its caller before it is dispatched too.
 				if (request.origin === "link-recovery")
@@ -1715,6 +1728,7 @@ export function createStreamSessionOrchestrator(
 			if (active !== attempt || !ownership.owns(owner))
 				return cancelledStart(attempt);
 			if (launchResult.liveness === "unknown") {
+				attempt.failedUnresolved = true;
 				if (
 					ownership.commit(owner, "reconciling", "unknown") &&
 					launchResult.observeRuntime
@@ -1983,6 +1997,7 @@ export function createStreamSessionOrchestrator(
 			clearEngineTransition();
 			return;
 		}
+		noteOtherSession();
 		if (
 			event.state === "streaming" &&
 			event.streaming &&
@@ -2571,6 +2586,22 @@ export function createStreamSessionOrchestrator(
 		}
 	};
 
+	// A failed Start that never got as far as writing its Start to the engine
+	// (a deadline while connecting, say) left nothing there of its own. An
+	// engine that reports no status while idle would otherwise never let this
+	// state settle, and every disruptive action would stay refused. The same
+	// holds for a Start the operator stopped meanwhile: a Stop that timed out on
+	// that engine had no session of ours to end. Once the engine reported
+	// another client's session, an answer naming none proves nothing anymore:
+	// that client's Start may still be waiting for its own answer.
+	const endedBeforeStartWritten = (): boolean =>
+		(active?.failedUnresolved === true || active?.cancelled === true) &&
+		active.startMayBeWritten !== true &&
+		active.otherSessionSeen !== true;
+	const noteOtherSession = (): void => {
+		if (active !== undefined) active.otherSessionSeen = true;
+	};
+
 	const reconcile = async (
 		current: () => boolean = () => true,
 		preserveProjectedIdle = false,
@@ -2629,6 +2660,9 @@ export function createStreamSessionOrchestrator(
 			deps.silenceSettlesUnconfirmed !== undefined &&
 			(await deps.silenceSettlesUnconfirmed().catch(() => false)) &&
 			!superseded();
+		// Nothing observes here before the launch and its cleanup are over.
+		const failedBeforeStartWritten = (): boolean =>
+			unconfirmed && endedBeforeStartWritten() && !superseded();
 		try {
 			for (let silentQueries = 0; ; ) {
 				let silent = false;
@@ -2636,7 +2670,10 @@ export function createStreamSessionOrchestrator(
 				runtimeState = await withRuntimeObservationOwner(
 					{
 						current: ownsObservation,
-						uncertainStatus: ownership.protect,
+						uncertainStatus: () => {
+							noteOtherSession();
+							ownership.protect();
+						},
 						quarantine: (target) =>
 							retainQuarantine({ cause: undefined, authority: true, target }),
 						adopt: (binding) => {
@@ -2667,10 +2704,14 @@ export function createStreamSessionOrchestrator(
 						((await deps.engineStopped?.().catch(() => false)) === true &&
 							!superseded());
 					if (!noSession) break;
-				} else if (!emptySnapshot || !(await engineReplaced())) {
+				} else if (
+					!emptySnapshot ||
+					!(failedBeforeStartWritten() || (await engineReplaced()))
+				) {
 					// Beside the stream's own marker only a replaced engine's valid
-					// answer naming no session counts: no stopped-unit shortcut and
-					// no answer that reports nothing.
+					// answer naming no session counts, or one from an engine our failed
+					// Start never wrote to: no stopped-unit shortcut and no answer that
+					// reports nothing.
 					break;
 				}
 				if (++silentQueries < SILENT_WITNESS_QUERIES) continue;
@@ -2733,6 +2774,7 @@ export function createStreamSessionOrchestrator(
 			}
 			// The engine can retain a session after its sender dies. Keep the
 			// inhibitor and require an explicit Stop; never launch a replacement.
+			noteOtherSession();
 			ownership.protect();
 			deps.protectUnownedEngineSession?.();
 			deps.setStreamingStatus(false);
@@ -3323,7 +3365,15 @@ export function createStreamSessionOrchestrator(
 			// A silent boot can leave projected idle, which is not engine evidence.
 			const projectedIdle =
 				ownership.state === "idle" && deps.hasRuntimeObservation?.() === false;
-			if (ownership.state === "reconciling" || projectedIdle)
+			// A Stop that met the cleanup of a Start it cancelled leaves
+			// `stop_failed` with nothing else to observe the engine again.
+			const stoppedUnwritten =
+				ownership.state === "stop_failed" && endedBeforeStartWritten();
+			if (
+				ownership.state === "reconciling" ||
+				stoppedUnwritten ||
+				projectedIdle
+			)
 				await reconcile(
 					current,
 					projectedIdle && ownership.streamLiveness() === "idle",
