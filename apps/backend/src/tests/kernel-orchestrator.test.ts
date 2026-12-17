@@ -2,6 +2,7 @@ import { afterEach, expect, spyOn, test } from "bun:test";
 import { SpawnTimeoutError } from "../helpers/bounded-spawn.ts";
 import * as spawnPolicy from "../helpers/spawn-policy.ts";
 import { defaultKernelEffects } from "../modules/system/update-orchestrator/kernel-runtime.ts";
+import { armKernelActivation } from "../modules/system/update-orchestrator/kernel-stage-job.ts";
 import {
 	type KernelState,
 	KernelUpdateError,
@@ -104,8 +105,8 @@ test("real runtime routes scoped kernel install, continues local staging during 
 	expect(arms).toEqual([false]);
 	expect(mirrors).toBe(0);
 });
-test("a forced kernel arm that times out and systemd later confirms holds Start for a restart", async () => {
-	// Given a kernel staged more than seven days ago whose arm client times out.
+/** A kernel staged more than seven days ago, so the next tick forces its arm. */
+async function stagedLongAgo(arm: (now: boolean) => Promise<void>) {
 	let record: KernelState | null = null;
 	let attempt = kernelState.attempt;
 	let running = false;
@@ -145,7 +146,7 @@ test("a forced kernel arm that times out and systemd later confirms holds Start 
 					running ? { kind: "running" } : { kind: "terminal", exitCode: 0 },
 				arm: async (now) => {
 					arms.push(now);
-					throw new SpawnTimeoutError("arm");
+					await arm(now);
 				},
 				removeDownload: async () => {},
 				acknowledge: () => {},
@@ -165,6 +166,14 @@ test("a forced kernel arm that times out and systemd later confirms holds Start 
 			staged: new Date(1_000_000 - 8 * 24 * 60 * 60_000).toISOString(),
 		},
 	};
+	return arms;
+}
+
+test("a forced kernel arm that times out and systemd later confirms holds Start for a restart", async () => {
+	// Given a kernel staged more than seven days ago whose arm client times out.
+	const arms = await stagedLongAgo(async () => {
+		throw new SpawnTimeoutError("arm");
+	});
 	// When the forced arm runs and the unit is then reported finished.
 	const probe = spyOn(spawnPolicy, "spawnWithTimeout").mockResolvedValue({
 		exitCode: 0,
@@ -191,6 +200,36 @@ test("a forced kernel arm that times out and systemd later confirms holds Start 
 		restartRequired: true,
 	});
 	expect(getOrchestratorWireState().startAwaitsRestart).toBe(true);
+});
+test.each([
+	["a refused forced kernel arm asks for no restart", 1],
+	["a completed forced kernel arm holds Start for a restart", 0],
+] as const)("%s", async (_, exitCode) => {
+	// Given the real arm, and systemd still reporting the unit's earlier success.
+	const systemd = spyOn(spawnPolicy, "spawnWithTimeout").mockImplementation(
+		async (args) =>
+			args[1] === "start"
+				? { exitCode, stderr: "", stdout: "" }
+				: {
+						exitCode: 0,
+						stderr: "",
+						stdout:
+							"Job=0\nActiveState=inactive\nSubState=dead\nExecMainCode=1\nExecMainStatus=0\nResult=success\n",
+					},
+	);
+	try {
+		const arms = await stagedLongAgo(armKernelActivation);
+		// When the forced arm runs.
+		await runOrchestratorTick().catch(() => {});
+		await Bun.sleep(2);
+		expect(arms).toEqual([true]);
+	} finally {
+		systemd.mockRestore();
+	}
+	// Then only an arm that ran leaves Start waiting for the restart.
+	const armed = exitCode === 0;
+	expect(getOrchestratorWireState().startAwaitsRestart ?? false).toBe(armed);
+	expect((await admitAndPrepareStreamStart()).allowed).toBe(!armed);
 });
 test("real runtime surfaces OS kernel downgrade as the named refusal", async () => {
 	setupOs({
