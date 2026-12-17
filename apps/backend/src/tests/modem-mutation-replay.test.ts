@@ -9,12 +9,11 @@
  * means a device that never recovers.
  */
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-
 import * as modemControl from "@ceralive/modem-control";
+import { createUsbEnumerator } from "@ceralive/modem-control";
 import {
 	MODEM_MUTATION_JOURNAL_VERSION,
 	type ModemMutationEntry,
@@ -22,8 +21,15 @@ import {
 } from "@ceraui/rpc/schemas";
 
 import * as spawnPolicy from "../helpers/spawn-policy.ts";
+import { getConfig } from "../modules/config.ts";
+import {
+	runModemStatusPoll,
+	setModemPresenceDepsForTest,
+} from "../modules/modems/modem-update-loop.ts";
+import { rebaselineMutation } from "../modules/modems/mutation-acknowledge.ts";
 import {
 	PRESENCE_UNKNOWN,
+	reconcileReturnedMutationBlocks,
 	refreshMutationBlocks,
 	resetMutationBlockDeps,
 	setMutationBlockDeps,
@@ -36,21 +42,30 @@ import {
 	resetMutationJournalDeps,
 	setMutationJournalDeps,
 } from "../modules/modems/mutation-journal.ts";
+import { withJournaledModemMutation } from "../modules/modems/mutation-lease.ts";
 import { initMutationRecovery } from "../modules/modems/mutation-replay.ts";
 import {
+	captureModemState,
+	captureModemUnitLinkId,
 	clearMutationRollbacks,
 	registerMutationRollback,
 	resetMutationCaptureDeps,
 	setMutationCaptureDeps,
 } from "../modules/modems/mutation-rollback.ts";
 import {
+	mintLinkId,
+	usbSerialDigest,
+} from "../modules/modems/physical-identity.ts";
+import {
 	modemPciSysfs,
 	routerUsbSysfs,
 } from "../modules/modems/router-subnet-recovery-device.ts";
 import {
 	getMutationBlocks,
+	heldModemMutations,
 	resetLifecycleInterlock,
 	streamingBlockingMutation,
+	tryAcquireModemJournalKey,
 	tryAcquireModemMutation,
 } from "../modules/streaming/lifecycle-admission.ts";
 import {
@@ -141,6 +156,7 @@ function useDevice(
 			),
 	});
 	setMutationBlockDeps({
+		confirmPresent: async (key) => current !== undefined && key === KEY,
 		listEntries: () => listMutationEntries(),
 		presentStableKeys: () =>
 			Promise.resolve(
@@ -169,6 +185,332 @@ afterEach(async () => {
 	resetLifecycleInterlock();
 	resetRecoveryBarrier();
 	await rm(dir, { recursive: true, force: true });
+});
+
+/** `serial` undefined is a record whose serial udev did not export. */
+function useUdevDevice(serial: string | undefined, rawSerial?: string): void {
+	const udev = [
+		"P: /devices/platform/test/usb1/1-4",
+		"E: DEVTYPE=usb_device",
+		"E: ID_VENDOR_ID=2c7c",
+		"E: ID_MODEL_ID=0801",
+		`E: ID_MODEL=${PRE_STATE.model}`,
+		`E: ID_REVISION=${PRE_STATE.firmwareRevision}`,
+		`E: ID_PATH=${KEY}`,
+		...(serial === undefined ? [] : [`E: ID_SERIAL_SHORT=${serial}`]),
+		"E: DEVNUM=004",
+		"E: ID_USB_INTERFACES=:ff0000:",
+		"",
+		"P: /devices/platform/test/usb1/1-4/1-4:1.0",
+		"E: DEVTYPE=usb_interface",
+		"E: DRIVER=qmi_wwan",
+	].join("\n");
+	useDevice(present());
+	setMutationCaptureDeps({
+		...createUsbEnumerator({ readUdevDatabase: async () => udev }),
+		readSerial: async () => rawSerial,
+		// The same USB lifetime the record describes.
+		readDevnum: async () => "4",
+	});
+}
+
+test("the journal captures a unit and replay does not verify a different unit on its port", async () => {
+	useUdevDevice("fixture-original-5b2");
+	const failed = await withJournaledModemMutation(
+		KEY,
+		"usb-mode",
+		PRE_STATE,
+		async () => ({
+			confirmed: false,
+			value: undefined,
+		}),
+	);
+	expect(failed.ok).toBe(true);
+	const entry = await readMutationEntry(KEY);
+	expect(entry?.unitLinkId).toMatch(/^lnk_[0-9a-f]{16}$/);
+	if (entry === undefined)
+		throw new Error("fixture mutation was not journaled");
+	expect(JSON.stringify(entry)).not.toContain("fixture-original-5b2");
+	await commitMutationEntry({ ...entry, state: "executing" });
+	useUdevDevice("fixture-replacement-a72");
+	const summary = await initMutationRecovery();
+	expect(summary.rolledBack).toBe(0);
+	expect((await readMutationEntry(KEY))?.state).toBe(
+		"device-absent-quarantine",
+	);
+	expect(getMutationBlocks()).toEqual([
+		expect.objectContaining({ unitLinkId: entry.unitLinkId }),
+	]);
+});
+
+describe("a journaled unit is replaced only when one enumeration identifies another", () => {
+	async function journalOriginal(): Promise<ModemMutationEntry> {
+		useUdevDevice("fixture-original-5b2");
+		const failed = await withJournaledModemMutation(
+			KEY,
+			"usb-mode",
+			PRE_STATE,
+			async () => ({
+				confirmed: false,
+				value: undefined,
+			}),
+		);
+		expect(failed.ok).toBe(true);
+		const entry = await readMutationEntry(KEY);
+		if (entry?.unitLinkId === undefined)
+			throw new Error("fixture mutation was not journaled with its unit");
+		const executing = { ...entry, state: "executing" as const };
+		await commitMutationEntry(executing);
+		return executing;
+	}
+
+	test("a device whose unit udev did not establish is retried, not quarantined", async () => {
+		const entry = await journalOriginal();
+		// The original is back, but its record lacks the serial.
+		useUdevDevice(undefined);
+		const summary = await initMutationRecovery();
+		expect(summary.quarantined).toBe(0);
+		expect(summary.unreadable).toBe(1);
+		expect(await readMutationEntry(KEY)).toEqual(entry);
+		expect(isRecoveryPending()).toBe(true);
+		// Control: with its serial exported again, the retry restores it.
+		useUdevDevice("fixture-original-5b2");
+		expect((await initMutationRecovery()).rolledBack).toBe(1);
+		expect(await readMutationEntry(KEY)).toBeUndefined();
+	});
+
+	test("a census that missed the original is not paired with a later one that sees it", async () => {
+		const entry = await journalOriginal();
+		const parsed = modemControl.createUsbEnumerator({
+			readUdevDatabase: async () =>
+				[
+					"P: /devices/platform/test/usb1/1-4",
+					"E: DEVTYPE=usb_device",
+					"E: ID_VENDOR_ID=2c7c",
+					"E: ID_MODEL_ID=0801",
+					`E: ID_MODEL=${PRE_STATE.model}`,
+					`E: ID_REVISION=${PRE_STATE.firmwareRevision}`,
+					`E: ID_PATH=${KEY}`,
+					"E: ID_SERIAL_SHORT=fixture-original-5b2",
+					"E: DEVNUM=004",
+					"E: ID_USB_INTERFACES=:ff0000:",
+					"",
+					"P: /devices/platform/test/usb1/1-4/1-4:1.0",
+					"E: DEVTYPE=usb_interface",
+					"E: DRIVER=qmi_wwan",
+				].join("\n"),
+		});
+		let censuses = 0;
+		setMutationCaptureDeps({
+			// The first census misses the original as it re-enumerates.
+			enumerate: async () => (censuses++ === 0 ? [] : parsed.enumerate()),
+			readSerial: async () => undefined,
+			readDevnum: async () => "4",
+		});
+		const summary = await initMutationRecovery();
+		expect(summary.quarantined).toBe(0);
+		expect(summary.unreadable).toBe(1);
+		expect(await readMutationEntry(KEY)).toEqual(entry);
+		expect(isRecoveryPending()).toBe(true);
+	});
+});
+
+test("a journal begun without a usable census holds its unit as unproven", async () => {
+	useUdevDevice("fixture-original-5b2");
+	setMutationCaptureDeps({
+		enumerate: () =>
+			Promise.reject(new Error("udev export has no USB device records")),
+	});
+	const failed = await withJournaledModemMutation(
+		KEY,
+		"usb-mode",
+		PRE_STATE,
+		async () => ({
+			confirmed: false,
+			value: undefined,
+		}),
+	);
+	expect(failed.ok).toBe(true);
+	const entry = await readMutationEntry(KEY);
+	if (entry === undefined)
+		throw new Error("fixture mutation was not journaled");
+	expect(entry.unitUnproven).toBe(true);
+	expect(entry.unitLinkId).toBeUndefined();
+	await commitMutationEntry({ ...entry, state: "executing" });
+	// The census is usable again; a replacement with the same descriptors is
+	// not counted as the restored original.
+	useUdevDevice("fixture-replacement-a72");
+	const summary = await initMutationRecovery();
+	expect(summary.rolledBack).toBe(0);
+	expect((await readMutationEntry(KEY))?.state).toBe("failed");
+});
+
+test("a journal begun while a usable census missed the modem holds its unit as unproven", async () => {
+	useUdevDevice("fixture-original-5b2");
+	// The parser reads the export, but the modem's record is not in it.
+	setMutationCaptureDeps({
+		...createUsbEnumerator({ readUdevDatabase: async () => USB_ROOT }),
+	});
+	const failed = await withJournaledModemMutation(
+		KEY,
+		"usb-mode",
+		PRE_STATE,
+		async () => ({
+			confirmed: false,
+			value: undefined,
+		}),
+	);
+	expect(failed.ok).toBe(true);
+	const entry = await readMutationEntry(KEY);
+	if (entry === undefined)
+		throw new Error("fixture mutation was not journaled");
+	expect(entry.unitUnproven).toBe(true);
+	expect(entry.unitLinkId).toBeUndefined();
+	await commitMutationEntry({ ...entry, state: "executing" });
+	// A later occupant with the same descriptors is not the restored original.
+	useUdevDevice("fixture-replacement-a72");
+	const summary = await initMutationRecovery();
+	expect(summary.rolledBack).toBe(0);
+	expect((await readMutationEntry(KEY))?.state).toBe("failed");
+});
+
+test("a serial-less modem the census lists keeps descriptor-only replay", async () => {
+	useDevice(present());
+	const failed = await withJournaledModemMutation(
+		KEY,
+		"usb-mode",
+		PRE_STATE,
+		async () => ({
+			confirmed: false,
+			value: undefined,
+		}),
+	);
+	expect(failed.ok).toBe(true);
+	const entry = await readMutationEntry(KEY);
+	if (entry === undefined)
+		throw new Error("fixture mutation was not journaled");
+	expect(entry.unitUnproven).toBeUndefined();
+	expect(entry.unitLinkId).toBeUndefined();
+	await commitMutationEntry({ ...entry, state: "executing" });
+	const summary = await initMutationRecovery();
+	expect(summary.rolledBack).toBe(1);
+	expect(await readMutationEntry(KEY)).toBeUndefined();
+});
+
+test.each(["fixture ABC123", "fixture_ABC123"])(
+	"a remembered shared digest for %s prevents capture and unit verification",
+	async (remembered) => {
+		useUdevDevice("fixture_ABC123", "fixture ABC123\n");
+		const previous = getConfig().usb_serial_shared;
+		const unit = mintLinkId("usb-serial:2c7c:fixture_ABC123");
+		try {
+			getConfig().usb_serial_shared = [];
+			expect(await captureModemUnitLinkId(KEY)).toBe(unit);
+			expect(await captureModemState(KEY, undefined, unit)).toBeDefined();
+			getConfig().usb_serial_shared = [usbSerialDigest(`2c7c:${remembered}`)];
+			expect(await captureModemUnitLinkId(KEY)).toBeUndefined();
+			expect(await captureModemState(KEY, undefined, unit)).toBeUndefined();
+		} finally {
+			getConfig().usb_serial_shared = previous;
+		}
+	},
+);
+
+test("literal underscores cannot verify a singleton against historical raw digests", async () => {
+	useUdevDevice("fixture_ABC123", "fixture_ABC123\n");
+	const previous = getConfig().usb_serial_shared;
+	try {
+		getConfig().usb_serial_shared = [usbSerialDigest("2c7c:fixture ABC123")];
+		const unit = mintLinkId("usb-serial:2c7c:fixture_ABC123");
+		expect(await captureModemUnitLinkId(KEY)).toBeUndefined();
+		expect(await captureModemState(KEY, undefined, unit)).toBeUndefined();
+		expect(await captureModemState(KEY)).toBeDefined();
+	} finally {
+		getConfig().usb_serial_shared = previous;
+	}
+});
+
+test("the production journal reader rejects BOM bytes before trusting the udev property", async () => {
+	await writeFile(join(dir, "serial"), "\uFEFFfixture_ABC123\n");
+	// The read is bound to the enumerated lifetime, so only the BOM refuses it.
+	await writeFile(join(dir, "devnum"), "4\n");
+	setMutationCaptureDeps({
+		enumerate: async () => [
+			{
+				vendorId: "2c7c",
+				productId: "0801",
+				physicalUid: KEY,
+				sysfsPath: dir,
+				udevProperties: { ID_SERIAL_SHORT: "fixture_ABC123", DEVNUM: "4" },
+				interfaces: [],
+				bDeviceClass: 0,
+			},
+		],
+	});
+	const unit = mintLinkId("usb-serial:2c7c:fixture_ABC123");
+	expect(await captureModemUnitLinkId(KEY)).toBeUndefined();
+	expect(await captureModemState(KEY, undefined, unit)).toBeUndefined();
+	// Control: the same bound read without the BOM is that unit.
+	await writeFile(join(dir, "serial"), "fixture_ABC123\n");
+	expect(await captureModemUnitLinkId(KEY)).toBe(unit);
+});
+
+test("a different vendor's legacy digest and a canonical digest do not prevent replay", async () => {
+	useUdevDevice("RM520_A1", "RM520 A1");
+	const previous = getConfig().usb_serial_shared;
+	const unit = mintLinkId("usb-serial:2c7c:RM520_A1");
+	try {
+		getConfig().usb_serial_shared = [
+			`v1:1199:${usbSerialDigest("1199:old device")}`,
+			`v2:2c7c:${usbSerialDigest("2c7c:OTHER_SERIAL")}`,
+		];
+		expect(await captureModemUnitLinkId(KEY)).toBe(unit);
+		expect(await captureModemState(KEY, undefined, unit)).toBeDefined();
+		getConfig().usb_serial_shared = [
+			`v1:2c7c:${usbSerialDigest("2c7c:OTHER LEGACY")}`,
+		];
+		expect(await captureModemState(KEY, undefined, unit)).toBeUndefined();
+	} finally {
+		getConfig().usb_serial_shared = previous;
+	}
+});
+
+test("unavailable raw evidence cannot establish a unit against ambiguous older digests", async () => {
+	useUdevDevice("fixture_ABC123");
+	const previous = getConfig().usb_serial_shared;
+	try {
+		getConfig().usb_serial_shared = [usbSerialDigest("2c7c:fixture ABC123")];
+		expect(await captureModemUnitLinkId(KEY)).toBeUndefined();
+	} finally {
+		getConfig().usb_serial_shared = previous;
+	}
+});
+
+test.each(["fixture other", "\tfixture ABC123\n"])(
+	"contradictory or invalid sysfs evidence cannot capture or verify a reported unit",
+	async (raw) => {
+		useUdevDevice("fixture_ABC123", raw);
+		const unit = mintLinkId("usb-serial:2c7c:fixture_ABC123");
+		expect(await captureModemUnitLinkId(KEY)).toBeUndefined();
+		expect(await captureModemState(KEY, undefined, unit)).toBeUndefined();
+	},
+);
+
+test("capture and recovery reject canonical collisions on distinct ports", async () => {
+	setMutationCaptureDeps({
+		enumerate: async () =>
+			[KEY, KEY.replace(/1\.4\.1$/, "1.4.2")].map((physicalUid, i) => ({
+				vendorId: "2c7c",
+				productId: "0801",
+				physicalUid,
+				serialNumber: i === 0 ? "fixture ABC123" : "fixture_ABC123",
+				interfaces: [],
+				bDeviceClass: 0,
+			})),
+	});
+	const unit = mintLinkId("usb-serial:2c7c:fixture_ABC123");
+	expect(await captureModemUnitLinkId(KEY)).toBeUndefined();
+	expect(await captureModemState(KEY, undefined, unit)).toBeUndefined();
 });
 
 describe("crash-point replay — one test per journal state", () => {
@@ -279,6 +621,165 @@ describe("crash-point replay — one test per journal state", () => {
 		expect((await readMutationEntry(KEY))?.state).toBe("failed");
 	});
 
+	for (const [state, target] of [
+		["device-absent-quarantine", "failed"],
+		["decommissioned", "recommission-pending"],
+	] as const) {
+		test(`a modem returning after boot leaves ${state} on a retained poll`, async () => {
+			useDevice(undefined);
+			await commitMutationEntry(seed(state));
+			await initMutationRecovery();
+			expect(isRecoveryPending()).toBe(false);
+			expect((await readMutationEntry(KEY))?.state).toBe(state);
+			useDevice({ ...present(), ifname: "wwan7" });
+			// The USB evidence is available before MM has registered a row.
+			setModemPresenceDepsForTest({ listModems: async () => [] });
+			try {
+				await runModemStatusPoll();
+				expect((await readMutationEntry(KEY))?.state).toBe(target);
+				expect(isRecoveryPending()).toBe(false);
+				expect(tryAcquireModemMutation(KEY).admitted).toBe(false);
+			} finally {
+				setModemPresenceDepsForTest(null);
+			}
+		});
+	}
+
+	test("return reconciliation waits for the exact slot and its journal owner", async () => {
+		useDevice(undefined);
+		await commitMutationEntry(seed("device-absent-quarantine"));
+		await initMutationRecovery();
+		setModemPresenceDepsForTest({ listModems: async () => [] });
+		try {
+			for (const evidence of [PRESENCE_UNKNOWN, new Set(["other-slot"])]) {
+				setMutationBlockDeps({ presentStableKeys: async () => evidence });
+				await runModemStatusPoll();
+				expect((await readMutationEntry(KEY))?.state).toBe(
+					"device-absent-quarantine",
+				);
+			}
+			useDevice(present());
+			const held = tryAcquireModemJournalKey(KEY);
+			if (!held) throw new Error("expected free journal key");
+			try {
+				await runModemStatusPoll();
+				expect((await readMutationEntry(KEY))?.state).toBe(
+					"device-absent-quarantine",
+				);
+				expect(isRecoveryPending()).toBe(false);
+			} finally {
+				held.release();
+			}
+			await runModemStatusPoll();
+			expect((await readMutationEntry(KEY))?.state).toBe("failed");
+		} finally {
+			setModemPresenceDepsForTest(null);
+		}
+	});
+
+	test("return reconciliation requires the journaled unit at the original port", async () => {
+		useDevice(undefined);
+		const unitLinkId = mintLinkId("usb-serial:2c7c:fixture-original-5b2");
+		await commitMutationEntry({
+			...seed("device-absent-quarantine"),
+			unitLinkId,
+		});
+		await initMutationRecovery();
+
+		setMutationBlockDeps({
+			presentStableKeys: async () => new Set([KEY]),
+			confirmPresent: async () => true,
+			readUnitLinkId: async () => {
+				throw new Error("USB read unavailable");
+			},
+		});
+		await reconcileReturnedMutationBlocks();
+		expect((await readMutationEntry(KEY))?.state).toBe(
+			"device-absent-quarantine",
+		);
+		expect(isRecoveryPending()).toBe(false);
+
+		useUdevDevice("fixture-replacement-38a");
+		await reconcileReturnedMutationBlocks();
+		expect((await readMutationEntry(KEY))?.state).toBe(
+			"device-absent-quarantine",
+		);
+		expect(getMutationBlocks()).toContainEqual(
+			expect.objectContaining({ unitLinkId }),
+		);
+
+		useUdevDevice("fixture-original-5b2");
+		await reconcileReturnedMutationBlocks();
+		expect((await readMutationEntry(KEY))?.state).toBe("failed");
+		expect(getMutationBlocks()).toContainEqual(
+			expect.objectContaining({ unitLinkId }),
+		);
+	});
+
+	test("the retained poll offers rebaseline for a replacement on a decommissioned port", async () => {
+		useDevice(undefined);
+		const unitLinkId = mintLinkId("usb-serial:2c7c:fixture-original-5b2");
+		await commitMutationEntry({ ...seed("decommissioned"), unitLinkId });
+		await initMutationRecovery();
+		expect((await readMutationEntry(KEY))?.state).toBe("decommissioned");
+
+		useUdevDevice("fixture-replacement-38a");
+		await reconcileReturnedMutationBlocks();
+		expect((await readMutationEntry(KEY))?.state).toBe("recommission-pending");
+		expect(getMutationBlocks()).toContainEqual(
+			expect.objectContaining({ stableKey: KEY, unitLinkId }),
+		);
+		expect(await rebaselineMutation(KEY)).toMatchObject({ success: true });
+	});
+
+	test("one census screens three retained slots, then a targeted read under each positive key rejects a reused path", async () => {
+		const keys = [KEY, "usb:b", "usb:c"];
+		useDevice(undefined);
+		for (const stableKey of keys)
+			await commitMutationEntry({
+				...seed("device-absent-quarantine"),
+				stableKey,
+			});
+		await initMutationRecovery();
+		const started = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		let scans = 0;
+		const targeted: string[] = [];
+		setMutationBlockDeps({
+			presentStableKeys: async (paths) => {
+				scans++;
+				expect(heldModemMutations()).toEqual([]);
+				paths?.set(KEY, "port-a");
+				paths?.set("usb:b", "reused-port");
+				started.resolve();
+				await release.promise;
+				return new Set([KEY, "usb:b"]);
+			},
+			confirmPresent: async (key, path) => {
+				expect(heldModemMutations()).toEqual([key]);
+				targeted.push(key);
+				return path === "port-a" && key === KEY;
+			},
+		});
+		const run = reconcileReturnedMutationBlocks();
+		try {
+			await started.promise;
+			expect(reconcileReturnedMutationBlocks()).toBe(run);
+			expect(heldModemMutations()).toEqual([]);
+		} finally {
+			release.resolve();
+			await run;
+		}
+		expect(scans).toBe(1);
+		expect(targeted.sort()).toEqual([KEY, "usb:b"].sort());
+		expect((await readMutationEntry(KEY))?.state).toBe("failed");
+		for (const key of ["usb:b", "usb:c"])
+			expect((await readMutationEntry(key))?.state).toBe(
+				"device-absent-quarantine",
+			);
+		expect(isRecoveryPending()).toBe(false);
+	});
+
 	test("quarantine + still absent ⇒ unchanged", async () => {
 		await commitMutationEntry(seed("device-absent-quarantine"));
 		useDevice(undefined);
@@ -311,6 +812,19 @@ describe("crash-point replay — one test per journal state", () => {
 		});
 		// A destroyed modem must never strand the remaining links.
 		expect(streamingBlockingMutation()).toBeUndefined();
+	});
+
+	test("a replacement at a decommissioned port can be rebaselined after boot", async () => {
+		const unitLinkId = mintLinkId("usb-serial:2c7c:fixture-original-5b2");
+		await commitMutationEntry({ ...seed("decommissioned"), unitLinkId });
+		useUdevDevice("fixture-replacement-38a");
+
+		await initMutationRecovery();
+		expect((await readMutationEntry(KEY))?.state).toBe("recommission-pending");
+		expect(getMutationBlocks()).toContainEqual(
+			expect.objectContaining({ stableKey: KEY, unitLinkId }),
+		);
+		expect(await rebaselineMutation(KEY)).toMatchObject({ success: true });
 	});
 
 	test("a REPLACEMENT modem in the same port is treated identically", async () => {

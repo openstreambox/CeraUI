@@ -64,6 +64,7 @@
  */
 
 import type {
+	ModemCarrierConfig,
 	ModemCellInfo,
 	ModemDataUsage,
 	ModemDeviceClass,
@@ -77,12 +78,16 @@ import type {
 	RouterAdmin,
 	UsbCompositionMode,
 } from "@ceraui/rpc/schemas";
-import { deriveModemStableKey } from "@ceraui/rpc/schemas";
-
+import {
+	deriveModemStableKey,
+	networkTypeChangeRestartsModem,
+} from "@ceraui/rpc/schemas";
 import type {
 	DongleMetadata,
 	DongleState,
 } from "../network/dongle-metadata.ts";
+import { modemTac } from "../system/support-export.ts";
+import { NOT_RESPONDING_AVAILABILITY_REASON } from "./lost-modem-rows.ts";
 import { isHimiUfiRouter, modemHardwareName } from "./modem-identity.ts";
 import type {
 	ProjectedModemAdditive,
@@ -161,6 +166,7 @@ export function fromMmcliModem(
 	const source: Mutable<ProjectedModemSource> = {
 		kind: "mm-managed",
 		runtimeId: id,
+		...(modem.tac !== undefined ? { tac: modem.tac } : {}),
 		// An mm-managed row keys the wire by its MM id and never reaches the
 		// synthetic allocator, so this fallback is only ever a grouping label.
 		allocationKey: stableKey ?? `mm:${id}`,
@@ -181,6 +187,9 @@ export function fromMmcliModem(
 	if (modem.model !== undefined) {
 		source.model = modem.model;
 	}
+	if (networkTypeChangeRestartsModem(modem.model, modem.firmware)) {
+		source.networkTypeRestart = true;
+	}
 	if (modem.manufacturer !== undefined) {
 		source.manufacturer = modem.manufacturer;
 	}
@@ -192,6 +201,9 @@ export function fromMmcliModem(
 			roaming: modem.config.roaming,
 			network: modem.config.network,
 			autoconfig: modem.config.autoconfig,
+			...(modem.config.apn_hint !== undefined
+				? { apn_hint: modem.config.apn_hint }
+				: {}),
 		};
 	}
 	if (modem.sim_presence !== undefined) {
@@ -211,6 +223,18 @@ export function fromMmcliModem(
 			options.hasAddress !== true
 				? "himi_ufi_router"
 				: "";
+	}
+	// A modem whose status reads stopped answering keeps its row and its last
+	// reading, and says so; `""` clears the reason in a status-only frame. It
+	// outranks the HiMi data-connection reason: that one is about a link the
+	// device last reported, and nothing it reports is current any more.
+	if (modem.not_responding === true) {
+		additive.availability_reason = NOT_RESPONDING_AVAILABILITY_REASON;
+	} else if (
+		modem.not_responding === false &&
+		additive.availability_reason === undefined
+	) {
+		additive.availability_reason = "";
 	}
 	if (modem.status.registration_rejection !== undefined) {
 		additive.registration_rejection = modem.status.registration_rejection;
@@ -377,6 +401,8 @@ export interface DbusModemView {
 	readonly recommendedUsbMode?: UsbCompositionMode;
 	readonly dataUsage?: ModemDataUsage;
 	readonly firmwareRevision?: string;
+	/** The modem firmware's active carrier configuration (MM), not the APN profile. */
+	readonly carrierConfig?: ModemCarrierConfig;
 	/** Composition-root enrichment from the existing activation result and netif cache. */
 	readonly dataConnectionFailed?: boolean;
 	readonly hasAddress?: boolean;
@@ -395,6 +421,7 @@ export interface DbusModemView {
  * one.
  */
 export function fromDbusView(view: DbusModemView): ProjectedModemSource {
+	const tac = modemTac(view.equipmentId);
 	const status: WireModemStatus = {
 		connection: view.scanning ? "scanning" : view.mmState,
 		...(view.operatorName !== undefined ? { network: view.operatorName } : {}),
@@ -411,6 +438,7 @@ export function fromDbusView(view: DbusModemView): ProjectedModemSource {
 	const source: Mutable<ProjectedModemSource> = {
 		kind: "mm-managed",
 		runtimeId: view.runtimeId,
+		...(tac !== undefined ? { tac } : {}),
 		allocationKey: stableKey ?? `mm:${view.runtimeId}`,
 		ifname: view.ifname,
 		name: buildDbusName(view),
@@ -427,6 +455,9 @@ export function fromDbusView(view: DbusModemView): ProjectedModemSource {
 	}
 	if (view.model !== undefined) {
 		source.model = view.model;
+	}
+	if (networkTypeChangeRestartsModem(view.model, view.firmwareRevision)) {
+		source.networkTypeRestart = true;
 	}
 	if (view.manufacturer !== undefined) {
 		source.manufacturer = view.manufacturer;
@@ -507,6 +538,10 @@ function buildDbusAdditive(
 	}
 	if (view.firmwareRevision !== undefined) {
 		additive.firmware_revision = view.firmwareRevision;
+		observed = true;
+	}
+	if (view.carrierConfig !== undefined) {
+		additive.carrier_config = { ...view.carrierConfig };
 		observed = true;
 	}
 	if (view.ownNumbers !== undefined && view.ownNumbers.length > 0) {
