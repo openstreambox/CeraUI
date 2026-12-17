@@ -32,6 +32,8 @@
  *     control-server bind). A failure is logged loudly and re-thrown so the
  *     process aborts (systemd restarts it) rather than limping in a state where
  *     it cannot serve anything.
+ *   - {@link abortBoot}: the same end for an init that MUST succeed but that
+ *     boot starts without waiting for it, so there is no await to reject.
  *
  * Collaborators are injected (logger, markDegraded) so the contract is unit
  * testable without running the real boot.
@@ -122,4 +124,39 @@ export async function runCritical(
 		);
 		throw err instanceof Error ? err : new Error(String(err));
 	}
+}
+
+export interface BootAbortDeps {
+	logger: BootGuardLogger;
+	/** Ends the process over this error. */
+	raise: (error: Error) => void;
+}
+
+/**
+ * End the process over a CRITICAL init that boot started and did not wait for.
+ * {@link runCritical} cannot serve it: with no await, a re-thrown error would
+ * be an unhandled rejection wherever the init happened to fail. The caller
+ * keeps the init's outcome and calls this at the point where a failure may end
+ * the process. The error is logged like a critical failure and raised outside
+ * any promise chain, so the runtime prints it and exits non-zero.
+ */
+export function abortBoot(
+	subsystem: string,
+	err: unknown,
+	overrides: Partial<BootAbortDeps> = {},
+): void {
+	const deps: BootAbortDeps = {
+		logger,
+		raise: (error) => {
+			setImmediate(() => {
+				throw error;
+			});
+		},
+		...overrides,
+	};
+	deps.logger.error(
+		`boot: CRITICAL init "${subsystem}" failed; aborting boot`,
+		{ err },
+	);
+	deps.raise(err instanceof Error ? err : new Error(String(err)));
 }

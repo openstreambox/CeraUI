@@ -53,7 +53,10 @@ import { setCredentialStoreState } from "../helpers/credential-store-state.ts";
 import { readMutationUdevExportDb } from "../modules/modems/modem-id-path-source.ts";
 import { netdevCounterSource } from "../modules/network/netdev-counters.ts";
 import { continuityObserverIo } from "../modules/streaming/continuity-observer.ts";
-import { setStreamReconciliationCompletedForTest } from "../modules/system/stream-reconciliation-latch.ts";
+import {
+	setStreamReconcileHoldReleasedForTest,
+	setStreamReconciliationCompletedForTest,
+} from "../modules/system/stream-reconciliation-latch.ts";
 
 // Isolated globals still share /run; seed ownership only from this file's sentinel.
 const previousContinuityDir = process.env.CERALIVE_CONTINUITY_DIR;
@@ -115,6 +118,7 @@ mock.module("../modules/setup.ts", () => ({ setup }));
 // A test process models a booted backend whose stream reconciliation returned;
 // suites that exercise the pre-reconciliation window close the latch themselves.
 setStreamReconciliationCompletedForTest(true);
+setStreamReconcileHoldReleasedForTest(true);
 // The same for the credential stores the log export waits for.
 setCredentialStoreState("hotspot", "ready");
 setCredentialStoreState("modem", "ready");
