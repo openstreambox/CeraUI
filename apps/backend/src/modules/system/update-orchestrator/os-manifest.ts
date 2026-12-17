@@ -21,7 +21,9 @@ export const BOOTED_OS_RELEASE_VERSION = "/etc/ceralive/os-release-version";
 export const OS_CHANNEL_OVERRIDE =
 	"/data/ceralive/update-state/os-channel-override";
 export const OS_UPDATE_STATE_DIR = "/data/ceralive/update-state";
-const calVer = z.string().regex(/^[0-9]{4}\.[0-9]+\.[0-9]+$/);
+/** The version every OS manifest, and so every candidate key, carries. */
+export const OS_VERSION_PATTERN = /^[0-9]{4}\.[0-9]+\.[0-9]+$/;
+const calVer = z.string().regex(OS_VERSION_PATTERN);
 const digest = z.string().regex(/^[0-9a-f]{64}$/);
 const artifact = z
 	.object({

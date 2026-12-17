@@ -2285,6 +2285,100 @@ closed; the record stays terminal and the notice tells the operator to
 re-verify or contact support. There is no general failure-clearance RPC, and
 deleting `agent.json` is still never a recovery step.
 
+## Unproven OS record after a dropped download [PARTIAL: fixture-proven, board re-drill owed]
+
+A streamed OS install whose link drops can leave RAUC's install thread stuck
+until the device gives up on it. The stage then settles `unsafe` with
+`rauc_recovery_unproven`. Before this change only a manual check could clear
+that record, the check itself was refused as `busy` while the phase was
+`failed`, and the record also refused reboot, power-off and SSH start. So a
+box that met a dropped download had no way out from its page.
+
+**Where the attempt started.** Right before RAUC may touch the target, the
+stage run writes `os-attempt-origin.json` next to the orchestrator state
+(`os-attempt-origin.ts`): the attempt id, the boot id, the booted slot and the
+target slot. It is a file of its own, so a rolled-back build ignores it. A
+failed write is logged as `os-attempt-origin-unwritten` and the attempt goes
+on; its record then simply cannot be re-proven.
+
+**When the device re-proves it without a person.** The same proof runs at
+startup, on every idle tick in `failed` and on a check press
+(`maybeConfirmOsStageRecovery`). It reads RAUC through `observeOsWriter`,
+which answers `live`, `quiet` or `unreadable` from the writer alone, so a
+next-boot or armed layout is a reason for the record to stay, never a live
+writer. Ticks re-read the evidence every tick until this process has seen
+RAUC quiet for the record, then every 10 minutes. The slot document read
+after RAUC must agree with RAUC's snapshot on the booted slot, the other slot
+and the boot primary (`osUnsafeEvidenceConsistent`); two reads that disagree
+count as unreadable. The record clears when `osStageUnsafeRecordBlocker`
+(`os-stage-retry.ts`) finds nothing in the way:
+
+- no attempt intent is on disk, and an unreadable intent counts as present;
+- no staged receipt and no armed activation;
+- this boot passed its health check (`healthy-state.json` names this boot);
+- the booted slot is RAUC's boot primary;
+- the origin file names this record's attempt, and its booted and target
+  slots are the booted and other slot now;
+- exactly two rootfs slots, the booted one `good`;
+- the other slot is `bad`, or it is `good` with a known bundle version that
+  is not the candidate's.
+
+Every image sets `activate-installed=false`. RAUC marks the target slot
+non-bootable before it writes and leaves it so after the install. Only the
+activation hook's `mark-active other`, which also makes it primary, or slot
+sync's final `mark-good other` marks it good again. So with the booted slot
+primary and the same slot as at launch, a `bad` other slot was partly written
+and cannot boot, and a `good` one was not written by the failed attempt. The
+proof says nothing about the other slot's contents beyond that. The version
+check keeps a completed stage under any other configuration unsafe.
+
+On proof the reducer takes `OS_STAGE_RECOVERY_CONFIRMED` exactly as a manual
+check did: the phase goes to `idle`, the OS check is due now and the next
+round needs the operator. Any blocker keeps the record, logs
+`os-unsafe-record-blocked` once per record and blocker with the notice id and
+version (never the bundle URL), and the unresolved notice stays. A check press
+against a kept record answers `os_recovery_unproven`. A check pressed while a
+tick or another settlement holds the orchestrator lock answers `busy`.
+
+**Power and SSH.** A live attempt refuses every disruptive action. A settled
+`unsafe` record refuses only reboot, power-off, factory reset and a completion
+reboot, and only without fresh evidence: right before each of them,
+`refreshUnsafeRecordPowerEvidence` reads the writer and RAUC again and admits
+power for 5 seconds when RAUC is quiet, the booted slot is boot primary and no
+activation is armed. Any other read, an unreadable one included, withdraws
+earlier evidence, and evidence for one record never carries to another. So
+power stays refused while the other slot is the next boot target. SSH, Start
+Stream and add-on or modem steps never touch the boot slots and are not
+refused for the record.
+
+**Kept unsafe on purpose.** The other slot is the next boot target, holds the
+candidate's version, or its state or version is unknown; a staged receipt or
+an armed activation exists; an attempt intent is present or unreadable; this
+boot has not passed its health check yet (that clears on a later tick); the
+origin is missing, unreadable or for another attempt; or the device now runs
+from the slot the attempt targeted.
+
+**Records from before this change.** A record settled by an older backend has
+no attempt origin, so it stays unsafe after the update: system updates stay
+paused until support clears it. Power works with fresh evidence as above, and
+SSH works. Package checks and installs never looked at the orchestrator
+phase, so such a box installs this backend from **Check packages only** and
+**Update**.
+
+**Remaining gap.** An attempt intent that the existing intent lifecycle cannot
+settle sets the settlement persistence latch. Check then answers `busy` and
+power actions are refused as `pending-durability`. That refusal predates this
+change and is not relaxed here. Deleting evidence and logs also stays refused
+while an unsafe record exists.
+
+Fixtures: `update-orchestrator-unsafe-record-reproof.test.ts` (blocker table,
+dropped download stuck then gone, power evidence and its expiry, restart
+proof, kept-unsafe layouts, pacing, Start Stream admission, and the same
+cases through the production RAUC observer), `os-attempt-origin.test.ts`
+(origin file and its write before RAUC) and `update-surface.test.ts`
+(refusal toasts). The real `boot_primary` after a dropped download has not
+been read on a board yet.
+
 ## `quarantine.json` version 1
 
 Stored at `/data/ceralive/update-state/quarantine.json`, written by atomic
