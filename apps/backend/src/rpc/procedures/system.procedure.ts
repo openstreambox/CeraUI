@@ -17,6 +17,7 @@ import {
 	kioskToggleOutputSchema,
 	logInputSchema,
 	logOutputSchema,
+	powerResponseSchema,
 	previewTokenOutputSchema,
 	remoteConfigInputSchema,
 	revisionsSchema,
@@ -24,6 +25,8 @@ import {
 	sshPersistentInputSchema,
 	successResponseSchema,
 	syslogInputSchema,
+	tailscaleEnabledInputSchema,
+	tailscaleJoinInputSchema,
 	updateCapabilitiesSchema,
 	updateDetailsSchema,
 	updateOutcomeInputSchema,
@@ -33,7 +36,6 @@ import {
 } from "@ceraui/rpc/schemas";
 import { os } from "@orpc/server";
 import { z } from "zod";
-
 import { logger } from "../../helpers/logger.ts";
 import { isDevelopment } from "../../mocks/mock-config.ts";
 import { shouldUseMocks } from "../../mocks/mock-service.ts";
@@ -42,14 +44,14 @@ import {
 	setRemoteConfig,
 } from "../../modules/remote/remote.ts";
 import { setAutostart } from "../../modules/streaming/streamloop.ts";
+import { hasCapability } from "../../modules/system/board-capabilities.ts";
 import { DisruptiveActionRefusedError } from "../../modules/system/disruptive-action-error.ts";
 import {
-	PowerSubmissionError,
+	plannedPowerFailureMessage,
 	resetDisruptiveActionReservationForTest,
 } from "../../modules/system/disruptive-action-reservation.ts";
 import {
 	getKioskStatus,
-	isRealDevice,
 	kioskConfigure,
 	kioskOsk,
 	kioskStart,
@@ -57,6 +59,13 @@ import {
 	resolveActiveKioskDeps,
 } from "../../modules/system/kiosk.ts";
 import { getLog } from "../../modules/system/logs.ts";
+import {
+	brokerOutcome,
+	logindOutcome,
+	logindPowerArgv,
+	type PowerRunnerOutcome,
+	powerAdmissionArgv,
+} from "../../modules/system/power-admission.ts";
 import { submitPowerCommand } from "../../modules/system/power-submission.ts";
 import {
 	getRevisions,
@@ -65,6 +74,7 @@ import {
 import { getSensors } from "../../modules/system/sensors.ts";
 import {
 	aptUpdatesEnabled,
+	manualCheckWaitsOnlyForStream,
 	readSoftwareUpdateOutcome,
 	startSoftwareUpdate,
 	triggerManualUpdateCheck,
@@ -75,8 +85,17 @@ import {
 	startStopSsh,
 } from "../../modules/system/ssh.ts";
 import { sshDisruptiveResponse } from "../../modules/system/ssh-disruptive-response.ts";
+import { isHeldOnlyByCarryingStartup } from "../../modules/system/stream-liveness-source.ts";
+import {
+	joinTailscaleResult,
+	logoutTailscale,
+	setTailscaleEnabled,
+} from "../../modules/system/tailscale.ts";
 import { reconcileAptChannel } from "../../modules/system/update-apt-channel.ts";
-import { readUpdateCapabilities } from "../../modules/system/update-capabilities.ts";
+import {
+	readUpdateCapabilities,
+	readUpdateCapabilitiesReply,
+} from "../../modules/system/update-capabilities.ts";
 import { readUpdateDetails } from "../../modules/system/update-orchestrator/details.ts";
 import {
 	allowCellularOnce,
@@ -113,7 +132,7 @@ export const setUpdateSettingsProcedure = authedProcedure
 
 export const getUpdateCapabilitiesProcedure = authedProcedure
 	.output(updateCapabilitiesSchema)
-	.handler(() => readUpdateCapabilities());
+	.handler(() => readUpdateCapabilitiesReply());
 
 /**
  * Get revisions procedure
@@ -168,16 +187,36 @@ export const getSyslogProcedure = authedProcedure
 		return { log: result?.contents ?? "" };
 	});
 
-// Host-power runner DI seam (mirrors setKioskDeps): the default issues the real
-// Bun.spawnSync([command]) so the production path is unchanged; tests inject a
-// spy to assert the spawn without powering off the host.
+// Host-power runner DI seam (mirrors setKioskDeps). Tests inject a spy without
+// powering off the host. Images with the power admission broker get the
+// admitted action through it (fails closed if the broker is down); older images
+// ask logind directly. Neither path uses systemctl, whose fallback can start a
+// power target itself when logind fails.
 type PowerCommand = "poweroff" | "reboot";
-type PowerCommandRunner = (command: PowerCommand) => void;
+type PowerCommandRunner = (
+	command: PowerCommand,
+) => PowerRunnerOutcome | undefined;
 
 const defaultPowerCommandRunner: PowerCommandRunner = (command) => {
-	const result = Bun.spawnSync([command]);
-	if (result.exitCode !== 0)
-		throw new PowerSubmissionError(command, result.exitCode);
+	const decode = (bytes: Uint8Array | undefined) =>
+		new TextDecoder().decode(bytes ?? new Uint8Array());
+	const broker = powerAdmissionArgv(command);
+	if (broker) {
+		const result = Bun.spawnSync(broker, { timeout: 20_000 });
+		return brokerOutcome(
+			command,
+			result.exitCode,
+			decode(result.stdout),
+			decode(result.stderr),
+		);
+	}
+	const result = Bun.spawnSync(logindPowerArgv(command), { timeout: 30_000 });
+	return logindOutcome(
+		command,
+		result.exitCode,
+		decode(result.stderr),
+		plannedPowerFailureMessage(result.exitCode),
+	);
 };
 
 let powerCommandRunner: PowerCommandRunner = defaultPowerCommandRunner;
@@ -191,10 +230,10 @@ export function resetPowerCommandRunner(): void {
 	powerCommandRunner = defaultPowerCommandRunner;
 }
 
-// Gate on isDevelopment() — NOT isRealDevice(), which is false for an
+// Gate on isDevelopment() — NOT hasCapability("kiosk"), which is false for an
 // unrecognised board and would make a real device silently skip poweroff.
 export const poweroffProcedure = authedProcedure
-	.output(successResponseSchema)
+	.output(powerResponseSchema)
 	.handler(() => {
 		if (isDevelopment()) {
 			logger.info("dev: skipping spawn", {
@@ -209,7 +248,7 @@ export const poweroffProcedure = authedProcedure
 	});
 
 export const rebootProcedure = authedProcedure
-	.output(successResponseSchema)
+	.output(powerResponseSchema)
 	.handler(() => {
 		if (isDevelopment()) {
 			logger.info("dev: skipping spawn", {
@@ -303,7 +342,9 @@ export const getUpdateDetailsProcedure = authedProcedure
 
 /**
  * Manual "check for updates now". Runs the same discovery the periodic loop
- * uses; success:false when skipped (streaming/updating/apt busy).
+ * uses; success:false when skipped (streaming/updating/apt busy). A refusal
+ * caused only by the carrying hold after a backend restart says so
+ * (`restart_hold`), since nothing is streaming or installing then.
  */
 export const checkForUpdatesProcedure = authedProcedure
 	.output(successResponseSchema)
@@ -316,6 +357,10 @@ export const checkForUpdatesProcedure = authedProcedure
 		if (!aptUpdatesEnabled()) {
 			logger.info("System: software update check refused (updates_disabled)");
 			return { success: false, error: "updates_disabled" };
+		}
+		if (isHeldOnlyByCarryingStartup() && manualCheckWaitsOnlyForStream()) {
+			logger.info("System: software update check refused (restart_hold)");
+			return { success: false, error: "restart_hold" };
 		}
 		return { success: false, error: "check_unavailable" };
 	});
@@ -350,6 +395,48 @@ export const sshSetPersistentProcedure = authedProcedure
 	.output(successResponseSchema)
 	.handler(async ({ input }) => {
 		return sshDisruptiveResponse(() => setSshPersistent(input.enabled));
+	});
+
+/**
+ * Join a Tailscale network with a pasted auth key.
+ *
+ * Same auth and streaming/update gate as the SSH controls. The key is passed to
+ * the module and from there to tailscale's stdin; it is not logged, stored or
+ * returned, and the response carries only success or a refusal reason.
+ */
+export const tailscaleJoinProcedure = authedProcedure
+	.input(tailscaleJoinInputSchema)
+	.output(successResponseSchema)
+	.handler(async ({ input }) => {
+		let reason: string | undefined;
+		const response = await sshDisruptiveResponse(async () => {
+			const result = await joinTailscaleResult(input.authKey);
+			reason = result.error;
+			return result.success;
+		});
+		// A refusal by the disruptive-action gate keeps its own reason.
+		return reason && !response.error
+			? { ...response, error: reason }
+			: response;
+	});
+
+/**
+ * Remote access off switch (stop + disable tailscaled) and back on.
+ */
+export const tailscaleSetEnabledProcedure = authedProcedure
+	.input(tailscaleEnabledInputSchema)
+	.output(successResponseSchema)
+	.handler(async ({ input }) => {
+		return sshDisruptiveResponse(() => setTailscaleEnabled(input.enabled));
+	});
+
+/**
+ * Forget this device on its tailnet (`tailscale logout`).
+ */
+export const tailscaleLogoutProcedure = authedProcedure
+	.output(successResponseSchema)
+	.handler(async () => {
+		return sshDisruptiveResponse(() => logoutTailscale());
 	});
 
 /**
@@ -430,7 +517,7 @@ export const kioskStatusProcedure = authedProcedure
 export const kioskStartProcedure = authedProcedure
 	.output(kioskToggleOutputSchema)
 	.handler(async () => {
-		if (!shouldUseMocks() && !(await isRealDevice())) {
+		if (!shouldUseMocks() && !(await hasCapability("kiosk"))) {
 			return { success: false, error: KIOSK_UNAVAILABLE_ERROR };
 		}
 		let status: ReturnType<typeof getKioskStatus>;
@@ -453,7 +540,7 @@ export const kioskStartProcedure = authedProcedure
 export const kioskStopProcedure = authedProcedure
 	.output(kioskToggleOutputSchema)
 	.handler(async () => {
-		if (!shouldUseMocks() && !(await isRealDevice())) {
+		if (!shouldUseMocks() && !(await hasCapability("kiosk"))) {
 			return { success: false, error: KIOSK_UNAVAILABLE_ERROR };
 		}
 		let status: ReturnType<typeof getKioskStatus>;
@@ -476,7 +563,7 @@ export const kioskConfigureProcedure = authedProcedure
 	.input(kioskConfigureInputSchema)
 	.output(kioskConfigureOutputSchema)
 	.handler(async ({ input }) => {
-		if (!shouldUseMocks() && !(await isRealDevice())) {
+		if (!shouldUseMocks() && !(await hasCapability("kiosk"))) {
 			return { success: false, error: KIOSK_UNAVAILABLE_ERROR };
 		}
 		const applied = kioskConfigure(input, resolveActiveKioskDeps());
@@ -490,7 +577,7 @@ export const kioskOskProcedure = authedProcedure
 	.input(kioskOskInputSchema)
 	.output(successResponseSchema)
 	.handler(async ({ input }) => {
-		if (!shouldUseMocks() && !(await isRealDevice())) {
+		if (!shouldUseMocks() && !(await hasCapability("kiosk"))) {
 			return { success: false, error: KIOSK_UNAVAILABLE_ERROR };
 		}
 		await kioskOsk(input.visible, resolveActiveKioskDeps());
