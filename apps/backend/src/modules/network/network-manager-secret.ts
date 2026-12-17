@@ -121,7 +121,12 @@ async function restoredSecretLoaded(
 	const kept = await readNmProfileFileSecret(file);
 	if (!kept) return false;
 	const shown = (
-		await nmConnGetFields(uuid, ["802-11-wireless-security.psk"] as const)
+		await nmConnGetFields(
+			uuid,
+			["802-11-wireless-security.psk"] as const,
+			undefined,
+			true,
+		)
 	)?.[0];
 	// A keyfile without a PSK needs NM to show none; one with a PSK needs NM to show it.
 	return kept.password === undefined || kept.password === ""
