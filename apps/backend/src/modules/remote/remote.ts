@@ -649,9 +649,19 @@ export async function setRemoteConfig(params: SetRemoteConfigParams) {
 		(setup.remote_endpoint_path === undefined && before.path !== after.path) ||
 		(setup.remote_endpoint_secure !== false && before.secure !== after.secure);
 
-	// Retire the old disk cache before a restart could load the new config.
+	// Retire the old disk cache before a restart could load the new config. The
+	// list stays when the owner does: a kept relay cannot start without it.
 	const clearedRelays = ownerChanged && clearCachedRelays();
 	if (ownerChanged) {
+		// The old relay's key and an address beside it go with the relay. A manual
+		// receiver saved on its own is the operator's and stays.
+		if (next.relay_server || !next.srtla_addr) {
+			next.srtla_addr = undefined;
+			next.srtla_port = undefined;
+			next.srt_streamid = undefined;
+			next.relay_streamid_override = undefined;
+			next.selected_ingest_endpoint = undefined;
+		}
 		next.relay_server = undefined;
 		next.relay_account = undefined;
 	}

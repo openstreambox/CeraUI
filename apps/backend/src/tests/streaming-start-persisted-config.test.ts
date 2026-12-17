@@ -14,7 +14,6 @@ import type { RelaysCache } from "../helpers/config-schemas.ts";
 import { initMockService, stopMockService } from "../mocks/mock-service.ts";
 import { getConfig } from "../modules/config.ts";
 import {
-	computeSubscriptionPreload,
 	getRelays,
 	setRelaysCacheMock,
 } from "../modules/remote/remote-relays.ts";
@@ -223,9 +222,13 @@ test("managed relay input clears persisted manual endpoint fields", async () => 
 });
 
 test("a managed Start cannot restore stale manual fields left by subscription preload", async () => {
-	expect(computeSubscriptionPreload(getConfig(), RELAYS, "ceralive")).toBe(
-		true,
-	);
+	// What an older version saved when its preload picked a relay over a receiver.
+	Object.assign(getConfig(), {
+		relay_server: "ceralive:managed",
+		relay_account: "ceralive:account",
+		relay_streamid_override: "managed-stream",
+		detectionMethod: "subscription",
+	});
 	expect(getConfig()).toMatchObject({
 		srtla_addr: "127.0.0.1",
 		srtla_port: 5000,
