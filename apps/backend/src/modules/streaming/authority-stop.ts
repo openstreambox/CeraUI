@@ -48,6 +48,11 @@ export type StopFacts = {
 	retiringLive?: boolean;
 	failureReported?: boolean;
 	stopAnswered?: true;
+	/**
+	 * This Stop cut a Start whose answer never came: the engine's "idle" is then
+	 * no proof of release, however late the cleanup reports it.
+	 */
+	startAnswerLost?: boolean;
 	/** The legacy peer that received Stop, including one with no UUID. */
 	legacy?: {
 		readonly instance: string | undefined;

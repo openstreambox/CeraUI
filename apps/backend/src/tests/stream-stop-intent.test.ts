@@ -159,18 +159,21 @@ test("joining operator cause survives cancelled Start settlement", async () => {
 	const starting = harness.start();
 	await harness.engine.started;
 	const loss = harness.session.stop("engine_loss");
-	await entered.promise;
-	// When operator joins, later machine callers cannot erase the stronger cause.
+	// When operator joins while that Stop waits for the Start's answer, later
+	// machine callers cannot erase the stronger cause.
 	const operator = harness.session.stop("operator");
 	const laterLoss = harness.session.stop("engine_loss");
-	release.resolve();
-	await Promise.all([loss, operator, laterLoss]);
+	await new Promise((resolve) => setTimeout(resolve, 5));
+	expect(confirmations).toEqual([]);
 	reply.resolve();
+	await entered.promise;
+	release.resolve();
 	await harness.expireProbe();
+	await Promise.all([loss, operator, laterLoss]);
 	const result = await starting;
-	// Then the final cancellation Stop may affirm UNKNOWN only for that operator.
+	// Then the one Stop that follows may affirm UNKNOWN for that operator.
 	expect(result).toMatchObject({ result: "cancelled" });
-	expect(confirmations).toEqual([false, true]);
+	expect(confirmations).toEqual([true]);
 	expect(harness.session.streamLiveness()).toBe("idle");
 	expect(existsSync(sentinel)).toBe(false);
 });

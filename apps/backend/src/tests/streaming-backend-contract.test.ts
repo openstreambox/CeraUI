@@ -469,7 +469,7 @@ describe("CerastreamBackend behavioural contract", () => {
 	test("a dead engine cannot retain the backend queue after lifecycle cleanup", async () => {
 		// Production-wired reproduction of the board failure: generation one owns
 		// the real CerastreamBackend queue while both start and stop replies hang.
-		const deadStart = deferred<StartResult>();
+		const deadStart = Promise.withResolvers<StartResult>();
 		const deadStop = deferred<{ state: "idle" }>();
 		const dead = makeFakeClient({
 			startGate: deadStart.promise,
@@ -544,7 +544,15 @@ describe("CerastreamBackend behavioural contract", () => {
 		expect(await first).toMatchObject({ result: "failed" });
 		expect(streaming).toBe(false);
 		expect(orchestrator.snapshot().state).toBe("reconciling");
+		// The unanswered Start ends in the client's own request timeout. Until
+		// then no observation may call the engine idle.
+		expect(await orchestrator.reconcile()).toBe("reconciling");
+		deadStart.reject(new CerastreamTimeoutError("start", 10_000));
 		await backend.settle();
+		await waitFor(
+			() => dead.calls.filter(({ op }) => op === "unsubscribe").length === 2,
+		);
+		await Bun.sleep(0);
 		expect(await orchestrator.reconcile()).toBe("idle");
 		expect(orchestrator.snapshot()).toEqual({
 			state: "idle",
@@ -780,7 +788,7 @@ describe("CerastreamBackend behavioural contract", () => {
 
 	test("stop interrupts an in-flight start instead of waiting behind its queue", async () => {
 		// Given an accepted start request whose reply remains in flight.
-		const startGate = deferred<StartResult>();
+		const startGate = Promise.withResolvers<StartResult>();
 		const { backend, fake } = makeBackend({
 			fakeOptions: { startGate: startGate.promise },
 		});
@@ -796,6 +804,8 @@ describe("CerastreamBackend behavioural contract", () => {
 		// Then stop reaches the engine immediately instead of joining behind start.
 		expect(fake.calls.map((call) => call.op)).toContain("stop");
 		expect(stopped).toBe(true);
+		// The launch itself ends only once the Start has its own answer.
+		startGate.reject(new Error("start cancelled by stop"));
 		expect(await startFailure).toMatchObject({
 			failure: { phase: "start-rpc", class: "engine_internal" },
 		});

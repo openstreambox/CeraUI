@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { RuntimeConfig } from "../../helpers/config-schemas.ts";
 import { StreamStartFailure } from "./start-failure-taxonomy.ts";
+import type { StopRequestDeadline } from "./stop-request-deadline.ts";
 import type { StreamProfile } from "./stream-profile.ts";
 import type { StreamLaunchContext } from "./stream-session-orchestrator.ts";
 
@@ -24,9 +25,30 @@ export function currentStreamLaunchOwner(): () => boolean {
 	return () => context === undefined || !context.cancelled();
 }
 
-/** Whether an operator Stop waits for this launch and settles what it leaves. */
-export function operatorSettlesCurrentLaunch(): () => boolean {
-	return launches.getStore()?.operatorSettlesLaunch ?? (() => false);
+/** Whether a Stop waits for this launch and settles what it leaves. */
+export function stopSettlesCurrentLaunch(): () => boolean {
+	return launches.getStore()?.stopSettlesLaunch ?? (() => false);
+}
+
+/**
+ * How a Start request on the wire ended. `opened`: the engine accepted it.
+ * `refused`: the engine failed it, or its connection is gone, so nothing opens
+ * any more. `lost`: the box gave up on the answer, and the engine may still
+ * open the session.
+ */
+export type StartRequestEnd = "opened" | "refused" | "lost";
+
+/**
+ * A Start request is on the wire. Whatever this launch's rollback looks like, a
+ * Stop that cannot name the attempt has to let this request end first.
+ * `stopPreceded` tells whether a Stop was written before the request ended:
+ * only then can the session have opened behind that Stop.
+ */
+export function noteStartSent(
+	ended: Promise<StartRequestEnd>,
+	stopPreceded: () => boolean,
+): void {
+	launches.getStore()?.noteStartSent?.(ended, stopPreceded);
 }
 
 export type LaunchRollback =
@@ -37,9 +59,14 @@ export type LaunchRollback =
 			 * Told the Stop the launch deadline sends for this attempt, so the
 			 * launch's own rollback does not send a second one once it succeeded.
 			 * `own` is false when that Stop joined someone else's: the backend
-			 * may then never withhold it.
+			 * may then never withhold it. After `deadline` the cleanup has been
+			 * answered as failed, so the rollback may not send a Stop any more.
 			 */
-			readonly timeoutStop?: (stop: Promise<void>, own: boolean) => void;
+			readonly timeoutStop?: (
+				stop: Promise<void>,
+				own: boolean,
+				deadline: StopRequestDeadline,
+			) => void;
 	  };
 
 export function registerLaunchRollback(rollback: LaunchRollback): void {

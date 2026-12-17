@@ -164,12 +164,19 @@ for (const rollbackAcknowledged of [true, false]) {
 		try {
 			// When rollback either affirms physical idle or supplies no confirmation.
 			const outcome = await h.start();
-			// Then both retain the original failure, but only the ack grants idle.
+			// Then both retain the original failure, and neither calls the engine idle
+			// yet: a Start whose answer was lost may still open its session.
 			expect(outcome).toMatchObject({
 				result: "failed",
 				failure: { phase: "start-rpc", class: "start_timeout" },
 			});
 			expect(h.view().engine).toBe(rollbackAcknowledged ? "idle" : "streaming");
+			expect(h.view().state).toBe("reconciling");
+			expect(h.view().marked).toBe(true);
+			// The observation that follows settles it from the engine's own status.
+			await flushEvidence();
+			if (rollbackAcknowledged) h.status(h.clients.length - 1, false);
+			await flushEvidence();
 			expect(h.view().state).toBe(
 				rollbackAcknowledged ? "idle" : "reconciling",
 			);

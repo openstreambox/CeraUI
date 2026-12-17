@@ -143,6 +143,9 @@ export function createSessionCleanup(
 			!current.mayWithhold &&
 			(options.request?.observeOnly !== true ||
 				options.request.requireRelease === true);
+		// A further Stop under the same facts has to prove the release itself.
+		if (proves && options.request?.facts !== undefined)
+			released.delete(options.request.facts);
 		void raw.then(
 			() => {
 				const facts = options.request?.facts;
@@ -222,10 +225,6 @@ export function createSessionCleanup(
 		settled: (): Promise<void> | undefined => flight?.settled,
 		/** The engine confirmed a Stop under these facts, perhaps after its deadline. */
 		releasedUnder: (facts: object): boolean => released.has(facts),
-		/** A further Stop under these facts has to prove the release itself. */
-		forgetRelease: (facts: object): void => {
-			released.delete(facts);
-		},
 		/** A successor's Idle handed admission back under these facts. */
 		handedBackUnder: (facts: object): boolean => handedBack.has(facts),
 		run,

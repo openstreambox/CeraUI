@@ -80,6 +80,8 @@ export type StartRetryRunDeps = {
 	 * the cleanup bound.
 	 */
 	readonly launchCancelledByEngine?: (attempt: number) => boolean;
+	/** The box gave up on this launch's Start: only the engine's state settles it. */
+	readonly launchAnswerLost?: (attempt: number) => boolean;
 	readonly setCancelWait: (cancel: (() => void) | undefined) => void;
 	readonly schedule: (callback: () => void, delayMs: number) => RetryTimer;
 	readonly cancelTimer: (timer: RetryTimer) => void;
@@ -201,7 +203,9 @@ function runLaunchWithinDeadline(
 				finish({
 					result,
 					observeRuntime:
-						engineCancelled || rollback?.kind !== "legacy-dispatched",
+						engineCancelled ||
+						rollback?.kind !== "legacy-dispatched" ||
+						deps.launchAnswerLost?.(attempt) === true,
 					engineCancelled,
 				});
 			};

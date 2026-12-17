@@ -357,12 +357,15 @@ test("an operator who joins a profile push's Stop waits for the reconnect Start 
 		stopping.then(({ result }) => result),
 		Bun.sleep(10).then(() => "pending"),
 	]);
+	const stopsWhileUnanswered = e.stops();
 	e.acceptStart();
 
 	expect(await stopping).toEqual({ result: "stopped" });
 	expect(beforeStartSettles).toBe("pending");
+	expect(stopsWhileUnanswered).toBe(0);
 	expect(e.engineStreaming()).toBe(false);
-	expect(e.stops()).toBe(2);
+	// One Stop after the Start's answer serves both callers.
+	expect(e.stops()).toBe(1);
 	expect(await e.reconnecting).toMatchObject({ result: "cancelled" });
 	await push.stopped;
 	expect(push.current()).toBe(false);
@@ -392,7 +395,7 @@ test("an operator who joins a profile push's Stop gets one Stop deadline from th
 
 	expect(stopped).toEqual({ result: "stop_failed", reason: "stop_timeout" });
 	expect(waitedMs).toBeLessThan(95);
-	expect(stopsWhileUnresolved).toBe(1);
+	expect(stopsWhileUnresolved).toBe(0);
 	expect(push.current()).toBe(false);
 	expect(await e.f.session.stop("operator")).toEqual({ result: "stopped" });
 	expect(e.engineStreaming()).toBe(false);
@@ -514,53 +517,48 @@ for (const joins of ["before", "after"] as const)
 	test(`an operator who joins ${joins} the failed reconnect Start opens its session stops that session`, async () => {
 		const answered = Promise.withResolvers<void>();
 		const closed = Promise.withResolvers<void>();
-		let first = true;
 		const e = await failedReconnect(async () => {
 			// The engine's "idle" is already read; only the local close is left.
-			if (!first) return;
-			first = false;
 			answered.resolve();
 			await closed.promise;
 		});
 		e.answerStopsFirst();
+		const stopsBefore = e.stops();
 		const pushed = e.f.session.stop("reconfigure");
-		await answered.promise;
 		const early = joins === "before" ? e.f.session.stop("operator") : undefined;
-		e.acceptStart();
 		await Bun.sleep(5);
-		expect(e.engineStreaming()).toBe(true);
+		expect(e.stops()).toBe(stopsBefore);
+		e.acceptStart();
+		await answered.promise;
 		const stopping = early ?? e.f.session.stop("operator");
 		closed.resolve();
 
 		expect(await stopping).toEqual({ result: "stopped" });
-		await pushed;
+		expect(await pushed).toEqual({ result: "stopped" });
 		expect(e.engineStreaming()).toBe(false);
+		expect(e.stops()).toBe(stopsBefore + 1);
 		expect(e.f.session.snapshot().state).toBe("idle");
 		await e.f.startLive();
 	});
 
-test("a push's Stop that a failed reconnect Start overtook leaves the session to the next press", async () => {
-	const answered = Promise.withResolvers<void>();
-	const closed = Promise.withResolvers<void>();
-	const e = await failedReconnect(async () => {
-		answered.resolve();
-		await closed.promise;
-	});
+test("a push's Stop after a failed reconnect Start waits for its session and ends it", async () => {
+	const e = await failedReconnect(async () => {});
 	e.answerStopsFirst();
+	const stopsBefore = e.stops();
 	const pushed = e.f.session.stop("reconfigure");
-	await answered.promise;
-	e.acceptStart();
 	await Bun.sleep(5);
-	closed.resolve();
-	await pushed;
-
+	expect(e.stops()).toBe(stopsBefore);
 	expect(e.f.session.snapshot().state).not.toBe("idle");
-	expect(await e.f.session.stop("operator")).toEqual({ result: "stopped" });
+	e.acceptStart();
+
+	expect(await pushed).toEqual({ result: "stopped" });
+	expect(e.stops()).toBe(stopsBefore + 1);
 	expect(e.engineStreaming()).toBe(false);
 	expect(e.f.session.snapshot().state).toBe("idle");
+	expect(await e.f.session.stop("operator")).toEqual({ result: "stopped" });
 });
 
-test("the Stop a joined operator adds starts without what the first one learned", async () => {
+test("an operator who joins a push's Stop shares one Stop that starts with nothing learned", async () => {
 	const firstStop = Promise.withResolvers<void>();
 	const seen: { legacy: boolean; swept: boolean }[] = [];
 	const e = lateAcceptingEngine({
@@ -583,10 +581,7 @@ test("the Stop a joined operator adds starts without what the first one learned"
 	e.acceptStart();
 	expect(await stopping).toEqual({ result: "stopped" });
 	await pushed;
-	expect(seen).toEqual([
-		{ legacy: false, swept: false },
-		{ legacy: false, swept: false },
-	]);
+	expect(seen).toEqual([{ legacy: false, swept: false }]);
 });
 
 test("a joined Stop that ran out on the reconnect Start leaves the next press a Stop of its own", async () => {
@@ -617,7 +612,8 @@ test("a joined Stop that ran out on the reconnect Start leaves the next press a 
 	expect(e.engineStreaming()).toBe(true);
 
 	expect(await e.f.session.stop("operator")).toEqual({ result: "stopped" });
-	expect(observed).toEqual([false, false]);
+	// The Stop that ran out was never sent; this one is no mere check.
+	expect(observed).toEqual([false]);
 	expect(e.engineStreaming()).toBe(false);
 	expect(e.f.session.snapshot().state).toBe("idle");
 	await e.f.startLive();
