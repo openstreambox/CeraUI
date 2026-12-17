@@ -13,6 +13,7 @@ import {
 	setOrchestratorStateForTest,
 } from "../modules/system/update-orchestrator/runtime.ts";
 import { initialOrchestratorState } from "../modules/system/update-orchestrator/types.ts";
+import { writerObservation } from "./helpers/os-recovery-resume-harness.ts";
 import { input } from "./helpers/os-stage-unlaunched-fixture.ts";
 import {
 	GOOD_SLOTS,
@@ -56,17 +57,36 @@ for (const writer of ["interrupted", "confirmation", "legacy"] as const) {
 		const snapshots: ReturnType<typeof getOrchestratorState>[] = [];
 		const published: ReturnType<typeof getOrchestratorWireState>[] = [];
 		const duringWrite: (boolean | undefined)[] = [];
+		// The download left the other slot bad and recorded where it started.
+		const slots = GOOD_SLOTS.map((slot) =>
+			slot.state === "inactive"
+				? { ...slot, bootStatus: "bad" as const, primary: false }
+				: { ...slot, primary: true },
+		);
 		const dependencies = {
 			...f.deps,
 			publishWireState: (wire: ReturnType<typeof getOrchestratorWireState>) =>
 				published.push(wire),
 			now: () => clock,
-			readRootSlots: async () =>
-				GOOD_SLOTS.map((slot) =>
-					slot.state === "inactive"
-						? { ...slot, bootStatus: "bad" as const }
-						: slot,
-				),
+			readRootSlots: async () => slots,
+			observeOsWriter: async () =>
+				writerObservation({
+					operation: "idle",
+					quiescent: true,
+					slots,
+					receipt: false,
+					armed: false,
+					bootPrimary: "rootfs.1",
+				}),
+			readOsAttemptOrigin: () => ({
+				schema: 1 as const,
+				attemptId: input.attemptId,
+				bootId: input.bootId,
+				bootedSlot: "rootfs.1",
+				targetSlot: "rootfs.0",
+			}),
+			// The attempt's boot, which this device recorded on the same slot.
+			readRecordedBoots: () => [{ bootId: input.bootId, bootname: "B" }],
 			persist: (snapshot: ReturnType<typeof getOrchestratorState>) => {
 				snapshots.push(snapshot);
 				duringWrite.push(getOrchestratorWireState().can_check_now);

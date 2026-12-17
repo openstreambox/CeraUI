@@ -26,7 +26,10 @@ import {
 	notificationRemove,
 } from "../modules/ui/notifications.ts";
 import { deps, dirs, tempDir } from "./helpers/os-recovery-resume-harness.ts";
-import { PROOF, unsafeRecord } from "./helpers/os-recovery-resume-inputs.ts";
+import {
+	identifiedUnsafeRecord,
+	PROOF_WITH_ORIGIN,
+} from "./helpers/os-recovery-resume-inputs.ts";
 
 afterEach(() => {
 	resetOrchestratorRuntimeForTest();
@@ -64,12 +67,12 @@ describe("a manual recovery check of an unsafe OS record", () => {
 	test("clears it on positive proof and hands the next round to the operator", async () => {
 		const calls = { stages: 0 };
 		setOrchestratorStateFilePathForTest(join(tempDir(), "agent.json"));
-		setOrchestratorRuntimeDepsForTest(deps(PROOF, calls));
+		setOrchestratorRuntimeDepsForTest(deps(PROOF_WITH_ORIGIN, calls));
 		setOrchestratorStateForTest({
 			...initialOrchestratorState(0),
 			phase: "failed",
 			failureReason: "rauc_recovery_unproven",
-			osStageRecovery: unsafeRecord(),
+			osStageRecovery: identifiedUnsafeRecord(),
 		});
 		saveOrchestratorState(getOrchestratorState());
 		expect(await checkUpdatesNow()).toEqual({ started: true });
@@ -84,13 +87,13 @@ describe("a manual recovery check of an unsafe OS record", () => {
 
 	test("stays terminal without proof", async () => {
 		setOrchestratorRuntimeDepsForTest(
-			deps({ ...PROOF, quiescent: false }, { stages: 0 }),
+			deps({ ...PROOF_WITH_ORIGIN, quiescent: false }, { stages: 0 }),
 		);
 		setOrchestratorStateForTest({
 			...initialOrchestratorState(0),
 			phase: "failed",
 			failureReason: "rauc_recovery_unproven",
-			osStageRecovery: unsafeRecord(),
+			osStageRecovery: identifiedUnsafeRecord(),
 		});
 		expect(await checkUpdatesNow()).toEqual({
 			started: false,
@@ -106,7 +109,10 @@ describe("a manual recovery check of an unsafe OS record", () => {
 				...initialOrchestratorState(0),
 				phase: "failed" as const,
 				failureReason: "commit_unit_absent_on_resume",
-				osStageRecovery: { ...unsafeRecord(), mode: "automatic" as const },
+				osStageRecovery: {
+					...identifiedUnsafeRecord(),
+					mode: "automatic" as const,
+				},
 			},
 			{
 				...initialOrchestratorState(0),
@@ -117,10 +123,10 @@ describe("a manual recovery check of an unsafe OS record", () => {
 				...initialOrchestratorState(0),
 				phase: "quarantined" as const,
 				failureReason: "rauc_recovery_unproven",
-				osStageRecovery: unsafeRecord(),
+				osStageRecovery: identifiedUnsafeRecord(),
 			},
 		]) {
-			setOrchestratorRuntimeDepsForTest(deps(PROOF, { stages: 0 }));
+			setOrchestratorRuntimeDepsForTest(deps(PROOF_WITH_ORIGIN, { stages: 0 }));
 			setOrchestratorStateForTest(state);
 			expect(getOrchestratorWireState().can_check_now).toBe(false);
 			expect(await checkUpdatesNow()).toEqual({
