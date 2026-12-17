@@ -174,6 +174,33 @@ describe("durable/cache atomic writers", () => {
 		expect(fs.readFileSync(tmpPath, "utf8")).toBe("stale");
 	});
 
+	it("narrows the temp file to a private target's mode before any byte is written", () => {
+		// Given a private file, replaced without an explicit mode under a umask that creates 0644.
+		const umask = process.umask(0o022);
+		const filePath = path.join(tempDir, "private.json");
+		fs.writeFileSync(filePath, "old");
+		fs.chmodSync(filePath, 0o600);
+		const write = fs.writeFileSync;
+		const modesAtWrite: number[] = [];
+		const writing = spyOn(fs, "writeFileSync").mockImplementation(
+			(target, data, options) => {
+				if (typeof target === "number")
+					modesAtWrite.push(fs.fstatSync(target).mode & 0o777);
+				write(target, data, options);
+			},
+		);
+		try {
+			writeFileAtomicSync(filePath, '{"secret":true}');
+		} finally {
+			writing.mockRestore();
+			process.umask(umask);
+		}
+		// Then the bytes never sat in a file wider than the target's 0600.
+		expect(modesAtWrite).toEqual([0o600]);
+		expect(fs.statSync(filePath).mode & 0o777).toBe(0o600);
+		expect(fs.readFileSync(filePath, "utf8")).toBe('{"secret":true}');
+	});
+
 	describe("auth_tokens.json", () => {
 		it("round-trips through an atomic write with no surviving temp artifact", async () => {
 			const filePath = path.join(tempDir, "auth_tokens.json");
