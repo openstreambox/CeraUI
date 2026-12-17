@@ -7,18 +7,35 @@ import { captureStatusSchema } from '@ceralive/cerastream/dist/capture-status.js
 import { sessionSwitchTargetSchema } from '@ceralive/cerastream/dist/session-switch.js';
 import { z } from 'zod';
 
-export const streamReconnectStatusSchema = z.discriminatedUnion('state', [
-	z.object({
-		state: z.literal('reconnecting'),
-		remaining_ms: z.number().int().nonnegative(),
-		token: z.string().min(1).max(128),
-	}),
-	z.object({
-		state: z.literal('expired'),
-		reason: z.enum(['no_link', 'start_failed']),
-		token: z.string().min(1).max(128),
-	}),
-]);
+const networkInputSchema = z.enum(['rtmp', 'srt']);
+
+export const streamReconnectStatusSchema = z
+	.discriminatedUnion('state', [
+		z.object({
+			state: z.literal('reconnecting'),
+			remaining_ms: z.number().int().nonnegative(),
+			/** The network input the window waits for, while nothing publishes to it. */
+			input: networkInputSchema.optional(),
+			token: z.string().min(1).max(128),
+		}),
+		z.object({
+			state: z.literal('expired'),
+			reason: z.enum(['no_link', 'start_failed', 'no_input']),
+			/** With `no_input`, always: the network input nothing published to. */
+			input: networkInputSchema.optional(),
+			/** With `no_input`: the stream starts again by itself when the publisher returns. */
+			resumes: z.literal(true).optional(),
+			token: z.string().min(1).max(128),
+		}),
+	])
+	.refine(
+		(status) =>
+			!(status.state === 'expired' && status.reason === 'no_input') || status.input !== undefined,
+		{
+			message: 'no_input names its input',
+			path: ['input'],
+		},
+	);
 export type StreamReconnectStatus = z.infer<typeof streamReconnectStatusSchema>;
 
 // The engine's known `active_encode.route_reason` tokens; the wire accepts future ones too.
