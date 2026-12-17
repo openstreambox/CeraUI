@@ -120,13 +120,50 @@ for (const layout of ["single", "one-setting", "required-settings"] as const) {
 					"--terse",
 					"--escape",
 					"no",
-					"--show-secrets",
 					"--get-values",
 					fields.join(","),
 					"connection",
 					"show",
 					UUID,
 				],
+			]);
+		} finally {
+			await f.restore();
+		}
+	});
+}
+
+for (const layout of ["values", "named"] as const) {
+	test(`${layout} profile reads ask NM for secrets only on request`, async () => {
+		const f = await firstAp();
+		try {
+			const fields =
+				layout === "values"
+					? (["802-11-wireless-security.psk"] as const)
+					: (["connection.id", "802-11-wireless-security.psk"] as const);
+			const observed: string[][] = [];
+			spyOn(exec, "execFileP").mockImplementation(
+				async (_binary, args = []) => {
+					observed.push([...args]);
+					const shown = args.includes("--show-secrets")
+						? "saved-secret"
+						: "<hidden>";
+					return {
+						stdout:
+							layout === "values"
+								? `${shown}\n`
+								: `connection.id:Saved client\n802-11-wireless-security.psk:${shown}\n`,
+						stderr: "",
+					};
+				},
+			);
+			const plain = await nmConnGetFields(UUID, fields);
+			const secret = await nmConnGetFields(UUID, fields, undefined, true);
+			expect(plain?.at(-1)).toBe("<hidden>");
+			expect(secret?.at(-1)).toBe("saved-secret");
+			expect(observed.map((args) => args.includes("--show-secrets"))).toEqual([
+				false,
+				true,
 			]);
 		} finally {
 			await f.restore();
