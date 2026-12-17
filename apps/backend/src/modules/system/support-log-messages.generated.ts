@@ -2744,6 +2744,7 @@ export const SUPPORT_REASON_TEMPLATES: readonly (readonly string[])[] = [
 	["steering-readiness-timeout"],
 	["still-running"],
 	["stop_failed"],
+	["stop_timeout"],
 	["stream_active"],
 	["stream_liveness_unknown"],
 	["stream_start_unavailable"],
