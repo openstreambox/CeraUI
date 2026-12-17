@@ -9,6 +9,7 @@ import { readFileSync, rmSync, type Stats, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { sha256Hex } from "../helpers/crypto.ts";
 import { logger } from "../helpers/logger.ts";
+import * as streamLivenessSource from "../modules/system/stream-liveness-source.ts";
 import {
 	saveOrchestratorState,
 	setOrchestratorStateFilePathForTest,
@@ -171,6 +172,25 @@ describe("support recovery of an unsafe OS record without an origin file", () =>
 		expect(await recoverLegacyOsStage(request)).toBe(expected);
 		expect(readFileSync(agent, "utf8")).toBe(bytes);
 		expect(getOrchestratorState().phase).toBe("failed");
+	});
+
+	test("answers the stream startup hold apart from a live stream and keeps the record", async () => {
+		const { agent, bytes, request } = legacyFixture(
+			PROOF,
+			identifiedUnsafeRecord(),
+			{ isStreamLive: () => true },
+		);
+		const hold = spyOn(
+			streamLivenessSource,
+			"isHeldOnlyByCarryingStartup",
+		).mockReturnValue(true);
+		try {
+			expect(await recoverLegacyOsStage(request)).toBe("stream-startup-hold");
+			expect(readFileSync(agent, "utf8")).toBe(bytes);
+			expect(getOrchestratorState().phase).toBe("failed");
+		} finally {
+			hold.mockRestore();
+		}
 	});
 
 	test("refuses when the historical slots were reversed", async () => {
