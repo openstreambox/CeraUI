@@ -35,16 +35,19 @@ describe("linkUpKbps", () => {
 		);
 	});
 
-	it("falls back to the stream-gated value when no measured rate is reported", () => {
-		expect(linkUpKbps(link({ throughputKbps: 800, rateTxKbps: null }))).toBe(
-			800,
-		);
+	it("reports no rate, not the stream-gated value, when no measured rate is reported", () => {
+		expect(
+			linkUpKbps(link({ throughputKbps: 800, rateTxKbps: null })),
+		).toBeNull();
+		expect(
+			linkUpKbps(link({ throughputKbps: 0, rateTxKbps: null })),
+		).toBeNull();
 	});
 
-	it("reports 0 rather than NaN when neither value is available", () => {
-		expect(linkUpKbps(link({ throughputKbps: null, rateTxKbps: null }))).toBe(
-			0,
-		);
+	it("reports no rate rather than 0 or NaN when neither value is available", () => {
+		expect(
+			linkUpKbps(link({ throughputKbps: null, rateTxKbps: null })),
+		).toBeNull();
 	});
 });
 
@@ -75,7 +78,7 @@ describe("aggregateBondBandwidth", () => {
 			link({ throughputKbps: 700, rateTxKbps: null, rateRxKbps: null }),
 		]);
 
-		expect(result.upKbps).toBe(700);
+		expect(result.upKbps).toBeNull();
 		expect(result.downKbps).toBe(0);
 		expect(result.hasDownstream).toBe(false);
 	});
