@@ -77,6 +77,52 @@ describe("buildEncoderSetConfig", () => {
 		});
 	});
 
+	describe("automatic axes ride as unset_only", () => {
+		const encodeSeen = {
+			source: "/dev/video0",
+			resolution: null,
+			framerate: 59.94,
+		} as const;
+
+		it("marks a forwarded automatic axis fill-only, with what the dialog saw", () => {
+			const out = buildEncoderSetConfig(
+				makeDraft({ automaticAxes: ["resolution"], encodeSeen }),
+				bothOverrides,
+			);
+			expect(out.unset_only).toEqual(["resolution"]);
+			expect(out.encode_seen).toEqual(encodeSeen);
+			expect(out.resolution).toBe("1080p");
+		});
+
+		it("drops a marker whose axis the gate removed", () => {
+			const out = buildEncoderSetConfig(
+				makeDraft({ automaticAxes: ["resolution", "framerate"], encodeSeen }),
+				framerateOnly,
+			);
+			expect(out.unset_only).toEqual(["framerate"]);
+			expect("resolution" in out).toBe(false);
+		});
+
+		it("drops automatic axes that carry no snapshot", () => {
+			const out = buildEncoderSetConfig(
+				makeDraft({ automaticAxes: ["resolution"] }),
+				bothOverrides,
+			);
+			expect("resolution" in out).toBe(false);
+			expect("unset_only" in out).toBe(false);
+			expect(out.framerate).toBe(30);
+		});
+
+		it("sends no marker when the dialog filled nothing in", () => {
+			const out = buildEncoderSetConfig(
+				makeDraft({ automaticAxes: [], encodeSeen }),
+				bothOverrides,
+			);
+			expect("unset_only" in out).toBe(false);
+			expect("encode_seen" in out).toBe(false);
+		});
+	});
+
 	describe("resolution capability gating", () => {
 		it("includes resolution when supportsResolutionOverride === true", () => {
 			const out = buildEncoderSetConfig(makeDraft(), resolutionOnly);

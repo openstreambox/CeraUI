@@ -72,3 +72,7 @@ modem-mutations/
 /.githooks/pre-push
 
 /.cerastream-src/
+# Generated on-device forwarding credential
+srt-forward.secret
+# Python helper bytecode
+__pycache__/
