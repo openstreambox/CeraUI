@@ -253,29 +253,52 @@ older open tab keeps its one automatic resend: an accepted limit (owner,
 untargeted Stop and the browser watchdog unchanged. CeraUI uses `@ceraui/cerastream` (schema `0.32.0`). Coverage is
 limited to host tests against a fake engine; hardware remains unqualified.
 
-### Wedged engine after a connection-restart Stop [EXISTS]
+### Wedged engine after a timed-out Stop [EXISTS]
 
-A legacy engine can deadlock in teardown when the Stop of the automatic connection
-restart arrives just after an input reattach. When that Stop ends in `stop_timeout`,
-the orchestrator asks `engine-wedge-recovery.ts` whether the engine is wedged. It is
-only when a fresh connection reports the session still held, or gets no answer within
-2 s, and systemd shows the same process (by invocation) that ran when the Stop was
-admitted. An empty session snapshot counts as a release only after a no-target Stop
-on that connection is answered too.
+A legacy engine can deadlock in teardown when a Stop arrives just after an input
+reattach. When an operator Stop of a stream this backend launched, or the Stop of the
+automatic connection restart, ends in `stop_timeout`, the orchestrator asks
+`engine-wedge-recovery.ts` whether the engine is wedged. It is only when a fresh
+connection reports the session still held, or gets no answer within 2 s, and systemd
+shows the same process (by invocation) that ran when the Stop was admitted. An empty
+session snapshot counts as a release only after a no-target Stop on that connection is
+answered too.
 
-Then the backend ends that one process, starts the unit, settles the session idle,
-and the connection restart goes on to its own Start. Stream restoration does not run
-for this case. If the engine proves idle after all, the session settles without an
-engine restart.
+Then the backend ends that one process, starts the unit and settles the session idle,
+once a different invocation runs and no sender is left. The connection restart goes on
+to its own Start. An operator Stop reports `stopped` and nothing starts the stream
+again: the press has already dropped the restoration marker. The session stays
+`stop_failed` while this runs (`reconciling` when the Stop was pressed during a
+reconcile), so a Start is refused, and a second press waits for the
+same answer. A caller that waited 12 s gets `stopping` and sees Idle in the status.
+Stream restoration does not run for this case. If the engine proves idle after all and
+no sender is left, the session settles without an engine restart. With a sender left
+it stays a failed Stop, and the engine is not restarted.
 
 Limits:
 
-- Only the automatic connection restart's Stop is covered. An operator Stop, a tap
-  restart, an engine that something else already replaced, and an authority peer get
-  no restart. An operator Stop during any wait wins.
-- The second restart waits until 20 s after the first, later ones until 60 s after
-  the last. At most five count within 10 minutes; a wedge past that stays a failed
-  Stop.
+- A tap restart, a Stop that cuts a Start, a stream adopted after a backend restart, an
+  engine that something else already replaced, and an authority peer get no engine
+  restart. The automatic connection restart's Stop does cover an adopted stream.
+- An operator Stop that arrives during the connection restart's Stop, or during its
+  probe, hold-off or engine restart, takes that recovery over: still one engine restart
+  with one place in the budget, the press is answered after it, and the connection
+  restart ends without a Start. Joining a tap restart's Stop asks for the recovery too.
+- One engine restart per Stop. If it fails, the Stop stays failed, and a further press
+  only reads whether the session was released.
+- Both kinds of Stop share one hold-off and budget. The second restart waits until
+  20 s after the first, later ones until 60 s after the last. At most five count
+  within 10 minutes; a wedge past that stays a failed Stop.
+- A background release check that is still running when the hold-off ends comes first.
+  The recovery waits for its answer (at most the 12 s Stop deadline) and then up to 10 s
+  for an engine call the check left open, and looks for a release before it probes. If
+  the check proves the release, also during the hold-off, the engine is not restarted:
+  an operator Stop ends `stopped`, and the connection restart goes on to its Start.
+- A restart called off because the engine proved idle first does not count, also when
+  a leftover sender keeps the Stop failed.
+- Once the backend is shutting down it ends no engine, also when a hold-off runs out
+  during the shutdown. A connection restart or a profile switch then starts nothing
+  either, and the stream keeps its restoration marker.
 - Restart times are kept in memory, so a backend restart starts a new budget.
 - If another stream's Idle hands the device back while the Stop is held, that only
   reopens the device for a new Start. It restarts no engine, starts nothing, and the
