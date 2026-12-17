@@ -227,6 +227,12 @@ the SPA splits the catalog into lazy namespace chunks where the federation bundl
 so the SPA pays the ten-locale tax per namespace rather than all at once. It is recorded
 separately because the remedies and the exit measurements differ.
 
+**2026-12-12: Backup-slot warning and SSH public keys (#424 and #425).**
+The composed production build with Bun 1.4.5 measured **1,655,640 B SPA gzip**
+and **1,856,428 B precache gzip**, exceeding the previous caps by **9,291 B**
+and **9,356 B**. Round each overage up to **10 KiB**. The resulting caps are
+**1,656,589 B SPA gzip** and **1,857,312 B precache gzip**.
+
 **2026-12-05: Verified Live Wi-Fi names and hotspot start refusal (#806),
 approved cap increase.** With Bun 1.4.5, `CERAUI_BUILD_ID=ci-e2e bun run
 build:frontend` and the unchanged report command, the exact PR base
