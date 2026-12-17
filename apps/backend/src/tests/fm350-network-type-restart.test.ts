@@ -11,6 +11,10 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 
 import {
+	resetDataPathCheckRequestsForTest,
+	takeDataPathCheckRequests,
+} from "../modules/modems/data-path-check.ts";
+import {
 	applyModemConfig,
 	type ModemApplyDeps,
 	type NetworkTypeRestartDeps,
@@ -165,6 +169,7 @@ function harness(
 beforeEach(() => {
 	for (const id of Object.keys(getModems())) removeModem(Number(id));
 	setModem(0, fm350());
+	resetDataPathCheckRequestsForTest();
 });
 
 afterEach(() => {
@@ -346,6 +351,49 @@ describe("every other modem keeps the plain write", () => {
 			expect(getModem(0)?.network_type.active).toBe("4g");
 		});
 	}
+});
+
+describe("a plain network-type write asks for a data-path check", () => {
+	// Measured on an FM350-GL on 29.22.19: the write landed and read back, and
+	// the data session was gone 9 s later while every listing read connected.
+	const other = () => fm350("FM350-GL", "81600.0000.00.29.22.19");
+
+	test("once the write landed", async () => {
+		setModem(0, other());
+		const { deps } = harness();
+
+		await applyModemConfig(MSG, deps);
+
+		expect([...takeDataPathCheckRequests()]).toEqual([[KEY, "network-type"]]);
+		// Taken once: the next poll starts no second check.
+		expect(takeDataPathCheckRequests().size).toBe(0);
+	});
+
+	test("not when the modem refused the write", async () => {
+		setModem(0, other());
+		const { deps } = harness({ write: false });
+
+		expect((await applyModemConfig(MSG, deps)).ok).toBe(false);
+		expect(takeDataPathCheckRequests().size).toBe(0);
+	});
+
+	test("not when the save keeps the network type", async () => {
+		setModem(0, other());
+		const { deps } = harness();
+
+		await applyModemConfig({ ...MSG, network_type: "5g4g3g" }, deps);
+
+		expect(takeDataPathCheckRequests().size).toBe(0);
+	});
+
+	test("not when the module is restarted instead: the restart itself is checked", async () => {
+		const { deps, calls } = harness();
+
+		await applyModemConfig(MSG, deps);
+
+		expect(calls.some((call) => call.startsWith("restart:"))).toBe(true);
+		expect(takeDataPathCheckRequests().size).toBe(0);
+	});
 });
 
 describe("the network type a restarted modem comes back with", () => {

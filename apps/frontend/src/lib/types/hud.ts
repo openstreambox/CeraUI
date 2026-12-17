@@ -96,6 +96,11 @@ export interface LinkSignal {
 	enabled: boolean;
 	/** Modem connection state: connected, scanning, disconnected, or no_sim. */
 	connectionState: "connected" | "scanning" | "disconnected" | "no_sim";
+	/**
+	 * The modem is on the network but no data gets through it. The link then
+	 * reads `disconnected`, and its card names why.
+	 */
+	noData?: true;
 }
 
 /**
