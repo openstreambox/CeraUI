@@ -78,6 +78,7 @@ import {
 } from "../modules/system/kiosk.ts";
 import { persistWifiCountry } from "../modules/wifi/wifi-country.ts";
 import { broadcastConfig } from "../rpc/config-broadcast.ts";
+import { publicEventData } from "../rpc/events.ts";
 import { setAudioMixProcedure } from "../rpc/procedures/audio-mix.procedure.ts";
 import {
 	applySwitchInputFollow,
@@ -116,7 +117,9 @@ const told = () => {
 	expect(composition_revision).toEqual(expect.any(String));
 	return config;
 };
-const stored = () => JSON.parse(JSON.stringify(getConfig()));
+// What a client is told is the public form: the train sends stream ids as flags.
+const stored = () =>
+	JSON.parse(JSON.stringify(publicEventData("config", getConfig())));
 const setConfig = (input: StreamingSetConfigInput) => () =>
 	call(setConfigProcedure, input, { context: makeRpcContext() });
 
@@ -283,12 +286,6 @@ describe("through the streaming writers", () => {
 			cleared("srtla_addr", "srtla_port", "selected_ingest_endpoint"),
 		],
 		[
-			"srt_streamid: a relay account",
-			{ srt_streamid: "s" },
-			setConfig({ relay_account: "a" }),
-			cleared("srt_streamid"),
-		],
-		[
 			"relay_account: a manual stream id",
 			{ relay_account: "a" },
 			setConfig({ srt_streamid: "s" }),
@@ -339,6 +336,21 @@ describe("through the streaming writers", () => {
 			expect(await heardFrom(write)).toEqual(expected);
 			expect(told()).toEqual(stored());
 		});
+
+	test("srt_streamid: a relay account", async () => {
+		Object.assign(getConfig(), { srt_streamid: "fixture-stream-id" });
+		broadcastConfig(getConfig());
+		expect(told()).toMatchObject({ srt_streamid_configured: true });
+
+		// The train sends the stream id as its flag, which every frame carries.
+		expect(await heardFrom(setConfig({ relay_account: "a" }))).toEqual([
+			"config",
+		]);
+		expect(told()).toMatchObject({ srt_streamid_configured: false });
+		expect(told()).toEqual(stored());
+		expect(JSON.stringify(frames())).not.toContain("fixture-stream-id");
+		expect(told()).not.toHaveProperty("srt_streamid");
+	});
 
 	const START = {
 		pipeline: "hdmi",
@@ -446,7 +458,11 @@ describe("through the streaming writers", () => {
 				"srt_streamid, relay_streamid_override: stream ids",
 				{},
 				setConfig({ srt_streamid: "s", relay_streamid_override: "o" }),
-				{ srt_streamid: "s", relay_streamid_override: "o" },
+				// The train sends stream ids as flags.
+				{
+					srt_streamid_configured: true,
+					relay_streamid_override_configured: true,
+				},
 			],
 			[
 				"selected_ingest_endpoint: a managed slot",
@@ -468,7 +484,11 @@ describe("through the streaming writers", () => {
 						srtla_port: 5000,
 						srt_streamid: "s",
 					}),
-				{ srtla_addr: "127.0.0.1", srtla_port: 5000, srt_streamid: "s" },
+				{
+					srtla_addr: "127.0.0.1",
+					srtla_port: 5000,
+					srt_streamid_configured: true,
+				},
 			],
 			[
 				"audio_inputs: Start saves its mix without rewriting saved video",
@@ -624,7 +644,8 @@ describe("through the streaming writers", () => {
 				await heardFrom(() =>
 					updateConfig({ relay_server: "r1", relay_account: "a1" }),
 				),
-			).toEqual(cleared("srtla_addr", "srtla_port", "srt_streamid"));
+				// The stream id goes as its flag, which every frame carries.
+			).toEqual(cleared("srtla_addr", "srtla_port"));
 			await updateCachedRelays(undefined);
 		} finally {
 			process.chdir(cwd);
@@ -846,7 +867,8 @@ describe("through the device's other writers", () => {
 				relay_streamid_override: "key9",
 			},
 			{},
-			cleared("relay_account", "relay_streamid_override"),
+			// The override goes as its flag, which every frame carries.
+			cleared("relay_account"),
 		],
 	] as const)
 		test(name, async () => {
@@ -894,7 +916,8 @@ describe("through the device's other writers", () => {
 						accounts: { a1: { name: "A", ingest_key: "key1" } },
 					} as Parameters<typeof handleRemoteRelays>[0]),
 				),
-			).toEqual(cleared("srtla_addr", "srtla_port", "srt_streamid"));
+				// The stream id goes as its flag, which every frame carries.
+			).toEqual(cleared("srtla_addr", "srtla_port"));
 			await updateCachedRelays(undefined);
 		} finally {
 			process.chdir(cwd);
@@ -1177,11 +1200,18 @@ describe("through the device's other writers", () => {
 						await reverted.promise;
 					}),
 				).toEqual([...heard]);
-				expect(stored()).toEqual({ ...previous, ...picks, ...newer });
+				// The train sends stream ids as flags; the device keeps the saved values.
+				expect(stored()).toEqual({
+					...previous,
+					...picks,
+					...newer,
+					relay_streamid_override_configured: false,
+					srt_streamid_configured: false,
+				});
 				expect(told()).toEqual(stored());
 				expect(
 					await Bun.file(join(tab.directory, "config.json")).json(),
-				).toEqual(stored());
+				).toEqual({ ...previous, ...picks, ...newer });
 			} finally {
 				resetSelfFencingState();
 			}
@@ -1202,8 +1232,18 @@ describe("through the device's other writers", () => {
 			addClient(ws);
 			getConfig().password = "legacy";
 			broadcastConfig(getConfig());
+			await Bun.write("first.json", JSON.stringify(sent));
 			sent = [];
-			await call(setPasswordProcedure, { password: "a-new-password" }, { context: createContext(ws) });
+			const { getPasswordHash } = await import(root + "/rpc/state/password.ts");
+			const before = getPasswordHash();
+			const result = await call(setPasswordProcedure, { password: "a-new-password" }, { context: createContext(ws) });
+			const hash = getPasswordHash();
+			await Bun.write("after.json", JSON.stringify({
+				result,
+				plaintextGone: getConfig().password === undefined,
+				hashReplaced: typeof hash === "string" && hash !== before,
+				hashMatches: typeof hash === "string" && (await Bun.password.verify("a-new-password", hash)),
+			}));
 			const heard = sent.map((m) => JSON.parse(m)).filter((f) => "config" in f || "config_clear" in f)
 				.map((f) => ("config" in f ? "config" : f.config_clear));
 			await Bun.write("heard.json", JSON.stringify(heard));
@@ -1225,9 +1265,20 @@ describe("through the device's other writers", () => {
 		const stderr = await new Response(child.stderr).text();
 		expect(await child.exited, stderr).toBe(0);
 
-		expect(await Bun.file(join(tab.directory, "heard.json")).json()).toEqual([
-			"config",
-			{ keys: ["password"] },
-		]);
+		// A tab is never sent the legacy password, so clearing it publishes nothing.
+		expect(
+			await Bun.file(join(tab.directory, "after.json")).json(),
+		).toMatchObject({
+			result: { success: true },
+			plaintextGone: true,
+			hashReplaced: true,
+			hashMatches: true,
+		});
+		const first = await Bun.file(join(tab.directory, "first.json")).text();
+		expect(first).toContain("config");
+		expect(first).not.toContain("legacy");
+		expect(await Bun.file(join(tab.directory, "heard.json")).json()).toEqual(
+			[],
+		);
 	});
 });
