@@ -1,8 +1,10 @@
 # Wi-Fi roaming
 
-Two levels, both off by default. `observe` watches and changes nothing.
+Three levels, all off by default. `observe` watches and changes nothing.
 `steer` also moves radios between access points and locks them there
-(`Level steer`, below).
+(`Level steer`, below). `rescue` moves a radio only when its link stops while
+the stream runs through it, and takes the lock off again soon after
+(`Level rescue`, below).
 
 Level `observe` watches the box's client radios and the SRTLA sender. It
 records, every second, whether a roaming coordinator would act on a radio,
@@ -19,8 +21,8 @@ Runtime config (`config.json`):
 { "wifi_roaming": { "level": "observe", "exclude": ["02:00:00:00:00:0a"] } }
 ```
 
-- `level`: `off` (the default, also when the key is absent), `observe` or
-  `steer`. `off` and `observe` read one file at start
+- `level`: `off` (the default, also when the key is absent), `observe`,
+  `steer` or `rescue`. `off` and `observe` read one file at start
   (`/run/ceralive/wifi-roaming/owned.json`). Only if it says that an earlier
   backend on this box left locks of its own on a radio are those taken off.
   Without that file nothing is opened and nothing is sent. A change of level
@@ -31,7 +33,7 @@ Runtime config (`config.json`):
   the engine what the stream is.
   Switched off before then, what an earlier backend left is taken off once
   boot has asked, as at a start with level `off`.
-- `steer_move_path`: only for `steer`. `auto` (the default): a planned move
+- `steer_move_path`: only for `steer` and `rescue`. `auto` (the default): a planned move
   keeps its link in the bond where the sender's reports vouch for it, and takes
   it out first otherwise. `in-bond` never takes it out, `mark-first` always.
 - `exclude`: permanent MACs of radios to leave out. There is no radio list:
@@ -280,6 +282,102 @@ heard in a scan this process asked for also counts for 4 s after that scan ended
 but not once it was heard more than 15 s ago. If a full scan takes longer than
 that, too few access points count, and radios stay where they are.
 
+## Level rescue
+
+`rescue` is `steer` with every rule but one turned off. It builds the same
+coordinator, runner and actuator, and keeps the same waits, holds and person
+first rules. A radio moves only on a fire of the stall watch
+(`stall-watch.ts`), and its lock is cleared once it has held for 10 s, so
+nothing stays pinned. It never calls the Wi-Fi client to roam; the move goes
+through the actuator like any other. Because a stall move leaves out the
+partner checks of the pair rules, the stall watch runs at `rescue` only;
+`steer` neither builds it nor takes a stall move.
+
+**The stall watch** reads, every 20 ms, each client radio's carrier and
+packet counters from sysfs and the sent bytes of the other interfaces in the
+bond. The rules and thresholds are those of the bench detector:
+
+- armed: the stream is on and flows (the bond sends at least 1000 kbit/s
+  scaled by this radio's share, the radio at least 4 kbit/s over 5 s, and at
+  least 10 packets/s come back), steadily for 5 s, and more than 10 s after an
+  association change or the radio's last fire;
+- a stall: nothing received for 400 ms of sampled time while at least one
+  packet went out; two samples more than 100 ms apart restart the clock;
+- confirmed by one `iw dev <radio> station dump`: the access point has been
+  inactive for at least 300 ms, and either 5 frames went out during the stall
+  (`mintx`) or one went out after the access point's last activity and is at
+  least 400 ms old without an ack (`unacked`); a station on another access
+  point than the one watched is an association change, not a fire;
+- a stall that began while armed keeps the radio armed for 3 s after the last
+  packet received; in that window only `unacked` counts.
+
+The sender confirms a stall too, from its own reports. At `rescue`, a radio
+that is still associated and whose link the sender reads as dead
+(`deadWhileAssociated` in `steer-receipt.ts`, the input of the dead-radio
+rule: every link on it is held for silence, sent and got nothing back, was
+held back for 5 s with nothing sent or confirmed, or was given up, while
+another link delivers) counts as stalled on the AP it is on. It is journalled
+as `steer-stall` with the path `sender`, and stands while the trigger does.
+This reading holds after the sender has drained the link, when the watch
+sees no flow and cannot confirm.
+Only a report sampled after the radio's current association began counts,
+for this stall and for a hold on that AP: a report from before a roam says
+nothing of the new AP. Before the move is sent, the newest report is read
+again, and a link that delivers by then is not moved. Neither is a radio
+that has associated again since the stall was seen, even to the same AP.
+
+One stall, from its first sign until the radio's link has delivered again
+for 15 s, moves the radio at most twice (`STALL_MOVES_MAX`) and asks for at
+most two scans for a target, 30 s apart (`STALL_SCANS_MAX`,
+`STALL_SCAN_GAP_MS`). Those scans count as the radio's refresh scan. A new
+activation of the radio's connection does not start a new stall, and the
+15 s count starts again after a new activation or time off the radio list. A link
+the sender keeps drained can look dead on every AP it is sent to.
+
+A confirmed stall is a fire. The rule `stall` then moves the radio to the
+strongest other access point of its network that is not held. The fire must
+still stand when the move is sent: a packet received since then ends it
+(`recovered`), and it expires 10 s after it was raised, when the watch
+could fire again. Until then it stands through a scan its move waits on, also
+when the sender drains the stalled link to a trickle and the watch reads it as
+not flowing (`no-flow`). It belongs to the
+stream session it fired in: when that stream stops or is replaced, a stall
+being confirmed is held (`stream-changed`), a fire not yet taken is dropped,
+and the move is not sent (`stream-changed`). Right before the send the runner
+reads the radio's scan state once more: a scan under way, a state it cannot
+read, or a scan that ended within 1 s holds the move (`scanning`,
+`scan-unknown`). Only a scan that ended after the move asked for its own is
+exempt from that second. An association change the round sees while the
+confirmation waits on the station read or the hold ask holds the stall
+(`hold-assoc`). A fire on an interface the coordinator
+does not know is journalled and dropped.
+
+**Where it differs from the bench detector:**
+
+- The stream gate is the backend's own stream session (`streaming`, and its
+  generation), in place of the bench's feed check.
+- The access points that failed a move are held by the same holds as `steer`
+  (`holds` in the status), in place of the bench's ban list.
+- There is no seed scan. An access point NetworkManager listed up to 10 min
+  ago counts as a target; a `LastSeen` of -1 or one after the current boot
+  time is no age and does not count. The move asks for one scan only when the target is
+  older than that.
+- An association change is seen from the BSSID, the carrier and the
+  station's connected time, in place of the client's event stream.
+- The hold check (a scan running or just ended, other Wi-Fi work, a change
+  in progress) is asked at confirmation, right before a fire; the runner
+  rechecks the scan right before the send. A held
+  stall is journalled, and the radio does not fire again before it receives.
+- The bench's neighbour re-check after a reconnect (an ARP request for every
+  incomplete next hop) is not part of this level.
+
+**Status:** `stallDropped` counts fires the runtime had no room for, and each
+radio has `stall` (`armed`, `flowing`, `share`, `lastFire`). **Journal:**
+`steer-stall` for each fire (with `dropped` when the radio is not known),
+`stall-held` for a stall that was held, with the reason (for example
+`scanning`, `wifi-busy`, `operation-open`, `hold-assoc`, `not-armed`,
+`stream-changed`).
+
 ## The actuator
 
 It is how `steer` keeps a radio on an access point. Stock
@@ -370,12 +468,14 @@ included, in every literal and import style:
   dynamic and `require`), and from shared modules only the listed symbols;
 - the sender client narrowed to its two reads;
 - `iw` with the interface list or one radio's link as the only command, at
-  exactly the listed call sites.
+  exactly the listed call sites, and the stall watch's one
+  `iw dev <radio> station dump`.
 
 The wiring may load only the listed files and, from shared modules, only the
 listed symbols. `src/tests/wifi-roaming-observe-boot.test.ts` starts the backend
 part at each level and shows that by default, at `off`, at `observe` and beside
-the two-radio coordinator nothing that moves a radio is built.
+the two-radio coordinator nothing that moves a radio is built, and that
+`rescue` builds the coordinator in its own mode with a stall watch wired to it.
 
 The diversity check, the rescan path, bond admission and the sender lists do
 not reference this module, and only `main.ts` loads it.

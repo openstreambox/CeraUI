@@ -1670,6 +1670,8 @@ export const SUPPORT_LOG_TEMPLATES: readonly (readonly string[])[] = [
 	["wifi-roaming: observer round failed: ", ""],
 	["wifi-roaming: observer started (level observe, acts on nothing)"],
 	["wifi-roaming: sender read failed"],
+	["wifi-roaming: stall watch failed"],
+	["wifi-roaming: started (level rescue, moves a radio only when it stalls)"],
 	["wifi-roaming: started (level steer, moves and locks radios)"],
 	["wifi-roaming: status write failed"],
 	["wifi-roaming: steering did not stop cleanly: ", ""],

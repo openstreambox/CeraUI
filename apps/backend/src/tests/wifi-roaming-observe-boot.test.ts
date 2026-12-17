@@ -17,6 +17,7 @@ import {
 	wifiRoamingRunning,
 } from "../modules/network/wifi-roaming/runtime.ts";
 import * as senderPort from "../modules/network/wifi-roaming/sender-port.ts";
+import * as stallWatch from "../modules/network/wifi-roaming/stall-watch.ts";
 import * as wiring from "../modules/network/wifi-roaming/steer-wiring.ts";
 import * as supplicant from "../modules/network/wifi-supplicant-state.ts";
 import {
@@ -44,9 +45,14 @@ afterEach(() => rmSync(dir, { recursive: true, force: true }));
 describe("the roaming config", () => {
 	const roaming = runtimeConfigSchema.shape.wifi_roaming;
 
-	test("off, observe and steer are the only levels; nudge is not offered", () => {
+	test("off, observe, steer and rescue are the only levels; nudge is not offered", () => {
 		expect(roaming.safeParse({ level: "observe" }).success).toBe(true);
 		expect(roaming.safeParse({ level: "steer" }).success).toBe(true);
+		expect(roaming.safeParse({ level: "rescue" }).success).toBe(true);
+		expect(
+			roaming.safeParse({ level: "rescue", steer_move_path: "in-bond" })
+				.success,
+		).toBe(true);
 		for (const path of ["in-bond", "mark-first", "auto"])
 			expect(
 				roaming.safeParse({ level: "steer", steer_move_path: path }).success,
@@ -84,6 +90,7 @@ describe("boot and shutdown", () => {
 			await initWifiRoaming({ level: "off" }, false, dir);
 			await initWifiRoaming({ level: "observe" }, true, dir);
 			await initWifiRoaming({ level: "steer" }, true, dir);
+			await initWifiRoaming({ level: "rescue" }, true, dir);
 			expect(timers).not.toHaveBeenCalled();
 			// No runtime was built: no sender port, no radio port, no file writer.
 			expect(wifiRoamingRunning()).toBe(false);
@@ -100,11 +107,18 @@ describe("boot and shutdown", () => {
 		).replace(/\s+/g, " ");
 		// Built in one place, and only at the level.
 		expect(runtime.match(/\bcreateSteering\(/g)).toHaveLength(1);
-		expect(runtime).toContain("const steer = steering ? createSteering(");
-		expect(runtime).toContain('const steering = config?.level === "steer";');
+		expect(runtime).toContain("const steer = moving ? createSteering(");
+		expect(runtime).toContain(
+			'const moving = config?.level === "steer" || config?.level === "rescue";',
+		);
+		// The stall watch only beside steering, at the rescue level.
+		expect(runtime.match(/\bnew StallWatch\(/g)).toHaveLength(1);
+		expect(runtime).toContain(
+			'if (steer !== undefined && level === "rescue") stall = new StallWatch(',
+		);
 		// The sender's replies go nowhere else below it.
 		expect(runtime).toContain(
-			"...(steering ? { reply: (stats) => steer?.reply(stats) } : {}),",
+			"...(moving ? { reply: (stats) => steer?.reply(stats) } : {}),",
 		);
 		expect(runtime).toContain("journal: (line) => runtime.note(line),");
 		// The sweep is built in one place, behind the owned file.
@@ -172,6 +186,9 @@ describe("boot and shutdown", () => {
 						round: () => undefined,
 						reply: (s: unknown) => replies.push(s),
 						status: () => ({}),
+						stalled: () => undefined,
+						hold: async (radio: string, ifname: string) =>
+							`held ${radio} ${ifname}`,
 						stop: async (why: string) => {
 							stops.push(why);
 							if (why === "flag-off") await off.promise;
@@ -230,6 +247,72 @@ describe("boot and shutdown", () => {
 			await start({ level: "steer" });
 			expect(built[1]?.movePath).toBe("auto");
 			configureWifiRoaming({ stream: () => undefined as never });
+		});
+
+		test("rescue: steering in rescue mode, and a stall watch that asks it and is asked back", async () => {
+			const seen: {
+				deps: Parameters<typeof stallWatch.defaultStallWatchDeps> | null;
+			} = { deps: null };
+			const real = stallWatch.defaultStallWatchDeps;
+			const deps = spyOn(
+				stallWatch,
+				"defaultStallWatchDeps",
+			).mockImplementation((...a) => {
+				seen.deps = a;
+				return real(...a);
+			});
+			const intervals = spyOn(globalThis, "setInterval");
+			try {
+				let session = { state: "streaming", generation: 3 } as never;
+				configureWifiRoaming({ stream: () => session });
+				onFile = true;
+				await start({ level: "rescue" });
+				// Rescue takes off what an earlier start left itself.
+				expect(sweeps).toHaveLength(0);
+				const [options] = built;
+				const watchDeps = seen.deps;
+				if (options === undefined || watchDeps === null)
+					throw new Error("not built");
+				expect(options.mode).toBe("rescue");
+				expect(options.movePath).toBe("auto");
+				const [stream, hold] = watchDeps;
+				expect(stream()).toEqual({ on: true, generation: 3 });
+				session = { state: "idle", generation: 4 } as never;
+				expect(stream()).toEqual({ on: false, generation: 4 });
+				session = undefined as never;
+				expect(stream()).toEqual({ on: false, generation: 0 });
+				expect(await hold("r", "wlan0")).toBe("held r wlan0");
+				// A fire the watch does not know is not current.
+				expect(
+					options.stallCurrent?.({
+						radio: "r",
+						ifname: "wlan0",
+						origin: "aa:00:00:00:00:01",
+						path: "mintx",
+						stalledMs: 400,
+						inactiveMs: 400,
+						txDuring: 5,
+						at: 1,
+						generation: 3,
+					}),
+				).toBe(false);
+				expect(intervals.mock.calls.map(([, ms]) => ms)).toContain(
+					stallWatch.STALL_TICK_MS,
+				);
+				await stopWifiRoaming();
+				// Steer runs no stall watch: its pair rules keep their partner checks.
+				intervals.mockClear();
+				await start({ level: "steer" });
+				expect(built[1]?.mode).toBe("steer");
+				expect(deps).toHaveBeenCalledTimes(1);
+				expect(intervals.mock.calls.map(([, ms]) => ms)).not.toContain(
+					stallWatch.STALL_TICK_MS,
+				);
+			} finally {
+				deps.mockRestore();
+				intervals.mockRestore();
+				configureWifiRoaming({ stream: () => undefined as never });
+			}
 		});
 
 		test("switched off through its command, once; the shutdown still stops it", async () => {
@@ -315,6 +398,7 @@ describe("boot and shutdown", () => {
 			["no setting", undefined, false],
 			["observe", { level: "observe" }, false],
 			["steer beside the two-radio coordinator", { level: "steer" }, true],
+			["rescue beside the two-radio coordinator", { level: "rescue" }, true],
 		] as const)
 			test(`${name}: the locks an earlier start left are taken off, once`, async () => {
 				onFile = true;

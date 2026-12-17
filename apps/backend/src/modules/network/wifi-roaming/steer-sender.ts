@@ -47,6 +47,8 @@ export type FenceBasis =
 	| Readonly<{ kind: "idle"; epoch: number }>
 	| Readonly<{ kind: "planned"; epoch: number; baseline: PlannedBaseline }>
 	| Readonly<{ kind: "rescue"; epoch: number; trigger: DeadTrigger }>
+	/** The stall watch's move: it stands on the stream, not on a report. */
+	| Readonly<{ kind: "stall"; epoch: number }>
 	| Readonly<{
 			kind: "rescue-setup";
 			epoch: number;
@@ -142,9 +144,13 @@ export class SteerSender {
 
 	/** The send fence: synchronous, on what is known this instant. */
 	fence(basis: FenceBasis): SendRefusal | null {
+		const stream = this.deps.stream();
+		if (basis.kind === "stall")
+			return stream.state !== "streaming" || stream.epoch !== basis.epoch
+				? "stream-changed"
+				: null;
 		const now = this.deps.now();
 		if (now === undefined) return "no-report";
-		const stream = this.deps.stream();
 		if (basis.kind === "idle")
 			return stream.state !== "idle" || stream.epoch !== basis.epoch
 				? "stream-started"
@@ -158,7 +164,7 @@ export class SteerSender {
 	}
 
 	private refused(
-		basis: Exclude<FenceBasis, { kind: "idle" }>,
+		basis: Exclude<FenceBasis, { kind: "idle" | "stall" }>,
 		now: number,
 	): FenceRefusal | null {
 		const newest = this.history.newest;

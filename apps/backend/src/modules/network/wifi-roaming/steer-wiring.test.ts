@@ -17,6 +17,7 @@ import type { SupplicantStateSink } from "../wifi-supplicant-state.ts";
 import type { ObserverStatus } from "./observer.ts";
 import type { RadioRead, RadioView } from "./radio-port.ts";
 import { createObserverRuntime, sweepLeftovers } from "./runtime.ts";
+import type { StallFire } from "./stall-watch.ts";
 import type { SteerLine } from "./steer-coordinator.ts";
 import { SteerLoop } from "./steer-loop.ts";
 import { ownedLeft } from "./steer-retire.ts";
@@ -689,6 +690,263 @@ describe("the level steer, put together", () => {
 		expect(b.fault).toBeNull();
 	});
 });
+
+describe("the level rescue, put together", () => {
+	const fireOn = (b: TestBox): StallFire => ({
+		radio: view("wlan0").id,
+		ifname: "wlan0",
+		origin: O,
+		path: "mintx",
+		stalledMs: 420,
+		inactiveMs: 430,
+		txDuring: 9,
+		at: b.nm.now,
+		generation: 1,
+	});
+	function rescuing(b: TestBox, current: { now: boolean }) {
+		const s = createSteering(b.io, {
+			movePath: "in-bond",
+			mode: "rescue",
+			stallCurrent: () => current.now,
+			stream: () => b.stream,
+			poll: async () => {
+				b.polls += 1;
+			},
+			journal: (l) => b.lines.push(l),
+		});
+		const rounds = async (ms: number) => {
+			for (let t = 0; t < ms; t += 100) {
+				if (t % 1_000 === 0) {
+					if (b.stream?.state === "streaming") s.reply(stats(b.nm.now));
+					s.round(READ, null);
+				}
+				await b.step(100);
+			}
+		};
+		return { s, rounds };
+	}
+
+	test("moves nothing on its own; a fire of the stall watch moves its radio off that AP", async () => {
+		const b = make();
+		const { s, rounds } = rescuing(b, { now: true });
+		await rounds(8_000);
+		b.stream = { state: "streaming", generation: 1 };
+		await rounds(30_000);
+		expect(sent(b)).toEqual([]);
+		expect(locks(b)).toEqual([null, null]);
+		expect(await s.hold(view("wlan0").id, "wlan0")).toBeNull();
+		s.stalled(fireOn(b));
+		await rounds(5_000);
+		expect(b.lines.find((l) => l.event === "steer-stall")).toMatchObject({
+			ifname: "wlan0",
+			origin: O,
+		});
+		expect(sent(b)).toContain("stall move");
+		expect(b.nm.position(b.r0)).not.toBe(O);
+		const stop = s.stop("stop");
+		for (let i = 0; i < 20; i++) await b.step(100);
+		await stop;
+	});
+
+	test("after the stop a fire changes nothing and the watch is held", async () => {
+		const b = make();
+		const { s, rounds } = rescuing(b, { now: true });
+		await rounds(8_000);
+		b.stream = { state: "streaming", generation: 1 };
+		await rounds(10_000);
+		const stop = s.stop("stop");
+		for (let i = 0; i < 20; i++) await b.step(100);
+		await stop;
+		const lines = b.lines.length;
+		s.stalled(fireOn(b));
+		for (let i = 0; i < 50; i++) await b.step(100);
+		expect(b.lines.length).toBe(lines);
+		expect(sent(b)).toEqual([]);
+		expect(await s.hold(view("wlan0").id, "wlan0")).toBe("stopped");
+	});
+
+	/**
+	 * Replies and rounds once a second, by elapsed time: the model's steps run
+	 * long while a radio roams. `drained` holds wlan0's link back from then on.
+	 */
+	function sending(b: TestBox, s: ReturnType<typeof createSteering>) {
+		const at = { drained: null as number | null, rounds: true };
+		let next = b.nm.now;
+		const go = async (ms: number) => {
+			const end = b.nm.now + ms;
+			while (b.nm.now < end) {
+				if (b.nm.now >= next) {
+					next = b.nm.now + 1_000;
+					if (b.stream?.state === "streaming") {
+						const r = stats(b.nm.now);
+						if (at.drained !== null) drain(r, "wlan0", at.drained, b.nm.now);
+						s.reply(r);
+					}
+					if (at.rounds) s.round(READ, null);
+				}
+				await b.step(100);
+			}
+		};
+		return { at, go };
+	}
+	const stallLines = (b: TestBox) =>
+		b.lines.filter((l) => l.event === "steer-stall");
+	const stallMoves = (b: TestBox) =>
+		sent(b).filter((x) => x === "stall move").length;
+
+	/** Rescuing, streaming for 30 s, all links delivering. */
+	async function streaming() {
+		const b = make();
+		const { s } = rescuing(b, { now: false });
+		const d = sending(b, s);
+		await d.go(8_000);
+		b.stream = { state: "streaming", generation: 1 };
+		await d.go(30_000);
+		expect(sent(b)).toEqual([]);
+		const stop = async () => {
+			const done = s.stop("stop");
+			for (let i = 0; i < 20; i++) await b.step(100);
+			await done;
+		};
+		return { b, s, ...d, stop };
+	}
+
+	test("a link the sender has drained moves off its AP without a fire, within 10 s", async () => {
+		const { b, at, go, stop } = await streaming();
+		const from = b.nm.now;
+		at.drained = from;
+		let moved: number | null = null;
+		for (let i = 0; i < 200 && moved === null; i++) {
+			await go(100);
+			if (stallMoves(b) > 0) moved = b.nm.now - from;
+		}
+		expect(moved).not.toBeNull();
+		expect(moved as number).toBeLessThan(10_000);
+		// The move done, the link delivers again: one stall, one move.
+		at.drained = null;
+		await go(15_000);
+		expect(b.nm.position(b.r0)).not.toBe(O);
+		expect(stallLines(b)).toHaveLength(1);
+		expect(stallLines(b)[0]).toMatchObject({
+			ifname: "wlan0",
+			origin: O,
+			path: "sender",
+		});
+		expect(stallMoves(b)).toBe(1);
+		await stop();
+	});
+
+	test("a sender stall the link recovers from before the send moves nothing", async () => {
+		const { b, s, at, go, stop } = await streaming();
+		let injected = 0;
+		// While the move is checked before its send, the next reply shows the
+		// link delivering again; no round reads it first.
+		b.onDevs = () => {
+			if (stallLines(b).length === 0 || injected > 0) return;
+			injected = b.nm.now;
+			at.drained = null;
+			at.rounds = false;
+			s.reply(stats(b.nm.now));
+		};
+		at.drained = b.nm.now;
+		await go(10_000);
+		expect(stallLines(b)).toHaveLength(1);
+		expect(injected).toBeGreaterThan(0);
+		expect(stallMoves(b)).toBe(0);
+		expect(b.nm.position(b.r0)).toBe(O);
+		await stop();
+	});
+
+	test("a dead report from before a roam neither moves the radio back nor holds its new AP", async () => {
+		const { b, s, at, go, stop } = await streaming();
+		// wlan0's link reads dead on O ...
+		at.drained = b.nm.now - 5_000;
+		at.rounds = false;
+		await go(1_000);
+		// ... then the radio is on X before a round reads it, and no new report.
+		b.nm.reactivate(b.r0, X);
+		at.drained = null;
+		b.stream = { state: "streaming", generation: 1 };
+		for (let i = 0; i < 5; i++) {
+			s.round(READ, null);
+			await b.step(100);
+		}
+		expect(b.nm.position(b.r0)).toBe(X);
+		expect(s.status().holds).toEqual([]);
+		at.rounds = true;
+		await go(12_000);
+		expect(s.status().holds).toEqual([]);
+		expect(stallLines(b)).toEqual([]);
+		expect(stallMoves(b)).toBe(0);
+		expect(b.nm.position(b.r0)).toBe(X);
+		await stop();
+	});
+
+	test("a sender stall from an association that has since begun again moves nothing", async () => {
+		const { b, at, go, stop } = await streaming();
+		let again = 0;
+		// As the stall is journalled, wlan0 associates to O afresh, before the
+		// move reads it; the only dead report is from the association before.
+		const push = b.lines.push.bind(b.lines);
+		b.lines.push = (...ls) => {
+			const n = push(...ls);
+			if (again === 0 && ls.some((l) => l.event === "steer-stall")) {
+				again = b.nm.now;
+				at.drained = null;
+				at.rounds = false;
+				b.nm.selfRoam(b.r0, O);
+			}
+			return n;
+		};
+		at.drained = b.nm.now;
+		await go(10_000);
+		expect(stallLines(b)).toHaveLength(1);
+		expect(again).toBeGreaterThan(0);
+		expect(stallMoves(b)).toBe(0);
+		expect(b.nm.position(b.r0)).toBe(O);
+		await stop();
+	});
+
+	test("a drained link keeps its stall budget when its connection is activated again", async () => {
+		const { b, at, go, stop } = await streaming();
+		at.drained = b.nm.now;
+		await go(35_000);
+		const first = stallMoves(b);
+		expect(first).toBeGreaterThanOrEqual(1);
+		const ap = b.nm.position(b.r0);
+		b.nm.reactivate(b.r0, ap === null ? O : ap);
+		await go(35_000);
+		expect(stallMoves(b)).toBeLessThanOrEqual(2);
+		await stop();
+	});
+
+	test("a link that stays drained is moved at most twice, however long it lasts", async () => {
+		const { b, at, go, stop } = await streaming();
+		at.drained = b.nm.now;
+		await go(60_000);
+		expect(stallMoves(b)).toBeGreaterThanOrEqual(1);
+		expect(stallMoves(b)).toBeLessThanOrEqual(2);
+		await stop();
+	});
+});
+
+/** The sender holds `iface` back from `fromMs` on: nothing sent or confirmed. */
+function drain(r: SenderStats, iface: string, fromMs: number, atMs: number) {
+	const l = (r.links as unknown as Record<string, unknown>[]).find(
+		(x) => x.iface === iface,
+	);
+	if (l === undefined) return;
+	const n = Math.floor((fromMs * 20) / 1000);
+	Object.assign(l, {
+		originals_sent_total: n,
+		originals_acked_total: n,
+		originals_settled_total: n,
+		last_original_ack_age_ms: atMs - fromMs + 20,
+		payload_gate: "pulled",
+		payload_gate_reason: "unacked",
+		payload_gate_age_ms: atMs - fromMs,
+	});
+}
 
 describe("a link that is taken out first", () => {
 	const weak = {
