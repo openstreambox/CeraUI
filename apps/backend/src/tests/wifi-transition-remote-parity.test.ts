@@ -48,6 +48,8 @@ const remoteLegacy = JSON.stringify({
 		remote_status: true,
 		is_streaming: false,
 		cellular_initializing: false,
+		stop_restart_required: false,
+		stop_restart_recovered: false,
 		stream_lifecycle: "idle",
 		remote_diagnostics: {
 			audio_present: true,

@@ -10,7 +10,10 @@ import {
 } from "../modules/remote-control/status-relay.ts";
 import { broadcastMsg } from "../rpc/compat.ts";
 import { addClient, removeClient } from "../rpc/events.ts";
-import { disconnectRemote, useStubRemoteSocket } from "./helpers/remote-privacy-socket.ts";
+import {
+	disconnectRemote,
+	useStubRemoteSocket,
+} from "./helpers/remote-privacy-socket.ts";
 import { StubRemoteSocket, statusClient } from "./helpers/status-client.ts";
 
 let previousKey: string | undefined;
