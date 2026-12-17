@@ -201,10 +201,15 @@ test("an unclean previous boot whose ID holds fifteen decimal digits still previ
 			bun: null,
 			previousBootId: uncleanBoot,
 			previousShutdown: "unclean",
+			timeProvisional: true,
 		}),
 		event(
 			"previous_boot_unclean",
-			{ bootId: uncleanBoot, evidence: ["no_shutdown_markers"] },
+			{
+				bootId: uncleanBoot,
+				evidence: ["no_shutdown_markers"],
+				timeProvisional: true,
+			},
 			2,
 		),
 	]);
@@ -213,9 +218,11 @@ test("an unclean previous boot whose ID holds fifteen decimal digits still previ
 		uncleanBoot,
 	]);
 	const text = await download();
-	expect(text).toContain(`"previousBootId":"${uncleanBoot}"`);
 	expect(text).toContain(
-		`"params":{"bootId":"${uncleanBoot}","evidence":["no_shutdown_markers"]}`,
+		`"previousBootId":"${uncleanBoot}","previousShutdown":"unclean","timeProvisional":true`,
+	);
+	expect(text).toContain(
+		`"params":{"bootId":"${uncleanBoot}","evidence":["no_shutdown_markers"],"timeProvisional":true}`,
 	);
 	expect(refusals()).toEqual([]);
 });
