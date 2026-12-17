@@ -23,7 +23,8 @@ export function advanceAimd(
 	if (input.stale) return { capBps: current, congested: false, held: true };
 	const inflated =
 		input.baselineRttMs > 0 &&
-		input.rttMs / input.baselineRttMs >= SHAPER_CONFIG.rttInflationRatio;
+		input.rttMs / input.baselineRttMs >= SHAPER_CONFIG.rttInflationRatio &&
+		input.rttMs - input.baselineRttMs >= SHAPER_CONFIG.rttInflationMinMs;
 	const backlogCongested =
 		input.backlogBytes >= SHAPER_CONFIG.backlogThresholdBytes &&
 		input.backlogTicks >= SHAPER_CONFIG.backlogCongestedTicks;

@@ -8,10 +8,19 @@ export const SHAPER_CONFIG = {
 	additiveStepBps: 500_000,
 	multiplicativeDecrease: 0.7,
 	rttInflationRatio: 1.35,
+	/**
+	 * RTT inflation also needs this much absolute excess over the baseline. On a
+	 * 3.4 ms LAN path 1.35 times the baseline is 1.2 ms of jitter, which cut the
+	 * cap every few ticks and replaced it on every tick in between. From a 29 ms
+	 * baseline upwards (cellular) the ratio is the larger margin and decides.
+	 */
+	rttInflationMinMs: 10,
 	baselineEwmaAlpha: 0.15,
 	backlogThresholdBytes: 32_768,
 	backlogCongestedTicks: 2,
 	rootHandle: "ca00:",
+	/** Where release puts the recorded root back; see the applier's release. */
+	restoreHandle: "ca0f:",
 	clientHandle: "ca20:",
 	clientClassId: "ca20:1",
 	markMask: UPLINK_MARK_MASK,
@@ -65,5 +74,17 @@ export class ShaperUnavailableError extends Error {
 		super(detail ?? reason);
 		this.name = "ShaperUnavailableError";
 		this.reason = reason;
+	}
+}
+
+/**
+ * `tc qdisc show` listed no root. A device whose root was deleted while it was
+ * down (or that was never up) holds the kernel's noop qdisc, which tc omits.
+ * This is an answer about the device, not a failed read.
+ */
+export class NoRootQdiscError extends ShaperUnavailableError {
+	constructor() {
+		super("qdisc_inventory_failed", "tc reported no root qdisc");
+		this.name = "NoRootQdiscError";
 	}
 }
