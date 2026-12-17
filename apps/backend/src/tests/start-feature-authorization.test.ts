@@ -377,10 +377,12 @@ test("a marker on disk is left as it is until the Start that left a layout out c
 test("leaving a layout out keeps the launch, so a bitrate set while starting is still followed", async () => {
 	await snapshotFrom(GEOMETRY_ENGINE);
 	const config = customLayoutConfig();
+	// A live change resolves with the ceiling the engine acknowledged.
+	let liveChange: ReturnType<typeof backend.setBitrate> | undefined;
 	const { backend, recorded } = backendFor(config, OLDER_ENGINE, undefined, {
 		// The operator moves the bitrate while the engine works on the Start.
 		onStart: () => {
-			expect(backend.setBitrate({ max_br: 4000 })).toBe(4000);
+			liveChange = backend.setBitrate({ max_br: 4000 });
 		},
 	});
 	const dir = mkdtempSync(join(tmpdir(), "ceraui-start-feature-"));
@@ -403,6 +405,7 @@ test("leaving a layout out keeps the launch, so a bitrate set while starting is 
 			await Bun.sleep(0);
 		await Bun.sleep(0);
 
+		expect(await liveChange).toBe(4000);
 		expect(recorded.bitrates).toEqual([4000]);
 		expect(launchedStreamToken()).toBe(dispatched);
 		expect(pinnedLaunchedAudio()?.composition).toBeUndefined();
