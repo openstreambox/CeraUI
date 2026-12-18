@@ -23,6 +23,7 @@ import {
 	modemCellInfoSchema,
 	modemConfigAppliedSchema,
 	modemConfigInputSchema,
+	modemConfigOutputSchema,
 	modemDataUsagePolicySchema,
 	modemDataUsageSchema,
 	modemEsimSchema,
@@ -649,5 +650,27 @@ describe('read-only SMS inbox schemas', () => {
 	test('the input rejects an empty device selector', () => {
 		expect(modemSmsInputSchema.safeParse({ device: '2' }).success).toBe(true);
 		expect(modemSmsInputSchema.safeParse({ device: '' }).success).toBe(false);
+	});
+});
+
+describe('modems.configure output: the FM350 attach APN result', () => {
+	// Zod drops a key the schema does not name, so a renamed or dropped entry
+	// would hide the dialog's line about it without any other test noticing.
+	test('applied and failed reach the dialog', () => {
+		for (const attachApn of ['applied', 'failed'] as const) {
+			const parsed = modemConfigOutputSchema.parse({
+				success: true,
+				reconnected: false,
+				attachApn,
+			});
+			expect(parsed.attachApn).toBe(attachApn);
+		}
+	});
+
+	test('absent stays absent, and nothing else is accepted', () => {
+		expect('attachApn' in modemConfigOutputSchema.parse({ success: true })).toBe(false);
+		expect(modemConfigOutputSchema.safeParse({ success: true, attachApn: 'skipped' }).success).toBe(
+			false,
+		);
 	});
 });

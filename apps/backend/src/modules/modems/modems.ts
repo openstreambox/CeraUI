@@ -71,13 +71,12 @@ import { automaticProfileConnectionFlags } from "./cellular-preparation.ts";
 import { requestDataPathCheck } from "./data-path-check.ts";
 import { readFiveGPreference } from "./five-g-preference.ts";
 import {
-	ATTACH_REGISTER_WAIT_MS,
+	ATTACH_DEADLINE_MS,
+	ATTACH_STEP_MS,
 	type AttachApnDeps,
 	type AttachApnResult,
-	decideAttachApn,
 	FM350_MODEL,
-	rewriteAttachApn,
-	waitForRegistration,
+	repairAttachApn,
 } from "./fm350-attach-apn.ts";
 import { fm350InternalCallEnabled } from "./fm350-internal-call-gate.ts";
 import { resolveGsmAutoconfigSupport } from "./gsm-autoconfig.ts";
@@ -665,30 +664,69 @@ async function mmcliStep(
 	}
 }
 
+/** `promise`'s answer, or `undefined` when it has none within `ms`. */
+async function withinMs<T>(
+	promise: Promise<T>,
+	ms: number,
+): Promise<T | undefined> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const late = new Promise<undefined>((resolve) => {
+		timer = setTimeout(() => resolve(undefined), ms);
+	});
+	try {
+		return await Promise.race([promise, late]);
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
+/** The APN a gsm profile holds: `""` when NetworkManager picks it at the dial. */
+async function readProfileApn(
+	connection: ConnectionUUID,
+): Promise<string | undefined> {
+	const auto = resolveGsmAutoconfigSupport();
+	const fields = await nmConnGetFields(
+		connection,
+		auto ? (["gsm.apn", "gsm.auto-config"] as const) : (["gsm.apn"] as const),
+	);
+	if (!fields) return undefined;
+	if (auto && (fields[1] ?? "").trim() === "yes") return "";
+	return (fields[0] ?? "").trim();
+}
+
 const realAttachApnDeps: AttachApnDeps = {
 	read: async (device) => {
 		const read = await mmReadModem(device, {
-			timeoutMs: DIAL_DECISION_READ_MS,
+			timeoutMs: ATTACH_STEP_MS.read,
 		});
 		if (!read.ok) return undefined;
 		return {
 			model: read.info["modem.generic.model"],
 			state: read.info["modem.generic.state"],
-			apn: read.info["modem.3gpp.eps.initial-bearer.settings.apn"],
 			family: read.info["modem.3gpp.eps.initial-bearer.settings.ip-type"],
 		};
 	},
-	disable: (device) => mmcliStep(device, ["--disable"], 15_000),
+	profileApn: (connection) =>
+		withinMs(
+			readProfileApn(connection as ConnectionUUID).catch(() => undefined),
+			ATTACH_STEP_MS.profile,
+		),
+	disable: (device) => mmcliStep(device, ["--disable"], ATTACH_STEP_MS.disable),
 	// The patched ModemManager reads the power state back and fails this when
 	// the module is not at low power afterwards.
-	powerLow: (device) => mmcliStep(device, ["--set-power-state-low"], 15_000),
+	powerLow: (device) =>
+		mmcliStep(device, ["--set-power-state-low"], ATTACH_STEP_MS.low),
+	// `force`: ModemManager otherwise skips a write equal to the settings it
+	// read last, and a dial since then can have changed what the module holds.
 	setInitialEps: (device, apn, family) =>
 		mmcliStep(
 			device,
-			[`--3gpp-set-initial-eps-bearer-settings=apn=${apn},ip-type=${family}`],
-			20_000,
+			[
+				`--3gpp-set-initial-eps-bearer-settings=apn=${apn},ip-type=${family},force=yes`,
+			],
+			ATTACH_STEP_MS.eps,
 		),
-	enable: (device) => mmcliStep(device, ["--enable"], 30_000),
+	enable: (device) => mmcliStep(device, ["--enable"], ATTACH_STEP_MS.enable),
 	sleep: (ms) => Bun.sleep(ms),
 	now: () => performance.now(),
 };
@@ -779,6 +817,9 @@ export async function applyModemConfig(
 		return { ok: false, reason: "unknown_modem" };
 	}
 
+	// The attach part of the save ends a fixed time after this, so the
+	// dialog's call budget covers the whole save (`fm350-attach-apn.ts`).
+	const saveStartedAt = deps.attachApn?.now();
 	const modem = getModem(msg.device);
 	if (!modem) {
 		logger.info(`Ignoring modem config for unknown modem ${msg.device}`);
@@ -899,6 +940,7 @@ export async function applyModemConfig(
 			networkType,
 			deps,
 			restartPlan,
+			saveStartedAt,
 		);
 	} finally {
 		releaseModeSlot?.();
@@ -931,6 +973,7 @@ async function applyModemConfigClaimed(
 	networkType: NetworkType,
 	deps: ModemApplyDeps,
 	restartPlan?: RestartPlan,
+	saveStartedAt?: number,
 ): Promise<ModemConfigOutcome> {
 	// If a new network is selected, write it to the GSM operators cache
 	const newNetwork =
@@ -1154,8 +1197,12 @@ async function applyModemConfigClaimed(
 	//
 	// An FM350-GL that cannot register gets the saved APN into its attach
 	// profile first (`fm350-attach-apn.ts`), and is read for the dial once it
-	// registered or the wait for that is over. A rewrite that failed dials
-	// nothing: the modem attaches with what it had, and the dialog says so.
+	// registered or the wait for that is over. This also runs after the save
+	// took the profile down: a profile NetworkManager held while the modem
+	// searched is no sign that the modem can attach. A repair that failed, or
+	// one that could not even read the modem or the profile, is reported; it
+	// dials nothing, unless this save took the profile down, which is always
+	// brought up again so NetworkManager does not hold it back.
 	let attach: AttachApnResult | undefined;
 	// Asked only of a modem whose row names the FM350-GL or no model yet, so a
 	// save on any other modem costs no extra read.
@@ -1163,45 +1210,43 @@ async function applyModemConfigClaimed(
 		modem.model === undefined || modem.model.trim() === FM350_MODEL;
 	if (
 		!restarting &&
-		!decision.reactivate &&
 		written &&
 		mayNeedAttach &&
-		deps.attachApn
+		deps.attachApn &&
+		saveStartedAt !== undefined
 	) {
-		const apn = nextFields.autoconfig ? (carrier?.apn ?? "") : nextFields.apn;
-		const read = await deps.attachApn.read(msg.device).catch(() => undefined);
-		const plan = decideAttachApn(read, apn);
-		if (plan.run) {
-			logger.info(
-				`Writing the attach APN of modem ${msg.device}: it is ${read?.state} with another one`,
+		attach = await repairAttachApn(
+			msg.device,
+			connUuid,
+			{
+				rowIsFm350: modem.model?.trim() === FM350_MODEL,
+				deadlineAt: saveStartedAt + ATTACH_DEADLINE_MS,
+			},
+			deps.attachApn,
+		);
+		if (attach?.ok === false) {
+			logger.error(
+				`Writing the attach APN of modem ${msg.device} failed at ${attach.step}`,
 			);
-			attach = await rewriteAttachApn(
-				msg.device,
-				plan.apn,
-				plan.family,
-				deps.attachApn,
-			);
-			if (attach.ok) {
-				await waitForRegistration(
-					msg.device,
-					ATTACH_REGISTER_WAIT_MS,
-					deps.attachApn,
-				);
-			} else {
-				logger.error(
-					`Writing the attach APN of modem ${msg.device} failed at ${attach.step}`,
-				);
-			}
+		} else if (attach?.ok) {
+			logger.info(`Wrote the attach APN of modem ${msg.device}`);
 		}
 	}
 	let afterSave: "dial" | "watch" | undefined;
-	if (restarting || attach?.ok === false) {
+	// Already up when first read: NetworkManager dialled it by itself after
+	// the rewrite. It counts as connected, without another dial.
+	let upAlready = false;
+	if (restarting) {
 		afterSave = undefined;
 	} else if (decision.reactivate) {
 		afterSave = "dial";
+	} else if (attach?.ok === false) {
+		afterSave = undefined;
 	} else if (written) {
 		const state = (await deps.readActivation?.(connUuid)) ?? "unknown";
-		if (state === "changing") {
+		if (state === "up") {
+			upAlready = attach !== undefined;
+		} else if (state === "changing") {
 			afterSave = "watch";
 		} else if (
 			state === "idle" &&
@@ -1214,7 +1259,7 @@ async function applyModemConfigClaimed(
 			else if (now !== "unknown") afterSave = "watch";
 		}
 	}
-	let up: boolean | undefined;
+	let up: boolean | undefined = upAlready ? true : undefined;
 	if (afterSave === "dial") up = await deps.connect(connUuid, msg.device);
 	else if (afterSave === "watch") up = await deps.watch?.(connUuid);
 	if (up === false) {
@@ -1236,8 +1281,12 @@ async function applyModemConfigClaimed(
 		return { ok: true, reconnected: false, restarting: true };
 	}
 	if (attach !== undefined) {
+		// Connected all the same (a profile this save took down and dialled):
+		// the modem attached, so there is nothing left to report.
 		if (!attach.ok)
-			return { ok: true, reconnected: false, attachApn: "failed" };
+			return up === true
+				? { ok: true, reconnected: true }
+				: { ok: true, reconnected: false, attachApn: "failed" };
 		if (up !== true)
 			return {
 				ok: true,
