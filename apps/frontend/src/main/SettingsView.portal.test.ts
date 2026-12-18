@@ -40,6 +40,7 @@ vi.mock("$lib/rpc/client", () => ({
 	rpc: { wifi: { portal: feed.portal } },
 }));
 vi.mock("$lib/rpc/subscriptions.svelte", () => ({
+	getCapabilities: () => undefined,
 	getStatus: () => undefined,
 	getUplinks: () => undefined,
 	getIsConnected: () => true,

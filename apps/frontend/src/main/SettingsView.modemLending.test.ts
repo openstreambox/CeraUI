@@ -43,6 +43,7 @@ vi.mock("$lib/rpc/client", async (importOriginal) => ({
 	rpc: { moblink: { getLending } },
 }));
 vi.mock("$lib/rpc/subscriptions.svelte", () => ({
+	getCapabilities: () => undefined,
 	getStatus: () => (feed.phoneBox ? { phone_box: true } : undefined),
 	getUplinks: () => undefined,
 	getIsConnected: () => true,

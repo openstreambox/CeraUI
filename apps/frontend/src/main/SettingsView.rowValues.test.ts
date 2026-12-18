@@ -40,6 +40,7 @@ const feed = vi.hoisted(() => ({
 }));
 
 vi.mock("$lib/rpc/subscriptions.svelte", () => ({
+	getCapabilities: () => undefined,
 	getStatus: () => undefined,
 	getUplinks: () => undefined,
 	getIsConnected: () => true,

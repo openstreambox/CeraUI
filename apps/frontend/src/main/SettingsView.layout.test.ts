@@ -64,6 +64,7 @@ vi.mock("$lib/rpc/client", async (importOriginal) => ({
 }));
 
 vi.mock("$lib/rpc/subscriptions.svelte", () => ({
+	getCapabilities: () => undefined,
 	getStatus: () => undefined,
 	getUplinks: () => undefined,
 	getConfig: () => ({ autostart: state.autostart }),

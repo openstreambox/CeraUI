@@ -41,6 +41,7 @@ vi.mock("$lib/components/custom/mode-toggle.svelte", noop);
 
 const status = vi.hoisted(() => ({ remote: false }));
 vi.mock("$lib/rpc/subscriptions.svelte", () => ({
+	getCapabilities: () => undefined,
 	getStatus: () => (status.remote ? { remote_status: true } : undefined),
 	getUplinks: () => undefined,
 	getConfig: () => ({ autostart: false }),
