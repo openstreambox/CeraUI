@@ -276,6 +276,78 @@
 			]
 		},
 		{
+			"source": "apps/backend/src/modules/remote/remote-relays.ts",
+			"call": "broadcastMsg",
+			"message": "\"relays\"",
+			"fields": [
+				{
+					"path": "servers.*.name",
+					"types": ["string"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "servers.*.rtt",
+					"types": ["number"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "servers.*.default",
+					"types": ["true"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "servers.*.addr",
+					"types": ["string"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "servers.*.port",
+					"types": ["number"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "servers.*.provider.id",
+					"types": ["string"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "servers.*.provider.name",
+					"types": ["string"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "servers.*.provider.kind",
+					"types": ["\"ceralive\"", "\"belabox\"", "\"custom\""],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "accounts.*.name",
+					"types": ["string"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "accounts.*.disabled",
+					"types": ["true"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "accounts.*.provider.id",
+					"types": ["string"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "accounts.*.provider.name",
+					"types": ["string"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "accounts.*.provider.kind",
+					"types": ["\"ceralive\"", "\"belabox\"", "\"custom\""],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				}
+			]
+		},
+		{
 			"source": "apps/backend/src/modules/streaming/stream-lifecycle-status.ts",
 			"call": "broadcastMsg",
 			"message": "\"status\"",
@@ -8133,7 +8205,7 @@
 				},
 				{
 					"path": "platform.hardware_kind",
-					"types": ["undefined", "\"generic\"", "\"jetson\"", "\"n100\"", "\"rk3588\""],
+					"types": ["undefined", "\"generic\"", "\"rk3588\"", "\"jetson\"", "\"n100\""],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
 				},
 				{
@@ -8208,7 +8280,7 @@
 				},
 				{
 					"path": "encoders[].gates.4k60",
-					"types": ["\"kept\"", "\"measured\"", "\"untested\""],
+					"types": ["\"measured\"", "\"kept\"", "\"untested\""],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
 				},
 				{
@@ -8439,7 +8511,7 @@
 			"fields": [
 				{
 					"path": "hardware",
-					"types": ["\"generic\"", "\"jetson\"", "\"n100\"", "\"rk3588\""],
+					"types": ["\"generic\"", "\"rk3588\"", "\"jetson\"", "\"n100\""],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
 				},
 				{
@@ -8516,7 +8588,7 @@
 				},
 				{
 					"path": "platform.hardware_kind",
-					"types": ["undefined", "\"generic\"", "\"jetson\"", "\"n100\"", "\"rk3588\""],
+					"types": ["undefined", "\"generic\"", "\"rk3588\"", "\"jetson\"", "\"n100\""],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
 				},
 				{
@@ -8591,7 +8663,7 @@
 				},
 				{
 					"path": "encoders[].gates.4k60",
-					"types": ["\"kept\"", "\"measured\"", "\"untested\""],
+					"types": ["\"measured\"", "\"kept\"", "\"untested\""],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
 				},
 				{
@@ -10938,6 +11010,11 @@
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
 				},
 				{
+					"path": "update_orchestrator.can_check_now",
+					"types": ["undefined", "false", "true"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
 					"path": "update_orchestrator.rollbackAttemptId",
 					"types": ["undefined", "string"],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
@@ -12289,7 +12366,7 @@
 				},
 				{
 					"path": "balancer",
-					"types": ["undefined", "\"adaptive\"", "\"aimd\"", "\"fixed\""],
+					"types": ["undefined", "\"adaptive\"", "\"fixed\"", "\"aimd\""],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
 				},
 				{
@@ -12332,12 +12409,12 @@
 				},
 				{
 					"path": "video_passthrough",
-					"types": ["undefined", "\"auto\"", "\"off\"", "\"force\""],
+					"types": ["undefined", "\"auto\"", "\"off\"", "\"on\"", "\"force\""],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
 				},
 				{
 					"path": "failover_rate_policy",
-					"types": ["undefined", "\"adapt\"", "\"retime\""],
+					"types": ["undefined", "\"retime\"", "\"adapt\""],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
 				},
 				{
@@ -12406,12 +12483,12 @@
 					"path": "composition.layout",
 					"types": [
 						"\"custom\"",
-						"\"pbp-left-right\"",
-						"\"pbp-top-bottom\"",
-						"\"pip-bottom-left\"",
-						"\"pip-bottom-right\"",
+						"\"pip-top-right\"",
 						"\"pip-top-left\"",
-						"\"pip-top-right\""
+						"\"pip-bottom-right\"",
+						"\"pip-bottom-left\"",
+						"\"pbp-left-right\"",
+						"\"pbp-top-bottom\""
 					],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
 				},
@@ -12866,7 +12943,7 @@
 			"fields": [
 				{
 					"path": "hardware",
-					"types": ["\"generic\"", "\"jetson\"", "\"n100\"", "\"rk3588\""],
+					"types": ["\"generic\"", "\"rk3588\"", "\"jetson\"", "\"n100\""],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
 				},
 				{
@@ -12923,7 +13000,7 @@
 			"fields": [
 				{
 					"path": "hardware",
-					"types": ["\"generic\"", "\"jetson\"", "\"n100\"", "\"rk3588\""],
+					"types": ["\"generic\"", "\"rk3588\"", "\"jetson\"", "\"n100\""],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
 				},
 				{
@@ -15819,7 +15896,7 @@
 			"fields": [
 				{
 					"path": "hardware",
-					"types": ["\"generic\"", "\"jetson\"", "\"n100\"", "\"rk3588\""],
+					"types": ["\"generic\"", "\"rk3588\"", "\"jetson\"", "\"n100\""],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
 				},
 				{
@@ -16085,7 +16162,7 @@
 			"fields": [
 				{
 					"path": "hardware",
-					"types": ["\"generic\"", "\"jetson\"", "\"n100\"", "\"rk3588\""],
+					"types": ["\"generic\"", "\"rk3588\"", "\"jetson\"", "\"n100\""],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
 				},
 				{
@@ -16351,7 +16428,7 @@
 			"fields": [
 				{
 					"path": "hardware",
-					"types": ["\"generic\"", "\"jetson\"", "\"n100\"", "\"rk3588\""],
+					"types": ["\"generic\"", "\"rk3588\"", "\"jetson\"", "\"n100\""],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
 				},
 				{
@@ -16734,7 +16811,7 @@
 				},
 				{
 					"path": "platform.hardware_kind",
-					"types": ["undefined", "\"generic\"", "\"jetson\"", "\"n100\"", "\"rk3588\""],
+					"types": ["undefined", "\"generic\"", "\"rk3588\"", "\"jetson\"", "\"n100\""],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
 				},
 				{
@@ -16809,7 +16886,7 @@
 				},
 				{
 					"path": "encoders[].gates.4k60",
-					"types": ["\"kept\"", "\"measured\"", "\"untested\""],
+					"types": ["\"measured\"", "\"kept\"", "\"untested\""],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
 				},
 				{
@@ -17085,7 +17162,7 @@
 			"fields": [
 				{
 					"path": "hardware",
-					"types": ["\"generic\"", "\"jetson\"", "\"n100\"", "\"rk3588\""],
+					"types": ["\"generic\"", "\"rk3588\"", "\"jetson\"", "\"n100\""],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
 				},
 				{
@@ -17199,6 +17276,11 @@
 				{
 					"path": "update_orchestrator.cellular_override_id",
 					"types": ["null", "string"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "update_orchestrator.can_check_now",
+					"types": ["undefined", "false", "true"],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
 				},
 				{
@@ -18448,7 +18530,7 @@
 				},
 				{
 					"path": "balancer",
-					"types": ["undefined", "\"adaptive\"", "\"aimd\"", "\"fixed\""],
+					"types": ["undefined", "\"adaptive\"", "\"fixed\"", "\"aimd\""],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
 				},
 				{
@@ -18491,12 +18573,12 @@
 				},
 				{
 					"path": "video_passthrough",
-					"types": ["undefined", "\"auto\"", "\"off\"", "\"force\""],
+					"types": ["undefined", "\"auto\"", "\"off\"", "\"on\"", "\"force\""],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
 				},
 				{
 					"path": "failover_rate_policy",
-					"types": ["undefined", "\"adapt\"", "\"retime\""],
+					"types": ["undefined", "\"retime\"", "\"adapt\""],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
 				},
 				{
@@ -18565,12 +18647,12 @@
 					"path": "composition.layout",
 					"types": [
 						"\"custom\"",
-						"\"pbp-left-right\"",
-						"\"pbp-top-bottom\"",
-						"\"pip-bottom-left\"",
-						"\"pip-bottom-right\"",
+						"\"pip-top-right\"",
 						"\"pip-top-left\"",
-						"\"pip-top-right\""
+						"\"pip-bottom-right\"",
+						"\"pip-bottom-left\"",
+						"\"pbp-left-right\"",
+						"\"pbp-top-bottom\""
 					],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
 				},
@@ -20056,6 +20138,78 @@
 			]
 		},
 		{
+			"source": "apps/backend/src/modules/remote/remote.ts",
+			"call": "broadcastMsg",
+			"message": "\"relays\"",
+			"fields": [
+				{
+					"path": "servers.*.name",
+					"types": ["string"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "servers.*.rtt",
+					"types": ["number"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "servers.*.default",
+					"types": ["true"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "servers.*.addr",
+					"types": ["string"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "servers.*.port",
+					"types": ["number"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "servers.*.provider.id",
+					"types": ["string"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "servers.*.provider.name",
+					"types": ["string"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "servers.*.provider.kind",
+					"types": ["\"ceralive\"", "\"belabox\"", "\"custom\""],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "accounts.*.name",
+					"types": ["string"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "accounts.*.disabled",
+					"types": ["true"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "accounts.*.provider.id",
+					"types": ["string"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "accounts.*.provider.name",
+					"types": ["string"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "accounts.*.provider.kind",
+					"types": ["\"ceralive\"", "\"belabox\"", "\"custom\""],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				}
+			]
+		},
+		{
 			"source": "apps/backend/src/modules/remote-control/active-profile-wiring.ts",
 			"call": "broadcastMsgLocal",
 			"message": "string",
@@ -20369,10 +20523,10 @@
 		}
 	],
 	"dependencies": {
-		"apps/backend/src/helpers/config-schemas.ts": "755dceef1034e6b75a5101240d07ef5e744cf3494b748617ca9c427ffde60212",
-		"apps/backend/src/main.ts": "deb7d46f1d13278c952429a2aa54880d6b4f638ba2063427f5ae8e2b79fef4aa",
-		"apps/backend/src/mocks/mock-service.ts": "6ae24e1466c4a9807583b680224b70b1151fee6e2109665fa3588a19b3f97ffd",
-		"apps/backend/src/mocks/providers/streaming.ts": "75b66fd2f9522b848218dba5f0338473434c0837c5878bab5d3747c12177c925",
+		"apps/backend/src/helpers/config-schemas.ts": "ca81c3979c4904219c60fe9b386de34b39c38b54f3547a89fe861b5dd5ac5983",
+		"apps/backend/src/main.ts": "e9e70f24d89c982f1fd242b2c49481d909841ec1adf8026079057a17ad1fe0dd",
+		"apps/backend/src/mocks/mock-service.ts": "e9019b245e4740bd0def5b5298f5b9016390c555b5b6dd8c3cd8f90764f17e54",
+		"apps/backend/src/mocks/providers/streaming.ts": "aa8d1ee753797c37af8cf68213ab9dd7e5533b44f33008f6f2b07a43e7348ae5",
 		"apps/backend/src/mocks/scenario-control.ts": "3eb585b206dc2ed1a2db94313deb3deb0dda251addfc332e9327bcd147c31893",
 		"apps/backend/src/modules/addons/manager.ts": "fe0c62cb0a88f11669334681daa7b231cea84bb0f6eeef79608e66acf8bc39f5",
 		"apps/backend/src/modules/bluetooth/bluetooth-runtime.ts": "c9c915cd40564ce173e7959a46b5b81702b25d681dd31c7e7e0ca7918077ab5c",
@@ -20394,27 +20548,27 @@
 		"apps/backend/src/modules/network/uplink-steering/runtime.ts": "33b7460e622caacf8f52476bfefbca9288f2999fd74afb45dcffc37e63b68eba",
 		"apps/backend/src/modules/network/uplink-steering/status.ts": "9c305c576faa8d32bfab922275f0bd7e69a327575185c82abd9138139eab9f65",
 		"apps/backend/src/modules/remote-control/active-profile-wiring.ts": "82c6f846a3fa3e15d8214e05e8c85fad871ba9a75c264afe519d83a8c76ee217",
-		"apps/backend/src/modules/remote/remote-relays.ts": "2e3be7cff1281ded1e63df84d4c22f00d54d98cb460f13bd139d32870fdf13c7",
-		"apps/backend/src/modules/remote/remote.ts": "45621a991e0076a3067cfc5c3163d3d35f6c21ff8102ac90fc08fd357025e648",
-		"apps/backend/src/modules/streaming/audio-meter-bridge.ts": "f4923f279f0bc2b57c4460de472eef3500d52079be1d09c5a02c545836163e89",
-		"apps/backend/src/modules/streaming/audio.ts": "250a8895dd30e02a46009a88b5b62b638ab325563f4ef82aa370f15920fa52dd",
+		"apps/backend/src/modules/remote/remote-relays.ts": "4bf9641bc12f7a5c8c1f0eb18c1b201aff176ef0e4737788b5a53c80dd3a7ed5",
+		"apps/backend/src/modules/remote/remote.ts": "17b32aa0b3768d778db2e907734e4e9d7f337071aee0a81d5a975f211b220e8a",
+		"apps/backend/src/modules/streaming/audio-meter-bridge.ts": "91b940c6ea5ec029e0473e3e77c761bfff1f75974b53baee4e5544302490acee",
+		"apps/backend/src/modules/streaming/audio.ts": "5f3ffda563a38a651c6bc1e5f2782851fcdb9af959b32cfa425e46a16b503b4a",
 		"apps/backend/src/modules/streaming/auto-audio.ts": "2df481e49704f2998dae50fc328b9bcccfe79983352308df41d614c3309fda96",
-		"apps/backend/src/modules/streaming/capabilities.ts": "4ef50d3ab986628b127be8bb2a548438e3f60dc6b76a580ef586d8b8455adc3e",
-		"apps/backend/src/modules/streaming/cerastream-backend.ts": "fa485634759368f0316e4f2e00d96cc06b0b9e8e1b802ce169b044dd6ba63290",
-		"apps/backend/src/modules/streaming/config-change-bridge.ts": "00a2e3edfe2a5972969d1a8e29263489fb4dfea7aaf0257f9e70a43e6164dd34",
+		"apps/backend/src/modules/streaming/capabilities.ts": "e74029d37e056c4c80e3131c2bdebdc5aea474b33da70f8aaf5167eebdb9c256",
+		"apps/backend/src/modules/streaming/cerastream-backend.ts": "ee53119f283aae2234090568ad9eeeaf6c2b7ad4724811309503345d57a504f6",
+		"apps/backend/src/modules/streaming/config-change-bridge.ts": "05c62da87680465bea13d55da45c9b663f8cb114ba76df1030c6cb707a91435d",
 		"apps/backend/src/modules/streaming/connection-restarting.ts": "61efbdeb6bfa9a171a1225473cd0b0eaa43679033ffee7496fe8c47f4ca82c25",
-		"apps/backend/src/modules/streaming/devices.ts": "451e0a5c23063f83f2e7024267dd4156910f735a4203e8e889de07b80cf4aec3",
-		"apps/backend/src/modules/streaming/engine-reconnect.ts": "ff043af67727f074d235dcbc520c23c6136e2778bc2a3d0a726b8700ae5a2163",
+		"apps/backend/src/modules/streaming/devices.ts": "e04f64a33897340c87f0c1033963aee6c893c674fe7e05d92590078b60b05649",
+		"apps/backend/src/modules/streaming/engine-reconnect.ts": "1e86b5a3fe89267f06ebd4448a1f0836aa159be0f97ff48ef9ad38c793f7a1cb",
 		"apps/backend/src/modules/streaming/link-telemetry-rows.ts": "882cad80cb4e0f9eeec7fb4ef5cddbe502b1eeee97deb38b8761ecbcfd2ee968",
-		"apps/backend/src/modules/streaming/link-telemetry.ts": "a1a93963ff612e94557022a994c53bb061e9f349764a5d0e4718a4572386819f",
+		"apps/backend/src/modules/streaming/link-telemetry.ts": "b2e10b59658e67960d5c0d5a1f2a300641f80dceea5386c4c1c8c77274b238d1",
 		"apps/backend/src/modules/streaming/pipeline-sources.ts": "505bc662c4f18ee63770d0e6e327f69018590056bb06ebdcd19fae838535b1e2",
-		"apps/backend/src/modules/streaming/pipelines.ts": "1dc01044913ac2a1a1c297e13c6e4b362c434f1ba3e43595211b8588955bb74a",
-		"apps/backend/src/modules/streaming/sources.ts": "b81ef458c138c25f4eb675fea6c0627f723c9eb31afe8ebb3ee98f0cb8ee321d",
+		"apps/backend/src/modules/streaming/pipelines.ts": "df789d6756d63910815f29061494d219804380b1e53efd467089512e61fcabed",
+		"apps/backend/src/modules/streaming/sources.ts": "a9a643aa8f8fe3c5fef478009e54452e4d8a9abb098c5bd5f3c14248718854b4",
 		"apps/backend/src/modules/streaming/stream-lifecycle-status.ts": "840d13ffdce2e9bfc9fb5fa268cbbcb109986deb03b354c42bcf666a74bc789c",
 		"apps/backend/src/modules/streaming/stream-reconnect-wiring.ts": "3e9b45d6f44950b014038f297416fe32faa9e8ff1a7d75aa5a974b7b9570da7b",
 		"apps/backend/src/modules/streaming/stream-reconnect.ts": "3abc16298b2b16aaf666613742285189955d5478a9201ec1c8da6642bef06aa0",
-		"apps/backend/src/modules/streaming/streaming.ts": "df48813e4ae836d8f44d32fa3e172421c540f079156d20f38df79f754b7a9712",
-		"apps/backend/src/modules/system/apt-progress.ts": "d7813bc7d07cef5c4e0c0c8199272a5e3ebe0d7c8f6a8c197c30a50b30dc7a8a",
+		"apps/backend/src/modules/streaming/streaming.ts": "9a4cdb413dec0a8740a006568af5f6300e3726226c670a8432678406eac48368",
+		"apps/backend/src/modules/system/apt-progress.ts": "9a0073cda343774232cb6cb4bd837154bc5f402c436568679699f5659225e6a2",
 		"apps/backend/src/modules/system/carrying-runtime.ts": "6da838e79a881adfc3b6ed9415870802c48da5cefee6e665e4e94deda9d2b3da",
 		"apps/backend/src/modules/system/carrying.ts": "2ebddf550a97b1d7a2978afe98cca50423daf8e779b30dc1112c99e05adb539c",
 		"apps/backend/src/modules/system/collectors/cpufreq.ts": "9d47ec1f943ad148334baa4629d58f5ab140337071e5eba1c584f738e0d5f5a8",
@@ -20429,25 +20583,30 @@
 		"apps/backend/src/modules/system/logs.ts": "8005a72398610c33562bd5b1d681c5656a14479b0c0e71ad3fe8f74433048109",
 		"apps/backend/src/modules/system/readiness.ts": "6c2725aae677f8a4a22d0dcce028b4e0d42a83916d3b4f7ba6b94e67cfe03e22",
 		"apps/backend/src/modules/system/sensors.ts": "321c4fd3072cef066fd34b300b20c52fd1b9ba930bb23a0d5fb363cfbd9b9d2c",
-		"apps/backend/src/modules/system/software-updates.ts": "56299d73832143e8cf5e38f41078f0a61300c592113cc02069374c24b3ffd67d",
+		"apps/backend/src/modules/system/software-updates.ts": "cfd855734f2c2700dcb74cff808fe69dc805a1023725b9f84015d3e5f8bccfb6",
 		"apps/backend/src/modules/system/ssh.ts": "0baad777936f71b9f7b3338f76c28b65cdbb31c5b560f838ce01bad0cc06607e",
 		"apps/backend/src/modules/system/tailscale.ts": "b2731b7eed6258db2efef8de0187b03dbf66cdeed37cee035f4c5788dc7f2fdf",
-		"apps/backend/src/modules/system/update-orchestrator/runtime.ts": "1054cb8f311800c4952fbcaf21727c4af16f9c6bdeb8cfb8b6193e02019c0c97",
+		"apps/backend/src/modules/system/update-orchestrator/runtime.ts": "098311da7d75a514623494b857298c6f2584da55ab6cbcf1468693ca47245b0f",
 		"apps/backend/src/modules/ui/notifications.ts": "27391dfacad50ec26b4ee77357d35bdd85fb067d39de88b6a5d4f0b4dd9a52b5",
 		"apps/backend/src/modules/ui/status.ts": "c98e5c1840c12c039004a8fc3eed45768a8994bab8b04ebe7acff32b4ec1e72f",
 		"apps/backend/src/modules/wifi/wifi-adapter-mode-outcome.ts": "e2c3ce9b12f5eba0d9a91779327bb0990eb240656dcf5aa8d6b160e974700cac",
 		"apps/backend/src/modules/wifi/wifi-hotspot-config.ts": "e53d3fa6067fe7113300a302cbdc82613b1843cfd08f912964e66214a94f783c",
 		"apps/backend/src/modules/wifi/wifi-hotspot-outcome.ts": "8e599c2a0b7b2fc1772892d89ef51346eb88b77371bf458074b8f1da6f96aea7",
 		"apps/backend/src/modules/wifi/wifi-hotspot-types.ts": "b3caa62d8ef0bba08f19a21f19bd8e6c4014b313dbde001354c96ebed39a5706",
-		"apps/backend/src/modules/wifi/wifi-interfaces.ts": "d0dfb4b5479f114fc99172c9c355e2a9eb4c6e1b6fe55eda1bacd3aaec3a2785",
+		"apps/backend/src/modules/wifi/wifi-interfaces.ts": "f380d017252f1b05167a255b3bb3dfbe8c6053bb0b91134c7e8ed39b86cf8059",
 		"apps/backend/src/modules/wifi/wifi.ts": "946b5ed17061042973150ffe099246c8c1aa8f5adae8702bb3fa0a3b2ab9e465",
 		"apps/backend/src/rpc/compat.ts": "72b36615b97ab0a66ff668280a088fcef088de4dbf9c4546bd8694bf0373969c",
 		"apps/backend/src/rpc/config-broadcast.ts": "9301d4256ee85dc5f0fe1a1d5af1f058ad39aa085bf4e9cccb007ecbf0f22e77",
 		"apps/backend/src/rpc/procedures/network.procedure.ts": "a44dfdcbe37ac32f9c65392671072332b072e50b841344e13dc467954d207640",
-		"apps/backend/src/rpc/procedures/streaming.procedure.ts": "3f1bcc721a879e63f1a2179f317a4116d6f6be2af2b766b0e0d865b65579b782",
-		"bun.lock": "916d8be76dbfdd751f7c9478cedf6694d1270da2f198a800801e9664f9eddfbc",
+		"apps/backend/src/rpc/procedures/streaming.procedure.ts": "1be7d26c52e5af473d2266135fcc2181e24ba99147a952480f87a9b7e9b30373",
+		"bun.lock": "5f38d3b1d3c51d1a51235a9d266d58181c8f3f50b41181f702027b5f7e12d5b8",
+		"packages/cerastream/src/capture-status.ts": "be1e683a034dc8fa0af584351049e6fa442dd707fd305d99df385a291a660c6c",
+		"packages/cerastream/src/events.ts": "ccd71a640826a9a4d4f571afa6acbf63fab7829c68059fc11989ad8907760cc8",
+		"packages/cerastream/src/messages.ts": "fc9047ac3d68db324dad37de1725fe4a679bd5dc9cad9ef1282259e74fbe9483",
+		"packages/cerastream/src/session-switch.ts": "a605bd0ce216450ec4a17c1d60e634278dc3dae213abac56bf668b43991b421b",
+		"packages/cerastream/src/types.ts": "e4defb5541f6fc88faa17e0b260494a1cdc96d0701de9980d83812e190069412",
 		"packages/rpc/src/schemas/addons.schema.ts": "4d03862d5f9a8a2353a37ece742a96213d926e0e7ddc735b98329959dbb22ae6",
-		"packages/rpc/src/schemas/audio-level.schema.ts": "eb4bd01a1d605776e8f11eab8c8acb5f8333c6868e0bbab5802a4118f507a225",
+		"packages/rpc/src/schemas/audio-level.schema.ts": "a078f8afcc10b8136b991a79b106ff56f382505a9bb84511c74a173b6c410f2d",
 		"packages/rpc/src/schemas/bluetooth.schema.ts": "92d0d2837dd66aeed312188efff6bc8ff31d0a9f88559d422c3d7aaaef21215d",
 		"packages/rpc/src/schemas/capability-modules.schema.ts": "20eecb4c158a63ea319c9ca4b595397df31aa66db3dae20da3f4a82a2b3231d3",
 		"packages/rpc/src/schemas/events-wire.schema.ts": "e9e625045b910d3f8b49fc42728f93dc2c194bc8a62831deea5a82ed693cf95c",
@@ -20460,11 +20619,11 @@
 		"packages/rpc/src/schemas/radio-health.schema.ts": "6c3d104d9f42caa7bb0af332471bab940a2935e9ab297508e0474c8b5a399580",
 		"packages/rpc/src/schemas/relay.schema.ts": "75c9b2c3e5fe91e86fc9a57280c597f9590e35ce2c1a6739c3af6ba4a22453f5",
 		"packages/rpc/src/schemas/sources-visibility.schema.ts": "254330ea41e6a19f57b8f1959e1bec7f996d7283dc7deb75f740fcbed4659313",
-		"packages/rpc/src/schemas/sources.schema.ts": "7ba666e38cfd64c5627aa8d5bbf7013bec162ae43f9c4dcdfb7cbe3c7f75eb88",
-		"packages/rpc/src/schemas/status.schema.ts": "1cca84ea5696a03f8f0927ab44d87ba9ba902ebb08c2dca3c0d6ad5301f27ef9",
-		"packages/rpc/src/schemas/streaming.schema.ts": "503f86935993ed6f9a9b260fc00a385c3096b1e055308d703b691782792a4f34",
-		"packages/rpc/src/schemas/system.schema.ts": "8578407a6b6647c678be7d19a977a3d795fc62f6767ba5cd1f91c0cb937085e9",
-		"packages/rpc/src/schemas/update-orchestrator.schema.ts": "71f2b60c7526606f7f25f2952adc97d0a28024303205fb37fa08b18f068f44ab",
+		"packages/rpc/src/schemas/sources.schema.ts": "299ebbb4c5b4d61ba0bf1aaf936908e5c8f3303c1bf113ba16d220814104af19",
+		"packages/rpc/src/schemas/status.schema.ts": "d6ccf300e8dd290222fe353db3d5556d4a4b54e8d19d9660a1e63eb0eb987d7e",
+		"packages/rpc/src/schemas/streaming.schema.ts": "e3d38677cbc8262f32b918ebc7b405bed09a360e00bb3d2e2ba7ad81047f8818",
+		"packages/rpc/src/schemas/system.schema.ts": "f95a6fbecfcf1792a898fab63cd31312e756e9c392e59c17ed825ae1ddc6b1d6",
+		"packages/rpc/src/schemas/update-orchestrator.schema.ts": "cdb0cb54b9a5afb71289ca5cf60be12d23de8ca28527a1f6af7703366b710160",
 		"packages/rpc/src/schemas/usb-devices.schema.ts": "0d840933a0d31877d51fd2bf6b91469ec890e96103714c2ee9bf4aaa539cdb7c",
 		"packages/rpc/src/schemas/usb-helper.schema.ts": "08cbf5027f8a0b6ce74de10472ba28efacdd2dfb873846b7eaacf5aaa28713a0",
 		"packages/rpc/src/schemas/wifi.schema.ts": "534af056676dd8aacb0fb9bc6496b1f6714446b9c289028b16bce7c9f33bd20b"
