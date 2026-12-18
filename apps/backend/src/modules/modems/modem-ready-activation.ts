@@ -51,6 +51,8 @@ interface ActivationIntent {
 	lateConfigRunning: boolean;
 	/** When this registration appeared (`deps.now()` time base). */
 	armedAt: number;
+	/** ModemManager reads the modem disabled since then, poll after poll. */
+	disabledSince?: number;
 }
 
 export interface ModemReadyActivationDeps {
@@ -198,6 +200,10 @@ function activationCooldown(key: string, takeover: boolean): number {
     autoconnect the dials go on until the profile is up.
   - ModemManager may still report a stale bearer as `connected` after
     NetworkManager tore the device down; that counts like `registered`.
+  - So does `disabled`, where a failed enable or module restart can leave a
+    modem: without autoconnect nothing else enables it again, the dial does.
+    The first activation dials such a modem too, after REDIAL_DWELL_MS in that
+    state, because NetworkManager enables a new modem itself once.
   - Each dial runs under the modem's background lease
     (`withBackgroundModemLease`), rechecked after it is taken: it excludes
     other mutations of this modem but never refuses a Stream Start, and it
@@ -377,9 +383,18 @@ async function readReadiness(
 		}
 	} else if (code !== "30") return undefined;
 	const registration = await deps.readRegistration(id);
+	// NetworkManager enables a new modem once. One that stays disabled after
+	// that never registers; the dial enables it again.
+	if (registration !== "disabled") delete intent.disabledSince;
+	else intent.disabledSince ??= deps.now();
+	const leftDisabled =
+		!takeover &&
+		intent.disabledSince !== undefined &&
+		deps.now() - intent.disabledSince >= REDIAL_DWELL_MS;
 	// The bearer another SIM's profile holds makes ModemManager say connected.
 	if (
 		registration !== "registered" &&
+		!leftDisabled &&
 		!(takeover && registration === "connected")
 	)
 		return undefined;
@@ -434,8 +449,9 @@ function redialDelay(failures: number): number {
 	);
 }
 
-const registeredForRedial = (state: string | undefined): boolean =>
-	state === "registered" || state === "connected";
+/** `disabled`: a failed enable left it there, and the dial enables it again. */
+const dialableForRedial = (state: string | undefined): boolean =>
+	state === "registered" || state === "connected" || state === "disabled";
 
 /**
  * The one value a device property read returned. The reader drops nmcli's
@@ -553,7 +569,7 @@ async function redialAutomaticProfile(
 		delete state.restingSince;
 		return;
 	}
-	if (!registeredForRedial(await deps.readRegistration(id))) {
+	if (!dialableForRedial(await deps.readRegistration(id))) {
 		delete state.disconnectedSince;
 		delete state.restingSince;
 		return;
@@ -583,7 +599,7 @@ async function redialAutomaticProfile(
 		if (currentSample()) clearRecoveryLog("ready_redial", id);
 		if (!redialEligible(id, uuid, key) || !spaced()) return;
 		if ((await readDeviceState(uuid)) !== "30") return;
-		if (!registeredForRedial(await deps.readRegistration(id))) return;
+		if (!dialableForRedial(await deps.readRegistration(id))) return;
 		const still = await redialReason(id, key, uuid);
 		if (still === undefined) return;
 		if (!redialEligible(id, uuid, key) || !spaced()) return;

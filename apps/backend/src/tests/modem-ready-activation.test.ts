@@ -1564,6 +1564,50 @@ test("a dropped automatic profile is dialled again after two disconnected polls"
 	]);
 });
 
+test("a modem ModemManager was left disabled on is dialled, which enables it again", async () => {
+	await connectAutomaticProfile();
+	now = 60_000;
+	nmState = "30 (disconnected)";
+	mmState = "disabled";
+	await runModemStatusPoll();
+	expect(activations()).toHaveLength(1);
+	now = 75_000;
+	await runModemStatusPoll();
+	expect(activations()).toHaveLength(1);
+	now = 80_000;
+	await runModemStatusPoll();
+	expect(activations()).toHaveLength(2);
+});
+
+test("a new modem whose enabling failed is dialled once it stays disabled", async () => {
+	autoconnect = "no";
+	setModemReadyActivationDepsForTest({
+		...baseDeps,
+		automaticReady: async () => automaticGrant,
+	});
+	// NetworkManager enables a new modem itself: give it the time to.
+	mmState = "disabled";
+	await runModemStatusPoll();
+	now = 10_000;
+	mmState = "enabling";
+	await runModemStatusPoll();
+	now = 30_000;
+	mmState = "disabled";
+	await runModemStatusPoll();
+	now = 49_999;
+	await runModemStatusPoll();
+	expect(activations()).toEqual([]);
+	now = 50_000;
+	await runModemStatusPoll();
+	expect(activations()).toHaveLength(1);
+	// The dial is spent; a failed one is the redial's to repeat.
+	now = 110_000;
+	await runModemStatusPoll();
+	now = 140_000;
+	await runModemStatusPoll();
+	expect(activations()).toHaveLength(2);
+});
+
 for (const [outcome, fails, waitMs] of [
 	["connected", false, 30_000],
 	["failed", true, 300_000],
