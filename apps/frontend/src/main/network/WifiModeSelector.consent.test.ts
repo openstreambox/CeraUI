@@ -55,7 +55,7 @@ import {
 	refreshWifiAdapterModes,
 	setWifiAdapterModesForTest,
 } from "$lib/rpc/wifi-adapter-modes.svelte";
-import { setAuthStatus } from "$lib/stores/auth-status.svelte";
+import { beginSession, setAuthStatus } from "$lib/stores/auth-status.svelte";
 import HotspotDialog from "$main/dialogs/HotspotDialog.svelte";
 
 import WifiSection from "./WifiSection.svelte";
@@ -97,6 +97,10 @@ vi.mock("$lib/rpc/client", async () => ({
 		getConnectionState: () => "connected",
 		getSocket: () => undefined,
 		sendLegacy: () => {},
+		// The signed-in tab's session gate (see session-gate-policy.ts).
+		setSessionActive: () => {},
+		isAwaitingSignIn: () => false,
+		confirmSocketSignedIn: () => {},
 	},
 }));
 vi.mock("qrcode", () => ({ default: { toDataURL: vi.fn(async () => "") } }));
@@ -319,7 +323,7 @@ describe("a stale label over a radio that is really a client", () => {
 			iface: { ...row("station"), conn: "", available: [] },
 		});
 		await fireEvent.click(
-			screen.getByRole("button", { name: "Enable Hotspot" }),
+			screen.getByRole("button", { name: m["hotspotConfirm.activate"]() }),
 		);
 		await acknowledge();
 		await choose("station");
@@ -572,8 +576,7 @@ describe("saved choices on the next Station tap", () => {
 
 	it("restores saved Hybrid on the next authenticated reconnect after a failed read", async () => {
 		await mount(row("station"), "station");
-		setAuthStatus(true);
-		localStorage.setItem("auth", "fixture");
+		beginSession("fixture");
 		async function reconnect() {
 			const restored = getRestoredSessions();
 			wire.connection("disconnected");
@@ -592,7 +595,6 @@ describe("saved choices on the next Station tap", () => {
 			await nextTap(true);
 		} finally {
 			setAuthStatus(false);
-			localStorage.removeItem("auth");
 		}
 	});
 
@@ -600,8 +602,7 @@ describe("saved choices on the next Station tap", () => {
 		await mount();
 		answer.mockResolvedValue(choices("station"));
 		const restored = getRestoredSessions();
-		setAuthStatus(true);
-		localStorage.setItem("auth", "fixture");
+		beginSession("fixture");
 		try {
 			wire.connection("disconnected");
 			wire.connection("connected");
@@ -612,7 +613,6 @@ describe("saved choices on the next Station tap", () => {
 			);
 		} finally {
 			setAuthStatus(false);
-			localStorage.removeItem("auth");
 		}
 	});
 });

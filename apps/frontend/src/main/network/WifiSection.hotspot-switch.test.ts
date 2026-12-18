@@ -444,14 +444,14 @@ describe("WifiSection — a destructive transition is confirmed first", () => {
 				),
 			);
 
-			await fireEvent.click(getByRole("radio", { name: "Station" }));
+			await fireEvent.click(getByRole("radio", { name: "Join Wi-Fi" }));
 
 			expect(rpc.wifi.setAdapterMode).not.toHaveBeenCalled();
 			const panel = () =>
 				getByTestId("wifi-mode-confirm-wifi0").dataset.consequence;
 			expect(panel()).toBe("clears-hotspot");
 			await fireEvent.click(getByTestId("wifi-mode-confirm-cancel-wifi0"));
-			await fireEvent.click(getByRole("radio", { name: "Station" }));
+			await fireEvent.click(getByRole("radio", { name: "Join Wi-Fi" }));
 			if (desired === "hybrid") {
 				await rerender({
 					wifiRadios: [
@@ -487,7 +487,7 @@ describe("WifiSection — a destructive transition is confirmed first", () => {
 			hotspot: { name: "AP", available_channels: {} },
 		});
 		await openModeControl();
-		await fireEvent.click(getByRole("radio", { name: "Station" }));
+		await fireEvent.click(getByRole("radio", { name: "Join Wi-Fi" }));
 
 		expect(getByTestId("wifi-mode-badge").dataset.mode).toBe("hotspot");
 		expect(rpc.wifi.setAdapterMode).not.toHaveBeenCalled();
