@@ -106,6 +106,7 @@
 	"network.cellular.reason.notResponding": "This modem stopped answering and carries no data. Unplug it and plug it back in.",
 	"network.cellular.reason.restarting": "This modem is restarting. It's back in about 2 minutes.",
 	"network.cellular.reason.roamingOff": "This modem is roaming, and roaming is turned off for it. Turn on Allow Roaming in its settings to use it here.",
+	"network.cellular.reason.tryOtherModem": "No data gets through. This modem model often doesn't work with Verizon. Use this SIM in another modem, and a SIM from another carrier here.",
 	"network.cellular.state.noData": "No data",
 	"network.cellular.state.notResponding": "Not responding",
 	"network.cellular.state.restarting": "Restarting",

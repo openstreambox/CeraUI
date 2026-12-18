@@ -246,6 +246,21 @@ export function routerSettingsNoteKey(modem: Modem): string {
 }
 
 /**
+ * Measured with FM350-GL modules on firmware 29.18.01: on Verizon they register
+ * and connect, but the carrier's IMS session takes the only data path the USB
+ * link has, so no data gets through (or the call is refused). Neither another
+ * APN nor a reconnect helps, so the row points at the one thing that does.
+ */
+function isPoorCarrierMatch(modem: Modem): boolean {
+	return (
+		modem.model === "FM350-GL" &&
+		[modem.status?.network, modem.sim_network].some((name) =>
+			/^verizon\b/i.test(name?.trim() ?? ""),
+		)
+	);
+}
+
+/**
  * The row's availability line. A router dongle states who owns its connection
  * and where its settings live in every lifecycle state (a row with no token
  * states nothing, like every other family); the lifecycle's own
@@ -262,6 +277,11 @@ export function rowAvailabilityKey(
 		modem.config?.roaming === false
 	)
 		return "network.cellular.reason.roamingOff";
+	if (
+		(reason === NO_DATA_REASON || reason === DATA_NOT_STARTED_REASON) &&
+		isPoorCarrierMatch(modem)
+	)
+		return "network.cellular.reason.tryOtherModem";
 	return band === "router-ethernet" &&
 		ROUTER_LIFECYCLE_REASONS.has(reason ?? "")
 		? routerSettingsNoteKey(modem)
@@ -725,6 +745,7 @@ const SUPERSEDED_NOTE_KEYS: Readonly<Record<string, string>> = {
 	// "No address yet" only restates that the data connection did not start.
 	"network.cellular.reason.dataNotStarted": "network.cellular.bond.noAddress",
 	"network.cellular.reason.roamingOff": "network.cellular.bond.noAddress",
+	"network.cellular.reason.tryOtherModem": "network.cellular.bond.noAddress",
 };
 
 /**

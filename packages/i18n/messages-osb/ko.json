@@ -103,6 +103,7 @@
 	"network.cellular.reason.notResponding": "이 모뎀이 응답을 멈춰 데이터를 전송하지 않습니다. 뽑았다가 다시 꽂아 주세요.",
 	"network.cellular.reason.restarting": "이 모뎀을 다시 시작하는 중입니다. 약 2분 후에 돌아옵니다.",
 	"network.cellular.reason.roamingOff": "이 모뎀은 로밍 중이지만 로밍이 꺼져 있습니다. 여기서 사용하려면 모뎀 설정에서 '로밍 허용'을 켜세요.",
+	"network.cellular.reason.tryOtherModem": "데이터가 전달되지 않습니다. 이 모뎀 모델은 Verizon에서 작동하지 않는 경우가 많습니다. 이 SIM은 다른 모뎀에 사용하고, 여기에는 다른 통신사의 SIM을 사용하세요.",
 	"network.cellular.state.noData": "데이터 없음",
 	"network.cellular.state.notResponding": "응답 없음",
 	"network.cellular.state.restarting": "다시 시작하는 중",

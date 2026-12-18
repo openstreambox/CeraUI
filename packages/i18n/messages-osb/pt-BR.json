@@ -103,6 +103,7 @@
 	"network.cellular.reason.notResponding": "Este modem parou de responder e não transmite dados. Desconecte-o e conecte-o novamente.",
 	"network.cellular.reason.restarting": "Este modem está reiniciando. Ele volta em cerca de 2 minutos.",
 	"network.cellular.reason.roamingOff": "Este modem está em roaming, mas o roaming está desativado para ele. Ative “Permitir Roaming” nas configurações dele para usá-lo aqui.",
+	"network.cellular.reason.tryOtherModem": "Nenhum dado passa. Este modelo de modem muitas vezes não funciona com a Verizon. Use este SIM em outro modem e, aqui, um SIM de outra operadora.",
 	"network.cellular.state.noData": "Sem dados",
 	"network.cellular.state.notResponding": "Não responde",
 	"network.cellular.state.restarting": "Reiniciando",

@@ -103,6 +103,7 @@
 	"network.cellular.reason.notResponding": "Este módem dejó de responder y no transmite datos. Desconéctalo y vuelve a conectarlo.",
 	"network.cellular.reason.restarting": "Este módem se está reiniciando. Volverá en unos 2 minutos.",
 	"network.cellular.reason.roamingOff": "Este módem está en itinerancia y la tiene desactivada. Activa «Permitir Roaming» en sus ajustes para usarlo aquí.",
+	"network.cellular.reason.tryOtherModem": "No pasan datos. Este modelo de módem a menudo no funciona con Verizon. Usa esta SIM en otro módem y aquí una SIM de otro operador.",
 	"network.cellular.state.noData": "Sin datos",
 	"network.cellular.state.notResponding": "No responde",
 	"network.cellular.state.restarting": "Reiniciando",

@@ -271,6 +271,55 @@ describe("a registered modem whose data call was refused", () => {
 	});
 });
 
+describe("a modem model that does not carry data on its carrier", () => {
+	const row = (overrides: Partial<Modem> = {}): Modem =>
+		modem({
+			model: "FM350-GL",
+			status: {
+				connection: "connected",
+				signal: 70,
+				roaming: false,
+				network_type: "4G",
+				network: "Verizon",
+			},
+			availability_reason: "modem_no_data",
+			...overrides,
+		} as Partial<Modem>);
+	const key = (m: Modem) => rowAvailabilityKey(m, "mm-managed");
+	const HINT = "network.cellular.reason.tryOtherModem";
+
+	it("says to use another modem, whether the data call is empty or refused", () => {
+		expect(key(row())).toBe(HINT);
+		expect(key(row({ availability_reason: "modem_data_not_started" }))).toBe(
+			HINT,
+		);
+		expect(
+			rowNoteKeys({
+				availability: HINT,
+				bond: "network.cellular.bond.noAddress",
+			}),
+		).toEqual([HINT]);
+	});
+
+	it("goes by the SIM when the modem reports no network name", () => {
+		const { network: _network, ...status } = row().status ?? {};
+		expect(
+			key(row({ status, sim_network: "Verizon Wireless" } as Partial<Modem>)),
+		).toBe(HINT);
+	});
+
+	it("says nothing while data flows", () => {
+		expect(key(row({ availability_reason: "" }))).toBeUndefined();
+	});
+
+	it("keeps the plain sentence for other modems and other carriers", () => {
+		const plain = "network.cellular.reason.noData";
+		expect(key(row({ model: "RM520N-GL" }))).toBe(plain);
+		const status = { ...row().status, network: "T-Mobile" } as Modem["status"];
+		expect(key(row({ status, sim_network: "T-Mobile" }))).toBe(plain);
+	});
+});
+
 describe("state presentation", () => {
 	const STATES: ModemRowState[] = [
 		"connected",

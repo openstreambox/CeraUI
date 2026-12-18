@@ -103,6 +103,7 @@
 	"network.cellular.reason.notResponding": "此调制解调器已停止响应，没有传输数据。请拔下后重新插入。",
 	"network.cellular.reason.restarting": "此调制解调器正在重启，大约 2 分钟后恢复。",
 	"network.cellular.reason.roamingOff": "此调制解调器正在漫游，但其漫游已关闭。如需在此使用，请在其设置中打开“允许漫游”。",
+	"network.cellular.reason.tryOtherModem": "没有数据通过。此型号的调制解调器在 Verizon 网络上经常无法使用。请将此 SIM 卡用于其他调制解调器，并在此处使用其他运营商的 SIM 卡。",
 	"network.cellular.state.noData": "无数据",
 	"network.cellular.state.notResponding": "无响应",
 	"network.cellular.state.restarting": "正在重启",

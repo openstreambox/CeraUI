@@ -103,6 +103,7 @@
 	"network.cellular.reason.notResponding": "Ce modem ne répond plus et ne transmet aucune donnée. Débranchez-le puis rebranchez-le.",
 	"network.cellular.reason.restarting": "Ce modem redémarre. Il sera de retour dans environ 2 minutes.",
 	"network.cellular.reason.roamingOff": "Ce modem est en itinérance, mais l'itinérance est désactivée pour lui. Activez « Autoriser l'itinérance » dans ses réglages pour l'utiliser ici.",
+	"network.cellular.reason.tryOtherModem": "Aucune donnée ne passe. Ce modèle de modem ne fonctionne souvent pas avec Verizon. Utilisez cette SIM dans un autre modem, et ici une SIM d'un autre opérateur.",
 	"network.cellular.state.noData": "Pas de données",
 	"network.cellular.state.notResponding": "Ne répond pas",
 	"network.cellular.state.restarting": "Redémarrage",

@@ -103,6 +103,7 @@
 	"network.cellular.reason.notResponding": "توقف هذا المودم عن الاستجابة ولا ينقل أي بيانات. افصله ثم أعد توصيله.",
 	"network.cellular.reason.restarting": "يُعاد تشغيل هذا المودم. سيعود خلال دقيقتين تقريبًا.",
 	"network.cellular.reason.roamingOff": "هذا المودم في وضع التجوال، والتجوال معطّل له. فعّل «السماح بالتجوال» في إعداداته لاستخدامه هنا.",
+	"network.cellular.reason.tryOtherModem": "لا تمر أي بيانات. غالبًا لا يعمل هذا الطراز من المودم مع Verizon. استخدم شريحة SIM هذه في مودم آخر، واستخدم هنا شريحة من مشغّل آخر.",
 	"network.cellular.state.noData": "لا بيانات",
 	"network.cellular.state.notResponding": "لا يستجيب",
 	"network.cellular.state.restarting": "جارٍ إعادة التشغيل",
