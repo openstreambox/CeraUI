@@ -1802,6 +1802,8 @@ name is not re-sent. Keys are translated in all ten catalogs. The three
 `os-stage-*` notices carry the version only (the machine reason stays in the
 log), use one id per exact candidate, and replace each other: each settled job
 raises exactly one, and successful staging or a superseding candidate clears it.
+Successful staging also withdraws the `updates-available` notice of the staged
+version, so it never stands beside `os-staged`. A package notice stays.
 
 | Kind | Produced by |
 |---|---|

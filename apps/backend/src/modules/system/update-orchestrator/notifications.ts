@@ -304,6 +304,11 @@ export function notifyUpdate(
 	);
 }
 
+/** Id of the `updates-available` notice for one system version. */
+export function osOfferNoticeId(version: string): string {
+	return `os:${version}`;
+}
+
 export function clearUpdateNotice(
 	kind: UpdateNotice["kind"],
 	id: string,

@@ -128,8 +128,10 @@ import {
 } from "./lock.ts";
 import {
 	clearOsStageNotices,
+	clearUpdateNotice,
 	hydrateOsRollbackNotices,
 	notifyUpdate,
+	osOfferNoticeId,
 } from "./notifications.ts";
 import { readActivationArmed } from "./os-activation-marker.ts";
 import {
@@ -2781,6 +2783,7 @@ async function maybeStartOsStage(
 		dispatch({ type: "OS_STAGE_SETTLED", now: deps.now(), attemptId });
 		osCandidate = undefined;
 		clearOsStageNotices(osStageNoticeId(candidateKey));
+		clearUpdateNotice("updates-available", osOfferNoticeId(manifest.version));
 		notifyUpdate({
 			kind: "os-staged",
 			id: manifest.version,
@@ -4335,7 +4338,7 @@ async function runOsCheckAfterCellularGate(
 	if (result.manifest)
 		notifyUpdate({
 			kind: "updates-available",
-			id: `os:${result.manifest.version}`,
+			id: osOfferNoticeId(result.manifest.version),
 		});
 	const previousRecovery = state.osStageRecovery;
 	dispatch(

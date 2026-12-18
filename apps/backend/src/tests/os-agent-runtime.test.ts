@@ -1,4 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import {
+	notifyUpdate,
+	osOfferNoticeId,
+} from "../modules/system/update-orchestrator/notifications.ts";
 import { UpdateQuarantine } from "../modules/system/update-orchestrator/quarantine.ts";
 import {
 	admitAndPrepareStreamStart,
@@ -11,6 +15,11 @@ import {
 	setOrchestratorStateForTest,
 } from "../modules/system/update-orchestrator/runtime.ts";
 import { initialOrchestratorState } from "../modules/system/update-orchestrator/types.ts";
+import {
+	notificationExists,
+	notificationRemove,
+	persistentNotificationNames,
+} from "../modules/ui/notifications.ts";
 import { useSessionOwnerForFile } from "./helpers/bind-session-owner.ts";
 import {
 	candidate,
@@ -83,7 +92,11 @@ test("RAUC readiness joins the final stage-admission fence", async () => {
 	expect(getOrchestratorState().phase).toBe("os-available");
 });
 
-afterEach(() => resetOrchestratorRuntimeForTest());
+afterEach(() => {
+	resetOrchestratorRuntimeForTest();
+	for (const name of persistentNotificationNames("update:"))
+		notificationRemove(name);
+});
 
 describe("OS install dispatch", () => {
 	test("does not call RAUC when stream is live", async () => {
@@ -156,6 +169,41 @@ describe("OS install dispatch", () => {
 		await runOrchestratorTick();
 		expect(calls).toEqual([false]);
 		expect(getOrchestratorState().phase).toBe("os-activation-armed");
+	});
+
+	test("a staged version is no longer announced as available", async () => {
+		// Given an offered system image and an unrelated package offer.
+		const offer = `update:updates-available:${osOfferNoticeId(candidate.version)}`;
+		const ready = `update:os-staged:${candidate.version}`;
+		setup();
+		setOrchestratorStateForTest(initialOrchestratorState(0));
+		await checkUpdatesNow();
+		notifyUpdate({ kind: "updates-available", id: "srtla=2.0" });
+		expect(notificationExists(offer)).toBeTruthy();
+		expect(notificationExists(ready)).toBeFalsy();
+		// When the image is staged.
+		expect(await installUpdatesNow()).toEqual({ started: true });
+		expect(getOrchestratorState().phase).toBe("os-staged");
+		// Then only the restart notice speaks for it; the package offer stands.
+		expect(notificationExists(ready)).toBeTruthy();
+		expect(notificationExists(offer)).toBeFalsy();
+		expect(
+			notificationExists("update:updates-available:srtla=2.0"),
+		).toBeTruthy();
+	});
+
+	test("a failed stage keeps the version announced as available", async () => {
+		const offer = `update:updates-available:${osOfferNoticeId(candidate.version)}`;
+		setup({
+			stageOs: async () => {
+				throw new Error("rauc failed");
+			},
+		});
+		setOrchestratorStateForTest(initialOrchestratorState(0));
+		await checkUpdatesNow();
+		await installUpdatesNow();
+		expect(getOrchestratorState().phase).toBe("failed");
+		expect(notificationExists(offer)).toBeTruthy();
 	});
 
 	test("a stage failure never becomes staged or armed", async () => {
