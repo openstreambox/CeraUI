@@ -14,7 +14,7 @@
  */
 
 import { beforeEach, describe, expect, test } from "bun:test";
-
+import { RunAbortError, RunTimeoutError } from "../helpers/run.ts";
 import type {
 	AttachApnDeps,
 	AttachApnRead,
@@ -22,6 +22,7 @@ import type {
 import {
 	applyModemConfig,
 	type ModemApplyDeps,
+	mmcliFailureKind,
 } from "../modules/modems/modems.ts";
 import {
 	getModems,
@@ -443,6 +444,59 @@ describe("a save on an FM350 that cannot register writes its attach APN", () => 
 		expect(r.journal).toEqual(["write", "down", ...REPAIRED.slice(1, -1)]);
 	});
 
+	test("a profile this save took down whose state cannot be read after the repair is read again, and watched when it still cannot be", async () => {
+		const r = rig({
+			profile: "unknown",
+			overrides: { readConnectionHold: async () => "held" },
+		});
+		expect(await applyModemConfig(SAVE, r.deps)).toEqual({
+			ok: true,
+			reconnected: true,
+			attachApn: "applied",
+		});
+		expect(r.journal).toEqual([
+			"write",
+			"down",
+			...REPAIRED.slice(1, -1),
+			"watch",
+		]);
+	});
+
+	test("a profile this save took down that reads idle on the second read is dialled", async () => {
+		const reads: ProfileActivation[] = ["unknown", "idle"];
+		const r = rig({
+			overrides: {
+				readConnectionHold: async () => "held",
+				readActivation: async () => reads.shift() ?? "unknown",
+			},
+		});
+		expect(await applyModemConfig(SAVE, r.deps)).toEqual({
+			ok: true,
+			reconnected: true,
+			attachApn: "applied",
+		});
+		expect(r.journal.at(-1)).toBe("up");
+	});
+
+	test("a failed repair stays reported when the profile is found up, not dialled by this save", async () => {
+		// The take-down can have done nothing: an old connection still up is
+		// no sign that the module holds the saved APN.
+		for (const profile of ["up", "changing"] as const) {
+			seedModem();
+			const r = rig({
+				fail: ["eps"],
+				profile,
+				overrides: { readConnectionHold: async () => "held" },
+			});
+			expect(await applyModemConfig(SAVE, r.deps)).toEqual({
+				ok: true,
+				reconnected: true,
+				attachApn: "failed",
+			});
+			expect(r.journal).not.toContain("up");
+		}
+	});
+
 	test("a save that waited for the modem lock has that much less time: too little left is reported, nothing sent", async () => {
 		const r = rig();
 		// The call arrived 100 s before this save's first clock read.
@@ -534,5 +588,29 @@ describe("every other save is as before", () => {
 			reason: "write_failed",
 		});
 		expect(r.journal).not.toContain("read-modem");
+	});
+});
+
+describe("a failed ModemManager step is logged without its command line", () => {
+	test("each kind of failure in words of its own", () => {
+		const cmd =
+			"mmcli -m 0 --3gpp-set-initial-eps-bearer-settings=apn=secret.apn";
+		const kinds = [
+			mmcliFailureKind(new RunTimeoutError(cmd, "", "")),
+			mmcliFailureKind(new RunAbortError(cmd)),
+			mmcliFailureKind(
+				Object.assign(new Error(`${cmd} exited with code 1: apn=secret.apn`), {
+					code: 1,
+				}),
+			),
+			mmcliFailureKind(new Error(cmd)),
+		];
+		expect(kinds).toEqual([
+			"timed out",
+			"aborted",
+			"exit status 1",
+			"did not run",
+		]);
+		for (const kind of kinds) expect(kind).not.toContain("secret");
 	});
 });

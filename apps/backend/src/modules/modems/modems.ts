@@ -36,7 +36,7 @@ import {
 } from "@ceraui/rpc/schemas";
 import type WebSocket from "ws";
 import { logger } from "../../helpers/logger.ts";
-import { run } from "../../helpers/run.ts";
+import { RunAbortError, RunTimeoutError, run } from "../../helpers/run.ts";
 import { extractMessage } from "../../helpers/types.ts";
 import {
 	exchangeUsbSerial,
@@ -644,9 +644,14 @@ export function setNetworkTypeRestartDepsForTest(
  */
 const DIAL_DECISION_READ_MS = 3000;
 
-/** One `mmcli -m <id> <flag>`; false when it failed or ran out of time. */
+/**
+ * One `mmcli -m <id> <flag>`; false when it failed or ran out of time. The
+ * log line names the step and how it failed, never the arguments or the
+ * error text: both can carry the APN.
+ */
 async function mmcliStep(
 	device: number,
+	step: string,
 	args: ReadonlyArray<string>,
 	timeoutMs: number,
 ): Promise<boolean> {
@@ -658,10 +663,19 @@ async function mmcliStep(
 		return true;
 	} catch (err) {
 		logger.warn(
-			`mmcli ${args.join(" ")} on modem ${device} failed: ${err instanceof Error ? err.message : String(err)}`,
+			`ModemManager step ${step} on modem ${device} failed: ${mmcliFailureKind(err)}`,
 		);
 		return false;
 	}
+}
+
+/** How an mmcli call failed, in words that carry nothing from its command line. */
+export function mmcliFailureKind(err: unknown): string {
+	if (err instanceof RunTimeoutError) return "timed out";
+	if (err instanceof RunAbortError) return "aborted";
+	const code = (err as { code?: unknown } | null)?.code;
+	if (typeof code === "number") return `exit status ${code}`;
+	return "did not run";
 }
 
 /** `promise`'s answer, or `undefined` when it has none within `ms`. */
@@ -711,22 +725,30 @@ const realAttachApnDeps: AttachApnDeps = {
 			readProfileApn(connection as ConnectionUUID).catch(() => undefined),
 			ATTACH_STEP_MS.profile,
 		),
-	disable: (device) => mmcliStep(device, ["--disable"], ATTACH_STEP_MS.disable),
+	disable: (device) =>
+		mmcliStep(device, "disable", ["--disable"], ATTACH_STEP_MS.disable),
 	// The patched ModemManager reads the power state back and fails this when
 	// the module is not at low power afterwards.
 	powerLow: (device) =>
-		mmcliStep(device, ["--set-power-state-low"], ATTACH_STEP_MS.low),
+		mmcliStep(
+			device,
+			"low power",
+			["--set-power-state-low"],
+			ATTACH_STEP_MS.low,
+		),
 	// `force`: ModemManager otherwise skips a write equal to the settings it
 	// read last, and a dial since then can have changed what the module holds.
 	setInitialEps: (device, apn, family) =>
 		mmcliStep(
 			device,
+			"initial EPS bearer",
 			[
 				`--3gpp-set-initial-eps-bearer-settings=apn=${apn},ip-type=${family},force=yes`,
 			],
 			ATTACH_STEP_MS.eps,
 		),
-	enable: (device) => mmcliStep(device, ["--enable"], ATTACH_STEP_MS.enable),
+	enable: (device) =>
+		mmcliStep(device, "enable", ["--enable"], ATTACH_STEP_MS.enable),
 	sleep: (ms) => Bun.sleep(ms),
 	now: () => performance.now(),
 };
@@ -1261,7 +1283,17 @@ async function applyModemConfigClaimed(
 		} else if (state === "changing") {
 			afterSave = "watch";
 		} else if (decision.reactivate) {
-			afterSave = "dial";
+			// Only a profile read as idle is dialled after a repair: an Up on one
+			// NetworkManager is dialling by itself restarts that dial. A state
+			// that could not be read is read once more, and is watched, not
+			// dialled, when it still cannot be.
+			const now =
+				state === "idle"
+					? state
+					: ((await deps.readActivation?.(connUuid)) ?? "unknown");
+			if (now === "idle") afterSave = "dial";
+			else if (now === "up") upAlready = true;
+			else afterSave = "watch";
 		} else if (
 			state === "idle" &&
 			(await deps.readRegistered?.(msg.device)) === true
@@ -1295,14 +1327,16 @@ async function applyModemConfigClaimed(
 		return { ok: true, reconnected: false, restarting: true };
 	}
 	if (attach !== undefined) {
-		// Connected all the same after a failed step (a profile this save took
-		// down and dialled again): the modem registered, and the dial wrote the
-		// saved APN into the module's attach profile, which is what the repair
-		// was for. There is nothing left to report.
+		// Connected by this save's own dial after a failed step: the modem
+		// registered, and the dial wrote the saved APN into the module's attach
+		// profile, which is what the repair was for. There is nothing left to
+		// report. A profile found up, or brought up by NetworkManager's own
+		// dial, is no such evidence: it can be the old connection that the
+		// take-down did not end, so the failure stays.
 		if (!attach.ok)
-			return up === true
+			return up === true && afterSave === "dial"
 				? { ok: true, reconnected: true }
-				: { ok: true, reconnected: false, attachApn: "failed" };
+				: { ok: true, reconnected: up === true, attachApn: "failed" };
 		if (up !== true)
 			return {
 				ok: true,

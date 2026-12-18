@@ -75,12 +75,17 @@ export async function configureModem(
 			} finally {
 				ownRunDone();
 			}
-		});
-		// A failure of a later run belongs to its own caller.
-		lock.catch(() => undefined);
-		// Replaced by a later save before it ran, this call ends with the lock
-		// and keeps its refusal.
-		await Promise.race([ownRun, lock]);
+		}, ownRunDone);
+		// Only this save's own failure is this caller's: the drain rejects with
+		// the first failure of any run in it, which can be a later save's.
+		const settled = lock.then(
+			() => undefined,
+			() => undefined,
+		);
+		// Replaced by a later save before it ran, this call is answered at
+		// once (`onDropped`) and keeps its refusal; the lock settling is the
+		// backstop.
+		await Promise.race([ownRun, settled]);
 		if (ownRunFailed) throw ownRunFailed.error;
 	};
 

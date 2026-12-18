@@ -18,7 +18,7 @@ import {
 	spyOn,
 	test,
 } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { call } from "@orpc/server";
@@ -30,6 +30,7 @@ import {
 } from "../modules/modems/modem-wire-producer.ts";
 import * as modems from "../modules/modems/modems.ts";
 import { getModemIds, removeModem } from "../modules/modems/modems-state.ts";
+import { refreshMutationBlocks } from "../modules/modems/mutation-blocks.ts";
 import { setModemsState } from "../modules/modems/state/modems-state-cache.ts";
 import { modemUpdateFollowUpQueued } from "../modules/network/state/device-lock.ts";
 import { resetRecoveryBarrier } from "../modules/streaming/recovery-barrier.ts";
@@ -112,10 +113,16 @@ describe("modems.configure answers when its own save is done", () => {
 		await refreshModemIdPaths();
 	});
 
-	afterEach(() => {
+	afterEach(async () => {
 		(
 			modems.applyModemConfig as unknown as { mockRestore?: () => void }
 		).mockRestore?.();
+		// A save that threw leaves its journal entry, and the barrier then
+		// refuses every save until a replay: each test starts without one.
+		await rm(scratch, { recursive: true, force: true });
+		await mkdir(scratch, { recursive: true });
+		resetRecoveryBarrier();
+		await refreshMutationBlocks();
 	});
 
 	afterAll(async () => {
@@ -179,5 +186,35 @@ describe("modems.configure answers when its own save is done", () => {
 		first.open();
 		expect((await a).success).toBe(true);
 		expect(await b).toBe(false);
+	});
+
+	test("a save replaced in the queue is answered busy at once, not with the failure of the save that replaced it", async () => {
+		const first = gate();
+		const spy = spyOn(modems, "applyModemConfig").mockImplementation(
+			async (msg) => {
+				if (msg.device === 0) {
+					await first.wait;
+					return { ok: true, reconnected: false };
+				}
+				throw new Error("the replacing save broke");
+			},
+		);
+		const a = save("0");
+		await until(() => spy.mock.calls.length === 1);
+		const b = save("1");
+		await until(modemUpdateFollowUpQueued);
+		const c = save("2").then(
+			(r) => r.success,
+			() => false,
+		);
+		// Answered while the first save still holds the lock.
+		expect(await settles(b)).toBe(true);
+		expect(await b).toEqual({ success: false, error: "device_busy" });
+
+		first.open();
+		expect((await a).success).toBe(true);
+		expect(await c).toBe(false);
+		// The replaced save never ran.
+		expect(spy.mock.calls.map(([msg]) => msg.device)).toEqual([0, 2]);
 	});
 });

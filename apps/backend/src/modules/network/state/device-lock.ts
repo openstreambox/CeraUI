@@ -72,6 +72,7 @@ export async function withDeviceLock<T>(
 
 let modemUpdateDrain: Promise<void> | undefined;
 let trailingModemUpdate: (() => Promise<void>) | undefined;
+let trailingDropped: (() => void) | undefined;
 
 /**
  * Whether a follow-up already waits behind the running modem work. There is
@@ -85,12 +86,20 @@ export function modemUpdateFollowUpQueued(): boolean {
 /**
  * Serialize modem work and retain exactly one latest-state follow-up while a
  * run is active. Every coalesced caller joins the same bounded drain.
+ *
+ * `onDropped` is called when a later caller takes this caller's place as the
+ * follow-up, so `fn` will never run: a caller that answers for its own run
+ * can answer then instead of waiting for the drain.
  */
 export async function withModemUpdateLock(
 	fn: () => Promise<void>,
+	onDropped?: () => void,
 ): Promise<void> {
 	if (modemUpdateDrain !== undefined) {
+		const dropped = trailingDropped;
 		trailingModemUpdate = fn;
+		trailingDropped = onDropped;
+		dropped?.();
 		logger.debug("Modem update already in progress, coalescing trailing run");
 		return modemUpdateDrain;
 	}
@@ -108,6 +117,7 @@ export async function withModemUpdateLock(
 			}
 			next = trailingModemUpdate;
 			trailingModemUpdate = undefined;
+			trailingDropped = undefined;
 		}
 		if (failed) throw firstFailure;
 	});
