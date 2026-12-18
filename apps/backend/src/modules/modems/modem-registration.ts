@@ -116,6 +116,7 @@ import {
 	type ApnHint,
 	describeHomeApn,
 	loadProviderDatabase,
+	plmn,
 	shouldWriteHomeApn,
 } from "./provider-apn.ts";
 import { deriveSimPresence } from "./sim-presence.ts";
@@ -176,7 +177,11 @@ async function getModemConfig(
 	// What the provider database says about the SIM's own network, for a
 	// profile created now and for the dialog's "not listed" note.
 	const providerDb = await loadProviderDatabase();
-	const apnHint = describeHomeApn(providerDb, operatorId);
+	const apnHint = describeHomeApn(
+		providerDb,
+		operatorId,
+		selectCarrierProfile({ modemInfo, simInfo }) !== undefined,
+	);
 	const notListed =
 		apnHint?.source === "not-listed" ? { apn_hint: apnHint } : {};
 
@@ -237,18 +242,23 @@ async function getModemConfig(
 		};
 	}
 
-	const servingNetwork = modemInfo["modem.3gpp.operator-code"];
-	const writeHomeApn = shouldWriteHomeApn(providerDb, apnHint, servingNetwork);
-	// With version evidence alone, require a usable lookup on the observed home
-	// network. An override or earlier profile read already enabled lookup on
-	// the base. The explicit carrier and database paths still choose first.
+	const servingNetwork = plmn(modemInfo["modem.3gpp.operator-code"]);
+	const differs = shouldWriteHomeApn(providerDb, apnHint, servingNetwork);
+	// With version evidence alone, require a lookup known to find the same APN on
+	// the network the modem is on, which can be another code of the same carrier.
+	// An override or earlier profile read already enabled lookup on the base. The
+	// explicit carrier and database paths still choose first.
 	const allowLookup =
 		Object.keys(gsmConnections.byUuid).length > 0 ||
 		resolveGsmAutoconfigSupport("profile") ||
 		(apnHint?.source === "provider-database" &&
-			apnHint.homeNetwork === servingNetwork?.trim() &&
+			servingNetwork !== undefined &&
 			recordableApn(apnHint.apn) &&
-			!writeHomeApn);
+			!differs);
+	// A modem is often listed minutes before it registers. Its SIM's own APN is
+	// known by then and needs no lookup, so it is written instead of "internet".
+	const writeHomeApn =
+		differs || (!allowLookup && servingNetwork === undefined);
 	return {
 		config: newProfileConfig(apnHint, writeHomeApn),
 		allowLookup,

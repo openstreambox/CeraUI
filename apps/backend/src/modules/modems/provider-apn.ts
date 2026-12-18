@@ -44,7 +44,11 @@
  * A SIM whose home network the database does not list keeps Automatic APN too:
  * there is nothing better to write (an empty APN is not reliably the network's
  * default on every modem), but the UI says so instead of failing silently.
- * Networks the carrier table owns (`subscription-policy.ts`) are left alone.
+ * A network the carrier table (`subscription-policy.ts`) has a qualified row for
+ * is left alone as long as that row applies to the modem at hand. The generic
+ * AT&T and T-Mobile rows apply only to modems a transport adapter admits; on any
+ * other modem nothing would choose an APN, and a box's first profile would be a
+ * manual one with the `internet` placeholder.
  */
 
 import { readFile } from "node:fs/promises";
@@ -262,17 +266,18 @@ function sameApn(
 	);
 }
 
-function plmn(value: string | undefined): string | undefined {
+/** A network code as ModemManager reports one; `undefined` before it knows. */
+export function plmn(value: string | undefined): string | undefined {
 	const trimmed = value?.trim();
 	return trimmed && /^\d{5,6}$/.test(trimmed) ? trimmed : undefined;
 }
 
 /**
- * Networks a QUALIFIED row of the carrier table (`subscription-policy.ts`)
- * chooses APNs for. Its automatic takeover acts only on profiles left on
- * Automatic APN, so nothing here may turn one of those into a manual profile or
- * comment on it. A row that is not qualified takes nothing over, so its networks
- * get the same treatment as any other.
+ * Networks with a QUALIFIED row in the carrier table (`subscription-policy.ts`),
+ * which chooses the APN on a modem that row applies to. Its automatic takeover
+ * acts only on profiles left on Automatic APN, so nothing here may turn one of
+ * those into a manual profile or comment on it. A row that is not qualified takes
+ * nothing over, so its networks get the same treatment as any other.
  */
 function ownedByCarrierPolicy(network: string): boolean {
 	return CARRIER_POLICIES.some(
@@ -284,14 +289,18 @@ function ownedByCarrierPolicy(network: string): boolean {
  * What the database says about the SIM's own network, or `undefined` when there
  * is nothing to say (no database, no readable home network, or a network the
  * carrier table owns). Describes the database, not who set a profile's APN.
+ *
+ * `carrierRowApplies` is false when the caller knows that no row reaches this
+ * modem (`selectCarrierProfile`), so that the table owns nothing here.
  */
 export function describeHomeApn(
 	db: ProviderDatabase | undefined,
 	simHomeNetwork: string | undefined,
+	carrierRowApplies = true,
 ): ApnHint | undefined {
 	const home = plmn(simHomeNetwork);
-	if (db === undefined || home === undefined || ownedByCarrierPolicy(home))
-		return undefined;
+	if (db === undefined || home === undefined) return undefined;
+	if (carrierRowApplies && ownedByCarrierPolicy(home)) return undefined;
 	const wanted = homeNetworkPick(db, home);
 	if (wanted === undefined) return { source: "not-listed", homeNetwork: home };
 	return {

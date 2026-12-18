@@ -74,9 +74,12 @@ unverified restoration. This has host/fixture evidence only.
 
 On a fresh system, CeraUI can check Automatic APN support before any modem
 profile exists. It lets NetworkManager choose the first profile's APN when the
-modem is on the SIM's home network and the database gives both the same usable
-APN. A carrier-table or provider-database APN still takes precedence where
-applicable. If the automatic choice or support cannot be established, the
+modem is registered and the database gives the same usable APN for the network
+it is on and for the SIM's home network, which can be two codes of one carrier.
+While the modem has not registered yet, the profile gets the APN the database
+lists for the SIM's home network and stays automatic. A carrier-table or
+provider-database APN still takes precedence where applicable. If no APN is
+known for the SIM or support cannot be established, the
 generic first profile starts with the manual APN `internet`. An unrecognized
 version string falls back to the same APN. An explicit image setting for
 Automatic APN support takes precedence over version detection.
@@ -94,7 +97,9 @@ that APN. Turning Automatic APN off shows it in the APN field to change. If a
 profile uses Automatic APN and the database lists no internet APN for its SIM,
 NetworkManager makes the choice and the dialog says so beside the switch. If
 mobile data does not connect, turn Automatic APN off and enter the provider's
-APN. Networks that a qualified row covers are left to the carrier table.
+APN. Networks that a qualified row covers are left to the carrier table on the
+modems that row applies to; on any other modem the database decides, as for
+every other SIM.
 
 CeraUI records who chose each APN it writes, next to the profile's automatic or
 manual intent: the provider database (for which network), the carrier table, or
@@ -305,10 +310,13 @@ cambios solo tienen pruebas en el host y en entornos de prueba.
 
 En un sistema recién instalado, CeraUI puede comprobar si se admite el APN
 Automático antes de que exista un perfil de módem. Deja que NetworkManager
-elija el APN del primer perfil si el módem está en la red propia de la SIM y la
-base de datos indica el mismo APN válido para ambos. Cuando corresponde, tiene
-prioridad el APN de la tabla de operadores o de la base de datos. Si no se puede
-confirmar la elección automática o su compatibilidad, el primer perfil genérico
+elija el APN del primer perfil si el módem está registrado y la base de datos
+indica el mismo APN válido para la red en la que está y para la red propia de la
+SIM, que pueden ser dos códigos de un mismo operador. Si el módem aún no se ha
+registrado, el perfil recibe el APN que la base de datos indica para la red
+propia de la SIM y sigue siendo automático. Cuando corresponde, tiene prioridad
+el APN de la tabla de operadores o de la base de datos. Si no se conoce ningún
+APN para la SIM o no se puede confirmar la compatibilidad, el primer perfil genérico
 empieza con el APN manual `internet`. Una versión que no se reconoce también usa
 ese APN. La configuración explícita de compatibilidad con el APN Automático en
 la imagen tiene prioridad sobre la detección por versión.
@@ -328,7 +336,8 @@ perfil usa APN Automático y la base de datos no indica ningún APN de internet
 para su SIM, NetworkManager elige el APN y el diálogo lo indica junto al
 interruptor. Si los datos móviles no se conectan, desactiva APN Automático e
 introduce el APN de tu operador. Las redes que cubre una fila calificada de la
-tabla de operadores quedan para esa tabla.
+tabla de operadores quedan para esa tabla en los módems a los que se aplica la
+fila; en cualquier otro módem decide la base de datos, como con las demás SIM.
 
 CeraUI registra quién eligió cada APN que escribe, junto a la intención
 automática o manual del perfil: la base de datos de operadores (para qué red), la

@@ -408,22 +408,35 @@ test.each([
 	},
 );
 
-test.each([
-	{ simHome: "26221", serving: "26202" },
-	{ simHome: "26202", serving: "" },
-])(
-	"the first profile keeps internet when the lookup APN is uncertain (%j)",
-	async (network) => {
-		const added = scriptBoard(network);
+test("the first profile keeps internet when the SIM's network is not listed", async () => {
+	const added = scriptBoard({ simHome: "26221", serving: "26202" });
+
+	await registerModemSafe(0);
+
+	expect(added).toHaveLength(1);
+	expect(added[0]).toMatchObject({
+		"gsm.apn": "internet",
+		"gsm.auto-config": "no",
+	});
+	expect(getModem(0)?.config?.autoconfig).toBe(false);
+});
+
+test.each(["", "--"])(
+	"the first profile of a modem still registering gets its home APN (%j)",
+	async (serving) => {
+		const added = scriptBoard({ simHome: "26202", serving });
 
 		await registerModemSafe(0);
 
+		// Nothing to look up yet, and "internet" would stay for good.
 		expect(added).toHaveLength(1);
 		expect(added[0]).toMatchObject({
-			"gsm.apn": "internet",
+			"gsm.apn": "web.example.de",
 			"gsm.auto-config": "no",
 		});
-		expect(getModem(0)?.config?.autoconfig).toBe(false);
+		const config = getModem(0)?.config;
+		expect(config).toMatchObject({ autoconfig: true, apn: "web.example.de" });
+		expect((await records(config?.conn ?? "")).provenance).toBeDefined();
 	},
 );
 
