@@ -47,7 +47,7 @@ ${provider("Straight Talk", networks("310410") + apnXml("att.mvno"))}
 ${provider("Mint Mobile", networks("310260") + apnXml("wholesale"))}
 </country></serviceproviders>`;
 
-type Modem = { model: string; firmware: string; port: string };
+type Modem = { model: string; firmware: string; port: string; id?: string };
 const MODEMS = {
 	"DW5821e 5.2": {
 		model: "DW5821e Snapdragon X20 LTE",
@@ -71,7 +71,13 @@ const MODEMS = {
 	},
 } as const satisfies Record<string, Modem>;
 
-type Sim = { home: string; serving?: string; gid1?: string; spn?: string };
+type Sim = {
+	home: string;
+	serving?: string;
+	gid1?: string;
+	spn?: string;
+	iccid?: string;
+};
 
 const STORES = [
 	"CERALIVE_AUTOMATIC_CARRIER_STATE_DIR",
@@ -110,15 +116,21 @@ afterEach(async () => {
 	await rm(dir, { recursive: true, force: true });
 });
 
-/** A box without any mobile profile; returns the fields of each profile added. */
-function emptyBox(modem: Modem, sim: Sim): Array<Record<string, string>> {
+/**
+ * A box whose mobile profiles are in `saved` (none by default); returns the
+ * fields of each profile added.
+ */
+function emptyBox(
+	modem: Modem,
+	sim: Sim,
+	saved = new Map<string, Record<string, string>>(),
+): Array<Record<string, string>> {
 	const added: Array<Record<string, string>> = [];
-	const saved = new Map<string, Record<string, string>>();
 	spyOn(runner, "run").mockImplementation(async (binary, args) => {
 		const line = args.join(" ");
 		if (binary === "mmcli" && args[1] === "-i")
 			return [
-				"sim.properties.iccid : synthetic-sim",
+				`sim.properties.iccid : ${sim.iccid ?? "synthetic-sim"}`,
 				`sim.properties.operator-code : ${sim.home}`,
 				...(sim.gid1 ? [`sim.properties.gid1 : ${sim.gid1}`] : []),
 				...(sim.spn ? [`sim.properties.operator-name : ${sim.spn}`] : []),
@@ -127,7 +139,7 @@ function emptyBox(modem: Modem, sim: Sim): Array<Record<string, string>> {
 			return `modem.generic.model : ${modem.model}
 modem.generic.revision : ${modem.firmware}
 modem.generic.state : registered
-modem.generic.device-identifier : synthetic-device
+modem.generic.device-identifier : ${modem.id ?? "synthetic-device"}
 modem.generic.sim : /org/freedesktop/ModemManager1/SIM/0
 modem.3gpp.operator-code : ${sim.serving ?? sim.home}
 modem.generic.ports.length : 2
@@ -155,7 +167,8 @@ modem.generic.ports.value[2] : wwan0 (net)`;
 				fields[String(args[i])] = String(args[i + 1]);
 			added.push(fields);
 			const uuid =
-				fields["connection.uuid"] ?? "00000000-0000-4000-8000-0000000000b1";
+				fields["connection.uuid"] ??
+				`00000000-0000-4000-8000-0000000000${(0xb1 + saved.size).toString(16)}`;
 			saved.set(uuid, { "connection.timestamp": "0", ...fields });
 			return `Connection 'gsm' (${uuid}) successfully added.`;
 		}
@@ -243,3 +256,45 @@ describe.each(Object.entries(MODEMS))(
 		});
 	},
 );
+
+describe("SIMs moved between the modems of one box", () => {
+	const modems = Object.entries(MODEMS)
+		.filter(([name]) => name !== "RM520N-GL other firmware")
+		.map(([, modem], i) => ({ ...modem, id: `synthetic-device-${i}` }));
+	const sims = ["Verizon", "AT&T reseller by GID1", "T-Mobile 310240"].map(
+		(name, i) => {
+			const row = SIMS[name];
+			if (!row) throw new Error(`no SIM ${name}`);
+			return { ...row, sim: { ...row.sim, iccid: `synthetic-sim-${i}` } };
+		},
+	);
+
+	test("each SIM dials its own APN in every modem, and a return reuses the profile", async () => {
+		const saved = new Map<string, Record<string, string>>();
+		const visit = async (shift: number) => {
+			let created = 0;
+			for (const [i, modem] of modems.entries()) {
+				const row = sims[(i + shift) % sims.length];
+				if (!row) throw new Error("no SIM");
+				removeModem(0);
+				resetGsmConnections();
+				const added = emptyBox(modem, row.sim, saved);
+				await registerModemSafe(0);
+				created += added.length;
+				const uuid = getModem(0)?.config?.conn ?? "";
+				const profile = saved.get(uuid);
+				expect(profile?.["gsm.device-id"]).toBe(modem.id);
+				expect(profile?.["gsm.sim-id"]).toBe(row.sim.iccid);
+				expect(await dialledApn(profile, row.sim.serving ?? row.sim.home)).toBe(
+					row.apn,
+				);
+			}
+			return created;
+		};
+
+		expect(await visit(0)).toBe(3);
+		expect(await visit(1)).toBe(3);
+		expect(await visit(2)).toBe(3);
+		expect(await visit(0)).toBe(0);
+	});
+});
