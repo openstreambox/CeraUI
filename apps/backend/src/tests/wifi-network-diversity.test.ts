@@ -424,9 +424,9 @@ describe("moving a radio back", () => {
 });
 
 describe("never a move that gains nothing", () => {
-	test("review P1-2: monitor events cannot invent a duplicate", async () => {
-		// The registry's `conn` is patched from monitor events by connection
-		// NAME across radios; the check must read NetworkManager's device table.
+	test("review P1-2: a stale registry row cannot invent a duplicate", async () => {
+		// The registry's `conn` is a cached view; the check must read
+		// NetworkManager's device table.
 		const spies = [
 			spyOn(websocket, "broadcastMsg").mockImplementation(() => {}),
 		];
@@ -497,8 +497,11 @@ describe("never a move that gains nothing", () => {
 				connection: N1,
 				state: "activated",
 			});
-			// The registry now claims B is on N1 next to A: a phantom duplicate.
-			expect(getWifiInterfacesByMacAddress()[B]?.conn).toBe(B1);
+			// A profile name shared by both radios says nothing about B.
+			const cached = getWifiInterfacesByMacAddress()[B];
+			expect(cached?.conn).toBe(B2);
+			// The registry claims B is on N1 next to A: a phantom duplicate.
+			if (cached) cached.conn = B1;
 			await w.run(5 * MIN);
 			expect(w.actionsOnly()).toEqual([]);
 		} finally {
