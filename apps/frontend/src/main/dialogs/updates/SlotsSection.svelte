@@ -8,7 +8,9 @@
   like a board with no slots. Every state is a WORD; the badge colour only
   reinforces it. Versions and mirror times are data and render as the device
   reported them. The booted slot's running version may come from os-release;
-  it has no mirror line until a mirror timestamp exists.
+  it has no mirror line until a mirror timestamp exists. A standby slot that
+  still holds a flashed system after the first update has neither a version nor
+  a mirror on record, so it says what it holds instead of two missing records.
 -->
 <script lang="ts">
 import { getLocale, m, resolveMessageKey } from '@ceraui/i18n/svelte';
@@ -26,9 +28,11 @@ interface Props {
 	/** `null` = the device answered but could not read the slots; `undefined` = not read. */
 	slots: readonly UpdateSlotStatus[] | null | undefined;
 	unavailable?: boolean;
+	/** The standby slot is being written: what it held before is no longer there to fall back to. */
+	standbyWriting?: boolean;
 }
 
-let { slots, unavailable }: Props = $props();
+let { slots, unavailable, standbyWriting = false }: Props = $props();
 
 const locale = $derived(getLocale());
 </script>
@@ -75,21 +79,27 @@ const locale = $derived(getLocale());
 							/>
 						{/if}
 					</div>
-					<p class="text-sm">
-						{#if slot.version}
-							<span class="font-mono text-xs" dir="ltr">{slot.version}</span>
-						{:else}
-							<span class="text-muted-foreground text-xs">{m['settings.updates.slots.versionUnknown']()}</span>
+					{#if slot.holdsEarlierSystem && !standbyWriting}
+						<p class="text-muted-foreground text-xs">
+							{m['settings.updates.slots.earlierSystem']()}
+						</p>
+					{:else}
+						<p class="text-sm">
+							{#if slot.version}
+								<span class="font-mono text-xs" dir="ltr">{slot.version}</span>
+							{:else}
+								<span class="text-muted-foreground text-xs">{m['settings.updates.slots.versionUnknown']()}</span>
+							{/if}
+						</p>
+						{#if mirrored}
+							<p class="text-muted-foreground text-xs">
+								{m['settings.updates.slots.lastSynced']({ time: mirrored })}
+							</p>
+						{:else if slot.state !== 'booted'}
+							<p class="text-muted-foreground text-xs">
+								{m['settings.updates.slots.neverSynced']()}
+							</p>
 						{/if}
-					</p>
-					{#if mirrored}
-						<p class="text-muted-foreground text-xs">
-							{m['settings.updates.slots.lastSynced']({ time: mirrored })}
-						</p>
-					{:else if slot.state !== 'booted'}
-						<p class="text-muted-foreground text-xs">
-							{m['settings.updates.slots.neverSynced']()}
-						</p>
 					{/if}
 				</li>
 			{/each}

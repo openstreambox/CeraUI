@@ -253,7 +253,11 @@ const activityEta = $derived(activityPhase ? etaMinutes(orchestrator?.progress?.
 				>
 					<div class="space-y-4">
 						{#if view.slots}
-							<SlotsSection slots={details?.slots} unavailable={orchestrator?.inactiveSlotUnavailable} />
+							<SlotsSection
+								slots={details?.slots}
+								standbyWriting={orchestrator?.phase === 'syncing' || orchestrator?.phase === 'os-staging'}
+								unavailable={orchestrator?.inactiveSlotUnavailable}
+							/>
 						{/if}
 						{#if details}
 							<ConnectionSection credentials={details.credentials} {reachability} transport={details.transport} {wifiRadioLabel} />

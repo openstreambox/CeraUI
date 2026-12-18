@@ -53,6 +53,32 @@ describe("SlotsSection", () => {
 		expect(standby.getByText(slotsCopy.neverSynced)).not.toBeNull();
 	});
 
+	it("names the earlier system a flashed standby slot holds, until that slot is written", async () => {
+		const props = {
+			slots: [
+				slot({ version: "2026.12.1" }),
+				slot({
+					name: "rootfs.1",
+					bootname: "B",
+					state: "inactive",
+					version: null,
+					holdsEarlierSystem: true,
+				}),
+			],
+		};
+		const view = render(SlotsSection, props);
+
+		const standby = within(screen.getByTestId("update-slot-B"));
+		expect(standby.getByText(slotsCopy.earlierSystem)).not.toBeNull();
+		expect(standby.queryByText(slotsCopy.versionUnknown)).toBeNull();
+		expect(standby.queryByText(slotsCopy.neverSynced)).toBeNull();
+
+		// The same rows, read before the write began.
+		await view.rerender({ ...props, standbyWriting: true });
+		expect(standby.queryByText(slotsCopy.earlierSystem)).toBeNull();
+		expect(standby.getByText(slotsCopy.versionUnknown)).not.toBeNull();
+	});
+
 	it("keeps the last-synced line for a booted slot with a timestamp", () => {
 		render(SlotsSection, {
 			slots: [

@@ -846,6 +846,7 @@
 	"advanced.sshKeys.error.storeUnavailable": "无法在此设备上读取密钥列表。未做任何更改。",
 	"advanced.sshKeys.error.writeFailed": "无法保存密钥列表。未做任何更改。",
 	"settings.updates.slots.backupUnavailable": "备用系统槽位不可用。此设备运行正常。修复备用槽位或成功更新系统后，才能回退到上一版本。",
+	"settings.updates.slots.earlierSystem": "这里保留着较早的系统，作为后备。",
 	"live.updateRestartRequired.title": "重启以完成系统更新",
 	"live.updateRestartRequired.body": "新的系统版本会在设备重启时生效。在此之前无法开始推流，设备也不会自行重启。",
 	"live.startFailure.updateRestartRequired": "系统更新正在等待重启，在此之前设备无法开始推流。",

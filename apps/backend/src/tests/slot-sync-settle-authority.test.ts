@@ -41,8 +41,8 @@ const withTargetStatus = (bootStatus: string): string => {
 	}
 	return JSON.stringify(document);
 };
-const targetGood = parseBothSlotStatus(raucJson, null);
-const targetBad = parseBothSlotStatus(withTargetStatus("bad"), null);
+const targetGood = parseBothSlotStatus(raucJson, undefined);
+const targetBad = parseBothSlotStatus(withTargetStatus("bad"), undefined);
 
 const statusSha256 = "a".repeat(64);
 const bootId = "045961b0-a77f-48c1-b649-c7b5d180f1a7";

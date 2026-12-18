@@ -846,6 +846,7 @@
 	"advanced.sshKeys.error.storeUnavailable": "Não é possível ler a lista de chaves neste dispositivo. Nada foi alterado.",
 	"advanced.sshKeys.error.writeFailed": "Não foi possível salvar a lista de chaves. Nada foi alterado.",
 	"settings.updates.slots.backupUnavailable": "O slot de reserva do sistema está indisponível. Este dispositivo está funcionando normalmente. Só será possível voltar à versão anterior depois que o slot de reserva for reparado ou uma atualização do sistema for concluída com sucesso.",
+	"settings.updates.slots.earlierSystem": "Um sistema anterior fica guardado aqui como reserva.",
 	"live.updateRestartRequired.title": "Reinicie para concluir a atualização do sistema",
 	"live.updateRestartRequired.body": "A nova versão do sistema é aplicada quando o aparelho reinicia. Até lá, nenhuma transmissão pode começar, e o aparelho não reinicia sozinho.",
 	"live.startFailure.updateRestartRequired": "Uma atualização do sistema está aguardando uma reinicialização, e o aparelho não pode iniciar uma transmissão até lá.",

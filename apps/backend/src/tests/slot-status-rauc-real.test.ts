@@ -11,7 +11,10 @@
 import { describe, expect, test } from "bun:test";
 import { readUpdateDetails } from "../modules/system/update-orchestrator/details.ts";
 import { parseBothSlotStatus } from "../modules/system/update-orchestrator/slot-status.ts";
-import { initialOrchestratorState } from "../modules/system/update-orchestrator/types.ts";
+import {
+	initialOrchestratorState,
+	type OrchestratorPhase,
+} from "../modules/system/update-orchestrator/types.ts";
 
 const FIXTURE_DIR = `${import.meta.dir}/fixtures/rauc`;
 const raucJson = await Bun.file(
@@ -23,6 +26,7 @@ const receipt: unknown = await Bun.file(
 
 function detailsFor(
 	readSlots: () => Promise<ReturnType<typeof parseBothSlotStatus>>,
+	phase: () => OrchestratorPhase = () => "idle",
 ) {
 	return readUpdateDetails({
 		loadCapabilities: async () => ({
@@ -32,7 +36,10 @@ function detailsFor(
 		readSlots,
 		readBootedVersion: async () => "2026.10.30",
 		readStagedReceipt: async () => undefined,
-		orchestratorState: () => initialOrchestratorState(0),
+		orchestratorState: () => ({
+			...initialOrchestratorState(0),
+			phase: phase(),
+		}),
 		osSummary: () => ({ candidate: null, pendingCellular: null }),
 		lastTransport: () => undefined,
 	});
@@ -40,7 +47,7 @@ function detailsFor(
 
 describe("parseBothSlotStatus on real RAUC 1.15 output", () => {
 	test("reads both rootfs slots from the nested slot_status and leaves certs.0 out", () => {
-		expect(parseBothSlotStatus(raucJson, null)).toEqual([
+		expect(parseBothSlotStatus(raucJson, undefined)).toEqual([
 			{
 				name: "rootfs.1",
 				bootname: "B",
@@ -101,8 +108,111 @@ describe("getUpdateDetails slots on real RAUC output", () => {
 
 	test("a genuinely malformed document still degrades slots to null", async () => {
 		const details = await detailsFor(async () =>
-			parseBothSlotStatus('{"slots":[{"rootfs.0":{"class":7}}]}', null),
+			parseBothSlotStatus('{"slots":[{"rootfs.0":{"class":7}}]}', undefined),
 		);
 		expect(details.slots).toBeNull();
+	});
+});
+
+/** The same document as if the standby slot had been flashed, not installed. */
+function withFlashedStandby(bootStatus = "good"): string {
+	const document = JSON.parse(raucJson) as {
+		slots: Record<
+			string,
+			{ class: string; state: string; boot_status: string; slot_status: object }
+		>[];
+	};
+	for (const entry of document.slots)
+		for (const slot of Object.values(entry))
+			if (slot.class === "rootfs" && slot.state === "inactive") {
+				slot.slot_status = {};
+				slot.boot_status = bootStatus;
+			}
+	return JSON.stringify(document);
+}
+
+describe("the flashed standby slot after a first update", () => {
+	const standbyOf = async (document: string, syncReceipt: unknown) => {
+		const details = await detailsFor(async () =>
+			parseBothSlotStatus(document, syncReceipt),
+		);
+		return details.slots?.find((slot) => slot.state === "inactive");
+	};
+
+	test("says that it holds an earlier system", async () => {
+		expect(await standbyOf(withFlashedStandby(), undefined)).toEqual({
+			name: "rootfs.0",
+			bootname: "A",
+			state: "inactive",
+			bootStatus: "good",
+			version: null,
+			lastSyncedAt: null,
+			primary: false,
+			holdsEarlierSystem: true,
+		});
+	});
+
+	test("makes no such claim once a mirror or an install is on record", async () => {
+		const mirrored = await standbyOf(withFlashedStandby(), receipt);
+		expect(mirrored?.lastSyncedAt).toBe("2026-09-30T06:22:00Z");
+		expect(mirrored).not.toHaveProperty("holdsEarlierSystem");
+		expect(await standbyOf(raucJson, undefined)).not.toHaveProperty(
+			"holdsEarlierSystem",
+		);
+	});
+
+	test("makes no such claim when a mirror receipt exists but proves nothing", async () => {
+		const valid = receipt as Record<string, unknown>;
+		for (const unusable of [
+			{ ...valid, completed_at: undefined },
+			{ ...valid, target_slot: "another-slot" },
+			"",
+			null,
+		]) {
+			const standby = await standbyOf(withFlashedStandby(), unusable);
+			expect(standby).toMatchObject({ version: null, lastSyncedAt: null });
+			expect(standby).not.toHaveProperty("holdsEarlierSystem");
+			expect(standby).not.toHaveProperty("mirrorUnknown");
+		}
+	});
+
+	test.each(["syncing", "os-staging"] as const)(
+		"makes no such claim while %s writes the slot",
+		async (writing) => {
+			const read = async () =>
+				parseBothSlotStatus(withFlashedStandby(), undefined);
+			const during = await detailsFor(read, () => writing);
+			let phase: OrchestratorPhase = "idle";
+			const startedMeanwhile = await detailsFor(
+				async () => {
+					phase = writing;
+					return read();
+				},
+				() => phase,
+			);
+			for (const details of [during, startedMeanwhile]) {
+				expect(details.slots).toHaveLength(2);
+				expect(JSON.stringify(details.slots)).not.toContain(
+					"holdsEarlierSystem",
+				);
+			}
+		},
+	);
+
+	test("makes no such claim for a slot marked bad", async () => {
+		expect(
+			await standbyOf(withFlashedStandby("bad"), undefined),
+		).not.toHaveProperty("holdsEarlierSystem");
+	});
+
+	test("makes no such claim on a flashed card that was never updated", async () => {
+		const neverUpdated = withFlashedStandby().replaceAll(
+			/"installed":\{[^}]*\}/g,
+			'"installed":null',
+		);
+		expect(neverUpdated).not.toBe(withFlashedStandby());
+		expect(await standbyOf(neverUpdated, undefined)).not.toHaveProperty(
+			"holdsEarlierSystem",
+		);
 	});
 });

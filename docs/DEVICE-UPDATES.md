@@ -1695,6 +1695,19 @@ falling back to `/etc/ceralive/image-build-commit` only when that unique value i
 empty or absent. Repeated build keys, `[system]` sections or rootfs slot sections
 refuse rather than selecting the first identity.
 
+A card that was flashed and then updated once has a standby slot with no version
+and no mirror on record: RAUC keeps an install record only for slots it wrote,
+and the receipt names only the last mirrored slot. `readUpdateDetails()` then
+sets `holdsEarlierSystem` on that slot (`earlierSystemSlotName()`,
+`slot-status.ts`), because RAUC never installs into the running slot, so a
+running slot with an install stamp was updated from the other one. The Slots
+section shows one sentence, `settings.updates.slots.earlierSystem`, instead of
+the two missing records. A `bad` slot, a slot with any record and a card that
+was never updated keep the plain wording. So does every slot while `syncing` or
+`os-staging` writes the standby one (the page drops the sentence from rows it
+read earlier, too), and while a receipt exists that is invalid or names neither
+slot: a mirror may then have replaced the earlier system.
+
 A receipt proves a **past mirror**, not that its target still contains that
 copy. A failed OS install can overwrite the inactive slot and leave it `bad`
 after bootloader fallback, without changing the running slot's dpkg SHA. In

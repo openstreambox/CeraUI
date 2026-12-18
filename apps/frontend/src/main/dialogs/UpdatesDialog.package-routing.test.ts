@@ -472,6 +472,54 @@ it.each(["os-available", "os-staging", "os-staged"] as const)(
 	},
 );
 
+it.each([
+	["os-available", true],
+	["syncing", false],
+	["os-staging", false],
+] as const)(
+	"%s offers the earlier system on the standby slot: %s",
+	async (next, offered) => {
+		// Given slots read before the device began writing the standby one.
+		const details = vi.mocked(rpc.system.getUpdateDetails);
+		const original = details.getMockImplementation();
+		const slot = {
+			bootStatus: "good",
+			version: null,
+			lastSyncedAt: null,
+		};
+		details.mockResolvedValue({
+			...(await rpc.system.getUpdateDetails()),
+			slots: [
+				{ ...slot, name: "rootfs.0", bootname: "A", state: "booted" },
+				{
+					...slot,
+					name: "rootfs.1",
+					bootname: "B",
+					state: "inactive",
+					holdsEarlierSystem: true,
+				},
+			],
+		});
+		capabilities = {
+			mode: "capable",
+			features: ["apt-all-packages", "slot-sync"],
+		};
+		phase = next;
+		try {
+			render(UpdatesDialog, { open: true });
+			const standby = await screen.findByTestId("update-slot-B");
+			// Then the page names it only while nothing is written there.
+			expect(
+				standby.textContent?.includes(
+					m["settings.updates.slots.earlierSystem"](),
+				),
+			).toBe(offered);
+		} finally {
+			if (original) details.mockImplementation(original);
+		}
+	},
+);
+
 it("disables capable package installation until a phase is received", async () => {
 	// Given a capable declaration without the orchestrator status hydrate.
 	phase = undefined;

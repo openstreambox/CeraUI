@@ -42,15 +42,36 @@ export type RootSlotStatus = {
 	 */
 	readonly primary?: boolean | null;
 	readonly installedAt?: string;
+	/**
+	 * A mirror receipt exists but cannot be read or names no slot of this device,
+	 * so this slot may hold a mirrored copy nobody can date.
+	 */
+	readonly mirrorUnknown?: true;
 };
 
-/** Internal read seam for Todo 41. Never widens the S1-locked raucSlot scalar. */
+/**
+ * Internal read seam for Todo 41. Never widens the S1-locked raucSlot scalar.
+ * Only `undefined` means no receipt; a stored `null` is an unusable one.
+ */
 export function parseBothSlotStatus(
 	stdout: string,
 	receipt: unknown,
 ): RootSlotStatus[] {
 	const parsed = raucStatusSchema.parse(parseAuthorityJson(stdout));
 	const validReceipt = syncReceiptSchema.safeParse(receipt);
+	const isMirrorTarget = (
+		name: string,
+		slot: z.infer<typeof raucSlotSchema>,
+	): boolean =>
+		validReceipt.success &&
+		[name, slot.bootname].includes(validReceipt.data.target_slot);
+	const mirrorUnknown =
+		receipt !== undefined &&
+		!parsed.slots
+			.flatMap((item) => Object.entries(item))
+			.some(
+				([name, slot]) => slot.class === "rootfs" && isMirrorTarget(name, slot),
+			);
 	return parsed.slots.flatMap((item) =>
 		Object.entries(item).flatMap(([name, slot]) => {
 			if (slot.class !== "rootfs") return [];
@@ -60,8 +81,7 @@ export function parseBothSlotStatus(
 				slot.slot_status?.bundle?.version ?? slot.bundle?.version;
 			const mirror =
 				validReceipt.success &&
-				(validReceipt.data.target_slot === name ||
-					validReceipt.data.target_slot === slot.bootname) &&
+				isMirrorTarget(name, slot) &&
 				(!installedAt ||
 					(Number.isFinite(Date.parse(installedAt)) &&
 						Date.parse(installedAt) <=
@@ -83,10 +103,36 @@ export function parseBothSlotStatus(
 					...(installedAt === null || installedAt === undefined
 						? {}
 						: { installedAt }),
+					...(mirrorUnknown ? { mirrorUnknown } : {}),
 				},
 			];
 		}),
 	);
+}
+
+/**
+ * The standby slot that still holds a flashed system after the first update.
+ *
+ * A flashed slot has no RAUC install record, and the mirror receipt names only
+ * the last mirrored slot, so nothing on the device records its version. RAUC
+ * never installs into the running slot: when the running one carries an install
+ * stamp, its system came from an update and the other slot was running then.
+ * A `bad` standby may be half written, so it never qualifies, and neither does
+ * one that a mirror with an unusable receipt may have overwritten.
+ */
+export function earlierSystemSlotName(
+	slots: readonly RootSlotStatus[],
+): string | undefined {
+	const booted = slots.find((slot) => slot.state === "booted");
+	const standby = slots.find((slot) => slot.state === "inactive");
+	if (slots.length !== 2 || !booted?.installedAt || !standby) return undefined;
+	return standby.bootStatus === "good" &&
+		standby.installedAt === undefined &&
+		!standby.mirrorUnknown &&
+		standby.version === null &&
+		standby.lastSyncedAt === null
+		? standby.name
+		: undefined;
 }
 
 /**
@@ -181,7 +227,7 @@ export async function readBothSlotStatus(
 export async function readRootSlots(
 	run: typeof spawnWithTimeout = spawnWithTimeout,
 ): Promise<RootSlotStatus[]> {
-	return parseBothSlotStatus(await readRaucStatusDetailed(run), null);
+	return parseBothSlotStatus(await readRaucStatusDetailed(run), undefined);
 }
 
 export async function readStagedActivation(

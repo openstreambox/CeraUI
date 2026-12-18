@@ -846,6 +846,7 @@
 	"advanced.sshKeys.error.storeUnavailable": "تتعذر قراءة قائمة المفاتيح على هذا الجهاز. لم يتغير شيء.",
 	"advanced.sshKeys.error.writeFailed": "تعذر حفظ قائمة المفاتيح. لم يتغير شيء.",
 	"settings.updates.slots.backupUnavailable": "فتحة النظام الاحتياطية غير متاحة. يعمل هذا الجهاز بشكل طبيعي. لا يمكن الرجوع إلى الإصدار السابق حتى تُصلَح الفتحة الاحتياطية أو ينجح تحديث النظام.",
+	"settings.updates.slots.earlierSystem": "يُحتفَظ هنا بنظام سابق كنسخة احتياطية.",
 	"live.updateRestartRequired.title": "أعد التشغيل لإكمال تحديث النظام",
 	"live.updateRestartRequired.body": "يُطبَّق إصدار النظام الجديد عند إعادة تشغيل الجهاز. لا يمكن بدء البث حتى ذلك الحين، ولا يعيد الجهاز تشغيل نفسه تلقائيًا.",
 	"live.startFailure.updateRestartRequired": "ينتظر تحديث للنظام إعادة التشغيل، ولا يمكن للجهاز بدء بث حتى ذلك الحين.",

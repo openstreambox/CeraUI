@@ -18,6 +18,12 @@ export const updateSlotStatusSchema = z.object({
 	bootStatus: z.string().nullable(),
 	version: z.string().nullable(),
 	lastSyncedAt: z.string().nullable(),
+	/**
+	 * Present only on a standby slot with neither a version nor a mirror on
+	 * record while the running one came from a system update: it still holds an
+	 * earlier system. Absent on older backends and when nothing establishes it.
+	 */
+	holdsEarlierSystem: z.literal(true).optional(),
 });
 export type UpdateSlotStatus = z.infer<typeof updateSlotStatusSchema>;
 

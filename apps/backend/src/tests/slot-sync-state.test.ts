@@ -92,7 +92,7 @@ describe("image-owned slot-sync evidence", () => {
 				primary: null,
 			},
 		]);
-		expect(parseBothSlotStatus(rauc, null)[1]?.version).toBe("2026.8.1");
+		expect(parseBothSlotStatus(rauc, undefined)[1]?.version).toBe("2026.8.1");
 		const replaced = JSON.stringify({
 			slots: [
 				{

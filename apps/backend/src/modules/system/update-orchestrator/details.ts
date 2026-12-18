@@ -37,9 +37,18 @@ import {
 	getOsUpdateSummary,
 	getPackageCheckDeferral,
 } from "./runtime.ts";
-import { type RootSlotStatus, readBothSlotStatus } from "./slot-status.ts";
+import {
+	earlierSystemSlotName,
+	type RootSlotStatus,
+	readBothSlotStatus,
+} from "./slot-status.ts";
 import type { OrchestratorPhase, OrchestratorState } from "./types.ts";
 
+/** The standby slot is being written, or is about to be: it holds nothing whole. */
+const STANDBY_WRITE_PHASES: ReadonlySet<OrchestratorPhase> = new Set([
+	"syncing",
+	"os-staging",
+]);
 const STAGED_PHASES: ReadonlySet<OrchestratorPhase> = new Set([
 	"os-staged",
 	"os-activation-armed",
@@ -113,6 +122,12 @@ export async function readUpdateDetails(
 			? settle("staged-receipt", deps.readStagedReceipt)
 			: Promise.resolve(undefined),
 	]);
+	// A write may have started while the slots were being read.
+	const standbyWritten = [state, deps.orchestratorState()].some(({ phase }) =>
+		STANDBY_WRITE_PHASES.has(phase),
+	);
+	const earlierSystem =
+		slots && !standbyWritten ? earlierSystemSlotName(slots) : undefined;
 	const os = deps.osSummary();
 	const kernel =
 		capabilities?.features.includes("kernel-apt-stage") && deps.kernelSummary
@@ -127,12 +142,13 @@ export async function readUpdateDetails(
 	return {
 		...(kernel ? { kernel } : {}),
 		slots: slots
-			? slots.map(({ installedAt: _, ...slot }) => ({
+			? slots.map(({ installedAt: _, mirrorUnknown: __, ...slot }) => ({
 					...slot,
 					version:
 						slot.state === "booted" && slot.version === null
 							? (bootedVersion ?? null)
 							: slot.version,
+					...(slot.name === earlierSystem ? { holdsEarlierSystem: true } : {}),
 				}))
 			: null,
 		os: {
