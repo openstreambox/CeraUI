@@ -473,6 +473,26 @@ it.each(["os-available", "os-staging", "os-staged"] as const)(
 );
 
 it.each([
+	["os-available", "update-slots-unavailable"],
+	["os-staging", "update-slots-installing"],
+	["os-staged", "update-slots-unavailable"],
+] as const)(
+	"%s explains the missing slot details with %s",
+	async (next, testId) => {
+		// Given a device that cannot read its slots in this phase.
+		capabilities = {
+			mode: "capable",
+			features: ["apt-all-packages", "slot-sync"],
+		};
+		phase = next;
+		render(UpdatesDialog, { open: true });
+		// Then only a running system install is named as the reason.
+		expect(await screen.findByTestId(testId)).not.toBeNull();
+		expect(screen.queryAllByTestId(/^update-slots-/)).toHaveLength(1);
+	},
+);
+
+it.each([
 	["os-available", true],
 	["syncing", false],
 	["os-staging", false],

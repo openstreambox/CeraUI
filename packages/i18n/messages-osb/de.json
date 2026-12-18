@@ -847,6 +847,7 @@
 	"advanced.sshKeys.error.writeFailed": "Die Schlüsselliste konnte nicht gespeichert werden. Es wurde nichts geändert.",
 	"settings.updates.slots.backupUnavailable": "Der Ersatz-System-Slot ist nicht verfügbar. Dieses Gerät funktioniert normal. Eine Rückkehr zur vorherigen Version ist erst möglich, wenn der Ersatz-Slot repariert wurde oder ein Systemupdate erfolgreich war.",
 	"settings.updates.slots.earlierSystem": "Hier liegt ein früheres System als Rückfallebene.",
+	"settings.updates.slots.installing": "Während eine neue Systemversion vorbereitet wird, sind keine Slot-Angaben verfügbar.",
 	"live.updateRestartRequired.title": "Neustart schließt das Systemupdate ab",
 	"live.updateRestartRequired.body": "Die neue Systemversion wird übernommen, wenn das Gerät neu startet. Bis dahin können keine Streams starten, und das Gerät startet nicht von selbst neu.",
 	"live.startFailure.updateRestartRequired": "Ein Systemupdate wartet auf einen Neustart. Bis dahin kann das Gerät keinen Stream starten.",

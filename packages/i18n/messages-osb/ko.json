@@ -847,6 +847,7 @@
 	"advanced.sshKeys.error.writeFailed": "키 목록을 저장하지 못했습니다. 아무것도 변경되지 않았습니다.",
 	"settings.updates.slots.backupUnavailable": "백업 시스템 슬롯을 사용할 수 없습니다. 이 기기는 정상적으로 작동하고 있습니다. 백업 슬롯이 복구되거나 시스템 업데이트가 성공할 때까지 이전 버전으로 되돌릴 수 없습니다.",
 	"settings.updates.slots.earlierSystem": "이전 시스템이 예비용으로 여기에 보관되어 있습니다.",
+	"settings.updates.slots.installing": "새 시스템 버전을 준비하는 동안에는 슬롯 정보를 볼 수 없습니다.",
 	"live.updateRestartRequired.title": "재시작하면 시스템 업데이트가 완료됩니다",
 	"live.updateRestartRequired.body": "새 시스템 버전은 장치를 재시작할 때 적용됩니다. 그때까지 스트림을 시작할 수 없으며, 장치는 스스로 재시작하지 않습니다.",
 	"live.startFailure.updateRestartRequired": "시스템 업데이트가 재시작을 기다리고 있어 그때까지 스트림을 시작할 수 없습니다.",

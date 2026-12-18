@@ -847,6 +847,7 @@
 	"advanced.sshKeys.error.writeFailed": "鍵リストを保存できませんでした。何も変更されていません。",
 	"settings.updates.slots.backupUnavailable": "バックアップのシステムスロットを使用できません。このデバイスは正常に動作しています。バックアップスロットが修復されるか、システムの更新が成功するまで、以前のバージョンに戻すことはできません。",
 	"settings.updates.slots.earlierSystem": "以前のシステムが予備としてここに残っています。",
+	"settings.updates.slots.installing": "新しいシステムバージョンの準備中は、スロットの詳細を表示できません。",
 	"live.updateRestartRequired.title": "再起動するとシステム更新が完了します",
 	"live.updateRestartRequired.body": "新しいシステムバージョンは本体の再起動時に適用されます。それまで配信は開始できず、本体が自動で再起動することはありません。",
 	"live.startFailure.updateRestartRequired": "システム更新が再起動を待っているため、再起動するまで配信を開始できません。",

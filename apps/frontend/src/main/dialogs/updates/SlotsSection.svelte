@@ -5,7 +5,8 @@
   Rendered only on an image that carries the lagged slot mirror
   (`updateCapabilityView().slots`). `null` slots means the device could not read
   `rauc status`, which is its own sentence — never an empty table that reads
-  like a board with no slots. Every state is a WORD; the badge colour only
+  like a board with no slots. RAUC answers no status while it installs, so during
+  a system image install that absence is expected and the section says so. Every state is a WORD; the badge colour only
   reinforces it. Versions and mirror times are data and render as the device
   reported them. The booted slot's running version may come from os-release;
   it has no mirror line until a mirror timestamp exists. A standby slot that
@@ -30,9 +31,11 @@ interface Props {
 	unavailable?: boolean;
 	/** The standby slot is being written: what it held before is no longer there to fall back to. */
 	standbyWriting?: boolean;
+	/** A system image is being installed: the device cannot read its slots until it is done. */
+	installing?: boolean;
 }
 
-let { slots, unavailable, standbyWriting = false }: Props = $props();
+let { slots, unavailable, standbyWriting = false, installing = false }: Props = $props();
 
 const locale = $derived(getLocale());
 </script>
@@ -49,10 +52,12 @@ const locale = $derived(getLocale());
 	{#if slots === null || slots === undefined || slots.length === 0}
 		<p
 			class="border-border bg-muted/40 text-muted-foreground rounded-lg border px-4 py-3 text-sm"
-			data-testid="update-slots-unavailable"
+			data-testid={installing ? 'update-slots-installing' : 'update-slots-unavailable'}
 			role="status"
 		>
-			{m['settings.updates.slots.unavailable']()}
+			{installing
+				? m['settings.updates.slots.installing']()
+				: m['settings.updates.slots.unavailable']()}
 		</p>
 	{:else}
 		<ul class="divide-border divide-y overflow-hidden rounded-lg border">

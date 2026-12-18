@@ -34,6 +34,21 @@ describe("SlotsSection", () => {
 		await view.rerender({ slots: [slot({})], unavailable: undefined });
 		expect(screen.queryByTestId("inactive-slot-unavailable")).toBeNull();
 	});
+	it("says that the details are away while a new system version is being prepared", async () => {
+		const view = render(SlotsSection, { slots: null, installing: true });
+		expect(
+			screen.getByTestId("update-slots-installing").textContent?.trim(),
+		).toBe(slotsCopy.installing);
+		expect(screen.queryByTestId("update-slots-unavailable")).toBeNull();
+
+		// With no install running, a status that cannot be read is still a fault.
+		await view.rerender({ slots: null, installing: false });
+		expect(
+			screen.getByTestId("update-slots-unavailable").textContent?.trim(),
+		).toBe(slotsCopy.unavailable);
+		expect(screen.queryByTestId("update-slots-installing")).toBeNull();
+	});
+
 	it("omits the booted slot mirror line when it has never synced", () => {
 		render(SlotsSection, {
 			slots: [

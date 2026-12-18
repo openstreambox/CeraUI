@@ -1708,6 +1708,13 @@ was never updated keep the plain wording. So does every slot while `syncing` or
 read earlier, too), and while a receipt exists that is invalid or names neither
 slot: a mirror may then have replaced the earlier system.
 
+RAUC does not answer `rauc status` while it installs, so `details.slots` is
+`null` for most of the `os-staging` phase. The Slots section then says that slot
+details are not available while a new version is being prepared
+(`settings.updates.slots.installing`). It claims neither a write nor that the
+details return, because the phase starts with the manifest and can fail before
+RAUC does anything. In every other phase `null` is a failed read and keeps `slots.unavailable`.
+
 A receipt proves a **past mirror**, not that its target still contains that
 copy. A failed OS install can overwrite the inactive slot and leave it `bad`
 after bootloader fallback, without changing the running slot's dpkg SHA. In

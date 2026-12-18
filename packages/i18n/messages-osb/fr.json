@@ -847,6 +847,7 @@
 	"advanced.sshKeys.error.writeFailed": "Impossible d'enregistrer la liste des clés. Rien n'a été modifié.",
 	"settings.updates.slots.backupUnavailable": "L’emplacement système de secours est indisponible. Cet appareil fonctionne normalement. Le retour à la version précédente sera possible après la réparation de l’emplacement de secours ou une mise à jour système réussie.",
 	"settings.updates.slots.earlierSystem": "Un système antérieur est conservé ici en secours.",
+	"settings.updates.slots.installing": "Les détails des emplacements ne sont pas disponibles pendant la préparation d'une nouvelle version du système.",
 	"live.updateRestartRequired.title": "Redémarre pour terminer la mise à jour du système",
 	"live.updateRestartRequired.body": "La nouvelle version du système s'applique au redémarrage du boîtier. D'ici là, aucune diffusion ne peut démarrer, et le boîtier ne redémarre pas tout seul.",
 	"live.startFailure.updateRestartRequired": "Une mise à jour du système attend un redémarrage, et le boîtier ne peut pas démarrer de diffusion d'ici là.",
