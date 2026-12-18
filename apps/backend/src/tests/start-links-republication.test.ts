@@ -16,6 +16,7 @@
  * - a republication that changes nothing does not refuse the Start;
  * - a list that changes during the launch ends in one sender on the new list;
  * - a list that keeps changing ends in the typed failure, and says why;
+ * - a relay choice that goes stale while the list is reread ends the Start;
  * - a change after the spawn still reaches the running sender.
  */
 import {
@@ -267,6 +268,8 @@ async function republished(event: () => unknown) {
 async function launchWith(hooks: {
 	beforeSpawn?: (attempt: number) => Promise<void>;
 	afterSpawn?: () => Promise<void>;
+	/** The launch's guard that the operator's relay choice still stands. */
+	relaySelectionCurrent?: () => boolean;
 }) {
 	const spawns: { args: string[]; list: string[] }[] = [];
 	const telemetryLists: string[][] = [];
@@ -359,6 +362,8 @@ async function launchWith(hooks: {
 					srt_latency: 2000,
 				},
 				acceptStartAudio(),
+				undefined,
+				hooks.relaySelectionCurrent,
 			).catch(async (error: unknown) => {
 				stopFollowingNetworkChanges(generation);
 				throw error;
@@ -436,6 +441,28 @@ describe("a Start while the links list is republished", () => {
 			// The record the launch admitted is still the published one.
 			expect(getLastPublishedBond()).toBe(h.admitted);
 			expect(h.attempts()).toBe(1);
+		},
+		PATIENT,
+	);
+
+	test(
+		"a relay choice that goes stale while the list is reread ends the Start",
+		async () => {
+			let current = true;
+			const h = await launchWith({
+				relaySelectionCurrent: () => current,
+				beforeSpawn: async (attempt) => {
+					// The first read still has the operator's relay; the second does not.
+					if (attempt === 1) await republished(() => poll(FIRST, SECOND));
+					else current = false;
+				},
+			});
+			expect(h.attempts()).toBe(2);
+			expect(h.spawns).toEqual([]);
+			expect(h.result).toMatchObject({
+				result: "failed",
+				failure: { phase: "params", class: "start_invalid" },
+			});
 		},
 		PATIENT,
 	);
