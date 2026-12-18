@@ -30,14 +30,25 @@
  * Only a write that got no answer (the AT port is silent or held) or that
  * left the module detached after the radio cycle restarts the module, where a
  * restart is qualified for its USB device (`usb-modem-restart.ts`), and only
- * while ModemManager does not show the modem connecting or connected. A write
- * ModemManager refused (wrong state, a bearer on the profile, not checked)
- * restarts nothing. A modem that is not registered is never dialled from here.
+ * while ModemManager answers and shows the modem enabled, searching or
+ * registered: after the write and again right before the restart. A write
+ * ModemManager refused (wrong state, a bearer on the profile, not checked,
+ * a radio cycle already pending) restarts nothing. A modem that is not
+ * registered is never dialled from here.
  *
  * Two writes succeed without the check: one whose profile already holds the
  * same values (ModemManager skips the store), and one the plugin lets through
  * while a bearer is on its way up. A save then sees the registration as
- * ModemManager shows it.
+ * ModemManager shows it. The first leaves context 0 with the saved APN, so a
+ * dial on a registration ModemManager still shows from before is harmless:
+ * the network's refusal of that dial cycles the radio in the plugin.
+ *
+ * Three cases keep the old behaviour, a profile write without the hold:
+ * NetworkManager's autoconnect could not be read (the hold would not know
+ * what to give back), the hold could not be read back as taken, and a save
+ * whose lock wait left too little time for the attach part. The write then
+ * may queue behind NetworkManager's dial and end silent, and the restart
+ * covers that.
  */
 
 /** What a save reads of the modem before its profile write. */
@@ -291,11 +302,11 @@ export async function repairAttachApn(
 		.catch((): AttachSetResult => "refused");
 	if (written !== "ok") {
 		if (written === "refused") return { ok: false, step: written };
-		// A restart follows: not while ModemManager shows a bearer on its way up
-		// or up. A modem that cannot be read is left to the restart.
+		// A restart follows only for a modem ModemManager shows idle: not one
+		// with a bearer on its way up or up, and not one it cannot be read on.
 		const after = await deps.read(plan.device).catch(() => undefined);
-		if (after !== undefined && ACTIVE.has(after.state))
-			return { ok: false, step: "busy" };
+		if (after === undefined) return { ok: false, step: "read" };
+		if (!WRITABLE.has(after.state)) return { ok: false, step: "busy" };
 		return { ok: false, step: written };
 	}
 	// The module confirmed its attach. The wait lets ModemManager's state
@@ -312,6 +323,20 @@ export async function repairAttachApn(
 	);
 	return { ok: true, registered };
 }
+/**
+ * Asked right before an attach restart's sysfs write: the save's own dial is
+ * held, but a connect from elsewhere can start while the restart resolves its
+ * USB device. True only when ModemManager answers and shows the modem with no
+ * bearer on its way up or up.
+ */
+export async function attachRestartStillIdle(
+	device: number,
+	deps: Pick<AttachApnDeps, "read">,
+): Promise<boolean> {
+	const read = await deps.read(device).catch(() => undefined);
+	return read !== undefined && WRITABLE.has(read.state);
+}
+
 /**
  * Whether the modem is registered (or connected) within `waitMs`. No read
  * starts once the wait is over, so it ends at most one read past it.

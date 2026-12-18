@@ -10,6 +10,7 @@ import {
 	type AttachPlan,
 	type AttachSetResult,
 	type AutoconnectHold,
+	attachRestartStillIdle,
 	prepareAttachApn,
 	RESTART_STEPS,
 	releaseAttachHold,
@@ -398,22 +399,47 @@ describe("the attach write after the profile write", () => {
 		expect(RESTART_STEPS.has("refused")).toBe(false);
 	});
 
-	test("a write with no answer, or still detached, is checked for a bearer before its restart", async () => {
+	test("a write with no answer, or still detached, restarts only a modem read as idle after it", async () => {
 		for (const set of ["silent", "detached"] as const) {
-			for (const after of ["searching", "registered", undefined]) {
+			for (const after of ["enabled", "searching", "registered"]) {
 				const { deps, journal } = fake({ set, states: ["searching", after] });
 				expect(await repairAttachApn(plan("searching"), "c", AT, deps)).toEqual(
 					{ ok: false, step: set },
 				);
 				expect(journal).toEqual(["profile", "read", SET, "read"]);
 			}
-			for (const after of ["connecting", "connected"]) {
+			for (const after of ["connecting", "connected", "disabled"]) {
 				const { deps } = fake({ set, states: ["searching", after] });
 				expect(await repairAttachApn(plan("searching"), "c", AT, deps)).toEqual(
 					{ ok: false, step: "busy" },
 				);
 			}
+			// Not read: nothing restarts on a guess.
+			const { deps } = fake({ set, states: ["searching", undefined] });
+			const result = await repairAttachApn(plan("searching"), "c", AT, deps);
+			expect(result).toEqual({ ok: false, step: "read" });
+			expect(RESTART_STEPS.has("read")).toBe(false);
 		}
+	});
+
+	test("right before a restart, only a modem read as idle is restarted", async () => {
+		for (const state of ["enabled", "searching", "registered"]) {
+			const { deps } = fake({ states: [state] });
+			expect(await attachRestartStillIdle(2, deps)).toBe(true);
+		}
+		for (const state of ["connecting", "connected", "enabling", undefined]) {
+			const { deps } = fake({ states: [state] });
+			expect(await attachRestartStillIdle(2, deps)).toBe(false);
+		}
+		const { deps } = fake();
+		const throwing = {
+			read: async () => {
+				throw new Error("mmcli failed");
+			},
+		};
+		expect(await attachRestartStillIdle(2, { ...deps, ...throwing })).toBe(
+			false,
+		);
 	});
 
 	test("a confirmed attach that ModemManager does not show registered in time is no failure", async () => {

@@ -83,6 +83,7 @@ import {
 	type AttachApnResult,
 	type AttachPlan,
 	type AttachSetResult,
+	attachRestartStillIdle,
 	FM350_MODEL,
 	prepareAttachApn,
 	RESTART_STEPS,
@@ -708,6 +709,9 @@ export function classifyAttachSetFailure(
 	const text = typeof stderr === "string" ? stderr : "";
 	if (text.includes("fm350gl attach check: no answer")) return "silent";
 	if (text.includes("fm350gl attach check: detached")) return "detached";
+	// Not checked (a bearer started, a radio cycle already pending, the modem
+	// went away): refused, so nothing restarts.
+	if (text.includes("fm350gl attach check: not checked")) return "refused";
 	if (text.includes("Timeout was reached")) return "silent";
 	return "refused";
 }
@@ -1107,12 +1111,14 @@ type AttachRun = {
  * where a restart is qualified for its USB device. True when it was started.
  * The index is checked against the USB device first, as for a network-type
  * restart, with a bounded read: ModemManager can be slow to answer for a
- * module whose AT port is silent.
+ * module whose AT port is silent. ModemManager is read once more right before
+ * the sysfs write, and the restart is dropped unless it shows the modem idle.
  */
 async function restartAfterAttach(
 	device: number,
 	modem: Modem,
 	deps: ModemApplyDeps,
+	attachDeps: Pick<AttachApnDeps, "read">,
 ): Promise<boolean> {
 	const restart = deps.networkTypeRestart ?? defaultNetworkTypeRestartDeps;
 	const target = await restart
@@ -1137,7 +1143,9 @@ async function restartAfterAttach(
 		logger.warn(`Modem ${device} cannot be restarted now (${taken.why})`);
 		return false;
 	}
-	const outcome = await taken.claim.run("attach-apn");
+	const outcome = await taken.claim.run("attach-apn", () =>
+		attachRestartStillIdle(device, attachDeps),
+	);
 	if (outcome.kind !== "dispatched") {
 		logger.error(
 			`Modem ${device} could not be restarted after its attach APN write (${outcome.kind})`,
@@ -1424,7 +1432,12 @@ async function applyModemConfigClaimed(
 				logger.info(
 					`Restarting modem ${msg.device} after its attach APN write (${attach.step})`,
 				);
-				restarting = await restartAfterAttach(msg.device, modem, deps);
+				restarting = await restartAfterAttach(
+					msg.device,
+					modem,
+					deps,
+					attachRun.deps,
+				);
 			}
 		} else if (attach?.ok) {
 			logger.info(
@@ -1475,7 +1488,9 @@ async function applyModemConfigClaimed(
 					? state
 					: ((await deps.readActivation?.(connUuid)) ?? "unknown");
 			if (now === "idle") afterSave = "dial";
-			else if (now === "up") upAlready = true;
+			// Up without a confirmed attach can be the old connection the
+			// take-down did not end: not counted as connected.
+			else if (now === "up") upAlready = attach?.ok === true;
 			else afterSave = "watch";
 		} else if (
 			state === "idle" &&

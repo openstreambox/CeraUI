@@ -142,6 +142,8 @@ function rig(
 		readonly writeTakesMs?: number;
 		/** What the module restart does; `unqualified` resolves no target. */
 		readonly restart?: UsbRestartResult | "unqualified" | "refused";
+		/** The state ModemManager shows once the restart resolved its device. */
+		readonly beforeDispatch?: string;
 		readonly overrides?: Partial<ModemApplyDeps>;
 	} = {},
 ): Rig {
@@ -158,7 +160,7 @@ function rig(
 	const attach: AttachApnDeps = {
 		read: async () => {
 			journal.push("read-modem");
-			if (start === undefined) return undefined;
+			if (start === undefined || r.state === "unreadable") return undefined;
 			return { ...start, state: r.state };
 		},
 		profileApn: async () => {
@@ -197,7 +199,10 @@ function rig(
 		stableKeyFor: () => TARGET.stableKey,
 		resolve: async () => (opts.restart === "unqualified" ? undefined : TARGET),
 		readable: async () => true,
-		bound: async () => true,
+		bound: async () => {
+			if (opts.beforeDispatch !== undefined) r.state = opts.beforeDispatch;
+			return true;
+		},
 		claim: () =>
 			opts.restart === "refused"
 				? { ok: false, why: "cooldown" }
@@ -205,7 +210,11 @@ function rig(
 						ok: true,
 						claim: {
 							release: () => undefined,
-							run: async (reason) => {
+							run: async (reason, guard) => {
+								if (guard !== undefined && !(await guard())) {
+									journal.push("restart-refused");
+									return { kind: "refused", why: "guard" };
+								}
 								journal.push(`restart:${reason}`);
 								return typeof opts.restart === "object"
 									? opts.restart
@@ -399,10 +408,37 @@ describe("a save on an FM350 writes its attach APN before any dial", () => {
 				"read-modem",
 				"set:internet:ipv4",
 				"read-modem",
+				"read-modem",
 				"restart:attach-apn",
 				"release",
 			]);
 		}
+	});
+
+	test("a modem that starts a connection while its restart is prepared is not restarted", async () => {
+		for (const beforeDispatch of ["connecting", "connected", "unreadable"]) {
+			seedModem();
+			const r = rig({ set: "silent", beforeDispatch });
+			expect(await applyModemConfig(SAVE, r.deps)).toEqual({
+				ok: true,
+				reconnected: false,
+				attachApn: "failed",
+			});
+			expect(r.journal).toContain("restart-refused");
+			expect(r.journal.some((step) => step.startsWith("restart:"))).toBe(false);
+			expect(r.journal).not.toContain("up");
+		}
+	});
+
+	test("a failed write on a modem ModemManager then cannot be read on is not restarted", async () => {
+		const r = rig({ set: "silent", failedAfter: "unreadable" });
+		expect(await applyModemConfig(SAVE, r.deps)).toEqual({
+			ok: true,
+			reconnected: false,
+			attachApn: "failed",
+		});
+		expect(r.journal.some((step) => step.startsWith("restart"))).toBe(false);
+		expect(r.journal).not.toContain("up");
 	});
 
 	test("a write ModemManager refused restarts nothing and dials nothing", async () => {
@@ -713,6 +749,24 @@ describe("a profile the save took down", () => {
 			set: "refused",
 			profile: "up",
 			overrides: held,
+		});
+		expect(await applyModemConfig(SAVE, r.deps)).toEqual({
+			ok: true,
+			reconnected: false,
+			attachApn: "failed",
+		});
+		expect(r.journal).not.toContain("up");
+	});
+
+	test("found up only on the second read after a failed write is no reconnect either", async () => {
+		const reads: ProfileActivation[] = ["unknown", "up"];
+		const r = rig({
+			set: "refused",
+			failedAfter: "registered",
+			overrides: {
+				...held,
+				readActivation: async () => reads.shift() ?? "up",
+			},
 		});
 		expect(await applyModemConfig(SAVE, r.deps)).toEqual({
 			ok: true,
