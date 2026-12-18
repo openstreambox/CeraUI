@@ -1231,7 +1231,7 @@ test("a successful connection clears failed data-call evidence", async () => {
 
 	await runModemStatusPoll();
 
-	expect(getModem(2)?.data_connection_failed).toBeUndefined();
+	expect(getModem(2)?.data_connection_failed).toBe(false);
 });
 
 test("a SIM readable after registration resolves the existing UUID without creation", async () => {
@@ -1806,6 +1806,58 @@ test("a network scan of a modem whose profile was down brings nothing up", async
 	await modemNetworkScan(2);
 	await pollUntil(600_000);
 	expect(activations()).toHaveLength(1);
+});
+
+test("a modem NetworkManager leaves at rest for a minute says its data connection did not start", async () => {
+	await runModemStatusPoll();
+	nmState = "100 (connected)";
+	await runModemStatusPoll();
+	const from = 60_000;
+	now = from;
+	nmState = "30 (disconnected)";
+	await pollUntil(from + 45_000);
+	expect(getModem(2)?.data_connection_failed).not.toBe(true);
+	// A dial in between starts the minute again.
+	nmState = "40 (connecting (prepare))";
+	await runModemStatusPoll();
+	nmState = "30 (disconnected)";
+	const rest = now + 15_000;
+	await pollUntil(rest + 45_000);
+	expect(getModem(2)?.data_connection_failed).not.toBe(true);
+	await pollUntil(rest + 75_000);
+	expect(getModem(2)?.data_connection_failed).toBe(true);
+	expect(activations()).toHaveLength(1);
+	mmState = "connected";
+	await runModemStatusPoll();
+	expect(getModem(2)?.data_connection_failed).toBe(false);
+});
+
+for (const [what, autoconfig, after] of [
+	["an automatic profile preparation never finished", true, 180_000],
+	["a hand-entered profile without autoconnect", false, undefined],
+] as const) {
+	test(`${what} says ${after ? "so after three minutes" : "nothing about its rest"}`, async () => {
+		await connectAutomaticProfile();
+		const row = getModem(2);
+		if (row?.config) row.config.autoconfig = autoconfig;
+		automaticGrant = false;
+		nmState = "30 (disconnected)";
+		const from = now;
+		await pollUntil(from + 150_000);
+		expect(getModem(2)?.data_connection_failed).not.toBe(true);
+		await pollUntil(from + 600_000);
+		expect(getModem(2)?.data_connection_failed === true).toBe(
+			after !== undefined,
+		);
+	});
+}
+
+test("a searching modem never says its data connection did not start", async () => {
+	await runModemStatusPoll();
+	nmState = "30 (disconnected)";
+	mmState = "searching";
+	await pollUntil(600_000);
+	expect(getModem(2)?.data_connection_failed).not.toBe(true);
 });
 
 test("an automatic profile whose preparation lapsed is not dialled for a debt", async () => {

@@ -21,6 +21,13 @@ export type DataPathCheckCause = "network-type" | "module-restart";
 /** The row's reason while its bearer reads connected and carries nothing. */
 export const NO_DATA_AVAILABILITY_REASON = "modem_no_data";
 
+/**
+ * The row's reason while the modem is registered and its data connection was
+ * refused or never started: a wrong APN, a plan without data, roaming turned
+ * off. Without it such a row reads "Registered", which looks healthy.
+ */
+export const DATA_NOT_STARTED_AVAILABILITY_REASON = "modem_data_not_started";
+
 const requests = new Map<string, DataPathCheckCause>();
 
 /** Check this modem's data path from the next poll on. */

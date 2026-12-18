@@ -398,7 +398,9 @@ export function withConnectionConfig(view: DbusModemView): DbusModemView {
 	const modem = getModem(view.runtimeId);
 	const source = {
 		...view,
-		dataConnectionFailed: modem?.data_connection_failed === true,
+		...(modem?.data_connection_failed !== undefined
+			? { dataConnectionFailed: modem.data_connection_failed }
+			: {}),
 		// A modem back under a new id is listed here before its stored state
 		// has the answer: until then its port's last reading stands.
 		...(modem?.data_path_lost !== undefined

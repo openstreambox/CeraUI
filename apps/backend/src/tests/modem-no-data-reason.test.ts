@@ -11,6 +11,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 
 import {
+	DATA_NOT_STARTED_AVAILABILITY_REASON,
 	dataPathLostSeen,
 	NO_DATA_AVAILABILITY_REASON,
 	resetDataPathCheckRequestsForTest,
@@ -174,5 +175,84 @@ describe("the row reason of a bearer that carries nothing", () => {
 		expect(
 			ids(modem({ data_path_lost: false }), modem({ data_path_lost: false })),
 		).toEqual([]);
+	});
+});
+
+describe("the row reason of a registered modem whose data call was refused", () => {
+	const registered = (extra: Partial<Modem> = {}): Modem => {
+		const row = modem({ data_connection_failed: true, ...extra });
+		return {
+			...row,
+			status: { ...row.status, connection: "registered" },
+		} as Modem;
+	};
+	const refusedView: Partial<DbusModemView> = {
+		mmState: "registered",
+		dataConnectionFailed: true,
+	};
+
+	test("is stated on both backends for any modem", () => {
+		expect(mmcliReason(registered())).toBe(
+			DATA_NOT_STARTED_AVAILABILITY_REASON,
+		);
+		expect(dbusReason(refusedView)).toBe(DATA_NOT_STARTED_AVAILABILITY_REASON);
+	});
+
+	test.each(["searching", "connecting", "connected"] as const)(
+		"is not stated while the modem is %s",
+		(connection) => {
+			const row = registered();
+			expect(
+				mmcliReason({
+					...row,
+					status: { ...row.status, connection },
+				} as Modem),
+			).toBe("");
+			expect(dbusReason({ ...refusedView, mmState: connection })).toBe("");
+		},
+	);
+
+	test("is not stated while the interface holds an address", () => {
+		expect(
+			fromMmcliModem(ID, registered(), { hasAddress: true }).additive
+				?.availability_reason,
+		).toBe("");
+		expect(dbusReason({ ...refusedView, hasAddress: true })).toBe("");
+	});
+
+	test("is retracted once the data call went through, and never stated before one failed", () => {
+		expect(mmcliReason(registered({ data_connection_failed: false }))).toBe("");
+		expect(dbusReason({ ...refusedView, dataConnectionFailed: false })).toBe(
+			"",
+		);
+		const { data_connection_failed: _none, ...untried } = registered();
+		expect(mmcliReason(untried as Modem)).toBeUndefined();
+		expect(dbusReason({ mmState: "registered" })).toBeUndefined();
+	});
+
+	test("gives way to a modem that stopped answering, and says more than no data", () => {
+		expect(mmcliReason(registered({ not_responding: true }))).toBe(
+			"modem_not_responding",
+		);
+		expect(mmcliReason(registered({ data_path_lost: true }))).toBe(
+			DATA_NOT_STARTED_AVAILABILITY_REASON,
+		);
+		expect(dbusReason({ ...refusedView, dataPathLost: true })).toBe(
+			DATA_NOT_STARTED_AVAILABILITY_REASON,
+		);
+		expect(
+			dbusReason({ ...refusedView, availabilityReason: "mm-restarting" }),
+		).toBe("mm-restarting");
+	});
+
+	test("the D-Bus view takes it from the modem's stored state", () => {
+		setModem(ID, registered());
+		expect(withConnectionConfig({ ...VIEW }).dataConnectionFailed).toBe(true);
+		setModem(ID, registered({ data_connection_failed: false }));
+		expect(withConnectionConfig({ ...VIEW }).dataConnectionFailed).toBe(false);
+		setModem(ID, modem());
+		expect("dataConnectionFailed" in withConnectionConfig({ ...VIEW })).toBe(
+			false,
+		);
 	});
 });

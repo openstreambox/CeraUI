@@ -87,7 +87,10 @@ import type {
 	DongleState,
 } from "../network/dongle-metadata.ts";
 import { modemTac } from "../system/support-export.ts";
-import { NO_DATA_AVAILABILITY_REASON } from "./data-path-check.ts";
+import {
+	DATA_NOT_STARTED_AVAILABILITY_REASON,
+	NO_DATA_AVAILABILITY_REASON,
+} from "./data-path-check.ts";
 import { NOT_RESPONDING_AVAILABILITY_REASON } from "./lost-modem-rows.ts";
 import { isHimiUfiRouter, modemHardwareName } from "./modem-identity.ts";
 import type {
@@ -224,11 +227,17 @@ export function fromMmcliModem(
 			options.hasAddress !== true
 				? "himi_ufi_router"
 				: "";
+	} else if (modem.data_connection_failed !== undefined) {
+		additive.availability_reason = dataNotStartedReason(
+			modem.data_connection_failed,
+			modem.status.connection,
+			options.hasAddress,
+		);
 	}
 	// A modem whose status reads stopped answering keeps its row and its last
 	// reading, and says so; `""` clears the reason in a status-only frame. It
-	// outranks the HiMi data-connection reason: that one is about a link the
-	// device last reported, and nothing it reports is current any more.
+	// outranks the data-connection reasons: those are about a link the device
+	// last reported, and nothing it reports is current any more.
 	if (modem.not_responding === true) {
 		additive.availability_reason = NOT_RESPONDING_AVAILABILITY_REASON;
 	} else if (
@@ -510,6 +519,21 @@ export function fromDbusView(view: DbusModemView): ProjectedModemSource {
 	return source;
 }
 
+/**
+ * A registered modem whose data call failed says so; `""` takes the statement
+ * back in a status-only frame. Only `registered` counts: a modem that is
+ * searching or dialling has its own word, and an address means data.
+ */
+function dataNotStartedReason(
+	failed: boolean,
+	state: string | undefined,
+	hasAddress: boolean | undefined,
+): string {
+	return failed && state === "registered" && hasAddress !== true
+		? DATA_NOT_STARTED_AVAILABILITY_REASON
+		: "";
+}
+
 /** Collect the observed Phase-B detail, or `undefined` when none was observed. */
 function buildDbusAdditive(
 	view: DbusModemView,
@@ -531,6 +555,13 @@ function buildDbusAdditive(
 		observed = true;
 	} else if (view.availabilityReason !== undefined) {
 		additive.availability_reason = view.availabilityReason;
+		observed = true;
+	} else if (view.dataConnectionFailed !== undefined) {
+		additive.availability_reason = dataNotStartedReason(
+			view.dataConnectionFailed,
+			view.mmState,
+			view.hasAddress,
+		);
 		observed = true;
 	}
 	if (

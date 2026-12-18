@@ -169,8 +169,11 @@ describe("HiMI UFI router warning (#573)", () => {
 				dataConnectionFailed: true,
 			});
 
-			expect(mmcli.additive?.availability_reason).toBeUndefined();
-			expect(dbus.additive?.availability_reason).toBeUndefined();
+			// The general reason of any modem whose data call failed, not HiMI's.
+			expect(mmcli.additive?.availability_reason).toBe(
+				"modem_data_not_started",
+			);
+			expect(dbus.additive?.availability_reason).toBe("modem_data_not_started");
 		},
 	);
 });

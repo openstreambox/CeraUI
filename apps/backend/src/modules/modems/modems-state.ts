@@ -88,8 +88,12 @@ export type Modem = {
 	inhibit?: true; // don't bring up automatically
 	config?: ModemConfig;
 	status?: ModemStatus;
-	/** The existing ready-activation request returned false; cleared on recovery. */
-	data_connection_failed?: true;
+	/**
+	 * The data call failed or never started (`modem-ready-activation.ts`):
+	 * `true` while so, `false` once the modem connected again, absent if it
+	 * never happened.
+	 */
+	data_connection_failed?: boolean;
 	/**
 	 * Status reads stopped answering (`refreshModemStatus`): `true` after two
 	 * failed reads in a row, `false` once a read answers again, absent if it

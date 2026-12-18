@@ -221,6 +221,56 @@ describe("a modem whose bearer carries nothing", () => {
 	});
 });
 
+describe("a registered modem whose data call was refused", () => {
+	const refused = (connection = "registered"): Modem =>
+		modem({
+			status: { connection, signal: 70, roaming: false, network_type: "4G" },
+			availability_reason: "modem_data_not_started",
+		} as Partial<Modem>);
+
+	it("reads no data, not the calm registered state", () => {
+		expect(carriesNoData(refused())).toBe(true);
+		expect(resolveRowState(refused(), "mm-managed")).toBe("no-data");
+	});
+
+	it.each(["searching", "connecting", "connected"] as const)(
+		"keeps the reported %s",
+		(connection) => {
+			expect(carriesNoData(refused(connection))).toBe(false);
+			expect(resolveRowState(refused(connection), "mm-managed")).toBe(
+				connection,
+			);
+		},
+	);
+
+	it("says what to check once, without the address note under it", () => {
+		const m = refused();
+		expect(
+			rowNoteKeys({
+				availability: rowAvailabilityKey(m, "mm-managed"),
+				bond: bondDisabledReasonKey(m, "mm-managed", "no-data", false),
+			}),
+		).toEqual(["network.cellular.reason.dataNotStarted"]);
+		expect(configureDisabledReasonKey("mm-managed", m)).toBeUndefined();
+	});
+
+	it("names roaming when it is turned off on a partner network", () => {
+		const base = refused();
+		const roaming = (allowed: boolean): Modem =>
+			({
+				...base,
+				status: { ...base.status, roaming: true },
+				config: { ...base.config, roaming: allowed },
+			}) as Modem;
+		expect(rowAvailabilityKey(roaming(false), "mm-managed")).toBe(
+			"network.cellular.reason.roamingOff",
+		);
+		expect(rowAvailabilityKey(roaming(true), "mm-managed")).toBe(
+			"network.cellular.reason.dataNotStarted",
+		);
+	});
+});
+
 describe("state presentation", () => {
 	const STATES: ModemRowState[] = [
 		"connected",

@@ -210,12 +210,22 @@ const REDIAL_TAIL_AFTER = 5;
 const REDIAL_TAIL_MS = 1_800_000;
 const REDIAL_DWELL_MS = 20_000;
 const REDIAL_STABLE_MS = 300_000;
+/**
+ * How long a registered modem's device may rest before the row says that its
+ * data connection did not start. NetworkManager dials a profile it autoconnects
+ * at once, and after a refusal it rests 300 s between tries; a profile
+ * preparation still has to finish gets longer.
+ */
+const NOT_STARTED_MS = 60_000;
+const NOT_STARTED_PREPARING_MS = 180_000;
 
 interface RedialState {
 	/** Dials since the link last stayed connected for REDIAL_STABLE_MS. */
 	failures: number;
 	disconnectedSince?: number;
 	connectedSince?: number;
+	/** Registered with the device at rest since then, whoever dials it. */
+	restingSince?: number;
 }
 const redials = new Map<string, RedialState>();
 /** Profiles CeraUI took down and has not brought back, by stable key. */
@@ -479,6 +489,33 @@ async function redialReason(
 		: undefined;
 }
 
+/**
+ * Nobody here dials this profile, and its modem rests while registered: say so
+ * on the row. A hand-entered profile with autoconnect off is meant to rest.
+ */
+async function noteNotStarted(
+	id: ModemId,
+	uuid: string,
+	restingMs: number,
+	configured: ModemId[],
+): Promise<void> {
+	if (restingMs < NOT_STARTED_MS) return;
+	if (getModem(id)?.data_connection_failed === true) return;
+	const autoconnect = (await deps.readAutoconnect(uuid))?.trim();
+	const modem = getModem(id);
+	if (modem?.config?.conn !== uuid) return;
+	// ModemManager may already read it connecting or connected.
+	if (modem.status?.connection !== "registered") return;
+	const due =
+		autoconnect === "yes" ||
+		(autoconnect === "no" &&
+			modem.config.autoconfig === true &&
+			restingMs >= NOT_STARTED_PREPARING_MS);
+	if (!due) return;
+	setModem(id, { ...modem, data_connection_failed: true });
+	configured.push(id);
+}
+
 /** A profile the redial answers for has dropped: dial it again, spaced out. */
 async function redialAutomaticProfile(
 	id: ModemId,
@@ -503,6 +540,7 @@ async function redialAutomaticProfile(
 	if (code === "100") {
 		if (currentSample()) clearRecoveryLog("ready_redial", id);
 		delete state.disconnectedSince;
+		delete state.restingSince;
 		owedDials.delete(key);
 		state.connectedSince ??= now;
 		if (now - state.connectedSince >= REDIAL_STABLE_MS) state.failures = 0;
@@ -512,14 +550,20 @@ async function redialAutomaticProfile(
 	if (code !== "30") {
 		// Activating, deactivating, unavailable or unreadable: not a drop to act on.
 		delete state.disconnectedSince;
+		delete state.restingSince;
 		return;
 	}
 	if (!registeredForRedial(await deps.readRegistration(id))) {
 		delete state.disconnectedSince;
+		delete state.restingSince;
 		return;
 	}
+	state.restingSince ??= now;
 	const reason = await redialReason(id, key, uuid);
-	if (reason === undefined) return;
+	if (reason === undefined) {
+		await noteNotStarted(id, uuid, now - state.restingSince, configured);
+		return;
+	}
 	if (reason === "prepared") {
 		if (state.disconnectedSince === undefined) {
 			state.disconnectedSince = now;
@@ -776,8 +820,7 @@ export async function runModemReadyActivations(
 			(modem.status?.connection === "connected" ||
 				Boolean(getNetworkInterfaces()[modem.ifname]?.ip))
 		) {
-			const { data_connection_failed: _failure, ...recovered } = modem;
-			setModem(id, recovered);
+			setModem(id, { ...modem, data_connection_failed: false });
 			configured.push(id);
 		}
 		const intent = intents.get(id);

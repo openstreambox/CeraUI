@@ -103,6 +103,15 @@ measured failed data call and names the stick's own router as a likely cause,
 because a failed activation (for example a SIM without a data plan) looks the
 same. It recommends router (USB network) mode or a regular modem and names the
 cellular modem docs page.
+
+**Data connection not started [EXISTS].** Any other modem whose data call failed
+publishes `availability_reason: "modem_data_not_started"`, and only while it is
+`registered` without an address. The flag behind it is `data_connection_failed`:
+set by a failed first activation, by a failed redial, or after 60 s at rest on a
+profile NetworkManager dials itself (180 s while preparation still holds
+autoconnect off). A hand-entered profile with autoconnect off is meant to rest
+and never gets it. Once connected the flag turns `false`, not absent, so the
+frame carries an explicit empty reason.
 CeraUI changes no stick settings and does not try to disable its embedded data
 call or SIM-switch watchdog. The EN/es-419 docs note accompanies the release docs
 update; the Verified row stays.

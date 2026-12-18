@@ -192,6 +192,9 @@ const AVAILABILITY_REASON_KEYS: Readonly<Record<string, string>> = {
 	// The bearer reads connected while its probes fail and no stream traffic
 	// says otherwise: the row must not say "Connected".
 	modem_no_data: "network.cellular.reason.noData",
+	// Registered, but the data call was refused or never started. With roaming
+	// turned off on a partner network {@link rowAvailabilityKey} names that.
+	modem_data_not_started: "network.cellular.reason.dataNotStarted",
 };
 
 /**
@@ -207,6 +210,7 @@ const UNDRIVEABLE_REASON = "undriveable";
 const NOT_RESPONDING_REASON = "modem_not_responding";
 const RESTARTING_REASON = "modem_restarting";
 const NO_DATA_REASON = "modem_no_data";
+const DATA_NOT_STARTED_REASON = "modem_data_not_started";
 
 /**
  * Rows with nothing behind them to control: a device no modem service can
@@ -252,6 +256,12 @@ export function rowAvailabilityKey(
 	band: ModemClassBand,
 ): string | undefined {
 	const reason = modem.availability_reason;
+	if (
+		reason === DATA_NOT_STARTED_REASON &&
+		modem.status?.roaming === true &&
+		modem.config?.roaming === false
+	)
+		return "network.cellular.reason.roamingOff";
 	return band === "router-ethernet" &&
 		ROUTER_LIFECYCLE_REASONS.has(reason ?? "")
 		? routerSettingsNoteKey(modem)
@@ -491,11 +501,14 @@ export function resolveRowState(
 
 /**
  * The radio reads registered or connected, but the backend found its bearer
- * carrying nothing: probes on its interface fail and no stream traffic says
- * otherwise. Every surface that would say "Connected" says no data instead.
+ * carrying nothing (probes on its interface fail and no stream traffic says
+ * otherwise), or its data call was refused and there is no bearer. Every surface
+ * that would say "Connected" or "Registered" says no data instead.
  */
 export function carriesNoData(modem: Modem): boolean {
 	const connection = modem.status?.connection;
+	if (modem.availability_reason === DATA_NOT_STARTED_REASON)
+		return connection === "registered";
 	return (
 		modem.availability_reason === NO_DATA_REASON &&
 		connection !== undefined &&
@@ -709,6 +722,9 @@ export function configureDisabledReasonKey(
 const SUPERSEDED_NOTE_KEYS: Readonly<Record<string, string>> = {
 	"network.cellular.reason.routerControlsUnverified":
 		"network.cellular.routerSettings.webUi",
+	// "No address yet" only restates that the data connection did not start.
+	"network.cellular.reason.dataNotStarted": "network.cellular.bond.noAddress",
+	"network.cellular.reason.roamingOff": "network.cellular.bond.noAddress",
 };
 
 /**
