@@ -411,10 +411,14 @@ export async function dnsCacheValidate(
 	rrtype_?: string,
 	emptyFamily?: "a",
 ) {
+	// An address needs no lookup, so there is nothing to save for it.
+	if (isIP(name) !== 0) return;
 	const rrtype = normalizeResolveType(rrtype_);
 	const fresh = dnsResults[cacheKey(name, rrtype)];
 	if (!fresh?.length) {
-		logger.warn(`DNS: error validating results for ${name}: not found`);
+		logger.warn(
+			`DNS: the last lookup of ${name} gave no address, so none was saved; an address saved earlier is kept`,
+		);
 		return;
 	}
 

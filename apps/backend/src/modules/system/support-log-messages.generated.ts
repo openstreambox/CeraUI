@@ -134,7 +134,10 @@ export const SUPPORT_LOG_TEMPLATES: readonly (readonly string[])[] = [
 		"DNS validation failure: got result ",
 		" instead of the expected 127.1.33.7",
 	],
-	["DNS: error validating results for ", ": not found"],
+	[
+		"DNS: the last lookup of ",
+		" gave no address, so none was saved; an address saved earlier is kept",
+	],
 	[
 		"Default route is on ",
 		" (",
@@ -472,7 +475,9 @@ export const SUPPORT_LOG_TEMPLATES: readonly (readonly string[])[] = [
 	["Setup"],
 	["Setup: transient setup.json read fault; retrying"],
 	["Shutdown protection unavailable at startup; retaining owners for retry"],
-	["Shutdown protection unavailable; stream start will wait"],
+	[
+		"Shutdown protection unavailable: the system did not grant it. A restart or power-off would not be held back, and a new stream start is refused until it is granted",
+	],
 	["Skipping SSH password provisioning: ", ""],
 	["Skipping SSH password sync: ", ""],
 	["Skipping hotspot policy mutation: conflicting or unknown profile pins"],

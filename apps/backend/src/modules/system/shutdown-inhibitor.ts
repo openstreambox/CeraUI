@@ -9,6 +9,7 @@ export function createShutdownInhibitor(
 	let disposed = false;
 	let pending: Promise<void> | undefined;
 	let retryAt = 0;
+	let refusals = 0;
 	return {
 		set(owner: InhibitorOwner, active: boolean): boolean {
 			if (disposed) return false;
@@ -27,6 +28,7 @@ export function createShutdownInhibitor(
 									else release = close;
 								},
 								() => {
+									refusals += 1;
 									retryAt = performance.now() + 1000;
 								},
 							)
@@ -36,6 +38,7 @@ export function createShutdownInhibitor(
 						return false;
 					}
 				} catch {
+					refusals += 1;
 					return false;
 				}
 			}
@@ -48,6 +51,8 @@ export function createShutdownInhibitor(
 		},
 		pending: () => pending,
 		confirmed: () => Boolean(release),
+		/** Requests refused so far: no new one is made during the retry delay. */
+		refusals: () => refusals,
 		dispose() {
 			disposed = true;
 			owners.clear();

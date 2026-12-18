@@ -16,10 +16,48 @@ export function setShutdownProtection(
 	if (owner === "encoder") encoder = active;
 	else carrying = active;
 	const ok = protection?.set(owner, active) ?? true;
-	if (!ok)
-		logger.warn("Shutdown protection unavailable; stream start will wait");
+	// Letting an owner go asks for nothing new, so it has no failure to report.
+	if (!ok && active) {
+		reportUnlessGranted(() =>
+			logger.warn(
+				"Shutdown protection unavailable: the system did not grant it. A restart or power-off would not be held back, and a new stream start is refused until it is granted",
+			),
+		);
+	}
 	return ok;
 }
+
+let awaitingAnswer: Promise<void> | undefined;
+let reportedRefusal = 0;
+
+/**
+ * An active owner starts an asynchronous logind request, so set() reports
+ * false until it answers, which is every normal Start. Only a request that
+ * fails while an owner still needs it is worth a warning, and only one, however
+ * often an owner is published before the next request.
+ */
+function reportUnlessGranted(log: () => void): void {
+	const installed = protection;
+	const warn = () => {
+		const refusal = installed?.refusals() ?? 0;
+		if (refusal === reportedRefusal) return;
+		reportedRefusal = refusal;
+		log();
+	};
+	const pending = installed?.pending();
+	if (!pending) {
+		warn();
+		return;
+	}
+	if (pending === awaitingAnswer) return;
+	awaitingAnswer = pending;
+	void pending.then(() => {
+		if (awaitingAnswer === pending) awaitingAnswer = undefined;
+		if (protection !== installed || installed?.confirmed()) return;
+		if (encoder || carrying) warn();
+	});
+}
+
 /** Admission owns only the lease it introduces; retained startup/cleanup owners survive. */
 export function ensureEncoderShutdownProtection(
 	current: () => boolean = () => true,
@@ -60,28 +98,19 @@ export function initShutdownProtection(
 	const encoderReady = installed.set("encoder", encoder);
 	const carryingReady = installed.set("carrying", carrying);
 	if (encoderReady && carryingReady) return;
-	const warnUnavailable = () =>
+	reportUnlessGranted(() =>
 		logger.warn(
 			"Shutdown protection unavailable at startup; retaining owners for retry",
-		);
-	// An active owner starts an asynchronous logind request, so set() reports
-	// false until it answers. Only a request that fails is worth a warning.
-	const pending = installed.pending();
-	if (!pending) {
-		warnUnavailable();
-		return;
-	}
-	const reportSettled = () => {
-		if (protection !== installed || installed.confirmed()) return;
-		if (encoder || carrying) warnUnavailable();
-	};
-	void pending.then(reportSettled, reportSettled);
+		),
+	);
 }
 
 /** Test seam: drop the installed inhibitor and both owners. */
 export function resetShutdownProtectionForTest(): void {
 	protection?.dispose();
 	protection = undefined;
+	awaitingAnswer = undefined;
+	reportedRefusal = 0;
 	encoder = false;
 	carrying = false;
 }
