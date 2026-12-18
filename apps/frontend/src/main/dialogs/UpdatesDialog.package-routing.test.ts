@@ -117,6 +117,11 @@ function expectPackageSwitch(mode: "install" | "check" | "unknown"): void {
 	}
 }
 
+/** The switch sits in the closed automation section, inert until it opens. */
+async function openAutomation(): Promise<void> {
+	await fireEvent.click(await screen.findByTestId("update-automation-toggle"));
+}
+
 async function clickPackageUpdate(): Promise<void> {
 	await screen.findByTestId("update-install");
 	await waitFor(() =>
@@ -551,6 +556,7 @@ it("keeps package installation disabled after a failed declaration until Retry s
 	expect(screen.getByTestId("update-install").hasAttribute("disabled")).toBe(
 		true,
 	);
+	await openAutomation();
 	// The failed read claims neither mode: the neutral wording, no hint.
 	expectPackageSwitch("unknown");
 	// When the operator retries the existing details read and confirms the offer.
@@ -604,7 +610,7 @@ it.each([
 			...(packageInstallsManual === undefined ? {} : { packageInstallsManual }),
 		};
 		render(UpdatesDialog, { open: true });
-		await screen.findByTestId("update-auto-packages");
+		await openAutomation();
 		// Then a successful reply picks install or check; the switch saves either way.
 		await waitFor(() => expectPackageSwitch(mode));
 		const toggle = screen.getByTestId("update-auto-packages");
@@ -632,7 +638,7 @@ it("names the package switch only from the current link's successful reply", asy
 		);
 		expect(screen.queryByTestId("update-auto-packages")).toBeNull();
 		first.resolve({ ...capabilities, packageInstallsManual: true });
-		await screen.findByTestId("update-auto-packages");
+		await openAutomation();
 		await waitFor(() => expectPackageSwitch("check"));
 
 		// When the link drops and the session is restored on a replaced image,
@@ -667,6 +673,7 @@ it("a failed read keeps the switch editable under the neutral name, saving as us
 	);
 	render(UpdatesDialog, { open: true });
 	await screen.findByTestId("update-details-failed");
+	await openAutomation();
 	// Then the switch claims neither mode and still saves the preference.
 	expectPackageSwitch("unknown");
 	const toggle = screen.getByTestId("update-auto-packages");
