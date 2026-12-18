@@ -129,7 +129,8 @@ setCredentialStoreState("hotspot", "ready");
 setCredentialStoreState("modem", "ready");
 
 // Status builders call getSshStatus() without deps; no test may ask the host's
-// systemd about its ssh unit. A probe that fails reads as inactive/disabled.
+// systemd about its ssh units. A probe that fails reads as inactive/disabled,
+// and as hardening not confirmed.
 const { setSshSystemctlProbesForTest } = await import(
 	"../modules/system/ssh-status-probes.ts"
 );
@@ -139,6 +140,7 @@ const noHostSystemd = async (): Promise<never> => {
 setSshSystemctlProbesForTest({
 	systemctlIsActive: noHostSystemd,
 	systemctlIsEnabled: noHostSystemd,
+	systemctlShowHardening: noHostSystemd,
 });
 
 const createUsbEnumerator = modemControl.createUsbEnumerator;
