@@ -386,15 +386,15 @@ test("storing ahead emits nothing by itself, and leaves alone what an event that
 		attempt: 1,
 		maxAttempts: 3,
 	});
-	emitEvent("stream_stopped", { cause: "operator", durationSec: 1 });
-	storeEventsBefore("stream_stopped", { cause: "operator", durationSec: 1 });
+	emitEvent("stream_reconfigured", { outcome: "streaming" });
+	storeEventsBefore("stream_reconfigured", { outcome: "streaming" });
 	expect(h.stored.map(({ event }) => event.code)).toEqual([
 		"stream_start_retrying",
 	]);
 	h.advance(100_000);
 	expect(h.stored.map(({ event }) => [event.code, event.suppressed])).toEqual([
 		["stream_start_retrying", undefined],
-		["stream_stopped", 1],
+		["stream_reconfigured", 1],
 	]);
 });
 

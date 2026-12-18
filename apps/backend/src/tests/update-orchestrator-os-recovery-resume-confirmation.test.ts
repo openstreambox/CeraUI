@@ -356,14 +356,17 @@ describe("a manual recovery check of an unsafe OS record", () => {
 		"the published manual check reaches positive proof for %s",
 		async (reason) => {
 			setOrchestratorStateFilePathForTest(join(tempDir(), "agent.json"));
-			setOrchestratorRuntimeDepsForTest(deps(PROOF, { stages: 0 }));
+			const legacy = reason === "rauc_install_failed";
+			setOrchestratorRuntimeDepsForTest(
+				deps(legacy ? PROOF : PROOF_WITH_ORIGIN, { stages: 0 }),
+			);
 			setOrchestratorStateForTest({
 				...initialOrchestratorState(0),
 				phase: "failed",
 				failureReason: reason,
-				...(reason === "rauc_install_failed"
-					? {}
-					: { osStageRecovery: { ...unsafeRecord(), reason } }),
+				...(!legacy && {
+					osStageRecovery: { ...identifiedUnsafeRecord(), reason },
+				}),
 			});
 			saveOrchestratorState(getOrchestratorState());
 			const wire = getOrchestratorWireState();

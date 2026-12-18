@@ -715,8 +715,8 @@ describe("a restored stream keeps following network changes", () => {
 				expect(prepare.mock.calls[0]?.[0]).toBe("receiver.example");
 				expect(start.mock.calls[0]?.[1]).toBe("10.20.30.40");
 				// The bond was prepared for the saved receiver name, after the
-				// receiver selection argument.
-				expect(start.mock.calls[0]?.[10]).toBe("receiver.example");
+				// relay-selection guard and the receiver selection arguments.
+				expect(start.mock.calls[0]?.[11]).toBe("receiver.example");
 				if (outcome === "retired") {
 					await session.retireGenerationResources(91);
 				}
