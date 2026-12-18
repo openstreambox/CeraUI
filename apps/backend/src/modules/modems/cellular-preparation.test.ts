@@ -1,11 +1,16 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import {
+	automaticActivationReady,
 	type CellularPreparationDeps,
+	defaultCellularPreparationDeps,
 	type PreparationRecord,
 	preparationKey,
 	prepareCellularActivation,
 } from "./cellular-preparation.ts";
 import type { CellularControlTarget } from "./modems.ts";
+import * as modemReads from "./modems.ts";
+import * as modemRoster from "./modems-state.ts";
+import * as modemKeys from "./mutation-identity.ts";
 import { selectSubscription } from "./subscription-policy.ts";
 
 const decision = selectSubscription({ homePlmn: "310260" });
@@ -20,6 +25,8 @@ function fixture(equipment = "000000000000001") {
 	let autoconnect = "yes",
 		live = true,
 		setterFails = false,
+		hostReset: "returns" | "refused" | "leaves-unanswered" = "returns",
+		serialReset: "returns" | "refused" = "returns",
 		now = 0;
 	const records = new Map<string, PreparationRecord>();
 	const calls: string[] = [];
@@ -68,6 +75,7 @@ function fixture(equipment = "000000000000001") {
 				},
 				reset: async () => {
 					calls.push("serial-reset");
+					if (serialReset === "refused") throw new Error("Synthetic refusal");
 					generation = "epoch-two";
 				},
 				close: async () => {
@@ -99,8 +107,9 @@ function fixture(equipment = "000000000000001") {
 		},
 		reset: async () => {
 			calls.push("host-reset");
+			if (hostReset === "refused") return false;
 			generation = "epoch-three";
-			return true;
+			return hostReset === "returns";
 		},
 		read: async (key) => records.get(key),
 		write: async (record) => {
@@ -149,6 +158,12 @@ function fixture(equipment = "000000000000001") {
 		raw: () => raw,
 		failSetter: () => {
 			setterFails = true;
+		},
+		hostReset: (value: typeof hostReset) => {
+			hostReset = value;
+		},
+		serialReset: (value: typeof serialReset) => {
+			serialReset = value;
 		},
 		setQmap: (v: number) => {
 			qmap = v;
@@ -231,50 +246,134 @@ test("QMAP is baselined per unit and reread after USB return; EPS then raw-IP pr
 	).toBe("ready");
 	expect(f.calls.length).toBe(before);
 });
-test("a failed EPS setter spends the pair's only attempt across another owner invocation", async () => {
+/** What the mutation journal made of each transaction: a hold or a release. */
+const held = (calls: readonly string[]) =>
+	calls.filter((call) => call === "blocked" || call === "confirmed");
+
+test("a failed EPS setter spends the pair's only attempt and is held once", async () => {
 	const f = fixture("000000000000002");
+	const run = () =>
+		prepareCellularActivation(UUID, f.target(), policy, f.current, f.deps);
 	f.setQmap(0);
 	f.failSetter();
-	expect(
-		await prepareCellularActivation(
-			UUID,
-			f.target(),
-			policy,
-			f.current,
-			f.deps,
-		),
-	).toBe("pending");
-	expect(
-		await prepareCellularActivation(
-			UUID,
-			f.target(),
-			policy,
-			f.current,
-			f.deps,
-		),
-	).toBe("blocked");
+	expect(await run()).toBe("pending");
+	expect(await run()).toBe("blocked");
+	expect(held(f.calls)).toEqual(["confirmed", "blocked"]);
+	// The journal runs nothing more until someone releases the modem. Holding it
+	// again on the next poll would leave no way back, so it is dialled as it is.
+	expect(await run()).toBe("ready");
 	f.move("another-usb-epoch");
-	expect(
-		await prepareCellularActivation(
-			UUID,
-			f.target(),
-			policy,
-			f.current,
-			f.deps,
-		),
-	).toBe("pending");
-	expect(
-		await prepareCellularActivation(
-			UUID,
-			f.target(),
-			policy,
-			f.current,
-			f.deps,
-		),
-	).toBe("blocked");
+	expect(await run()).toBe("pending");
+	expect(await run()).toBe("ready");
+	expect(held(f.calls).slice(2)).not.toContain("blocked");
 	expect(f.calls.filter((c) => c === "eps-set")).toHaveLength(1);
-	expect(f.calls).not.toContain("raw");
+	expect(f.calls).not.toContain("host-reset");
+	expect(
+		[...f.records.values()].find((record) => record.kind === "eps")?.phase,
+	).toBe("blocked");
+	// A standing grant is reused: no journal transaction on every poll.
+	const before = f.calls.length;
+	expect(await run()).toBe("ready");
+	expect(f.calls).toHaveLength(before);
 });
+
+test("the dial is granted with the EPS settings that could not be aligned, and only then", async () => {
+	const f = fixture("000000000000025");
+	const sim = {
+		simInfo: { "sim.properties.operator-code": "310260" },
+		modemInfo: { "modem.3gpp.registration-state": "home" },
+	} as never;
+	const target = () => ({ ...f.target(), sim });
+	const run = () =>
+		prepareCellularActivation(UUID, target(), policy, f.current, f.deps);
+	const stubs = [
+		spyOn(modemReads, "readCellularControlTarget").mockImplementation(
+			async () => target(),
+		),
+		spyOn(modemReads, "cellularTargetPresent").mockImplementation(
+			f.deps.present,
+		),
+		spyOn(modemReads, "readCellularRawIp").mockImplementation(async () =>
+			f.raw(),
+		),
+		spyOn(modemRoster, "getModem").mockReturnValue({
+			config: { conn: UUID, autoconfig: true },
+		} as never),
+		spyOn(modemKeys, "modemStableKeyForId").mockReturnValue(target().key),
+		spyOn(defaultCellularPreparationDeps, "fields").mockImplementation(
+			f.deps.fields,
+		),
+		spyOn(defaultCellularPreparationDeps, "intent").mockImplementation(
+			f.deps.intent,
+		),
+	];
+	try {
+		f.setQmap(0);
+		f.failSetter();
+		expect(await run()).toBe("pending");
+		expect(await run()).toBe("blocked");
+		expect(await automaticActivationReady(UUID)).toBe(false);
+		expect(await run()).toBe("ready");
+		expect(await automaticActivationReady(UUID)).toBe(true);
+		f.move("another-usb-epoch");
+		expect(await automaticActivationReady(UUID)).toBe(false);
+	} finally {
+		for (const stub of stubs) stub.mockRestore();
+	}
+});
+
+test("EPS settings that held although the reset was refused are verified on the next return", async () => {
+	const f = fixture("000000000000021");
+	const run = () =>
+		prepareCellularActivation(UUID, f.target(), policy, f.current, f.deps);
+	f.setQmap(0);
+	f.hostReset("refused");
+	expect(await run()).toBe("pending");
+	expect(await run()).toBe("blocked");
+	f.move("power-cycled");
+	expect(await run()).toBe("pending");
+	expect(await run()).toBe("ready");
+	expect(
+		[...f.records.values()].find((record) => record.kind === "eps")?.phase,
+	).toBe("verified");
+	expect(f.calls.filter((c) => c === "eps-set")).toHaveLength(1);
+});
+
+test("a modem that leaves without answering the EPS reset is waited for, not held", async () => {
+	const f = fixture("000000000000022");
+	const run = () =>
+		prepareCellularActivation(UUID, f.target(), policy, f.current, f.deps);
+	f.setQmap(0);
+	f.hostReset("leaves-unanswered");
+	expect(await run()).toBe("pending");
+	expect(await run()).toBe("waiting-usb");
+	expect(await run()).toBe("pending");
+	expect(await run()).toBe("ready");
+	expect(held(f.calls)).not.toContain("blocked");
+});
+
+for (const kept of [true, false]) {
+	test(`a QMAP reset that was refused is read again on the next return (${kept ? "the setting held" : "it did not"})`, async () => {
+		const f = fixture(kept ? "000000000000023" : "000000000000024");
+		const run = () =>
+			prepareCellularActivation(UUID, f.target(), undefined, f.current, f.deps);
+		f.serialReset("refused");
+		await expect(run()).rejects.toThrow("did not retire");
+		f.age();
+		expect(await run()).toBe("blocked");
+		if (!kept) f.setQmap(1);
+		f.move("power-cycled");
+		let outcome = await run();
+		if (outcome === "pending") outcome = await run();
+		expect(outcome).toBe("ready");
+		expect(f.calls.filter((c) => c === "qmap-fix")).toHaveLength(1);
+		expect(f.calls.filter((c) => c === "serial-reset")).toHaveLength(1);
+		expect(held(f.calls).filter((call) => call === "blocked")).toHaveLength(1);
+		expect(
+			[...f.records.values()].find((record) => record.kind === "qmap")?.phase,
+		).toBe(kept ? "verified" : "blocked");
+	});
+}
 test("unqualified carrier, stale generation and unknown firmware dispatch nothing", async () => {
 	const f = fixture("000000000000003");
 	expect(

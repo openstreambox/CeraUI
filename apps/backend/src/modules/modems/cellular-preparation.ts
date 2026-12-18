@@ -108,12 +108,21 @@ export type PreparationOutcome =
 	| "preserved"
 	| "waiting-usb"
 	| "blocked";
+/**
+ * `as-is`: an earlier transaction gave this step up and nothing was sent now.
+ * The journal held the modem for that failure and someone released it, so the
+ * modem is dialled with the settings it has. Answering `blocked` again would
+ * hold it once more on every poll, with no way out on the page.
+ */
+type StepOutcome = PreparationOutcome | "as-is";
 const ready = new Map<
 	string,
 	{
 		target: CellularControlTarget;
 		identity: CarrierIntentIdentity;
 		policy: string;
+		/** The initial EPS settings could not be aligned: dialled as they are. */
+		epsAsIs: boolean;
 	}
 >();
 const profileKey = (identity: CarrierIntentIdentity) =>
@@ -234,7 +243,7 @@ export async function automaticProfileConnectionFlags(
 async function prepareUnit(
 	target: CellularControlTarget,
 	deps: CellularPreparationDeps,
-): Promise<PreparationOutcome> {
+): Promise<StepOutcome> {
 	const quirk = resolveTransportQuirk(target.identity);
 	if (quirk?.owner !== "network-manager") return "preserved";
 	if (!quirk.qmapReadback) return "ready";
@@ -243,7 +252,10 @@ async function prepareUnit(
 	let record = await deps.read(key);
 	if (record && record.kind !== "qmap")
 		throw new Error("Unexpected preparation authority");
-	if (record?.phase === "blocked") return "blocked";
+	// A modem that came back since is read again: the write may have held and only
+	// its reset failed. The failed write itself is not repeated.
+	const givenUp = record?.phase === "blocked";
+	if (givenUp && record?.epoch === epoch(target)) return "as-is";
 	if (record?.phase === "verified" && record.epoch === epoch(target))
 		return "ready";
 	if (record?.phase === "awaiting-usb" && record.epoch === epoch(target)) {
@@ -272,6 +284,10 @@ async function prepareUnit(
 		if (value === 0) {
 			await deps.write({ ...record, phase: "verified", epoch: epoch(target) });
 			return "pending";
+		}
+		if (givenUp) {
+			await deps.write({ ...record, epoch: epoch(target) });
+			return "as-is";
 		}
 		if (record.phase === "awaiting-usb") {
 			await deps.write({ ...record, phase: "blocked" });
@@ -312,7 +328,7 @@ async function prepareEps(
 	target: CellularControlTarget,
 	policy: CarrierPolicy | undefined,
 	deps: CellularPreparationDeps,
-): Promise<PreparationOutcome> {
+): Promise<StepOutcome> {
 	if (!resolveTransportQuirk(target.identity)?.qmapReadback || !policy)
 		return "ready";
 	if (!target.initialEps) return "blocked";
@@ -321,7 +337,7 @@ async function prepareEps(
 	let record = await deps.read(key);
 	if (record && record.kind !== "eps")
 		throw new Error("Unexpected preparation authority");
-	if (record?.phase === "blocked") return "blocked";
+	const givenUp = record?.phase === "blocked";
 	if (record?.phase === "awaiting-usb" && record.epoch === epoch(target)) {
 		if (deps.now() >= record.started && deps.now() - record.started < 75_000)
 			return "waiting-usb";
@@ -357,6 +373,7 @@ async function prepareEps(
 			await deps.write({ ...record, desired, phase: "verified" });
 		return "ready";
 	}
+	if (givenUp) return "as-is";
 	if (decision === "blocked") {
 		await deps.write({ ...record, phase: "blocked" });
 		return "blocked";
@@ -385,7 +402,8 @@ async function prepareEps(
 		await deps.write({ ...record, phase: "baseline", attempted: false });
 		return "pending";
 	}
-	if (!(await deps.reset(target))) {
+	// A modem that left without answering did reset; its return is read back.
+	if (!(await deps.reset(target)) && (await deps.present(target))) {
 		await deps.write({ ...attempt, phase: "blocked" });
 		return "blocked";
 	}
@@ -419,6 +437,7 @@ export async function prepareCellularActivation(
 		(await automatic(uuid, target, deps)) &&
 		(!quirk.qmapReadback ||
 			!policy ||
+			cached.epsAsIs ||
 			decideInitialEps(
 				target.initialEps,
 				{ apn: policy.apn, family: policy.requestFamily },
@@ -430,6 +449,7 @@ export async function prepareCellularActivation(
 	)
 		return "ready";
 	ready.delete(uuid);
+	let epsAsIs = false;
 
 	if (
 		!(await automatic(uuid, target, deps)) ||
@@ -457,16 +477,17 @@ export async function prepareCellularActivation(
 			const taken = await takeProfile(uuid, target, current, deps, policy);
 			if (taken !== "ready")
 				return { confirmed: taken !== "blocked", value: taken };
-			let outcome = await prepareUnit(target, deps);
+			const unit = await prepareUnit(target, deps);
 			// Inhibition deliberately removes the MM object. Release and let its fresh
 			// subscription/transport projection reappear before any initial-EPS request.
-			if (outcome !== "ready")
-				return { confirmed: outcome !== "blocked", value: outcome };
+			if (unit !== "ready" && unit !== "as-is")
+				return { confirmed: unit !== "blocked", value: unit };
 			if (!(await current()) || !(await deps.present(target)))
 				return { confirmed: true, value: "pending" as PreparationOutcome };
-			outcome = await prepareEps(target, policy, deps);
-			if (outcome !== "ready")
-				return { confirmed: outcome !== "blocked", value: outcome };
+			const eps = await prepareEps(target, policy, deps);
+			if (eps !== "ready" && eps !== "as-is")
+				return { confirmed: eps !== "blocked", value: eps };
+			epsAsIs = eps === "as-is";
 			if (quirk.rawIpBeforeCall) {
 				const raw = await deps.raw(target);
 				if (raw === undefined)
@@ -504,6 +525,7 @@ export async function prepareCellularActivation(
 			target,
 			identity: { uuid, deviceId: target.deviceId, simId: target.simId },
 			policy: policy?.key ?? "unknown",
+			epsAsIs,
 		});
 	return result.value;
 }
@@ -537,6 +559,7 @@ export async function automaticActivationReady(uuid: string): Promise<boolean> {
 		return false;
 	if (
 		selection.state === "recognized" &&
+		!grant.epsAsIs &&
 		resolveTransportQuirk(fresh.identity)?.qmapReadback &&
 		decideInitialEps(
 			fresh.initialEps,
