@@ -2,11 +2,14 @@ import { describe, expect, test } from "bun:test";
 
 import {
 	ATTACH_DEADLINE_MS,
+	ATTACH_PREPARE_MIN_MS,
 	ATTACH_REGISTER_WAIT_MS,
 	ATTACH_STEP_MS,
 	type AttachApnDeps,
 	type AttachApnRead,
 	type AttachPlan,
+	type AttachSetResult,
+	type AutoconnectHold,
 	prepareAttachApn,
 	RESTART_STEPS,
 	releaseAttachHold,
@@ -29,9 +32,10 @@ function fake(
 	opts: {
 		readonly states?: ReadonlyArray<string | undefined>;
 		readonly first?: AttachApnRead | undefined;
-		readonly autoconnect?: "yes" | "no" | "fails";
+		readonly hold?: AutoconnectHold | "throws";
+		readonly released?: boolean | "throws";
 		readonly profileApn?: string | undefined;
-		readonly set?: boolean | "throws";
+		readonly set?: AttachSetResult | "throws";
 		readonly setTakesMs?: number;
 		readonly clock?: { t: number };
 	} = {},
@@ -58,17 +62,19 @@ function fake(
 			},
 			holdAutoconnect: async (port) => {
 				journal.push(`hold:${port}`);
-				if (opts.autoconnect === "fails") throw new Error("device read failed");
-				return (opts.autoconnect ?? "yes") === "yes";
+				if (opts.hold === "throws") throw new Error("device read failed");
+				return opts.hold ?? "held";
 			},
 			releaseAutoconnect: async (port) => {
 				journal.push(`release:${port}`);
+				if (opts.released === "throws") throw new Error("device set failed");
+				return opts.released ?? true;
 			},
 			setAttachProfile: async (_device, apn, family, timeoutMs) => {
 				journal.push(`set:${apn}:${family}:${timeoutMs}`);
 				clock.t += opts.setTakesMs ?? 0;
 				if (opts.set === "throws") throw new Error("write failed");
-				return opts.set ?? true;
+				return opts.set ?? "ok";
 			},
 			sleep: async (ms) => {
 				journal.push(`sleep:${ms}`);
@@ -88,7 +94,12 @@ const plan = (state: string, extra: Partial<AttachPlan> = {}): AttachPlan =>
 		...extra,
 	}) as AttachPlan;
 
-const AT = { takenDown: false, deadlineAt: ATTACH_DEADLINE_MS };
+const AT = {
+	takenDown: false,
+	apnChanged: true,
+	deadlineAt: ATTACH_DEADLINE_MS,
+};
+const SET = `set:internet:ipv4:${ATTACH_STEP_MS.set}`;
 
 describe("what a save reads and holds before its profile write", () => {
 	test("an FM350 ModemManager takes the write on: its device autoconnect is held", async () => {
@@ -100,73 +111,119 @@ describe("what a save reads and holds before its profile write", () => {
 			"connecting",
 		]) {
 			const { deps, journal } = fake({ states: [state] });
-			expect(await prepareAttachApn(2, true, deps)).toEqual({
-				kind: "plan",
-				device: 2,
-				state,
-				family: "ipv4",
-				heldPort: "ttyUSB7",
-			});
+			expect(await prepareAttachApn(2, true, ATTACH_DEADLINE_MS, deps)).toEqual(
+				{
+					kind: "plan",
+					device: 2,
+					state,
+					family: "ipv4",
+					heldPort: "ttyUSB7",
+				},
+			);
 			expect(journal).toEqual(["read", "hold:ttyUSB7"]);
 		}
 	});
 
-	test("a device whose autoconnect was off already, or could not be set, is not given back", async () => {
-		for (const autoconnect of ["no", "fails"] as const) {
-			const { deps, journal } = fake({ autoconnect });
-			const got = await prepareAttachApn(2, true, deps);
-			expect(got).toEqual({
-				kind: "plan",
-				device: 2,
-				state: "searching",
-				family: "ipv4",
-			});
+	test("a device whose autoconnect was off already is not given back", async () => {
+		const { deps, journal } = fake({ hold: "none" });
+		const got = await prepareAttachApn(2, true, ATTACH_DEADLINE_MS, deps);
+		expect(got).toEqual({
+			kind: "plan",
+			device: 2,
+			state: "searching",
+			family: "ipv4",
+		});
+		expect(await releaseAttachHold(got, deps)).toBe(true);
+		expect(journal).toEqual(["read", "hold:ttyUSB7"]);
+	});
+
+	test("a hold that could not be confirmed, or failed, is given back all the same", async () => {
+		for (const hold of ["unconfirmed", "throws"] as const) {
+			const { deps, journal } = fake({ hold });
+			const got = await prepareAttachApn(2, true, ATTACH_DEADLINE_MS, deps);
+			expect(got?.kind === "plan" && got.heldPort).toBe("ttyUSB7");
 			await releaseAttachHold(got, deps);
-			expect(journal).toEqual(["read", "hold:ttyUSB7"]);
+			expect(journal).toEqual(["read", "hold:ttyUSB7", "release:ttyUSB7"]);
 		}
 	});
 
 	test("no primary port, or one that is no device name, takes no hold", async () => {
 		for (const primaryPort of [undefined, "", "tty USB7", "../x"]) {
 			const { deps, journal } = fake({ first: { ...FM350, primaryPort } });
-			const got = await prepareAttachApn(2, true, deps);
+			const got = await prepareAttachApn(2, true, ATTACH_DEADLINE_MS, deps);
 			expect(got?.kind).toBe("plan");
 			expect(got && "heldPort" in got).toBe(false);
 			expect(journal).toEqual(["read"]);
 		}
 	});
 
-	test("the held device is given back once", async () => {
+	test("the held device is given back once, and a release not read back is reported", async () => {
 		const { deps, journal } = fake();
-		const got = await prepareAttachApn(2, true, deps);
-		await releaseAttachHold(got, deps);
+		const got = await prepareAttachApn(2, true, ATTACH_DEADLINE_MS, deps);
+		expect(await releaseAttachHold(got, deps)).toBe(true);
 		expect(journal).toEqual(["read", "hold:ttyUSB7", "release:ttyUSB7"]);
+		for (const released of [false, "throws"] as const) {
+			const lost = fake({ released });
+			const held = await prepareAttachApn(
+				2,
+				true,
+				ATTACH_DEADLINE_MS,
+				lost.deps,
+			);
+			expect(await releaseAttachHold(held, lost.deps)).toBe(false);
+		}
 	});
 
 	test("another model, or a state no attach APN changes, is left alone", async () => {
 		const other = fake({ first: { ...FM350, model: "RM520N-GL" } });
-		expect(await prepareAttachApn(2, false, other.deps)).toBeUndefined();
+		expect(
+			await prepareAttachApn(2, false, ATTACH_DEADLINE_MS, other.deps),
+		).toBeUndefined();
 		expect(other.journal).toEqual(["read"]);
 		for (const state of ["disabled", "enabling", "locked", "failed"]) {
 			const { deps, journal } = fake({ states: [state] });
-			expect(await prepareAttachApn(2, true, deps)).toBeUndefined();
+			expect(
+				await prepareAttachApn(2, true, ATTACH_DEADLINE_MS, deps),
+			).toBeUndefined();
 			expect(journal).toEqual(["read"]);
 		}
 	});
 
 	test("an FM350 row whose modem could not be read is reported, another row is not", async () => {
 		const row = fake({ first: undefined });
-		expect(await prepareAttachApn(2, true, row.deps)).toEqual({
-			kind: "unread",
-		});
+		expect(
+			await prepareAttachApn(2, true, ATTACH_DEADLINE_MS, row.deps),
+		).toEqual({ kind: "unread" });
 		const unnamed = fake({ first: undefined });
-		expect(await prepareAttachApn(2, false, unnamed.deps)).toBeUndefined();
+		expect(
+			await prepareAttachApn(2, false, ATTACH_DEADLINE_MS, unnamed.deps),
+		).toBeUndefined();
+	});
+
+	test("a save without the time for the whole attach part reads and holds nothing", async () => {
+		const clock = { t: ATTACH_DEADLINE_MS - ATTACH_PREPARE_MIN_MS + 1 };
+		const row = fake({ clock });
+		const got = await prepareAttachApn(2, true, ATTACH_DEADLINE_MS, row.deps);
+		expect(got).toEqual({ kind: "late" });
+		expect(row.journal).toEqual([]);
+		expect(await repairAttachApn(got as AttachPlan, "c", AT, row.deps)).toEqual(
+			{
+				ok: false,
+				step: "time",
+			},
+		);
+		expect(await releaseAttachHold(got, row.deps)).toBe(true);
+		expect(row.journal).toEqual([]);
+		const unnamed = fake({ clock });
+		expect(
+			await prepareAttachApn(2, false, ATTACH_DEADLINE_MS, unnamed.deps),
+		).toBeUndefined();
 	});
 
 	test("an ip type ModemManager did not report is written as ipv4", async () => {
 		for (const family of [undefined, "--", "ipv4v6"]) {
 			const { deps } = fake({ first: { ...FM350, family } });
-			const got = await prepareAttachApn(2, true, deps);
+			const got = await prepareAttachApn(2, true, ATTACH_DEADLINE_MS, deps);
 			expect(got?.kind === "plan" && got.family).toBe(
 				family === "ipv4v6" ? "ipv4v6" : "ipv4",
 			);
@@ -175,14 +232,18 @@ describe("what a save reads and holds before its profile write", () => {
 });
 
 describe("the attach write after the profile write", () => {
-	test("writes profile 0 and waits for the registration", async () => {
-		const { deps, journal } = fake({ states: ["searching", "registered"] });
+	test("reads the modem again, writes profile 0 and waits for the registration", async () => {
+		const { deps, journal } = fake({
+			states: ["searching", "searching", "registered"],
+		});
 		expect(await repairAttachApn(plan("searching"), "c", AT, deps)).toEqual({
 			ok: true,
+			registered: true,
 		});
 		expect(journal).toEqual([
 			"profile",
-			`set:internet:ipv4:${ATTACH_STEP_MS.set}`,
+			"read",
+			SET,
 			"read",
 			"sleep:1000",
 			"read",
@@ -206,35 +267,78 @@ describe("the attach write after the profile write", () => {
 				{ ...AT, takenDown: true },
 				deps,
 			),
-		).toEqual({ ok: true });
-		expect(journal[1]).toBe(`set:internet:ipv4:${ATTACH_STEP_MS.set}`);
+		).toEqual({ ok: true, registered: true });
+		expect(journal.slice(0, 3)).toEqual(["profile", "read", SET]);
 	});
 
-	test("a registered modem gets the write too: its next dial needs the same APN", async () => {
+	test("a modem shown connecting or connected right before the write is busy: nothing written", async () => {
+		for (const state of ["connecting", "connected", "disabling", "enabling"]) {
+			const { deps, journal } = fake({ states: [state] });
+			expect(
+				await repairAttachApn(
+					plan("connected"),
+					"c",
+					{ ...AT, takenDown: true },
+					deps,
+				),
+			).toEqual({ ok: false, step: "busy" });
+			expect(journal).toEqual(["profile", "read"]);
+		}
+	});
+
+	test("a registered modem gets the write when the save changed the APN", async () => {
 		const { deps, journal } = fake({ states: ["registered"] });
 		expect(await repairAttachApn(plan("registered"), "c", AT, deps)).toEqual({
 			ok: true,
+			registered: true,
 		});
-		expect(journal).toEqual([
-			"profile",
-			`set:internet:ipv4:${ATTACH_STEP_MS.set}`,
-			"read",
-		]);
+		expect(journal).toEqual(["profile", "read", SET, "read"]);
 	});
 
-	test("no APN to write: a registered modem dials as before, a searching one is reported", async () => {
+	test("a save that changed no APN writes only to a modem off the network", async () => {
+		const unchanged = { ...AT, apnChanged: false };
+		const registered = fake({ states: ["registered"] });
+		expect(
+			await repairAttachApn(
+				plan("registered"),
+				"c",
+				unchanged,
+				registered.deps,
+			),
+		).toBeUndefined();
+		expect(registered.journal).toEqual([]);
+		const takenDown = fake({ states: ["registered"] });
+		expect(
+			await repairAttachApn(
+				plan("connected"),
+				"c",
+				{ ...unchanged, takenDown: true },
+				takenDown.deps,
+			),
+		).toBeUndefined();
+		expect(takenDown.journal).toEqual(["profile", "read"]);
+		for (const state of ["searching", "enabled"]) {
+			const off = fake({ states: [state, state, "registered"] });
+			expect(
+				await repairAttachApn(plan(state), "c", unchanged, off.deps),
+			).toEqual({ ok: true, registered: true });
+			expect(off.journal).toContain(SET);
+		}
+	});
+
+	test("no APN to write: a registered modem dials as before, one off the network is reported", async () => {
 		for (const apn of ["", "inter net", "a,ip-type=ipv6"]) {
-			const registered = fake({ profileApn: apn });
+			const registered = fake({ profileApn: apn, states: ["registered"] });
 			expect(
 				await repairAttachApn(plan("registered"), "c", AT, registered.deps),
 			).toBeUndefined();
 			for (const state of ["searching", "enabled"]) {
-				const { deps, journal } = fake({ profileApn: apn });
+				const { deps, journal } = fake({ profileApn: apn, states: [state] });
 				expect(await repairAttachApn(plan(state), "c", AT, deps)).toEqual({
 					ok: false,
 					step: "apn",
 				});
-				expect(journal).toEqual(["profile"]);
+				expect(journal).toEqual(["profile", "read"]);
 			}
 		}
 	});
@@ -250,74 +354,93 @@ describe("the attach write after the profile write", () => {
 			await repairAttachApn(plan("searching"), "c", AT, profile.deps),
 		).toEqual({ ok: false, step: "read" });
 		expect(profile.journal).toEqual(["profile"]);
+		const again = fake({ states: [undefined] });
+		expect(
+			await repairAttachApn(plan("searching"), "c", AT, again.deps),
+		).toEqual({ ok: false, step: "read" });
+		expect(again.journal).toEqual(["profile", "read"]);
 	});
 
-	test("the write gets what is left of the save's time, and is not started on too little", async () => {
-		const clock = { t: ATTACH_DEADLINE_MS - 20_000 };
-		const short = fake({ clock, states: ["registered"] });
-		await repairAttachApn(plan("searching"), "c", AT, short.deps);
-		expect(short.journal[1]).toBe("set:internet:ipv4:20000");
+	test("the write always gets its full time, and is not started without it and the least wait", async () => {
+		const enough = fake({
+			clock: {
+				t: ATTACH_DEADLINE_MS - ATTACH_STEP_MS.set - ATTACH_STEP_MS.registerMin,
+			},
+			states: ["searching", "searching", "registered"],
+		});
+		await repairAttachApn(plan("searching"), "c", AT, enough.deps);
+		expect(enough.journal[2]).toBe(SET);
 
 		const none = fake({
-			clock: { t: ATTACH_DEADLINE_MS - ATTACH_STEP_MS.setMin + 1 },
+			clock: {
+				t:
+					ATTACH_DEADLINE_MS -
+					ATTACH_STEP_MS.set -
+					ATTACH_STEP_MS.registerMin +
+					1,
+			},
 		});
 		expect(
 			await repairAttachApn(plan("searching"), "c", AT, none.deps),
 		).toEqual({ ok: false, step: "time" });
-		expect(none.journal).toEqual(["profile"]);
+		expect(none.journal).toEqual(["profile", "read"]);
 	});
 
-	test("a write that failed, threw or got no answer is a set failure, with no wait", async () => {
-		for (const set of [false, "throws"] as const) {
+	test("a refused or failed write is reported as refused, with no wait and no restart", async () => {
+		for (const set of ["refused", "throws"] as const) {
 			const { deps, journal } = fake({ set });
 			expect(await repairAttachApn(plan("searching"), "c", AT, deps)).toEqual({
 				ok: false,
-				step: "set",
+				step: "refused",
 			});
-			expect(journal).toEqual([
-				"profile",
-				`set:internet:ipv4:${ATTACH_STEP_MS.set}`,
-			]);
+			expect(journal).toEqual(["profile", "read", SET]);
+		}
+		expect(RESTART_STEPS.has("refused")).toBe(false);
+	});
+
+	test("a write with no answer, or still detached, is checked for a bearer before its restart", async () => {
+		for (const set of ["silent", "detached"] as const) {
+			for (const after of ["searching", "registered", undefined]) {
+				const { deps, journal } = fake({ set, states: ["searching", after] });
+				expect(await repairAttachApn(plan("searching"), "c", AT, deps)).toEqual(
+					{ ok: false, step: set },
+				);
+				expect(journal).toEqual(["profile", "read", SET, "read"]);
+			}
+			for (const after of ["connecting", "connected"]) {
+				const { deps } = fake({ set, states: ["searching", after] });
+				expect(await repairAttachApn(plan("searching"), "c", AT, deps)).toEqual(
+					{ ok: false, step: "busy" },
+				);
+			}
 		}
 	});
 
-	test("still not registered when the wait is over is a register failure", async () => {
+	test("a confirmed attach that ModemManager does not show registered in time is no failure", async () => {
 		const { deps, journal } = fake({ states: ["searching"] });
 		expect(await repairAttachApn(plan("searching"), "c", AT, deps)).toEqual({
-			ok: false,
-			step: "register",
+			ok: true,
+			registered: false,
 		});
 		expect(journal.filter((step) => step === "read").length).toBe(
-			ATTACH_REGISTER_WAIT_MS / 1000,
+			1 + ATTACH_REGISTER_WAIT_MS / 1000,
 		);
 	});
 
-	test("the wait ends with the save's time, after a long write", async () => {
+	test("the wait ends with the save's time, and never gets less than its least", async () => {
 		const clock = { t: 0 };
-		const { deps, journal } = fake({
+		const { deps } = fake({
 			clock,
 			states: ["searching"],
 			setTakesMs: ATTACH_DEADLINE_MS - 3000,
 		});
 		expect(await repairAttachApn(plan("searching"), "c", AT, deps)).toEqual({
-			ok: false,
-			step: "register",
+			ok: true,
+			registered: false,
 		});
-		expect(journal.filter((step) => step === "read").length).toBe(3);
-		expect(clock.t).toBe(ATTACH_DEADLINE_MS);
-	});
-
-	test("a write that used up the save's time is not waited on", async () => {
-		const clock = { t: 0 };
-		const { deps, journal } = fake({
-			clock,
-			setTakesMs: ATTACH_DEADLINE_MS,
-		});
-		expect(await repairAttachApn(plan("searching"), "c", AT, deps)).toEqual({
-			ok: false,
-			step: "register",
-		});
-		expect(journal).not.toContain("read");
+		expect(clock.t).toBe(
+			ATTACH_DEADLINE_MS - 3000 + ATTACH_STEP_MS.registerMin,
+		);
 	});
 
 	test("the ip type goes with the write", async () => {
@@ -328,11 +451,11 @@ describe("the attach write after the profile write", () => {
 			AT,
 			deps,
 		);
-		expect(journal[1]).toBe(`set:internet:ipv4v6:${ATTACH_STEP_MS.set}`);
+		expect(journal[2]).toBe(`set:internet:ipv4v6:${ATTACH_STEP_MS.set}`);
 	});
 
-	test("only the write and the registration steps lead to a restart", () => {
-		expect([...RESTART_STEPS].sort()).toEqual(["register", "set"]);
+	test("only a write with no answer or a module still detached leads to a restart", () => {
+		expect([...RESTART_STEPS].sort()).toEqual(["detached", "silent"]);
 	});
 });
 

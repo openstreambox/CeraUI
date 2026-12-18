@@ -8,13 +8,16 @@
  * so it stays off the network: measured on a ROCK 5B+, it searched for as long
  * as it was watched, and ModemManager can keep showing it registered.
  *
- * A save on an FM350 therefore writes the saved APN into context 0 itself,
- * through ModemManager's profile manager, before it dials. The patched
- * ModemManager plugin checks the attach state right after that write and,
- * when the module is detached, cycles the radio under its operation lock, so
- * the module attaches again with the new APN; the write returns once that is
- * done. A save then waits for the registration and dials once. The write is
- * accepted while the modem is enabled, searching or registered.
+ * A save on an FM350 that changes the APN, or finds the modem off the
+ * network, therefore writes the saved APN into context 0 itself, through
+ * ModemManager's profile manager, before it dials. The patched ModemManager
+ * plugin reads the attach state under its operation lock right after that
+ * write and, when the module answers that it is detached, cycles the radio
+ * once, so the module attaches again with the new APN. The write succeeds
+ * only when the module confirmed the attach; otherwise its error says whether
+ * the module gave no answer, stayed detached, or was not checked. A save then
+ * waits for ModemManager's state to show the registration and dials once.
+ * The write is accepted while the modem is enabled, searching or registered.
  *
  * NetworkManager dials a profile that is free to autoconnect the moment it is
  * written, and that dial starts a registration whose network search holds the
@@ -24,11 +27,17 @@
  * runtime setting of the device, so a restart of NetworkManager or of the
  * board drops it.
  *
- * When the write cannot be made (no answer in time: the AT port is silent or
- * held) or the modem is still not registered afterwards, the module is
- * restarted, where a restart is qualified for its USB device
- * (`usb-modem-restart.ts`). A modem that is not registered is never dialled
- * from here.
+ * Only a write that got no answer (the AT port is silent or held) or that
+ * left the module detached after the radio cycle restarts the module, where a
+ * restart is qualified for its USB device (`usb-modem-restart.ts`), and only
+ * while ModemManager does not show the modem connecting or connected. A write
+ * ModemManager refused (wrong state, a bearer on the profile, not checked)
+ * restarts nothing. A modem that is not registered is never dialled from here.
+ *
+ * Two writes succeed without the check: one whose profile already holds the
+ * same values (ModemManager skips the store), and one the plugin lets through
+ * while a bearer is on its way up. A save then sees the registration as
+ * ModemManager shows it.
  */
 
 /** What a save reads of the modem before its profile write. */
@@ -46,22 +55,47 @@ export interface AttachApnRead {
 export type AttachApnFamily = "ipv4" | "ipv6" | "ipv4v6";
 
 /**
+ * How a profile write ended: `ok` when the module confirmed its attach,
+ * `silent` when nothing answered in time, `detached` when the module was
+ * still detached after the radio cycle, `refused` for any other failure.
+ */
+export type AttachSetResult = "ok" | "silent" | "detached" | "refused";
+
+/**
  * Where a repair stopped: `read` when the modem or the profile could not be
  * read, `apn` when the profile has no APN the write takes, `time` when the
- * save had no time left for the write, `set` when the write failed or got no
- * answer in time, `register` when the modem was not registered afterwards.
+ * save had no time left for the write, `busy` when ModemManager showed the
+ * modem connecting, connected or in a state that takes no write, and the
+ * failed write's own `silent`, `detached` or `refused`.
  */
-export type AttachApnStep = "read" | "apn" | "time" | "set" | "register";
+export type AttachApnStep =
+	| "read"
+	| "apn"
+	| "time"
+	| "busy"
+	| Exclude<AttachSetResult, "ok">;
 
 export type AttachApnResult =
-	| { readonly ok: true }
+	/**
+	 * Written, with the attach confirmed. `registered` is false when
+	 * ModemManager did not show the registration within the save's wait.
+	 */
+	| { readonly ok: true; readonly registered: boolean }
 	| { readonly ok: false; readonly step: AttachApnStep };
 
-/** The steps a restart is the fallback for: the write or the attach did not happen. */
+/** The steps a restart is the fallback for: the module gave no answer or stayed detached. */
 export const RESTART_STEPS: ReadonlySet<AttachApnStep> = new Set([
-	"set",
-	"register",
+	"silent",
+	"detached",
 ]);
+
+/**
+ * NetworkManager's autoconnect on the modem's device: `held` when this save
+ * turned it off and read it back off, `unconfirmed` when it asked for that
+ * and could not confirm it (given back all the same), `none` when nothing
+ * was taken: it was off already, or could not be read.
+ */
+export type AutoconnectHold = "held" | "unconfirmed" | "none";
 
 export interface AttachApnDeps {
 	/** `undefined`: the modem could not be read. */
@@ -72,19 +106,19 @@ export interface AttachApnDeps {
 	 */
 	readonly profileApn: (connection: string) => Promise<string | undefined>;
 	/**
-	 * Hold NetworkManager's autoconnect on this device. True only when this
-	 * call turned it off: a device whose autoconnect was off already is left
-	 * as it is, and so is one this could not read or set.
+	 * Hold NetworkManager's autoconnect on this device. A device whose
+	 * autoconnect was off already is left as it is.
 	 */
-	readonly holdAutoconnect: (port: string) => Promise<boolean>;
-	readonly releaseAutoconnect: (port: string) => Promise<void>;
+	readonly holdAutoconnect: (port: string) => Promise<AutoconnectHold>;
+	/** Turn it back on; false when it could not be read back on. */
+	readonly releaseAutoconnect: (port: string) => Promise<boolean>;
 	/** Profile 0 through ModemManager's profile manager, bounded by `timeoutMs`. */
 	readonly setAttachProfile: (
 		device: number,
 		apn: string,
 		family: AttachApnFamily,
 		timeoutMs: number,
-	) => Promise<boolean>;
+	) => Promise<AttachSetResult>;
 	readonly sleep: (ms: number) => Promise<void>;
 	readonly now: () => number;
 }
@@ -107,16 +141,32 @@ const FAMILIES = new Set<string>(["ipv4", "ipv6", "ipv4v6"]);
 export const ATTACH_STEP_MS = {
 	read: 3000,
 	profile: 5000,
-	/** Each of the two `nmcli device` calls of the hold. */
+	/** Each of the three `nmcli device` calls of the hold: read, set, read back. */
 	hold: 3000,
 	/**
-	 * The profile write: the store itself, the plugin's attach check (3 s) and
-	 * its radio cycle (at most 27 s), with room for a command queued ahead.
+	 * The profile write: the store itself and the plugin's check, which holds
+	 * the operation lock for at most 35 s (attach read, radio cycle, attach
+	 * polls), with room for a command queued ahead. Always given in full.
 	 */
 	set: 45_000,
-	/** Less than this left, the write is not started. */
-	setMin: 10_000,
+	/** The least wait for the registration a write is started with. */
+	registerMin: 5000,
 } as const;
+
+/** Less than this left at the write, it is not started. */
+const SET_MIN_MS = ATTACH_STEP_MS.set + ATTACH_STEP_MS.registerMin;
+
+/**
+ * Less than this left before the first read, the save does no attach part at
+ * all: the reads and the hold, the profile and state reads, and the write
+ * with its least wait, each at its bound.
+ */
+export const ATTACH_PREPARE_MIN_MS =
+	ATTACH_STEP_MS.read +
+	3 * ATTACH_STEP_MS.hold +
+	ATTACH_STEP_MS.profile +
+	ATTACH_STEP_MS.read +
+	SET_MIN_MS;
 
 /**
  * How long after the start of a save its attach part has to end, the wait for
@@ -138,11 +188,13 @@ export type AttachPlan =
 			readonly device: number;
 			readonly state: string;
 			readonly family: AttachApnFamily;
-			/** Set when this save holds the device's autoconnect. */
+			/** Set when this save asked for the device's autoconnect to be off. */
 			readonly heldPort?: string | undefined;
 	  }
 	/** An FM350 by its row that could not be read: reported, nothing written. */
-	| { readonly kind: "unread" };
+	| { readonly kind: "unread" }
+	/** Too little of the save's time left to start: reported, nothing read or written. */
+	| { readonly kind: "late" };
 
 /**
  * Read the modem before the profile write, and hold NetworkManager's
@@ -153,8 +205,13 @@ export type AttachPlan =
 export async function prepareAttachApn(
 	device: number,
 	rowIsFm350: boolean,
+	deadlineAt: number,
 	deps: AttachApnDeps,
 ): Promise<AttachPlan | undefined> {
+	if (deadlineAt - deps.now() < ATTACH_PREPARE_MIN_MS) {
+		// Read nothing: a modem whose row names another model is left alone.
+		return rowIsFm350 ? { kind: "late" } : undefined;
+	}
 	const read = await deps.read(device).catch(() => undefined);
 	if (read === undefined) return rowIsFm350 ? { kind: "unread" } : undefined;
 	if (read.model.trim() !== FM350_MODEL) return undefined;
@@ -164,69 +221,97 @@ export async function prepareAttachApn(
 			? (read.family as AttachApnFamily)
 			: "ipv4";
 	const port = read.primaryPort?.trim();
-	const held =
+	const hold: AutoconnectHold =
 		port !== undefined && PORT_PATTERN.test(port)
-			? await deps.holdAutoconnect(port).catch(() => false)
-			: false;
+			? await deps
+					.holdAutoconnect(port)
+					.catch((): AutoconnectHold => "unconfirmed")
+			: "none";
 	return {
 		kind: "plan",
 		device,
 		state: read.state,
 		family,
-		...(held ? { heldPort: port } : {}),
+		...(hold !== "none" ? { heldPort: port } : {}),
 	};
 }
 
-/** Give back the hold `prepareAttachApn` took, if it took one. */
+/**
+ * Give back the hold `prepareAttachApn` took, if it took one. False when it
+ * took one and autoconnect could not be read back on.
+ */
 export async function releaseAttachHold(
 	plan: AttachPlan | undefined,
 	deps: AttachApnDeps,
-): Promise<void> {
-	if (plan?.kind !== "plan" || plan.heldPort === undefined) return;
-	await deps.releaseAutoconnect(plan.heldPort).catch(() => undefined);
+): Promise<boolean> {
+	if (plan?.kind !== "plan" || plan.heldPort === undefined) return true;
+	return deps.releaseAutoconnect(plan.heldPort).catch(() => false);
 }
 
 /**
  * The write a save runs after its profile write. `undefined` when there is
  * nothing to repair: the modem was up or on its way up and this save did not
- * take it down, or NetworkManager picks the APN of a registered modem.
+ * take it down, the save changed no APN and the modem is registered, or
+ * NetworkManager picks the APN of a registered modem.
  */
 export async function repairAttachApn(
 	plan: AttachPlan,
 	connection: string,
-	opts: { readonly takenDown: boolean; readonly deadlineAt: number },
+	opts: {
+		readonly takenDown: boolean;
+		/** The save changed the APN the profile dials with, or who picks it. */
+		readonly apnChanged: boolean;
+		readonly deadlineAt: number;
+	},
 	deps: AttachApnDeps,
 ): Promise<AttachApnResult | undefined> {
 	if (plan.kind === "unread") return { ok: false, step: "read" };
+	if (plan.kind === "late") return { ok: false, step: "time" };
 	if (ACTIVE.has(plan.state) && !opts.takenDown) return undefined;
+	if (!opts.apnChanged && plan.state === "registered" && !opts.takenDown)
+		return undefined;
 	const apn = await deps.profileApn(connection).catch(() => undefined);
 	if (apn === undefined) return { ok: false, step: "read" };
+	// Read again right before the write: the save took time since the first
+	// read, a take-down may have done nothing, and NetworkManager may have
+	// started a dial of its own.
+	const now = await deps.read(plan.device).catch(() => undefined);
+	if (now === undefined) return { ok: false, step: "read" };
+	if (!WRITABLE.has(now.state)) return { ok: false, step: "busy" };
+	const offNetwork = now.state !== "registered";
+	if (!opts.apnChanged && !offNetwork) return undefined;
 	if (!APN_PATTERN.test(apn)) {
-		// No APN to write. A modem that was registered dials as before.
-		return plan.state === "enabled" || plan.state === "searching"
-			? { ok: false, step: "apn" }
-			: undefined;
+		// No APN to write. A modem that is registered dials as before.
+		return offNetwork ? { ok: false, step: "apn" } : undefined;
 	}
-	const left = opts.deadlineAt - deps.now();
-	if (left < ATTACH_STEP_MS.setMin) return { ok: false, step: "time" };
+	if (opts.deadlineAt - deps.now() < SET_MIN_MS)
+		return { ok: false, step: "time" };
 	const written = await deps
-		.setAttachProfile(
-			plan.device,
-			apn,
-			plan.family,
-			Math.min(ATTACH_STEP_MS.set, left),
-		)
-		.catch(() => false);
-	if (!written) return { ok: false, step: "set" };
-	const waitMs = Math.min(
-		ATTACH_REGISTER_WAIT_MS,
+		.setAttachProfile(plan.device, apn, plan.family, ATTACH_STEP_MS.set)
+		.catch((): AttachSetResult => "refused");
+	if (written !== "ok") {
+		if (written === "refused") return { ok: false, step: written };
+		// A restart follows: not while ModemManager shows a bearer on its way up
+		// or up. A modem that cannot be read is left to the restart.
+		const after = await deps.read(plan.device).catch(() => undefined);
+		if (after !== undefined && ACTIVE.has(after.state))
+			return { ok: false, step: "busy" };
+		return { ok: false, step: written };
+	}
+	// The module confirmed its attach. The wait lets ModemManager's state
+	// catch up; a modem it does not show registered is not dialled, and not
+	// restarted either.
+	const waitMs = Math.max(
+		ATTACH_STEP_MS.registerMin,
 		opts.deadlineAt - deps.now(),
 	);
-	const registered =
-		waitMs > 0 && (await waitForRegistration(plan.device, waitMs, deps));
-	return registered ? { ok: true } : { ok: false, step: "register" };
+	const registered = await waitForRegistration(
+		plan.device,
+		Math.min(ATTACH_REGISTER_WAIT_MS, waitMs),
+		deps,
+	);
+	return { ok: true, registered };
 }
-
 /**
  * Whether the modem is registered (or connected) within `waitMs`. No read
  * starts once the wait is over, so it ends at most one read past it.
