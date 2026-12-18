@@ -4,6 +4,7 @@
 	"live.networkIngest.subtitle": "Connectez l’émetteur au réseau correspondant à l’adresse de publication affichée dans CeraUI.",
 	"network.view.totalBandwidth": "Tout le trafic",
 	"settings.deviceHealth.cores.headlineEncoding": "Encodeur occupé",
+	"settings.dialogs.rebootConfirm": "L'appareil se déconnectera pendant environ une minute pendant son redémarrage.",
 	"settings.pairing.scanToPair": "Ou scannez ce QR code pour appairer instantanément.",
 	"wifiSelector.error.connectionFailedDescription": "Impossible de se connecter au réseau Wi-Fi. Réessayez ou choisissez un autre réseau."
 }

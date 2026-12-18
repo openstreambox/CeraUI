@@ -40,7 +40,8 @@ let { open = $bindable(false), countdownSeconds }: Props = $props();
 
 // Explicit prop wins (unit tests); else an optional window override lets e2e
 // shrink the reconnect window without waiting a real hardware reboot; else the
-// hardware default. The override is never set in production.
+// hardware default, which matches the "about a minute" the confirmation says.
+// The override is never set in production.
 function resolveCountdownSeconds(): number {
 	if (typeof countdownSeconds === 'number') return countdownSeconds;
 	const override =
@@ -48,7 +49,7 @@ function resolveCountdownSeconds(): number {
 			? (window as unknown as { __ceraRebootCountdownSeconds?: number })
 					.__ceraRebootCountdownSeconds
 			: undefined;
-	return typeof override === 'number' && override > 0 ? override : 45;
+	return typeof override === 'number' && override > 0 ? override : 60;
 }
 
 // --- Backend guard, reflected in the UI ------------------------------------

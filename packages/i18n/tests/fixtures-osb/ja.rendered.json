@@ -4,6 +4,7 @@
 	"live.networkIngest.subtitle": "配信側を、CeraUI に表示される配信先アドレスと同じネットワークに接続してください。",
 	"network.view.totalBandwidth": "すべての通信",
 	"settings.deviceHealth.cores.headlineEncoding": "エンコーダー稼働中",
+	"settings.dialogs.rebootConfirm": "再起動中、デバイスは約1分間切断されます。",
 	"settings.pairing.scanToPair": "または、このQRコードをスキャンしてすぐにペアリングします。",
 	"wifiSelector.error.connectionFailedDescription": "Wi-Fiネットワークに接続できません。もう一度試すか、別のネットワークを選んでください。"
 }

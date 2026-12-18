@@ -152,6 +152,34 @@ describe("PowerDialog — reboot countdown then still-reachable recovery", () =>
 		).toBeTruthy();
 	});
 
+	it("counts down the same minute the confirmation announced", async () => {
+		vi.useFakeTimers();
+		render(PowerDialog, { props: { open: true } });
+
+		const powerDialog = screen.getByRole("dialog", { name: POWER_TITLE });
+		await fireEvent.click(
+			within(powerDialog).getByRole("button", {
+				name: REBOOT_LABEL,
+				exact: true,
+			}),
+		);
+		const confirmDialog = screen.getByRole("dialog", { name: CONFIRM_TITLE });
+		expect(confirmDialog.textContent).toContain("about a minute");
+		await fireEvent.click(
+			within(confirmDialog).getByRole("button", {
+				name: REBOOT_LABEL,
+				exact: true,
+			}),
+		);
+		await vi.advanceTimersByTimeAsync(0);
+
+		expect(
+			screen.getByText(
+				m["settings.dialogs.rebootCountdownRemaining"]({ seconds: 60 }),
+			),
+		).toBeTruthy();
+	});
+
 	it("retries the reboot from the recovery hint", async () => {
 		vi.useFakeTimers();
 		render(PowerDialog, { props: { open: true, countdownSeconds: 2 } });

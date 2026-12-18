@@ -4,6 +4,7 @@
 	"live.networkIngest.subtitle": "Verbinde den Sender mit dem Netzwerk, zu dem die in CeraUI angezeigte Sendeadresse gehört.",
 	"network.view.totalBandwidth": "Gesamter Datenverkehr",
 	"settings.deviceHealth.cores.headlineEncoding": "Encoder belegt",
+	"settings.dialogs.rebootConfirm": "Das Gerät wird beim Neustart etwa eine Minute lang getrennt.",
 	"settings.pairing.scanToPair": "Oder scannen Sie diesen QR-Code, um sofort zu koppeln.",
 	"wifiSelector.error.connectionFailedDescription": "Verbindung zum WLAN-Netzwerk nicht möglich. Versuchen Sie es erneut oder wählen Sie ein anderes Netzwerk."
 }

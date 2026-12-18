@@ -503,6 +503,48 @@
 			"text": "编码器忙碌"
 		}
 	},
+	"settings.dialogs.rebootConfirm": {
+		"en": {
+			"upstream": "The device will disconnect for about 30 seconds while it restarts.",
+			"text": "The device will disconnect for about a minute while it restarts."
+		},
+		"ar": {
+			"upstream": "سينقطع اتصال الجهاز لمدة 30 ثانية تقريباً أثناء إعادة التشغيل.",
+			"text": "سينقطع اتصال الجهاز لمدة دقيقة تقريباً أثناء إعادة التشغيل."
+		},
+		"de": {
+			"upstream": "Das Gerät wird beim Neustart etwa 30 Sekunden lang getrennt.",
+			"text": "Das Gerät wird beim Neustart etwa eine Minute lang getrennt."
+		},
+		"es": {
+			"upstream": "El dispositivo se desconectará durante unos 30 segundos mientras se reinicia.",
+			"text": "El dispositivo se desconectará durante aproximadamente un minuto mientras se reinicia."
+		},
+		"fr": {
+			"upstream": "L'appareil se déconnectera pendant environ 30 secondes pendant son redémarrage.",
+			"text": "L'appareil se déconnectera pendant environ une minute pendant son redémarrage."
+		},
+		"hi": {
+			"upstream": "पुनः आरंभ होने के दौरान डिवाइस लगभग 30 सेकंड के लिए डिस्कनेक्ट हो जाएगा।",
+			"text": "पुनः आरंभ होने के दौरान डिवाइस लगभग एक मिनट के लिए डिस्कनेक्ट हो जाएगा।"
+		},
+		"ja": {
+			"upstream": "再起動中、デバイスは約30秒間切断されます。",
+			"text": "再起動中、デバイスは約1分間切断されます。"
+		},
+		"ko": {
+			"upstream": "재시작하는 동안 기기가 약 30초간 연결이 끊깁니다.",
+			"text": "재시작하는 동안 기기가 약 1분간 연결이 끊깁니다."
+		},
+		"pt-BR": {
+			"upstream": "O dispositivo será desconectado por cerca de 30 segundos enquanto reinicia.",
+			"text": "O dispositivo será desconectado por cerca de um minuto enquanto reinicia."
+		},
+		"zh": {
+			"upstream": "重启时设备将断开连接约 30 秒。",
+			"text": "重启时设备将断开连接约 1 分钟。"
+		}
+	},
 	"settings.networkIngest.explanation": {
 		"hi": {
 			"upstream": "भेजने वाले फ़ोन या एन्कोडर को उस नेटवर्क से जोड़ें जिसका प्रकाशन पता CeraUI में दिखता है। ईथरनेट को प्राथमिकता मिलती है (भेजने के लिए उसी नेटवर्क पर WiFi इस्तेमाल कर सकते हैं)। ईथरनेट का पता न होने पर डिवाइस का ऐसा हॉटस्पॉट इस्तेमाल किया जा सकता है जो नेटवर्क इनजेस्ट का समर्थन करता हो। अगर डिवाइस सिर्फ़ WiFi क्लाइंट के तौर पर जुड़ा है, तो प्रकाशन पता नहीं दिखेगा।",

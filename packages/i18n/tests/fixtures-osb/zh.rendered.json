@@ -4,6 +4,7 @@
 	"live.networkIngest.subtitle": "请将推流端连接到 CeraUI 所显示的推流地址所在的网络。",
 	"network.view.totalBandwidth": "全部流量",
 	"settings.deviceHealth.cores.headlineEncoding": "编码器忙碌",
+	"settings.dialogs.rebootConfirm": "重启时设备将断开连接约 1 分钟。",
 	"settings.pairing.scanToPair": "或扫描此二维码以立即配对。",
 	"wifiSelector.error.connectionFailedDescription": "无法连接到Wi-Fi网络。请重试或选择其他网络。"
 }
