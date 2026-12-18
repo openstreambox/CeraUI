@@ -1,11 +1,15 @@
 import { notifyDisruptiveActionRefused } from "./disruptive-action-refusal.ts";
 import { DisruptiveActionRefusal } from "./disruptive-action-reservation.ts";
-import { getDisruptiveActionDecision } from "./disruptive-action-runtime.ts";
+import {
+	type DisruptiveActionScope,
+	getDisruptiveActionDecision,
+} from "./disruptive-action-runtime.ts";
 
 export async function sshDisruptiveResponse(
 	effect: () => Promise<boolean>,
+	options?: { readonly scope?: DisruptiveActionScope },
 ): Promise<{ success: boolean; error?: string }> {
-	const decision = getDisruptiveActionDecision();
+	const decision = getDisruptiveActionDecision(options);
 	if (!decision.allowed) {
 		notifyDisruptiveActionRefused(decision.reason);
 		return { success: false, error: decision.reason };

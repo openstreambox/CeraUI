@@ -743,8 +743,10 @@ the remote `system.reboot`/`device.factoryReset` commands consult one
 disruptive-action gate that refuses with `update_in_progress` while package success
 is retained, OS settlement durability or replay is pending, an OS stage or `armOs`
 call is in flight, the orchestrator is in `downloading`/`committing`/
-`restarting-services`/`os-staging`/`syncing`, or current maintenance authority remains
-unsettled. A historical boot-degradation entry alone no longer refuses after
+`restarting-services`/`os-staging`/`syncing` (SSH stop, and SSH start once
+this boot's SSH hardening has succeeded, excepted for `syncing`), or current
+maintenance authority remains unsettled. A historical boot-degradation entry alone
+no longer refuses after
 validated startup, current authority and settlement durability recover. It
 also refuses `stream_liveness_unknown` before boot stream reconciliation returns.
 The former `isUpdating()` (package progress only) guard missed OS staging and the

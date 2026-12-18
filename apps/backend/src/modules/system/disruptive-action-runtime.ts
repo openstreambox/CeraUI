@@ -3,6 +3,7 @@ import { carryingTracker } from "./carrying.ts";
 import {
 	type DisruptiveActionDecision,
 	decideDisruptiveAction,
+	type UpdateBusyReason,
 } from "./disruptive-action-gate.ts";
 import {
 	type DisruptivePowerEvidence,
@@ -20,9 +21,24 @@ import {
 	isDisruptiveUpdateAuthoritySettled,
 } from "./update-orchestrator/runtime.ts";
 
+/**
+ * The one update step each scope may run beside; every other reason still
+ * refuses. The stale-service restart is itself that step. Stopping sshd, or
+ * starting it once this boot's SSH hardening has succeeded, writes nothing the
+ * local slot mirror copies, and a stream may start during that mirror too, so
+ * it need not wait the couple of minutes the first mirror after a fresh card
+ * takes. `startStopSsh` asks without the scope for any other start.
+ */
+const SCOPE_PASSES = {
+	"stale-services": "restarting-services",
+	"ssh-service": "syncing",
+} as const satisfies Record<string, UpdateBusyReason>;
+
+export type DisruptiveActionScope = keyof typeof SCOPE_PASSES;
+
 export function getDisruptiveActionDecision(options?: {
 	readonly heldBy?: symbol;
-	readonly scope?: "stale-services";
+	readonly scope?: DisruptiveActionScope;
 	readonly powerAction?: PowerAction;
 	/** This request's own read from `readDisruptivePowerEvidence`. */
 	readonly powerEvidence?: DisruptivePowerEvidence | null;
@@ -52,8 +68,8 @@ export function getDisruptiveActionDecision(options?: {
 				powerEvidence: options?.powerEvidence ?? null,
 			}).filter(
 				(reason) =>
-					options?.scope !== "stale-services" ||
-					reason !== "restarting-services",
+					options?.scope === undefined ||
+					reason !== SCOPE_PASSES[options.scope],
 			),
 			...(isUpdating() ? ["package-install" as const] : []),
 			...(isSoftwareUpdateRecoveryInconclusive()

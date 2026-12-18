@@ -997,6 +997,21 @@ SSH service/persistence and eligible stale-service restarts hold a transient
 reservation until positive blocking command completion. Stale restarts no longer
 use `--no-block`; their own settled `restarting-services` owner is exempt from
 that one phase reason, not from stream/unknown/durability or other current work.
+SSH start and stop are exempt from one phase reason the same way: `syncing`, the
+local slot mirror, which a fresh card runs for about two minutes once its first
+boot passes the health check. Start Stream is admitted during that phase too.
+Stopping sshd writes nothing the mirror copies. Starting it does not either once
+this boot's `ceralive-ssh-firstboot.service` has succeeded. `ssh.service` requires
+that oneshot, so in any other state a start would run it, and it writes sshd's
+config and host keys under `/etc/ssh`, the authorized-key links and the password
+expiry. A start is therefore exempt only while systemd reports that unit
+`active`/`exited`; a failed, unfinished or unreadable state still refuses.
+A start that must first set the account's password (it writes `/etc/shadow`)
+refuses during the mirror, and holds its reservation from before the password to
+the end of the start, so no mirror begins in between. It asks the gate again after
+the password, because a stream still can begin.
+SSH boot persistence (its `[Install]` symlink is in the copied tree) and every
+other reason still refuse.
 Positive nonzero/spawn failure permits retry. A timeout or ambiguous completion
 starts a bounded read-only systemd resolver: `Job`, `ActiveState` and `SubState`
 must show no queued/running job and a coherent settled lifecycle before service
