@@ -754,6 +754,35 @@ export async function mmReadModem(
 	}
 }
 
+/**
+ * Some fields of `mmcli -K -m <id>` as mmcli prints them, for a caller that
+ * needs one the parsed read does not carry. A field that is a list or not
+ * there is left out; `undefined` when the modem could not be read in time.
+ */
+export async function mmReadModemFields<K extends string>(
+	id: ModemId,
+	keys: ReadonlyArray<K>,
+	timeoutMs: number,
+): Promise<Partial<Record<K, string>> | undefined> {
+	try {
+		const args = ["-K", "-m", String(id)];
+		const stdout = shouldMockModems()
+			? handleMmcliCommand(args)
+			: await run(mmcliBinary, args, { timeout: timeoutMs });
+		if (!stdout) return undefined;
+		const all = mmcliParseSep(stdout);
+		const fields: Partial<Record<K, string>> = {};
+		for (const key of keys) {
+			const value = all[key];
+			if (typeof value === "string") fields[key] = value;
+		}
+		return fields;
+	} catch (err) {
+		logger.warn(`mmReadModemFields err: ${describeCliError(err)}`);
+		return undefined;
+	}
+}
+
 export async function mmGetModem(id: ModemId) {
 	const read = await mmReadModem(id);
 	return read.ok ? read.info : undefined;

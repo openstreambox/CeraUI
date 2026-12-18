@@ -1,6 +1,6 @@
 /**
- * A save puts its APN into the FM350's attach profile when the modem cannot
- * register.
+ * A save puts its APN into the FM350's attach profile, and restarts the
+ * module where that does not get it registered.
  *
  * The FM350-GL attaches with context 0. ModemManager writes the APN of a dial
  * into that context, the module keeps it across power cycles, and a modem that
@@ -8,9 +8,12 @@
  * dial with a mistyped APN the module therefore stays unregistered, and the
  * corrected save never reached context 0: ModemManager writes it only after
  * registering, and a modem that is not registered is not dialled. The save
- * now writes the profile's APN into the attach profile itself, the way the
- * modem takes it: disabled, at verified low power, then enabled again; once
- * registered it is dialled.
+ * now writes the profile's APN into context 0 through ModemManager's profile
+ * manager (the patched plugin cycles the radio when the module is detached),
+ * with NetworkManager's autoconnect on the device held from before the
+ * profile write until after the save's own dial. A write without an answer,
+ * or a modem still not registered after it, restarts the module where a
+ * restart is qualified.
  */
 
 import { beforeEach, describe, expect, test } from "bun:test";
@@ -23,6 +26,7 @@ import {
 	applyModemConfig,
 	type ModemApplyDeps,
 	mmcliFailureKind,
+	type NetworkTypeRestartDeps,
 } from "../modules/modems/modems.ts";
 import {
 	getModems,
@@ -30,6 +34,10 @@ import {
 	setModem,
 } from "../modules/modems/modems-state.ts";
 import type { ProfileActivation } from "../modules/modems/save-dial.ts";
+import type {
+	UsbRestartResult,
+	UsbRestartTarget,
+} from "../modules/modems/usb-modem-restart.ts";
 
 const SAVED_CONFIG = {
 	conn: "f350c0de",
@@ -70,20 +78,27 @@ const LOCKED: AttachApnRead = {
 	model: "FM350-GL",
 	state: "searching",
 	family: "ipv4",
+	primaryPort: "ttyUSB7",
+};
+
+const TARGET: UsbRestartTarget = {
+	stableKey: "usb-1-1",
+	ifname: "eth1",
+	usbDir: "/sys/bus/usb/devices/1-1",
+	vidPid: "0e8d:7127",
+	device: "1:2",
 };
 
 /** The journal of a save that writes the attach APN and dials. */
 const REPAIRED = [
+	"read-modem",
+	"hold",
 	"write",
-	"read-modem",
 	"profile",
-	"disable",
-	"low",
-	"eps:internet:ipv4",
-	"enable",
-	"read-modem",
+	"set:internet:ipv4",
 	"read-modem",
 	"up",
+	"release",
 ];
 
 type Rig = {
@@ -98,37 +113,33 @@ type Rig = {
 };
 
 /**
- * One FM350 behind ModemManager and NetworkManager: the rewrite changes what
+ * One FM350 behind ModemManager and NetworkManager: the write changes what
  * the reads see, as the module does. `registersAfter` is the state the modem
- * reaches once enabled with the saved APN in its attach profile.
+ * reaches once its attach profile holds the saved APN.
  */
 function rig(
 	opts: {
 		readonly start?: AttachApnRead | undefined;
-		readonly moduleApn?: string;
-		readonly fail?: ReadonlyArray<string>;
+		/** NetworkManager's autoconnect on the device, as first read. */
+		readonly autoconnect?: "yes" | "no";
+		readonly setFails?: boolean;
 		readonly registersAfter?: string;
 		readonly profile?: ProfileActivation;
 		readonly profileUnreadable?: boolean;
 		readonly attach?: boolean;
+		/** What the module restart does; `unqualified` resolves no target. */
+		readonly restart?: UsbRestartResult | "unqualified" | "refused";
 		readonly overrides?: Partial<ModemApplyDeps>;
 	} = {},
 ): Rig {
 	const journal: string[] = [];
-	const failing = [...(opts.fail ?? [])];
 	const start = "start" in opts ? opts.start : LOCKED;
 	const r: Rig = {
 		journal,
 		state: start?.state ?? "unknown",
-		attachApn: opts.moduleApn ?? "wrong.apn",
+		attachApn: "wrong.apn",
 		profileApn: undefined,
 		deps: undefined as unknown as ModemApplyDeps,
-	};
-	const failed = (name: string): boolean => {
-		const at = failing.indexOf(name);
-		if (at === -1) return false;
-		failing.splice(at, 1);
-		return true;
 	};
 	const attach: AttachApnDeps = {
 		read: async () => {
@@ -140,29 +151,19 @@ function rig(
 			journal.push("profile");
 			return opts.profileUnreadable ? undefined : r.profileApn;
 		},
-		disable: async () => {
-			journal.push("disable");
-			if (failed("disable")) return false;
-			r.state = "disabled";
-			return true;
+		holdAutoconnect: async () => {
+			journal.push("hold");
+			return (opts.autoconnect ?? "yes") === "yes";
 		},
-		powerLow: async () => {
-			journal.push("low");
-			return !failed("low");
+		releaseAutoconnect: async () => {
+			journal.push("release");
 		},
-		setInitialEps: async (_device, apn, family) => {
-			journal.push(`eps:${apn}:${family}`);
-			if (failed("eps")) return false;
+		setAttachProfile: async (_device, apn, family) => {
+			journal.push(`set:${apn}:${family}`);
+			if (opts.setFails) return false;
 			r.attachApn = apn;
-			return true;
-		},
-		enable: async () => {
-			journal.push("enable");
-			if (failed("enable")) return false;
 			r.state =
-				r.attachApn === SAVE.apn
-					? (opts.registersAfter ?? "registered")
-					: "searching";
+				apn === SAVE.apn ? (opts.registersAfter ?? "registered") : "searching";
 			return true;
 		},
 		sleep: async () => undefined,
@@ -173,6 +174,28 @@ function rig(
 				return t;
 			};
 		})(),
+	};
+	const restart: NetworkTypeRestartDeps = {
+		stableKeyFor: () => TARGET.stableKey,
+		resolve: async () => (opts.restart === "unqualified" ? undefined : TARGET),
+		readable: async () => true,
+		bound: async () => true,
+		claim: () =>
+			opts.restart === "refused"
+				? { ok: false, why: "cooldown" }
+				: {
+						ok: true,
+						claim: {
+							release: () => undefined,
+							run: async (reason) => {
+								journal.push(`restart:${reason}`);
+								return typeof opts.restart === "object"
+									? opts.restart
+									: { kind: "dispatched" };
+							},
+						},
+					},
+		expect: () => undefined,
 	};
 	r.deps = {
 		writeConnection: async (_uuid, config, carrier, beforeWrite) => {
@@ -204,16 +227,19 @@ function rig(
 			return true;
 		},
 		autoconfigSupported: () => true,
+		networkTypeRestart: restart,
 		...(opts.attach === false ? {} : { attachApn: attach }),
 		...opts.overrides,
 	};
 	return r;
 }
 
-describe("a save on an FM350 that cannot register writes its attach APN", () => {
+const held = { readConnectionHold: async () => "held" as const };
+
+describe("a save on an FM350 writes its attach APN before any dial", () => {
 	beforeEach(seedModem);
 
-	test("disable, low power, attach APN, enable, then the dial", async () => {
+	test("hold autoconnect, write the profile, set context 0, wait for the registration, dial, release", async () => {
 		const r = rig();
 		expect(await applyModemConfig(SAVE, r.deps)).toEqual({
 			ok: true,
@@ -223,8 +249,10 @@ describe("a save on an FM350 that cannot register writes its attach APN", () => 
 		expect(r.journal).toEqual(REPAIRED);
 	});
 
-	test("a disabled FM350, as a failed repair can leave it, is repaired", async () => {
-		const r = rig({ start: { ...LOCKED, state: "disabled" } });
+	test("a registered FM350 gets the write too, then the dial", async () => {
+		// ModemManager skips a write that changes nothing, and the patched
+		// plugin cycles the radio only when the module is detached.
+		const r = rig({ start: { ...LOCKED, state: "registered" } });
 		expect(await applyModemConfig(SAVE, r.deps)).toEqual({
 			ok: true,
 			reconnected: true,
@@ -233,66 +261,86 @@ describe("a save on an FM350 that cannot register writes its attach APN", () => 
 		expect(r.journal).toEqual(REPAIRED);
 	});
 
-	test("the write is sent even when the module holds the saved APN already", async () => {
-		// ModemManager's cached settings are no evidence of what the module
-		// holds: the write goes out forced, whatever they say.
-		const r = rig({ moduleApn: "internet" });
-		expect(await applyModemConfig(SAVE, r.deps)).toEqual({
-			ok: true,
-			reconnected: true,
-			attachApn: "applied",
-		});
-		expect(r.journal).toContain("eps:internet:ipv4");
+	test("autoconnect already off is not held and not turned back on", async () => {
+		const r = rig({ autoconnect: "no" });
+		expect((await applyModemConfig(SAVE, r.deps)).ok).toBe(true);
+		expect(r.journal).toContain("hold");
+		expect(r.journal).not.toContain("release");
 	});
 
-	test("a modem still searching after the wait: saved, applied, not connected", async () => {
+	test("a modem without a usable primary port is written without a hold", async () => {
+		for (const primaryPort of [undefined, "../ttyUSB7"]) {
+			seedModem();
+			const r = rig({ start: { ...LOCKED, primaryPort } });
+			expect(await applyModemConfig(SAVE, r.deps)).toMatchObject({
+				ok: true,
+				attachApn: "applied",
+			});
+			expect(r.journal).not.toContain("hold");
+			expect(r.journal).not.toContain("release");
+		}
+	});
+
+	test("a modem still searching after the wait is restarted, not dialled", async () => {
 		const r = rig({ registersAfter: "searching" });
 		expect(await applyModemConfig(SAVE, r.deps)).toEqual({
 			ok: true,
 			reconnected: false,
-			attachApn: "applied",
-			disconnected: true,
+			restarting: true,
 		});
+		expect(r.journal).toContain("restart:attach-apn");
 		expect(r.journal).not.toContain("up");
+		expect(r.journal.at(-1)).toBe("release");
 	});
 
-	test("a rewrite that fails is reported, the modem is enabled, nothing is dialled", async () => {
-		for (const step of ["disable", "low", "eps"]) {
+	test("a write without an answer restarts the module", async () => {
+		const r = rig({ setFails: true });
+		expect(await applyModemConfig(SAVE, r.deps)).toEqual({
+			ok: true,
+			reconnected: false,
+			restarting: true,
+		});
+		expect(r.journal).toEqual([
+			"read-modem",
+			"hold",
+			"write",
+			"profile",
+			"set:internet:ipv4",
+			"restart:attach-apn",
+			"release",
+		]);
+	});
+
+	test("no restart to fall back on: the failure is reported, nothing dialled", async () => {
+		for (const restart of [
+			"unqualified",
+			"refused",
+			{ kind: "refused", why: "cooldown" },
+			{ kind: "failed" },
+		] as const) {
 			seedModem();
-			const r = rig({ fail: [step] });
+			const r = rig({ setFails: true, restart });
 			expect(await applyModemConfig(SAVE, r.deps)).toEqual({
 				ok: true,
 				reconnected: false,
 				attachApn: "failed",
 			});
-			expect(r.journal).toContain("enable");
-			expect(r.journal.at(-1)).toBe("read-modem");
 			expect(r.journal).not.toContain("up");
+			expect(r.journal.at(-1)).toBe("release");
 		}
 	});
 
-	test("an enable that fails twice is reported", async () => {
-		const r = rig({ fail: ["enable", "enable"] });
-		expect(await applyModemConfig(SAVE, r.deps)).toEqual({
-			ok: true,
-			reconnected: false,
-			attachApn: "failed",
-		});
-		expect(r.journal.filter((step) => step === "enable")).toHaveLength(2);
-		expect(r.journal).not.toContain("up");
-	});
-
-	test("a profile NetworkManager dials by itself after the rewrite is watched", async () => {
+	test("a profile NetworkManager dials by itself after the write is watched", async () => {
 		const r = rig({ profile: "changing" });
 		expect(await applyModemConfig(SAVE, r.deps)).toEqual({
 			ok: true,
 			reconnected: true,
 			attachApn: "applied",
 		});
-		expect(r.journal.slice(-1)).toEqual(["watch"]);
+		expect(r.journal.slice(-2)).toEqual(["watch", "release"]);
 	});
 
-	test("a profile already up after the rewrite counts as connected", async () => {
+	test("a profile already up after the write counts as connected", async () => {
 		const r = rig({ profile: "up" });
 		expect(await applyModemConfig(SAVE, r.deps)).toEqual({
 			ok: true,
@@ -303,20 +351,22 @@ describe("a save on an FM350 that cannot register writes its attach APN", () => 
 	});
 
 	test("a second save corrects a second mistake: there is no one-attempt limit", async () => {
-		const first = rig();
 		const typo = { ...SAVE, apn: "internt" };
-		// The typo never registers; the rewrite still ran.
-		expect((await applyModemConfig(typo, first.deps)).ok).toBe(true);
-		expect(first.journal).toContain("eps:internt:ipv4");
-		expect(first.state).toBe("searching");
+		const first = rig({ restart: "unqualified" });
+		expect(await applyModemConfig(typo, first.deps)).toMatchObject({
+			ok: true,
+			attachApn: "failed",
+		});
+		expect(first.journal).toContain("set:internt:ipv4");
 
-		const second = rig({ moduleApn: "internt" });
-		expect(await applyModemConfig(SAVE, second.deps)).toEqual({
+		seedModem();
+		const second = rig();
+		expect(await applyModemConfig(SAVE, second.deps)).toMatchObject({
 			ok: true,
 			reconnected: true,
 			attachApn: "applied",
 		});
-		expect(second.journal).toContain("eps:internet:ipv4");
+		expect(second.journal).toContain("set:internet:ipv4");
 	});
 
 	test("saving the same APN again is the retry", async () => {
@@ -339,25 +389,32 @@ describe("a save on an FM350 that cannot register writes its attach APN", () => 
 		expect(
 			await applyModemConfig({ ...SAVE, autoconfig: true, apn: "" }, r.deps),
 		).toMatchObject({ ok: true, attachApn: "applied" });
-		expect(r.journal).toContain("eps:internet:ipv4");
+		expect(r.journal).toContain("set:internet:ipv4");
 	});
 
-	test("automatic APN with no carrier APN is reported, nothing written", async () => {
+	test("automatic APN with no carrier APN is reported, nothing written, nothing restarted", async () => {
 		const r = rig();
 		expect(
 			await applyModemConfig({ ...SAVE, autoconfig: true, apn: "" }, r.deps),
 		).toEqual({ ok: true, reconnected: false, attachApn: "failed" });
-		expect(r.journal).not.toContain("disable");
+		expect(r.journal.some((step) => step.startsWith("set:"))).toBe(false);
+		expect(r.journal.some((step) => step.startsWith("restart:"))).toBe(false);
 	});
 
-	test("a profile that cannot be read is reported, nothing written", async () => {
+	test("a profile that cannot be read is reported, nothing written, nothing restarted", async () => {
 		const r = rig({ profileUnreadable: true });
 		expect(await applyModemConfig(SAVE, r.deps)).toEqual({
 			ok: true,
 			reconnected: false,
 			attachApn: "failed",
 		});
-		expect(r.journal).not.toContain("disable");
+		expect(r.journal).toEqual([
+			"read-modem",
+			"hold",
+			"write",
+			"profile",
+			"release",
+		]);
 	});
 
 	test("an FM350 row whose modem cannot be read is reported", async () => {
@@ -369,132 +426,7 @@ describe("a save on an FM350 that cannot register writes its attach APN", () => 
 			reconnected: false,
 			attachApn: "failed",
 		});
-		expect(r.journal).toEqual(["write", "read-modem"]);
-	});
-
-	test("a held profile is taken down, repaired, and dialled", async () => {
-		const r = rig({ overrides: { readConnectionHold: async () => "held" } });
-		expect(await applyModemConfig(SAVE, r.deps)).toEqual({
-			ok: true,
-			reconnected: true,
-			attachApn: "applied",
-		});
-		expect(r.journal).toEqual(["write", "down", ...REPAIRED.slice(1)]);
-	});
-
-	test("a profile this save took down is dialled after a failed repair too", async () => {
-		const r = rig({
-			fail: ["eps"],
-			overrides: {
-				readConnectionHold: async () => "held",
-				connect: async () => {
-					r.journal.push("up");
-					return false;
-				},
-			},
-		});
-		expect(await applyModemConfig(SAVE, r.deps)).toEqual({
-			ok: true,
-			reconnected: false,
-			attachApn: "failed",
-		});
-		expect(r.journal.at(-1)).toBe("up");
-	});
-
-	test("a profile this save took down that comes up after a failed repair: connected, the dial wrote the attach APN", async () => {
-		const r = rig({
-			fail: ["eps"],
-			overrides: { readConnectionHold: async () => "held" },
-		});
-		expect(await applyModemConfig(SAVE, r.deps)).toEqual({
-			ok: true,
-			reconnected: true,
-		});
-		expect(r.journal.at(-1)).toBe("up");
-	});
-
-	test("a profile this save took down that NetworkManager activates during the repair is watched, not dialled", async () => {
-		const r = rig({
-			profile: "changing",
-			overrides: { readConnectionHold: async () => "held" },
-		});
-		expect(await applyModemConfig(SAVE, r.deps)).toEqual({
-			ok: true,
-			reconnected: true,
-			attachApn: "applied",
-		});
-		expect(r.journal).toEqual([
-			"write",
-			"down",
-			...REPAIRED.slice(1, -1),
-			"watch",
-		]);
-	});
-
-	test("a profile this save took down that is up again after the repair is not dialled", async () => {
-		const r = rig({
-			profile: "up",
-			overrides: { readConnectionHold: async () => "held" },
-		});
-		expect(await applyModemConfig(SAVE, r.deps)).toEqual({
-			ok: true,
-			reconnected: true,
-			attachApn: "applied",
-		});
-		expect(r.journal).toEqual(["write", "down", ...REPAIRED.slice(1, -1)]);
-	});
-
-	test("a profile this save took down whose state cannot be read after the repair is read again, and watched when it still cannot be", async () => {
-		const r = rig({
-			profile: "unknown",
-			overrides: { readConnectionHold: async () => "held" },
-		});
-		expect(await applyModemConfig(SAVE, r.deps)).toEqual({
-			ok: true,
-			reconnected: true,
-			attachApn: "applied",
-		});
-		expect(r.journal).toEqual([
-			"write",
-			"down",
-			...REPAIRED.slice(1, -1),
-			"watch",
-		]);
-	});
-
-	test("a profile this save took down that reads idle on the second read is dialled", async () => {
-		const reads: ProfileActivation[] = ["unknown", "idle"];
-		const r = rig({
-			overrides: {
-				readConnectionHold: async () => "held",
-				readActivation: async () => reads.shift() ?? "unknown",
-			},
-		});
-		expect(await applyModemConfig(SAVE, r.deps)).toEqual({
-			ok: true,
-			reconnected: true,
-			attachApn: "applied",
-		});
-		expect(r.journal.at(-1)).toBe("up");
-	});
-
-	test("a failed repair stays reported when the profile is found up, not dialled by this save", async () => {
-		// The take-down can have done nothing: an old connection still up is
-		// no sign that the module holds the saved APN.
-		for (const profile of ["up", "changing"] as const) {
-			seedModem();
-			const r = rig({
-				fail: ["eps"],
-				profile,
-				overrides: { readConnectionHold: async () => "held" },
-			});
-			expect(await applyModemConfig(SAVE, r.deps)).toEqual({
-				ok: true,
-				reconnected: true,
-				attachApn: "failed",
-			});
-			expect(r.journal).not.toContain("up");
-		}
+		expect(r.journal).toEqual(["read-modem", "write"]);
 	});
 
 	test("a save that waited for the modem lock has that much less time: too little left is reported, nothing sent", async () => {
@@ -505,7 +437,13 @@ describe("a save on an FM350 that cannot register writes its attach APN", () => 
 			reconnected: false,
 			attachApn: "failed",
 		});
-		expect(r.journal).toEqual(["write", "read-modem", "profile"]);
+		expect(r.journal).toEqual([
+			"read-modem",
+			"hold",
+			"write",
+			"profile",
+			"release",
+		]);
 	});
 
 	test("a save that did not wait long is repaired as usual", async () => {
@@ -519,16 +457,133 @@ describe("a save on an FM350 that cannot register writes its attach APN", () => 
 	});
 });
 
-describe("every other save is as before", () => {
+describe("a profile the save took down", () => {
 	beforeEach(seedModem);
 
-	test("a registered FM350 is dialled, its attach profile untouched", async () => {
-		const r = rig({ start: { ...LOCKED, state: "registered" } });
+	test("is written, then dialled", async () => {
+		const r = rig({ overrides: held });
+		expect(await applyModemConfig(SAVE, r.deps)).toEqual({
+			ok: true,
+			reconnected: true,
+			attachApn: "applied",
+		});
+		expect(r.journal).toEqual([
+			"read-modem",
+			"hold",
+			"write",
+			"down",
+			"profile",
+			"set:internet:ipv4",
+			"read-modem",
+			"up",
+			"release",
+		]);
+	});
+
+	test("on a connected FM350 is written too", async () => {
+		const r = rig({
+			start: { ...LOCKED, state: "connected" },
+			overrides: held,
+		});
+		expect(await applyModemConfig(SAVE, r.deps)).toMatchObject({
+			ok: true,
+			attachApn: "applied",
+		});
+		expect(r.journal).toContain("set:internet:ipv4");
+	});
+
+	test("is not dialled while the module restarts", async () => {
+		const r = rig({ setFails: true, overrides: held });
+		expect(await applyModemConfig(SAVE, r.deps)).toEqual({
+			ok: true,
+			reconnected: false,
+			restarting: true,
+		});
+		expect(r.journal).not.toContain("up");
+	});
+
+	test("is dialled after a failed write with no restart; connected by that dial, nothing left to report", async () => {
+		const r = rig({
+			setFails: true,
+			restart: "unqualified",
+			overrides: held,
+		});
 		expect(await applyModemConfig(SAVE, r.deps)).toEqual({
 			ok: true,
 			reconnected: true,
 		});
-		expect(r.journal).toEqual(["write", "read-modem", "up"]);
+		expect(r.journal.slice(-2)).toEqual(["up", "release"]);
+	});
+
+	test("found up after a failed write keeps the failure reported", async () => {
+		// The take-down can have done nothing: an old connection still up is
+		// no sign that the module holds the saved APN.
+		for (const profile of ["up", "changing"] as const) {
+			seedModem();
+			const r = rig({
+				setFails: true,
+				restart: "unqualified",
+				profile,
+				overrides: held,
+			});
+			expect(await applyModemConfig(SAVE, r.deps)).toEqual({
+				ok: true,
+				reconnected: true,
+				attachApn: "failed",
+			});
+			expect(r.journal).not.toContain("up");
+		}
+	});
+
+	test("whose state cannot be read after the write is read again, and watched when it still cannot be", async () => {
+		const r = rig({ profile: "unknown", overrides: held });
+		expect(await applyModemConfig(SAVE, r.deps)).toEqual({
+			ok: true,
+			reconnected: true,
+			attachApn: "applied",
+		});
+		expect(r.journal.slice(-2)).toEqual(["watch", "release"]);
+	});
+
+	test("that reads idle on the second read is dialled", async () => {
+		const reads: ProfileActivation[] = ["unknown", "idle"];
+		const r = rig({
+			overrides: {
+				...held,
+				readActivation: async () => reads.shift() ?? "unknown",
+			},
+		});
+		expect(await applyModemConfig(SAVE, r.deps)).toEqual({
+			ok: true,
+			reconnected: true,
+			attachApn: "applied",
+		});
+		expect(r.journal.slice(-2)).toEqual(["up", "release"]);
+	});
+});
+
+describe("every other save is as before", () => {
+	beforeEach(seedModem);
+
+	test("a connected FM350 the save did not take down is left alone", async () => {
+		const r = rig({ start: { ...LOCKED, state: "connected" } });
+		expect(await applyModemConfig(SAVE, r.deps)).toEqual({
+			ok: true,
+			reconnected: false,
+		});
+		expect(r.journal).toEqual(["read-modem", "hold", "write", "release"]);
+	});
+
+	test("a disabled or locked FM350 is not written", async () => {
+		for (const state of ["disabled", "locked", "enabling"]) {
+			seedModem();
+			const r = rig({ start: { ...LOCKED, state } });
+			expect(await applyModemConfig(SAVE, r.deps)).toEqual({
+				ok: true,
+				reconnected: false,
+			});
+			expect(r.journal).toEqual(["read-modem", "write"]);
+		}
 	});
 
 	test("a modem with no model on its row that cannot be read is left alone", async () => {
@@ -537,7 +592,7 @@ describe("every other save is as before", () => {
 			ok: true,
 			reconnected: false,
 		});
-		expect(r.journal).not.toContain("disable");
+		expect(r.journal).toEqual(["read-modem", "write"]);
 	});
 
 	test("another model is never touched", async () => {
@@ -546,7 +601,7 @@ describe("every other save is as before", () => {
 			ok: true,
 			reconnected: false,
 		});
-		expect(r.journal).not.toContain("disable");
+		expect(r.journal).toEqual(["read-modem", "write"]);
 	});
 
 	test("a modem whose row names another model is not even read", async () => {
@@ -560,7 +615,7 @@ describe("every other save is as before", () => {
 		expect(r.journal).toEqual(["write"]);
 	});
 
-	test("a harness without the rewrite reads nothing more", async () => {
+	test("a harness without the attach write reads nothing more", async () => {
 		const r = rig({ attach: false });
 		expect(await applyModemConfig(SAVE, r.deps)).toEqual({
 			ok: true,
@@ -569,32 +624,20 @@ describe("every other save is as before", () => {
 		expect(r.journal).toEqual(["write"]);
 	});
 
-	test("a held profile on a registered modem is taken down and dialled", async () => {
-		const r = rig({
-			start: { ...LOCKED, state: "registered" },
-			overrides: { readConnectionHold: async () => "held" },
-		});
-		expect(await applyModemConfig(SAVE, r.deps)).toEqual({
-			ok: true,
-			reconnected: true,
-		});
-		expect(r.journal).toEqual(["write", "down", "read-modem", "up"]);
-	});
-
-	test("a write that failed rewrites nothing", async () => {
+	test("a write that failed sets nothing and gives the hold back", async () => {
 		const r = rig({ overrides: { writeConnection: async () => false } });
 		expect(await applyModemConfig(SAVE, r.deps)).toEqual({
 			ok: false,
 			reason: "write_failed",
 		});
-		expect(r.journal).not.toContain("read-modem");
+		expect(r.journal).toEqual(["read-modem", "hold", "release"]);
 	});
 });
 
 describe("a failed ModemManager step is logged without its command line", () => {
 	test("each kind of failure in words of its own", () => {
 		const cmd =
-			"mmcli -m 0 --3gpp-set-initial-eps-bearer-settings=apn=secret.apn";
+			"mmcli -m 0 --3gpp-profile-manager-set=profile-id=0,apn=secret.apn,ip-type=ipv4";
 		const kinds = [
 			mmcliFailureKind(new RunTimeoutError(cmd, "", "")),
 			mmcliFailureKind(new RunAbortError(cmd)),

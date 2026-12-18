@@ -1034,6 +1034,10 @@ describe("turning Automatic APN on", () => {
 			},
 			{
 				...defaultModemApplyDeps,
+				// The FM350's attach APN write has tests of its own
+				// (fm350-attach-apn-save.test.ts); these are about the APN the
+				// profile gets.
+				attachApn: undefined,
 				readConnectionHold: async () => "held",
 				enforceAcrossProfiles: async () => 0,
 				disconnect: async () => true,

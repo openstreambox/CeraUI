@@ -75,7 +75,7 @@ export interface UsbRestartTarget {
 	readonly device: string;
 }
 
-export type UsbRestartReason = "network-type" | "not-responding";
+export type UsbRestartReason = "network-type" | "not-responding" | "attach-apn";
 export type UsbRestartAdmission = "ok" | "busy" | "cooldown" | "unqualified";
 export type UsbRestartResult =
 	| { readonly kind: "dispatched" }
