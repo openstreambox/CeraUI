@@ -109,11 +109,14 @@ export async function resolveSrtla(addr: string) {
 	try {
 		// Resolve the preferred family first; a dropped AAAA query must not hold
 		// an IPv4 start open. Fall back to AAAA for an AAAA-only receiver.
-		const aaaaFallback = !literal && hasV4 && hasV6;
+		// With no bond candidate yet the address may still be local: A first as
+		// well, since only an A answer is stored where a rolled-back release reads it.
+		const aaaaFallback =
+			!literal && ((hasV4 && hasV6) || interfaces.length === 0);
 		let res: Awaited<ReturnType<typeof dnsCacheResolve>>;
 		try {
 			res = await lookup(
-				literal ? undefined : hasV4 ? "a" : hasV6 ? "aaaa" : undefined,
+				literal ? undefined : hasV6 && !hasV4 ? "aaaa" : "a",
 				aaaaFallback,
 			);
 		} catch (error) {
@@ -129,6 +132,9 @@ export async function resolveSrtla(addr: string) {
 			// it, together with the fresh AAAA answer in one cache update.
 			emptyA = !res.fromCache && res.addrs.length === 0;
 			res = await lookup("aaaa");
+			// Neither family answered: whatever was last known still stands.
+			if (emptyA && res.fromCache)
+				res = { addrs: cachedDnsAddresses(addr), fromCache: true };
 		}
 		addrs = res.addrs;
 		fromCache = res.fromCache;
