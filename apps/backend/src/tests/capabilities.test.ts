@@ -196,7 +196,9 @@ describe("getCapabilities — minimal safe set", () => {
 describe("getCapabilities — schema_version skew", () => {
 	test.each([
 		["0.32.0", undefined],
-		["0.30.0", true],
+		// Every field an older engine sends still parses, so nothing is flagged.
+		["0.30.0", undefined],
+		["0.33.0", true],
 	] as const)(
 		"released engine schema %s uses the client default",
 		async (schemaVersion, expected) => {

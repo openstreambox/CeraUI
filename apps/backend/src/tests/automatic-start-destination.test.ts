@@ -142,7 +142,7 @@ beforeEach(() => {
 			...rest: unknown[]
 		) => {
 			launched.push([address, streamid]);
-			receivers.push(rest[5] as Saved);
+			receivers.push(rest[6] as Saved);
 			return { success: true };
 		}) as never),
 		spyOn(owner, "startStreamSession").mockImplementation((async (request: {
