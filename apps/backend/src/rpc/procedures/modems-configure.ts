@@ -109,7 +109,10 @@ export async function configureModem(
 				// they are, and is not counted towards "not responding": it gets
 				// less time than a poll's, right after a dial, and that label
 				// switches the modem's Configure control off.
-				if (state.outcome.disconnected) {
+				if (
+					state.outcome.disconnected ||
+					state.outcome.attachApn === "failed"
+				) {
 					await refreshModemStatus(modemId, {
 						timeoutMs: ROW_AFTER_FAILED_DIAL_READ_MS,
 						failureCounts: false,
@@ -171,6 +174,9 @@ export async function configureModem(
 		// The save landed and the dial after it did not: the dialog says so
 		// instead of closing on a modem that is off the network.
 		...(state.outcome.disconnected ? { disconnected: true } : {}),
+		// The FM350's attach profile was written, or writing it failed: the
+		// dialog says the second in a line of its own.
+		...(state.outcome.attachApn ? { attachApn: state.outcome.attachApn } : {}),
 		applied: {
 			...state.applied,
 			...(policy.policy.cycleDay !== undefined

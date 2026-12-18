@@ -70,6 +70,15 @@ import { selectCarrierProfile } from "./carrier-profile-scope.ts";
 import { automaticProfileConnectionFlags } from "./cellular-preparation.ts";
 import { requestDataPathCheck } from "./data-path-check.ts";
 import { readFiveGPreference } from "./five-g-preference.ts";
+import {
+	ATTACH_REGISTER_WAIT_MS,
+	type AttachApnDeps,
+	type AttachApnResult,
+	decideAttachApn,
+	FM350_MODEL,
+	rewriteAttachApn,
+	waitForRegistration,
+} from "./fm350-attach-apn.ts";
 import { fm350InternalCallEnabled } from "./fm350-internal-call-gate.ts";
 import { resolveGsmAutoconfigSupport } from "./gsm-autoconfig.ts";
 import { getGsmConnections, resetGsmConnections } from "./gsm-connections.ts";
@@ -539,6 +548,12 @@ export type ModemApplyDeps = {
 	 * that never touches such a modem need not name it.
 	 */
 	readonly networkTypeRestart?: NetworkTypeRestartDeps;
+	/**
+	 * The FM350-GL's attach APN, written by a save on a modem that cannot
+	 * register (`fm350-attach-apn.ts`). Optional: absent, no save reads the
+	 * modem for it.
+	 */
+	readonly attachApn?: AttachApnDeps;
 };
 
 export interface NetworkTypeRestartDeps {
@@ -630,6 +645,54 @@ export function setNetworkTypeRestartDepsForTest(
  */
 const DIAL_DECISION_READ_MS = 3000;
 
+/** One `mmcli -m <id> <flag>`; false when it failed or ran out of time. */
+async function mmcliStep(
+	device: number,
+	args: ReadonlyArray<string>,
+	timeoutMs: number,
+): Promise<boolean> {
+	try {
+		await run(mmcliBinary, ["-m", String(device), ...args], {
+			timeout: timeoutMs,
+			maxBuffer: 16384,
+		});
+		return true;
+	} catch (err) {
+		logger.warn(
+			`mmcli ${args.join(" ")} on modem ${device} failed: ${err instanceof Error ? err.message : String(err)}`,
+		);
+		return false;
+	}
+}
+
+const realAttachApnDeps: AttachApnDeps = {
+	read: async (device) => {
+		const read = await mmReadModem(device, {
+			timeoutMs: DIAL_DECISION_READ_MS,
+		});
+		if (!read.ok) return undefined;
+		return {
+			model: read.info["modem.generic.model"],
+			state: read.info["modem.generic.state"],
+			apn: read.info["modem.3gpp.eps.initial-bearer.settings.apn"],
+			family: read.info["modem.3gpp.eps.initial-bearer.settings.ip-type"],
+		};
+	},
+	disable: (device) => mmcliStep(device, ["--disable"], 15_000),
+	// The patched ModemManager reads the power state back and fails this when
+	// the module is not at low power afterwards.
+	powerLow: (device) => mmcliStep(device, ["--set-power-state-low"], 15_000),
+	setInitialEps: (device, apn, family) =>
+		mmcliStep(
+			device,
+			[`--3gpp-set-initial-eps-bearer-settings=apn=${apn},ip-type=${family}`],
+			20_000,
+		),
+	enable: (device) => mmcliStep(device, ["--enable"], 30_000),
+	sleep: (ms) => Bun.sleep(ms),
+	now: () => performance.now(),
+};
+
 export const defaultModemApplyDeps: ModemApplyDeps = {
 	writeConnection: updateModemConnection,
 	readConnectionHold: readModemConnectionHold,
@@ -662,6 +725,7 @@ export const defaultModemApplyDeps: ModemApplyDeps = {
 	setNetworkTypes: mmSetNetworkTypes,
 	autoconfigSupported: resolveGsmAutoconfigSupport,
 	carrierApn: readCarrierApn,
+	attachApn: realAttachApnDeps,
 };
 
 /**
@@ -687,6 +751,11 @@ export type ModemConfigOutcome =
 			restarting?: true;
 			/** The save dialled the modem and it is not up: the save landed, the link did not. */
 			disconnected?: true;
+			/**
+			 * The save wrote the FM350's attach APN (`applied`), or tried and a
+			 * step failed (`failed`). Absent when it was not needed.
+			 */
+			attachApn?: "applied" | "failed";
 	  }
 	| { ok: false; reason: ModemConfigRefusal };
 
@@ -1082,8 +1151,51 @@ async function applyModemConfigClaimed(
 	// process start.
 	//
 	// An unchanged save on a connected modem costs one `nmcli` read for this.
+	//
+	// An FM350-GL that cannot register gets the saved APN into its attach
+	// profile first (`fm350-attach-apn.ts`), and is read for the dial once it
+	// registered or the wait for that is over. A rewrite that failed dials
+	// nothing: the modem attaches with what it had, and the dialog says so.
+	let attach: AttachApnResult | undefined;
+	// Asked only of a modem whose row names the FM350-GL or no model yet, so a
+	// save on any other modem costs no extra read.
+	const mayNeedAttach =
+		modem.model === undefined || modem.model.trim() === FM350_MODEL;
+	if (
+		!restarting &&
+		!decision.reactivate &&
+		written &&
+		mayNeedAttach &&
+		deps.attachApn
+	) {
+		const apn = nextFields.autoconfig ? (carrier?.apn ?? "") : nextFields.apn;
+		const read = await deps.attachApn.read(msg.device).catch(() => undefined);
+		const plan = decideAttachApn(read, apn);
+		if (plan.run) {
+			logger.info(
+				`Writing the attach APN of modem ${msg.device}: it is ${read?.state} with another one`,
+			);
+			attach = await rewriteAttachApn(
+				msg.device,
+				plan.apn,
+				plan.family,
+				deps.attachApn,
+			);
+			if (attach.ok) {
+				await waitForRegistration(
+					msg.device,
+					ATTACH_REGISTER_WAIT_MS,
+					deps.attachApn,
+				);
+			} else {
+				logger.error(
+					`Writing the attach APN of modem ${msg.device} failed at ${attach.step}`,
+				);
+			}
+		}
+	}
 	let afterSave: "dial" | "watch" | undefined;
-	if (restarting) {
+	if (restarting || attach?.ok === false) {
 		afterSave = undefined;
 	} else if (decision.reactivate) {
 		afterSave = "dial";
@@ -1122,6 +1234,18 @@ async function applyModemConfigClaimed(
 		// Not connected again yet: the module is off for about two minutes and is
 		// dialled when it is back.
 		return { ok: true, reconnected: false, restarting: true };
+	}
+	if (attach !== undefined) {
+		if (!attach.ok)
+			return { ok: true, reconnected: false, attachApn: "failed" };
+		if (up !== true)
+			return {
+				ok: true,
+				reconnected: false,
+				attachApn: "applied",
+				disconnected: true,
+			};
+		return { ok: true, reconnected: true, attachApn: "applied" };
 	}
 	if (up === false) {
 		return { ok: true, reconnected: false, disconnected: true };

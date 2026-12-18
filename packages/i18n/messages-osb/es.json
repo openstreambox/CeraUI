@@ -267,6 +267,7 @@
 	"network.hotspot.newPasswordKeep": "Mantener esta",
 	"network.hotspot.newPasswordPending": "Cambiando la contraseña…",
 	"network.hotspot.newPasswordDone": "Contraseña nueva lista. Vuelve a unirte con el código nuevo.",
+	"network.modem.saveAttachApnFailed": "El módem no pudo escribir este APN en el perfil que usa para unirse a la red, así que puede quedarse sin red. Comprueba que sea el APN de tu proveedor y pulsa Guardar para intentarlo de nuevo.",
 	"network.modem.apnFromProviderDatabase": "Este es el APN que la base de datos de operadores móviles indica para la red de esta SIM. Si los datos móviles no se conectan, introduce el APN de tu operador.",
 	"network.modem.apnNotListed": "La base de datos de operadores móviles no indica ningún APN de internet para la red de esta SIM. Si los datos móviles no se conectan, desactiva APN Automático e introduce el APN de tu operador.",
 	"network.modem.apnAutomaticFromProviderDatabase": "APN Automático usa {apn}, el APN que la base de datos de operadores móviles indica para la red de esta SIM. Si los datos móviles no se conectan, desactiva APN Automático e introduce el APN de tu operador.",

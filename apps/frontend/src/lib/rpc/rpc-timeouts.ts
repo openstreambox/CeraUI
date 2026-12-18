@@ -21,6 +21,11 @@ export const PROCEDURE_TIMEOUT_MS: Readonly<Record<string, number>> = {
 	"modems.esimOperation": 245_000,
 	// The backend waits up to 150 s for a restarted modem; the reply follows.
 	"modems.restart": 175_000,
+	// A save normally answers within about 15 s. When an FM350 cannot register,
+	// the device first writes the APN into its attach profile (disable, low
+	// power, the APN, enable: at most 110 s), waits up to 20 s for it to
+	// register and then up to 10 s for the dial.
+	"modems.configure": 175_000,
 	// The device bounds a support bundle at 60 s; leave room for delivery.
 	"logs.previewBundle": 75_000,
 	"logs.createBundle": 75_000,

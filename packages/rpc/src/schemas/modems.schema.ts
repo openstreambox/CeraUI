@@ -2213,6 +2213,10 @@ export const modemConfigOutputSchema = z.object({
 	// The save restarted the modem to apply its network type: it is offline for
 	// about two minutes, and the type it comes back with is checked then.
 	restarting: z.boolean().optional(),
+	// An FM350 that could not register got the saved APN written into its
+	// attach profile (`applied`), or a step of that failed (`failed`). Absent
+	// when the save did not need it.
+	attachApn: z.enum(['applied', 'failed']).optional(),
 });
 export type ModemConfigOutput = z.infer<typeof modemConfigOutputSchema>;
 

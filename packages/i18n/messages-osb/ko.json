@@ -267,6 +267,7 @@
 	"network.hotspot.newPasswordKeep": "이대로 유지",
 	"network.hotspot.newPasswordPending": "비밀번호를 변경하는 중…",
 	"network.hotspot.newPasswordDone": "새 비밀번호를 설정했습니다. 새 코드로 다시 연결하세요.",
+	"network.modem.saveAttachApnFailed": "모뎀이 네트워크에 접속할 때 쓰는 프로필에 이 APN을 기록하지 못해 네트워크에 연결되지 않은 상태로 남을 수 있습니다. 통신사의 APN인지 확인한 뒤 저장을 눌러 다시 시도하세요.",
 	"network.modem.apnFromProviderDatabase": "이동통신사 데이터베이스가 이 SIM의 네트워크에 대해 제시하는 APN입니다. 모바일 데이터가 연결되지 않으면 통신사의 APN을 입력하세요.",
 	"network.modem.apnNotListed": "이동통신사 데이터베이스에 이 SIM의 네트워크용 인터넷 APN이 없습니다. 모바일 데이터가 연결되지 않으면 자동 APN을 끄고 통신사의 APN을 입력하세요.",
 	"network.modem.apnAutomaticFromProviderDatabase": "자동 APN은 이동통신사 데이터베이스가 이 SIM의 네트워크용으로 제시하는 APN인 {apn}을(를) 사용합니다. 모바일 데이터가 연결되지 않으면 자동 APN을 끄고 통신사의 APN을 입력하세요.",
