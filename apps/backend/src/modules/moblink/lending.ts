@@ -296,6 +296,32 @@ export class ModemLending {
 		return lendingReportSchema.safeParse(this.deps.readReport()).data;
 	}
 
+	/** What the service says about the present, not what it last said. */
+	private current(
+		report: LendingReport | undefined,
+	): LendingReport | undefined {
+		return report !== undefined &&
+			["paused", "waiting", "lending"].includes(report.state) &&
+			Math.abs(this.deps.now() / 1000 - report.updated) <= REPORT_FRESH_S
+			? report
+			: undefined;
+	}
+
+	/**
+	 * Whether another device's stream runs through a modem of this one right now.
+	 * Standing by does not count: a stream may keep lent modems in reserve for
+	 * days, and this box would never be updated. Neither does a service that says
+	 * nothing: it would hold the box for as long as it is broken.
+	 */
+	carrying(): boolean {
+		if (!this.deps.installed()) return false;
+		const report = this.current(this.report());
+		return (
+			report?.state === "lending" &&
+			report.modems.some(({ state }) => state === "carrying")
+		);
+	}
+
 	private plugged(): Promise<Lendable | undefined> {
 		const now = this.deps.now();
 		if (
@@ -330,12 +356,7 @@ export class ModemLending {
 		const stored = this.stored();
 		const settings = stored?.settings ?? { ...DEFAULTS, invalid: false };
 		const report = this.report();
-		const fresh =
-			report !== undefined &&
-			["paused", "waiting", "lending"].includes(report.state) &&
-			Math.abs(this.deps.now() / 1000 - report.updated) <= REPORT_FRESH_S
-				? report
-				: undefined;
+		const fresh = this.current(report);
 		const failed = this.refused(report, stored?.written);
 		if (fresh === undefined) this.links.forget();
 		const seen = fresh ? this.links.read(fresh) : { modems: [], streams: [] };

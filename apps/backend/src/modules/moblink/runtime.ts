@@ -1,11 +1,9 @@
 import fs from "node:fs";
 import { shouldUseMocks } from "../../mocks/mock-service";
-import { getCarryingLiveness } from "../system/carrying";
+import { getIsStreaming } from "../streaming/streaming";
+import { carryingTracker, getCarryingLiveness } from "../system/carrying";
 import { clearBootDegraded, markBootDegraded } from "../system/readiness";
-import {
-	getStreamLiveness,
-	isStreamConfirmedIdle,
-} from "../system/stream-liveness-source";
+import { isStreamConfirmedIdle } from "../system/stream-liveness-source";
 import { lendingSwitchedOn, ModemLending, restoreRelay } from "./lending";
 import { createMockLendingDeps } from "./lending-mock";
 import {
@@ -81,7 +79,7 @@ export const stopMoblinkRelay = () => relay.stop().catch(() => undefined);
 function createLending(): ModemLending {
 	if (shouldUseMocks() && process.env.CERAUI_MOCK_MODEM_LENDING === "1")
 		return new ModemLending({
-			...createMockLendingDeps(() => getStreamLiveness() === "streaming"),
+			...createMockLendingDeps(getIsStreaming),
 			installed: hasEncoder,
 			health,
 		});
@@ -103,6 +101,18 @@ export const modemLending = (): ModemLending => {
 	lending ??= createLending();
 	return lending;
 };
+
+/**
+ * A stream that runs through this box's modems is as much in use as one of its
+ * own: updates, restarts and power-off wait for it. Asked on the heartbeat,
+ * since the service only writes down what it does.
+ */
+export const noteLendingUse = (): void =>
+	carryingTracker.session(
+		"modem-lending",
+		modemLending().carrying(),
+		performance.now(),
+	);
 
 export const restoreMoblink = (): Promise<void> =>
 	restoreRelay({

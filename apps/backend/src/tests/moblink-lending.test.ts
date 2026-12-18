@@ -30,6 +30,9 @@ import {
 } from "../modules/moblink/lending";
 import { otherUsbName } from "../modules/moblink/lending-service";
 import { MoblinkOwner } from "../modules/moblink/owner";
+import { CarryingTracker } from "../modules/system/carrying";
+import { decideDisruptiveAction } from "../modules/system/disruptive-action-gate";
+import { deriveStreamLiveness } from "../modules/system/stream-liveness-source";
 
 const NOW = 1_700_000_000;
 const roots: string[] = [];
@@ -845,6 +848,53 @@ describe("status", () => {
 		expect(view.state).toBe("not-reporting");
 		expect(row(view, "3-1.1")?.state).toBeUndefined();
 		expect(view.streams).toEqual([]);
+	});
+
+	test("the box is in use while a lent modem carries a stream, and only then", () => {
+		const f = fixture();
+		const carries = (change: Record<string, unknown>) => {
+			f.state.report = report(change);
+			return f.lending.carrying();
+		};
+		const carrying = [modem(0, "standby"), modem(1, "carrying")];
+		expect(f.lending.carrying()).toBe(false);
+		expect(carries({ modems: carrying })).toBe(true);
+		for (const idle of ["standby", "connected", "no-reply", "connecting"])
+			expect(carries({ modems: [modem(0, idle), modem(1, idle)] })).toBe(false);
+		for (const state of ["paused", "waiting", "off", "error"])
+			expect(carries({ state, modems: carrying })).toBe(false);
+		// A service that has stopped reporting must not hold the box for good.
+		expect(carries({ updated: NOW - 11, modems: carrying })).toBe(false);
+		expect(carries({ updated: "soon", modems: carrying })).toBe(false);
+		f.state.installed = false;
+		expect(carries({ modems: carrying })).toBe(false);
+	});
+
+	test("updates and restarts wait for the lent stream, and two minutes longer", () => {
+		const f = fixture();
+		const tracker = new CarryingTracker();
+		const decide = (seconds: number) => {
+			tracker.session("modem-lending", f.lending.carrying(), seconds * 1000);
+			return decideDisruptiveAction({
+				streamLiveness: deriveStreamLiveness({
+					reconciled: true,
+					live: false,
+					lifecycle: "idle",
+					sentinel: "absent",
+					carrying: tracker.read(seconds * 1000),
+				}),
+				updateBusy: [],
+			});
+		};
+		f.state.report = report({ modems: [modem(0, "standby")] });
+		expect(decide(0)).toEqual({ allowed: true });
+		f.state.report = report({ modems: [modem(0, "carrying")] });
+		expect(decide(5)).toEqual({ allowed: false, reason: "streaming" });
+		// The service is gone, for instance killed in the middle of the cut.
+		f.state.report = undefined;
+		expect(decide(10)).toEqual({ allowed: false, reason: "streaming" });
+		expect(decide(129)).toEqual({ allowed: false, reason: "streaming" });
+		expect(decide(130)).toEqual({ allowed: true });
 	});
 
 	test("paused is passed on, and off is off whatever was reported before", async () => {

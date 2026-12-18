@@ -1,5 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import fs from "node:fs";
+import { modemLending, noteLendingUse } from "../../modules/moblink/runtime.ts";
 import {
 	otaStreamingMarkerPath,
 	setCarryingOtaProtection,
@@ -13,6 +14,7 @@ import {
 	initCarrying,
 	tickCarrying,
 } from "../../modules/system/carrying-runtime.ts";
+import { getDisruptiveActionDecision } from "../../modules/system/disruptive-action-runtime.ts";
 import * as notifications from "../../modules/ui/notifications.ts";
 import * as websocket from "../../modules/ui/websocket-server.ts";
 
@@ -86,6 +88,34 @@ test("a backend restart stays protected and repeated reports do not rewrite the 
 		write.mockRestore();
 		broadcast.mockRestore();
 		setCarryingOtaProtection(false);
+		unbindLiveness();
+	}
+});
+
+test("a stream through a lent modem protects the box as client traffic does", () => {
+	const carrying = spyOn(modemLending(), "carrying");
+	const unbindLiveness = bindStreamLiveness(() => "idle");
+	const clock = spyOn(performance, "now").mockReturnValue(
+		performance.now() + 1_000_000,
+	);
+	const marker = () => fs.readFileSync(otaStreamingMarkerPath(), "utf8");
+	try {
+		carryingTracker.upload(performance.now(), {});
+		carrying.mockReturnValue(false);
+		noteLendingUse();
+		expect(getCarryingLiveness()).toBe("idle");
+		expect(fs.existsSync(otaStreamingMarkerPath())).toBe(false);
+		carrying.mockReturnValue(true);
+		noteLendingUse();
+		expect(getCarryingLiveness()).toBe("streaming");
+		expect(getDisruptiveActionDecision().allowed).toBe(false);
+		// The lending service goes on only beside exactly this line.
+		expect(marker()).toBe("carrying\n");
+	} finally {
+		carryingTracker.session("modem-lending", false, performance.now());
+		setCarryingOtaProtection(false);
+		clock.mockRestore();
+		carrying.mockRestore();
 		unbindLiveness();
 	}
 });
