@@ -399,6 +399,70 @@ describe("a save on an FM350 that cannot register writes its attach APN", () => 
 		});
 		expect(r.journal.at(-1)).toBe("up");
 	});
+
+	test("a profile this save took down that comes up after a failed repair: connected, the dial wrote the attach APN", async () => {
+		const r = rig({
+			fail: ["eps"],
+			overrides: { readConnectionHold: async () => "held" },
+		});
+		expect(await applyModemConfig(SAVE, r.deps)).toEqual({
+			ok: true,
+			reconnected: true,
+		});
+		expect(r.journal.at(-1)).toBe("up");
+	});
+
+	test("a profile this save took down that NetworkManager activates during the repair is watched, not dialled", async () => {
+		const r = rig({
+			profile: "changing",
+			overrides: { readConnectionHold: async () => "held" },
+		});
+		expect(await applyModemConfig(SAVE, r.deps)).toEqual({
+			ok: true,
+			reconnected: true,
+			attachApn: "applied",
+		});
+		expect(r.journal).toEqual([
+			"write",
+			"down",
+			...REPAIRED.slice(1, -1),
+			"watch",
+		]);
+	});
+
+	test("a profile this save took down that is up again after the repair is not dialled", async () => {
+		const r = rig({
+			profile: "up",
+			overrides: { readConnectionHold: async () => "held" },
+		});
+		expect(await applyModemConfig(SAVE, r.deps)).toEqual({
+			ok: true,
+			reconnected: true,
+			attachApn: "applied",
+		});
+		expect(r.journal).toEqual(["write", "down", ...REPAIRED.slice(1, -1)]);
+	});
+
+	test("a save that waited for the modem lock has that much less time: too little left is reported, nothing sent", async () => {
+		const r = rig();
+		// The call arrived 100 s before this save's first clock read.
+		expect(await applyModemConfig(SAVE, r.deps, -100_000)).toEqual({
+			ok: true,
+			reconnected: false,
+			attachApn: "failed",
+		});
+		expect(r.journal).toEqual(["write", "read-modem", "profile"]);
+	});
+
+	test("a save that did not wait long is repaired as usual", async () => {
+		const r = rig();
+		expect(await applyModemConfig(SAVE, r.deps, 0)).toEqual({
+			ok: true,
+			reconnected: true,
+			attachApn: "applied",
+		});
+		expect(r.journal).toEqual(REPAIRED);
+	});
 });
 
 describe("every other save is as before", () => {

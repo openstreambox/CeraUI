@@ -31,6 +31,9 @@ const ROW_AFTER_FAILED_DIAL_READ_MS = 3000;
 export async function configureModem(
 	input: ModemConfigInput,
 ): Promise<ModemConfigOutput> {
+	// The FM350 attach part of the save is timed from here, so waiting for
+	// the modem lock counts against it.
+	const receivedAt = performance.now();
 	// Normalised (post-clamp) config the device actually persists.
 	const roaming = input.roaming ?? false;
 	const network = input.network ?? "";
@@ -52,9 +55,38 @@ export async function configureModem(
 		applied: undefined,
 	};
 
+	// This save's own run, once it has run. The answer waits for it, not for
+	// a save on another modem that queued behind it: with an FM350 attach
+	// repair that one can take minutes, and this dialog's call budget only
+	// covers its own save.
+	let ownRunDone: () => void = () => undefined;
+	const ownRun = new Promise<void>((resolve) => {
+		ownRunDone = resolve;
+	});
+	let ownRunFailed: { error: unknown } | undefined;
+
 	const applyRadioConfig = async (): Promise<void> => {
-		await withModemUpdateLock(async () => {
-			state.outcome = await applyModemConfig({
+		const lock = withModemUpdateLock(async () => {
+			try {
+				await runRadioConfig();
+			} catch (error) {
+				ownRunFailed = { error };
+				throw error;
+			} finally {
+				ownRunDone();
+			}
+		});
+		// A failure of a later run belongs to its own caller.
+		lock.catch(() => undefined);
+		// Replaced by a later save before it ran, this call ends with the lock
+		// and keeps its refusal.
+		await Promise.race([ownRun, lock]);
+		if (ownRunFailed) throw ownRunFailed.error;
+	};
+
+	const runRadioConfig = async (): Promise<void> => {
+		state.outcome = await applyModemConfig(
+			{
 				device: modemId,
 				network_type: input.network_type,
 				roaming,
@@ -63,64 +95,63 @@ export async function configureModem(
 				apn: input.apn,
 				username: input.username,
 				password: input.password,
+			},
+			undefined,
+			receivedAt,
+		);
+
+		if (shouldMockModems()) {
+			const applied = normalizeModemConnectionFields(input, true);
+			setMockModemConfig(input.device, {
+				apn: applied.apn,
+				network_type_active: input.network_type,
+				roaming: applied.roaming,
 			});
 
-			if (shouldMockModems()) {
-				const applied = normalizeModemConnectionFields(input, true);
-				setMockModemConfig(input.device, {
-					apn: applied.apn,
-					network_type_active: input.network_type,
-					roaming: applied.roaming,
-				});
-
-				const modem = getModem(modemId);
-				if (modem) {
-					modem.network_type.active = input.network_type;
-					if (modem.config) {
-						Object.assign(modem.config, applied);
-					}
-					broadcastModems({ [modemId]: true });
+			const modem = getModem(modemId);
+			if (modem) {
+				modem.network_type.active = input.network_type;
+				if (modem.config) {
+					Object.assign(modem.config, applied);
 				}
-				state.outcome = { ok: true, reconnected: false };
+				broadcastModems({ [modemId]: true });
+			}
+			state.outcome = { ok: true, reconnected: false };
+			state.applied = {
+				device: input.device,
+				network_type: input.network_type,
+				...applied,
+			};
+		} else if (state.outcome.ok) {
+			const modem = getModem(modemId);
+			if (modem?.config && modem.network_type.active !== null) {
+				const { conn: _conn, ...applied } = modem.config;
+				// Snapshot while locked: later saves must not rewrite this receipt.
 				state.applied = {
-					device: input.device,
-					network_type: input.network_type,
+					device: String(modemId),
+					network_type: modem.network_type.active,
 					...applied,
 				};
-			} else if (state.outcome.ok) {
-				const modem = getModem(modemId);
-				if (modem?.config && modem.network_type.active !== null) {
-					const { conn: _conn, ...applied } = modem.config;
-					// Snapshot while locked: later saves must not rewrite this receipt.
-					state.applied = {
-						device: String(modemId),
-						network_type: modem.network_type.active,
-						...applied,
-					};
-				}
-				// The row the clients hold is from before the save and can still
-				// say "connected". The dialog takes its notice about this save away
-				// once the row has shown the modem down and then up, so after a
-				// dial that did not end connected the row is read now and sent,
-				// the way a poll would. Left to the next poll, a modem that
-				// connects before it would never be seen down. This comes after
-				// the receipt above: the read also replaces the network type the
-				// receipt names. A read that fails leaves the row and the answer as
-				// they are, and is not counted towards "not responding": it gets
-				// less time than a poll's, right after a dial, and that label
-				// switches the modem's Configure control off.
-				if (
-					state.outcome.disconnected ||
-					state.outcome.attachApn === "failed"
-				) {
-					await refreshModemStatus(modemId, {
-						timeoutMs: ROW_AFTER_FAILED_DIAL_READ_MS,
-						failureCounts: false,
-					}).catch(() => undefined);
-					broadcastModems({});
-				}
 			}
-		});
+			// The row the clients hold is from before the save and can still
+			// say "connected". The dialog takes its notice about this save away
+			// once the row has shown the modem down and then up, so after a
+			// dial that did not end connected the row is read now and sent,
+			// the way a poll would. Left to the next poll, a modem that
+			// connects before it would never be seen down. This comes after
+			// the receipt above: the read also replaces the network type the
+			// receipt names. A read that fails leaves the row and the answer as
+			// they are, and is not counted towards "not responding": it gets
+			// less time than a poll's, right after a dial, and that label
+			// switches the modem's Configure control off.
+			if (state.outcome.disconnected || state.outcome.attachApn === "failed") {
+				await refreshModemStatus(modemId, {
+					timeoutMs: ROW_AFTER_FAILED_DIAL_READ_MS,
+					failureCounts: false,
+				}).catch(() => undefined);
+				broadcastModems({});
+			}
+		}
 	};
 
 	const before = getModem(modemId)?.config;

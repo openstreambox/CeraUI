@@ -809,6 +809,12 @@ export type ModemConfigOutcome =
 export async function applyModemConfig(
 	msg: ModemConfigMessage["config"],
 	deps: ModemApplyDeps = defaultModemApplyDeps,
+	/**
+	 * When the call for this save arrived, on the attach clock
+	 * (`performance.now()`). A save that waited for the modem lock behind
+	 * another one has that much less time for its attach part.
+	 */
+	receivedAt?: number,
 ): Promise<ModemConfigOutcome> {
 	// `!msg.device` would also reject mmcli id 0, which is a perfectly ordinary
 	// modem index — the check is about a MISSING id, not a falsy one.
@@ -817,9 +823,12 @@ export async function applyModemConfig(
 		return { ok: false, reason: "unknown_modem" };
 	}
 
-	// The attach part of the save ends a fixed time after this, so the
-	// dialog's call budget covers the whole save (`fm350-attach-apn.ts`).
-	const saveStartedAt = deps.attachApn?.now();
+	// The attach part of the save ends a fixed time after the call arrived, so
+	// the dialog's call budget covers the whole save (`fm350-attach-apn.ts`).
+	const saveStartedAt =
+		deps.attachApn === undefined
+			? undefined
+			: (receivedAt ?? deps.attachApn.now());
 	const modem = getModem(msg.device);
 	if (!modem) {
 		logger.info(`Ignoring modem config for unknown modem ${msg.device}`);
@@ -1238,16 +1247,21 @@ async function applyModemConfigClaimed(
 	let upAlready = false;
 	if (restarting) {
 		afterSave = undefined;
-	} else if (decision.reactivate) {
+	} else if (decision.reactivate && attach === undefined) {
 		afterSave = "dial";
-	} else if (attach?.ok === false) {
+	} else if (attach?.ok === false && !decision.reactivate) {
 		afterSave = undefined;
 	} else if (written) {
+		// After a repair the profile is read before any Up, also when this save
+		// took it down: the take-down may have done nothing, and NetworkManager
+		// may have started its own activation while the modem was re-enabled.
 		const state = (await deps.readActivation?.(connUuid)) ?? "unknown";
 		if (state === "up") {
 			upAlready = attach !== undefined;
 		} else if (state === "changing") {
 			afterSave = "watch";
+		} else if (decision.reactivate) {
+			afterSave = "dial";
 		} else if (
 			state === "idle" &&
 			(await deps.readRegistered?.(msg.device)) === true
@@ -1281,8 +1295,10 @@ async function applyModemConfigClaimed(
 		return { ok: true, reconnected: false, restarting: true };
 	}
 	if (attach !== undefined) {
-		// Connected all the same (a profile this save took down and dialled):
-		// the modem attached, so there is nothing left to report.
+		// Connected all the same after a failed step (a profile this save took
+		// down and dialled again): the modem registered, and the dial wrote the
+		// saved APN into the module's attach profile, which is what the repair
+		// was for. There is nothing left to report.
 		if (!attach.ok)
 			return up === true
 				? { ok: true, reconnected: true }

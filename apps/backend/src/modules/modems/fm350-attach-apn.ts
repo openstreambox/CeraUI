@@ -191,9 +191,9 @@ export async function repairAttachApn(
 /**
  * Disable, low power, attach APN, enable. The enable runs after every step,
  * a failed disable included, and once more after a pause when it fails. What
- * ModemManager reports afterwards decides whether the modem is back; when it
- * is not, or not known, the result is the enable, else the first step that
- * failed.
+ * ModemManager reports afterwards decides whether the modem is back: when it
+ * is not, or that read fails, the result is the enable (a command that
+ * returned is no proof), else the first step that failed.
  */
 export async function rewriteAttachApn(
 	device: number,
@@ -212,7 +212,7 @@ export async function rewriteAttachApn(
 		enabled = await attempt(() => deps.enable(device));
 	}
 	const after = await deps.read(device).catch(() => undefined);
-	const back = after === undefined ? enabled : ENABLED.has(after.state);
+	const back = after !== undefined && ENABLED.has(after.state);
 	if (!back) return { ok: false, step: "enable" };
 	return failed === undefined ? { ok: true } : { ok: false, step: failed };
 }

@@ -330,6 +330,14 @@ describe("the rewrite: disable, low power, attach APN, enable", () => {
 		});
 	});
 
+	test("an enable that answered success and a modem that cannot be read afterwards: not verified, the enable is the failure", async () => {
+		const { deps } = steps({ states: [undefined] });
+		expect(await rewriteAttachApn(2, "internet", "ipv4", deps)).toEqual({
+			ok: false,
+			step: "enable",
+		});
+	});
+
 	test("an enable that failed but a modem that is back: the enable did its work", async () => {
 		const { deps } = steps({
 			fail: ["enable", "enable"],
