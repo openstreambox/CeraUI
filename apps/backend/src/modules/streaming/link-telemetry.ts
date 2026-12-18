@@ -545,15 +545,17 @@ async function attemptSubscriptionCutover(
 			session.resumePoll();
 			session.scheduleRetry();
 		};
-		cleanup = client.subscribeStats((snapshot, activeLinks, timedOutLinks, stats) => {
-			if (!session.current() || disconnected) return;
-			if (snapshot === null) {
-				disconnected = true;
-				if (cleanup) disconnect();
-				return;
-			}
-			ingestTelemetry(snapshot, activeLinks, timedOutLinks, stats);
-		});
+		cleanup = client.subscribeStats(
+			(snapshot, activeLinks, timedOutLinks, stats) => {
+				if (!session.current() || disconnected) return;
+				if (snapshot === null) {
+					disconnected = true;
+					if (cleanup) disconnect();
+					return;
+				}
+				ingestTelemetry(snapshot, activeLinks, timedOutLinks, stats);
+			},
+		);
 		retained = true;
 		if (disconnected) {
 			disconnect();

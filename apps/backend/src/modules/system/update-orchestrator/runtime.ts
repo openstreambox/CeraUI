@@ -105,7 +105,10 @@ import {
 	reportNoticeSafely,
 } from "./download-paused-notices.ts";
 import { downloadPausedNotices } from "./download-paused-runtime-notices.ts";
-import { failedUpdateRecoverable, recoverFailedUpdate } from "./failed-recovery.ts";
+import {
+	failedUpdateRecoverable,
+	recoverFailedUpdate,
+} from "./failed-recovery.ts";
 import {
 	createKernelRuntime,
 	defaultKernelEffects,
@@ -3419,7 +3422,9 @@ type UnsafeRecordProof =
 
 /** A blocker other than a live or unreadable install or the stream startup
  * hold: the person must act. */
-function unsafeRecordStaysUnsafe(proof: UnsafeRecordProof | undefined): boolean {
+function unsafeRecordStaysUnsafe(
+	proof: UnsafeRecordProof | undefined,
+): boolean {
 	return (
 		proof !== undefined &&
 		proof !== "not-applicable" &&

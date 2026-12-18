@@ -90,6 +90,7 @@ import {
 	type PartialCerastreamConfig,
 	type ReloadConfigParams,
 	type RuntimeErrorEvent,
+	SCHEMA_VERSION,
 	type SetAudioMixParams,
 	type SetAudioMixResult,
 	STATUS_SNAPSHOT_FEATURE,

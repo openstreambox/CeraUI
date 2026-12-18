@@ -1,8 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import {
-	type GetCapabilitiesResult,
-	SCHEMA_VERSION,
-} from "@ceraui/cerastream";
+import { type GetCapabilitiesResult, SCHEMA_VERSION } from "@ceraui/cerastream";
 
 import { clearCapabilitiesCache } from "../modules/streaming/capabilities.ts";
 import { initPipelines } from "../modules/streaming/pipelines.ts";

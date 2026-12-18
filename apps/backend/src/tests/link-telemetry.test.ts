@@ -117,7 +117,12 @@ function fakeControlClient(opts: {
 	capabilitiesNull?: boolean;
 }) {
 	let onEventCb:
-		| ((s: Telemetry | null, activeLinks?: number, stats?: SenderStats) => void)
+		| ((
+				s: Telemetry | null,
+				activeLinks?: number,
+				timedOutLinks?: number,
+				stats?: SenderStats,
+		  ) => void)
 		| null = null;
 	let closed = false;
 	let resolveSubscribed!: () => void;
@@ -157,7 +162,7 @@ function fakeControlClient(opts: {
 	return {
 		client,
 		emit: (s: Telemetry | null, stats?: SenderStats) =>
-			onEventCb?.(s, stats?.links.length, stats),
+			onEventCb?.(s, stats?.links.length, undefined, stats),
 		subscribed,
 		get closed() {
 			return closed;

@@ -1,8 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import {
-	type CerastreamClient,
-	CerastreamRpcError,
-} from "@ceraui/cerastream";
+import { type CerastreamClient, CerastreamRpcError } from "@ceraui/cerastream";
 
 import {
 	CerastreamBackend,

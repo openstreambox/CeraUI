@@ -1092,7 +1092,6 @@ describe("stream-health info control in the status sheet", () => {
 	});
 });
 
-
 describe("HUD strip trims", () => {
 	const healthWord = () =>
 		document.querySelector<HTMLElement>('[id$="-health"]');
