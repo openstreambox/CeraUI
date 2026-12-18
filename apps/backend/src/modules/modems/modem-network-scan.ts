@@ -20,6 +20,7 @@ import { nmDisconnect } from "../network/network-manager.ts";
 import { broadcastMsg } from "../ui/websocket-server.ts";
 
 import { mmNetworkScan } from "./mmcli.ts";
+import { oweModemDial } from "./modem-ready-activation.ts";
 import {
 	type AvailableNetwork,
 	getAvailableNetworksForModem,
@@ -27,6 +28,7 @@ import {
 	getModemIds,
 	type Modem,
 } from "./modems-state.ts";
+import { modemStableKeyForId } from "./mutation-identity.ts";
 
 function modemBuildAvailableNetworksMessage(id: number) {
 	const msg: Record<
@@ -124,8 +126,16 @@ async function runModemNetworkScan(
 
 	let outcome: Awaited<ReturnType<typeof mmNetworkScan>>;
 	try {
-		if (modem.config?.conn) {
-			await nmDisconnect(modem.config.conn);
+		const uuid = modem.config?.conn;
+		if (uuid) {
+			const key = modemStableKeyForId(id);
+			const wasConnected = modem.status?.connection === "connected";
+			const down = await nmDisconnect(uuid);
+			// NetworkManager leaves a profile somebody took down alone until it is
+			// activated again, so the status poll dials it once the scan is over.
+			// One that was already down is left as it was. A failed or timed-out
+			// command may still have taken effect.
+			if (key !== undefined && (down || wasConnected)) oweModemDial(key, uuid);
 		}
 		outcome = await mmNetworkScan(id);
 	} catch {

@@ -12,10 +12,16 @@
   The probe is HTTP to one address, so its failure is weaker evidence than the
   link's own stream traffic. A reconnect is due only when all of these hold:
 
-  - the profile is owned by cellular preparation (autoconnect `no` and a live
-    preparation grant): manual profiles stay with NetworkManager, and the
-    redial in `modem-ready-activation.ts` brings an owned profile back if the
-    reconnect's `up` fails;
+  - somebody keeps the profile up, and its path is known to answer probes.
+    Cellular preparation owns it (autoconnect `no` and a live preparation
+    grant), or NetworkManager autoconnects it and it is either an automatic
+    profile or one that has passed a probe since the backend started
+    (`answered`). NetworkManager redials a bearer the network drops, but one
+    that stays connected and empty looks fine to it, so such a modem was lost
+    until somebody stepped in. A hand-entered APN that has never passed a probe
+    may lead into a network that answers none, and is left alone. If the
+    reconnect's `up` fails or never goes out, the redial in
+    `modem-ready-activation.ts` or NetworkManager brings the profile back;
   - the modem's health record is `down`, its latest evidence is a failed
     probe, and at least DEAD_BEARER_MIN_FAILURES probes in a row have failed
     since the last success. While the image's CLAT service translates for an
@@ -205,6 +211,7 @@ import {
 	lastModemDialAt,
 	modemDialClock,
 	noteModemDial,
+	oweModemDial,
 	singleDeviceValue,
 } from "./modem-ready-activation.ts";
 import {
@@ -368,6 +375,11 @@ export interface DeadBearerInput {
 	readonly otherUplinkUp: boolean;
 	/** The profile is preparation-owned (autoconnect no + live grant). */
 	readonly owned: boolean;
+	/**
+	 * NetworkManager keeps the profile up (autoconnect yes), and probes are
+	 * known or expected to get through on it.
+	 */
+	readonly recoverable?: boolean;
 	/** Translated, and the modem's own native IPv6 reads `up`, not stale. */
 	readonly nativeAnswers: boolean;
 	/**
@@ -596,7 +608,7 @@ export function decideDeadBearer(input: DeadBearerInput): DeadBearerDecision {
 	)
 		return none("stream traffic carried before the owner reads");
 	// A change of ours is checked whoever owns the profile.
-	if (!input.owned && check === undefined) {
+	if (!input.owned && input.recoverable !== true && check === undefined) {
 		// Its check waits out the stream, and the time under it is no evidence:
 		// the hold starts again once the stream has ended.
 		if (input.check !== undefined)
@@ -605,7 +617,7 @@ export function decideDeadBearer(input: DeadBearerInput): DeadBearerDecision {
 				reason: "a stream runs",
 				memory: { ...memory, downSince: now, cycle: input.streamCycle },
 			};
-		return none("profile not owned by preparation");
+		return none("nobody keeps the profile up, or it never answered a probe");
 	}
 	if (input.nativeAnswers) return none("native path answers");
 	// After a change of ours, a registered modem whose profile never came back
@@ -786,6 +798,8 @@ export interface DeadBearerDeps {
 	readonly mmState: typeof readModemRegistrationState;
 	readonly lastDial: (key: string) => number | undefined;
 	readonly noteDial: (key: string) => void;
+	/** This module took the profile down and sent no `up`. */
+	readonly oweDial: (key: string, uuid: string) => void;
 	readonly disconnect: (uuid: string) => Promise<unknown>;
 	readonly connect: (uuid: string, timeout: number) => Promise<boolean>;
 	readonly mutate: typeof withBackgroundModemLease;
@@ -964,6 +978,7 @@ const defaultDeps: DeadBearerDeps = {
 	mmState: readModemRegistrationState,
 	lastDial: lastModemDialAt,
 	noteDial: noteModemDial,
+	oweDial: oweModemDial,
 	disconnect: nmDisconnect,
 	connect: nmConnect,
 	mutate: withBackgroundModemLease,
@@ -997,6 +1012,10 @@ const lostSeen = dataPathLostSeen;
 const lostIdentity = new Map<string, string>();
 /** When a session without an address was first seen, monotonic. */
 const noAddressSeen = new Map<string, number>();
+/** The profile a probe last got through on, by stable key. */
+const answered = new Map<string, string>();
+/** Since when no stream has run, as far as the polls saw, monotonic. */
+let idleSince: { readonly at: number; readonly cycle: number } | undefined;
 
 /** The data-path check running for this modem, if any. */
 export function runningDataPathCheck(
@@ -1015,6 +1034,8 @@ export function setDeadBearerDepsForTest(
 	lostSeen.clear();
 	lostIdentity.clear();
 	noAddressSeen.clear();
+	answered.clear();
+	idleSince = undefined;
 	pendingSeeded = false;
 	teardownsInFlight.clear();
 	unsettledTeardowns.clear();
@@ -1126,6 +1147,9 @@ async function readInput(
 		input: {
 			...base,
 			owned,
+			recoverable:
+				autoconnect === "yes" &&
+				(modem.config?.autoconfig === true || answered.get(key) === uuid),
 			keptUp: owned || autoconnect === "yes",
 			...(reason !== undefined
 				? { downOnRequest: reason === NM_REASON_USER_REQUESTED }
@@ -1149,6 +1173,28 @@ function streamSample() {
 		streaming: deps.streaming() || deps.teardownRefusal() === "stream",
 		streamCycle: deps.streamCycle(),
 	};
+}
+
+/**
+ * Under a stream, and for up to one round after it, health holds the sender's
+ * row for its probe: an `up` record then is no proof that one got through.
+ */
+function sampleStreamForAnswers(): void {
+	const { now, streaming, streamCycle } = streamSample();
+	if (streaming || idleSince?.cycle !== streamCycle)
+		idleSince = { at: now, cycle: streamCycle };
+}
+
+/** Remember the profile of a path that answers probes. */
+function noteAnswered(key: string, uuid: string, input: DeadBearerInput): void {
+	if (
+		input.stream === "idle" &&
+		idleSince !== undefined &&
+		input.streamCycle === idleSince.cycle &&
+		input.now - idleSince.at >= DATA_CHECK_SETTLE_MS &&
+		pathAnswers(input)
+	)
+		answered.set(key, uuid);
 }
 
 function armCheck(key: string, cause: DataPathCheckCause): void {
@@ -1713,6 +1759,7 @@ export async function runDeadBearerRecovery(
 	}
 	for (const [key, cause] of deps.takeCheckRequests()) armCheck(key, cause);
 	sampleStreamForChecks();
+	sampleStreamForAnswers();
 	expireChecks();
 	const lostChanged: ModemId[] = [];
 	for (const id of deps.ids()) {
@@ -1751,6 +1798,7 @@ export async function runDeadBearerRecovery(
 			};
 			if (!currentSample()) continue;
 			const input = inputAtDecision(key, first.iface, first.input);
+			noteAnswered(key, first.uuid, input);
 			if (noteDataPathLost(id, key, input)) lostChanged.push(id);
 			const decision = decideDeadBearer(input);
 			if (check !== undefined && decision.verdict !== undefined)
@@ -1906,7 +1954,14 @@ export async function runDeadBearerRecovery(
 					teardownsInFlight.delete(ifname);
 					teardown.release();
 				}
+				// NetworkManager takes the `down` for the operator's wish and stops
+				// autoconnecting the profile. Where no `up` follows, the redial has
+				// to bring it back; a prepared profile it answers for anyway.
+				const owe = () => {
+					if (!fresh.input.owned) deps.oweDial(key, fresh.uuid);
+				};
 				if (outcome === "unsettled") {
+					owe();
 					logger.warn(
 						"modem link deactivation did not settle; kept out of the bond",
 						{ id, stableKey: key, iface: ifname },
@@ -1924,6 +1979,7 @@ export async function runDeadBearerRecovery(
 				// that activated after the down may already be carrying a stream.
 				const free = await deps.deviceState(device);
 				if (free?.state !== "30" || free.connection !== undefined) {
+					owe();
 					logger.info("modem reconnect left the device to its new state", {
 						id,
 						stableKey: key,

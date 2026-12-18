@@ -15,10 +15,12 @@ import { logger } from "../helpers/logger.ts";
 import * as runner from "../helpers/run.ts";
 import { resetGsmAutoconfigProbe } from "../modules/modems/gsm-autoconfig.ts";
 import { resetGsmConnections } from "../modules/modems/gsm-connections.ts";
+import { modemNetworkScan } from "../modules/modems/modem-network-scan.ts";
 import {
 	forgetModemReadyActivation,
 	noteModemDial,
 	noteModemDialConnected,
+	oweModemDial,
 	runModemReadyActivations,
 	setModemReadyActivationDepsForTest,
 } from "../modules/modems/modem-ready-activation.ts";
@@ -125,6 +127,7 @@ let onStateRead: (() => Promise<void>) | undefined;
 let onConnect: (() => Promise<void>) | undefined;
 let onModemRead: (() => Promise<void>) | undefined;
 let onModify: (() => Promise<void>) | undefined;
+let onScan: (() => Promise<void>) | undefined;
 let activeUuid: string;
 let activeSimId: string | undefined;
 let modemIccid: string | undefined;
@@ -191,6 +194,7 @@ beforeEach(async () => {
 	onConnect = undefined;
 	onModemRead = undefined;
 	onModify = undefined;
+	onScan = undefined;
 	activeUuid = "";
 	activeSimId = undefined;
 	modemIccid = undefined;
@@ -225,6 +229,15 @@ beforeEach(async () => {
 	});
 	spyOn(runner, "run").mockImplementation(async (binary, args) => {
 		commands.push([binary, ...args]);
+		if (binary === "mmcli" && args.includes("--3gpp-scan")) {
+			await onScan?.();
+			return "modem.3gpp.scan-networks.length : 0";
+		}
+		if (binary === "nmcli" && args.join(" ") === `conn down ${UUID}`) {
+			if (nmState !== "100 (connected)") throw new Error("not active");
+			nmState = "30 (disconnected)";
+			return `Connection '${UUID}' successfully deactivated (D-Bus active path: /org/freedesktop/NetworkManager/ActiveConnection/1)`;
+		}
 		if (binary === "mmcli") {
 			if (args.includes("-i") && simReadFails)
 				throw new Error("SIM read failed");
@@ -1703,6 +1716,108 @@ for (const guard of [
 		expect(activations()).toHaveLength(2);
 	});
 }
+
+test("a profile NetworkManager keeps up is dialled once after CeraUI took it down", async () => {
+	await runModemStatusPoll();
+	nmState = "100 (connected)";
+	await runModemStatusPoll();
+	expect(activations()).toHaveLength(1);
+	now = 60_000;
+	nmState = "30 (disconnected)";
+	oweModemDial(KEY, UUID);
+	await runModemStatusPoll();
+	expect(activations()).toHaveLength(2);
+	// Still down: its own autoconnect is unblocked again and takes over.
+	activationFails = true;
+	await pollUntil(3_600_000);
+	expect(activations()).toHaveLength(2);
+});
+
+test("a hand-entered profile without autoconnect is dialled until it is back after CeraUI took it down", async () => {
+	await runModemStatusPoll();
+	nmState = "100 (connected)";
+	await runModemStatusPoll();
+	autoconnect = "no";
+	now = 60_000;
+	nmState = "30 (disconnected)";
+	oweModemDial(KEY, UUID);
+	activationFails = true;
+	await pollUntil(240_000);
+	const dials = activations().length;
+	expect(dials).toBeGreaterThan(2);
+	nmState = "100 (connected)";
+	await pollUntil(now + 15_000);
+	nmState = "30 (disconnected)";
+	await pollUntil(now + 3_600_000);
+	expect(activations()).toHaveLength(dials);
+});
+
+for (const guard of [
+	"not registered",
+	"scanning",
+	"another profile",
+] as const) {
+	test(`an owed dial waits or lapses under ${guard}`, async () => {
+		await runModemStatusPoll();
+		nmState = "100 (connected)";
+		await runModemStatusPoll();
+		now = 60_000;
+		nmState = "30 (disconnected)";
+		oweModemDial(KEY, guard === "another profile" ? OTHER_UUID : UUID);
+		const row = getModem(2);
+		if (guard === "scanning" && row) row.is_scanning = true;
+		if (guard === "not registered") mmState = "searching";
+		await pollUntil(600_000);
+		expect(activations()).toHaveLength(1);
+		const current = getModem(2);
+		if (current) delete current.is_scanning;
+		mmState = "registered";
+		await pollUntil(now + 45_000);
+		expect(activations()).toHaveLength(guard === "another profile" ? 1 : 2);
+	});
+}
+
+for (const kept of ["yes", "no"]) {
+	test(`a network scan gives a hand-entered profile back, autoconnect ${kept}`, async () => {
+		await runModemStatusPoll();
+		nmState = "100 (connected)";
+		await runModemStatusPoll();
+		autoconnect = kept;
+		now = 60_000;
+		onScan = async () => {
+			// The sweep takes minutes; the polls meanwhile leave the modem alone.
+			await pollUntil(240_000);
+			expect(activations()).toHaveLength(1);
+		};
+		expect(await modemNetworkScan(2)).toMatchObject({ ok: true });
+		now += 15_000;
+		await runModemStatusPoll();
+		expect(activations()).toHaveLength(2);
+	});
+}
+
+test("a network scan of a modem whose profile was down brings nothing up", async () => {
+	await runModemStatusPoll();
+	nmState = "100 (connected)";
+	await runModemStatusPoll();
+	nmState = "30 (disconnected)";
+	autoconnect = "no";
+	now = 60_000;
+	await modemNetworkScan(2);
+	await pollUntil(600_000);
+	expect(activations()).toHaveLength(1);
+});
+
+test("an automatic profile whose preparation lapsed is not dialled for a debt", async () => {
+	await connectAutomaticProfile();
+	const row = getModem(2);
+	if (row?.config) row.config.autoconfig = true;
+	automaticGrant = false;
+	nmState = "30 (disconnected)";
+	oweModemDial(KEY, UUID);
+	await pollUntil(600_000);
+	expect(activations()).toHaveLength(1);
+});
 
 test("activating, unavailable or unreadable device states never count as a drop", async () => {
 	await connectAutomaticProfile();

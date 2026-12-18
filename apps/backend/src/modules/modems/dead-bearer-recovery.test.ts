@@ -312,7 +312,7 @@ describe("the data-path check after a change this backend made", () => {
 
 	test("a manual profile is left alone without a check, and recovered under one", () => {
 		expect(decideDeadBearer(input(600_000, { owned: false })).reason).toBe(
-			"profile not owned by preparation",
+			"nobody keeps the profile up, or it never answered a probe",
 		);
 		expect(steps(60_000)).toEqual(["reconnect 50000"]);
 	});
@@ -1074,6 +1074,8 @@ describe("runDeadBearerRecovery", () => {
 	let identityTag: string | undefined;
 	/** The port each listed modem id sits on. */
 	let stableKeys: Record<number, string>;
+	/** Profiles noted as owed a dial. */
+	let owed: string[];
 
 	function modem(): Modem {
 		return {
@@ -1125,6 +1127,9 @@ describe("runDeadBearerRecovery", () => {
 			lastDial: (key) => dials.get(key),
 			noteDial: (key) => {
 				dials.set(key, now);
+			},
+			oweDial: (key, uuid) => {
+				owed.push(`${key} ${uuid}`);
 			},
 			disconnect: async (uuid) => {
 				calls.push(`down ${uuid}`);
@@ -1246,6 +1251,7 @@ describe("runDeadBearerRecovery", () => {
 		nmReason = "0";
 		identityTag = undefined;
 		stableKeys = { 2: KEY };
+		owed = [];
 		resetLinkTeardownPendingForTest();
 		for (const id of getModemIds()) removeModem(id);
 		setModem(2, modem());
@@ -2336,7 +2342,8 @@ describe("runDeadBearerRecovery", () => {
 		const up = () => record({ state: "up" }, wall);
 
 		beforeEach(() => {
-			// A manual profile: the ordinary recovery never touches it.
+			// A manual profile that has not answered a probe: the ordinary recovery
+			// does not touch it.
 			autoconnect = "yes";
 			others = [eth()];
 			health = dead();
@@ -2371,10 +2378,14 @@ describe("runDeadBearerRecovery", () => {
 			await pollUntil(60_000 + DATA_CHECK_SETTLE_MS);
 			expect(runningDataPathCheck(KEY)).toBeUndefined();
 
-			// The check is over: a later outage on this manual profile is not ours.
+			// The check is over and the profile has answered: a later outage gets
+			// the ordinary reconnects, never a ModemManager restart.
+			calls = [];
+			onConnect = undefined;
 			health = dead();
 			await pollUntil(3_600_000);
-			expect(calls).toEqual([`down ${UUID}`, `up ${UUID} 45`]);
+			expect(calls.slice(0, 2)).toEqual([`down ${UUID}`, `up ${UUID} 45`]);
+			expect(calls).not.toContain("restart ModemManager");
 		});
 
 		test("a write that kept the data path ends the check with nothing done", async () => {
@@ -3245,7 +3256,7 @@ describe("runDeadBearerRecovery", () => {
 		});
 	});
 
-	test("a manual profile is never reconnected", async () => {
+	test("a hand-entered APN that never passed a probe is never reconnected", async () => {
 		others = [eth()];
 		health = dead();
 		autoconnect = "yes";
@@ -3253,6 +3264,97 @@ describe("runDeadBearerRecovery", () => {
 		autoconnect = "no";
 		grant = false;
 		expect(await pollUntil(7_200_000)).toEqual([]);
+	});
+
+	test("a dead automatic profile that NetworkManager keeps up is reconnected", async () => {
+		others = [eth()];
+		health = dead();
+		autoconnect = "yes";
+		grant = false;
+		const row = modem();
+		if (row.config) row.config.autoconfig = true;
+		setModem(2, row);
+		expect(await pollUntil(120_000)).toEqual([75_000]);
+		expect(calls).toEqual([`down ${UUID}`, `up ${UUID} 45`]);
+	});
+
+	test("a hand-entered APN that worked before is reconnected when its bearer goes dead", async () => {
+		others = [eth()];
+		autoconnect = "yes";
+		health = record({ state: "up" }, wall);
+		await pollUntil(120_000);
+		health = dead();
+		expect(await pollUntil(240_000)).toEqual([195_000]);
+		expect(calls).toEqual([`down ${UUID}`, `up ${UUID} 45`]);
+	});
+
+	test("an answer on one profile says nothing about the next one on that port", async () => {
+		others = [eth()];
+		autoconnect = "yes";
+		health = record({ state: "up" }, wall);
+		await pollUntil(120_000);
+		const row = modem();
+		if (row.config) row.config.conn = "0b9c6d3e-2f41-4a7b-9c55-6e1d2a3b4c5d";
+		setModem(2, row);
+		health = dead();
+		expect(await pollUntil(3_600_000)).toEqual([]);
+	});
+
+	test("a link that read up only under a stream has not answered a probe", async () => {
+		others = [eth()];
+		autoconnect = "yes";
+		streaming = true;
+		carrying = { wwan0: "carrying" };
+		health = record({ state: "up" }, wall);
+		await pollUntil(600_000);
+		// The record the stream leaves behind is still the one health holds.
+		streaming = false;
+		await pollUntil(now + 15_000);
+		health = dead();
+		expect(await pollUntil(now + 3_600_000)).toEqual([]);
+	});
+
+	test("a hand-entered APN NetworkManager does not keep up is left alone, also after it worked", async () => {
+		others = [eth()];
+		grant = false;
+		health = record({ state: "up" }, wall);
+		await pollUntil(120_000);
+		health = dead();
+		expect(await pollUntil(3_600_000)).toEqual([]);
+	});
+
+	test("a profile NetworkManager keeps up is left alone while it carries the stream", async () => {
+		others = [eth()];
+		autoconnect = "yes";
+		health = record({ state: "up" }, wall);
+		await pollUntil(120_000);
+		health = dead();
+		streaming = true;
+		carrying = { wwan0: "carrying" };
+		expect(await pollUntil(3_600_000)).toEqual([]);
+		carrying = { wwan0: "not_carrying" };
+		expect(await pollUntil(now + 120_000)).toHaveLength(1);
+	});
+
+	test("a profile NetworkManager keeps up is owed a dial once it is taken down, a prepared one is not", async () => {
+		others = [eth()];
+		autoconnect = "yes";
+		health = record({ state: "up" }, wall);
+		await pollUntil(120_000);
+		health = dead();
+		// The device never settles, so no `up` follows the `down`.
+		afterDown = { state: "110", connection: UUID };
+		await pollUntil(240_000);
+		expect(calls).toEqual([`down ${UUID}`]);
+		expect(owed).toEqual([`${KEY} ${UUID}`]);
+
+		owed = [];
+		calls = [];
+		autoconnect = "no";
+		device = { state: "100", connection: UUID };
+		await pollUntil(now + 600_000);
+		expect(calls.length).toBeGreaterThan(0);
+		expect(owed).toEqual([]);
 	});
 
 	test("a failed up raises the data-call warning once and is returned for broadcast", async () => {

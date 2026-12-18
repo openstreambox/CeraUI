@@ -227,7 +227,8 @@ export const scanModemProcedure = modemProcedure
 	.handler(async ({ input }) => {
 		// A 3GPP network scan drops the modem's registration for its duration, so
 		// it takes the mutation lease like every other disruptive path — it is not
-		// journaled, because it restores itself and has no pre-state to put back.
+		// journaled, because it changes no setting. It does take the profile down;
+		// the status poll dials it again afterwards (`oweModemDial`).
 		// Admission returns immediately; the mutation lease remains held by the
 		// completion promise and the terminal outcome is published with its scan
 		// generation. The modem update lock is not held across a minutes-long sweep.

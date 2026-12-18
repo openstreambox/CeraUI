@@ -189,6 +189,13 @@ function activationCooldown(key: string, takeover: boolean): number {
     connection the spacing becomes REDIAL_TAIL_MS (30 min): a SIM whose plan
     has lapsed or whose APN is wrong is not dialled every five minutes forever.
     The spacing resets once the link has stayed connected for REDIAL_STABLE_MS.
+  - A profile CeraUI itself took down (a network scan, a dead-bearer reconnect
+    whose `up` never went out) is owed a dial (`oweModemDial`), whoever keeps
+    it up otherwise: NetworkManager takes that `down` for the operator's wish
+    and stops autoconnecting the profile until somebody activates it. It needs
+    no dwell, only the spacing. One dial is enough where NetworkManager
+    autoconnects the profile, also a failed one: it lifts that block. Without
+    autoconnect the dials go on until the profile is up.
   - ModemManager may still report a stale bearer as `connected` after
     NetworkManager tore the device down; that counts like `registered`.
   - Each dial runs under the modem's background lease
@@ -211,6 +218,8 @@ interface RedialState {
 	connectedSince?: number;
 }
 const redials = new Map<string, RedialState>();
+/** Profiles CeraUI took down and has not brought back, by stable key. */
+const owedDials = new Map<string, string>();
 
 export function setModemReadyActivationDepsForTest(
 	overrides: Partial<ModemReadyActivationDeps> | null,
@@ -219,6 +228,7 @@ export function setModemReadyActivationDepsForTest(
 	intents.clear();
 	lastDispatch.clear();
 	redials.clear();
+	owedDials.clear();
 }
 
 /**
@@ -230,6 +240,10 @@ export function lastModemDialAt(key: string): number | undefined {
 }
 export function noteModemDial(key: string): void {
 	stampDial(key);
+}
+/** CeraUI takes this profile down: the redial brings it back. */
+export function oweModemDial(key: string, uuid: string): void {
+	owedDials.set(key, uuid);
 }
 /** The dial last noted for this modem ended with its connection up. */
 export function noteModemDialConnected(key: string): void {
@@ -445,7 +459,27 @@ function redialEligible(id: ModemId, uuid: string, key: string): boolean {
 	);
 }
 
-/** Prepared automatic profile that has dropped: dial it again, spaced out. */
+/**
+ * Why the redial may dial this profile: preparation owns it, or CeraUI took it
+ * down itself. An automatic profile with autoconnect off and no live grant is
+ * left to preparation in both cases.
+ */
+async function redialReason(
+	id: ModemId,
+	key: string,
+	uuid: string,
+): Promise<"prepared" | "owed" | "owed-once" | undefined> {
+	const autoconnect = (await deps.readAutoconnect(uuid))?.trim();
+	if (autoconnect === "no" && (await deps.automaticReady(uuid)))
+		return "prepared";
+	if (owedDials.get(key) !== uuid) return undefined;
+	if (autoconnect === "yes") return "owed-once";
+	return autoconnect === "no" && getModem(id)?.config?.autoconfig === false
+		? "owed"
+		: undefined;
+}
+
+/** A profile the redial answers for has dropped: dial it again, spaced out. */
 async function redialAutomaticProfile(
 	id: ModemId,
 	configured: ModemId[],
@@ -469,6 +503,7 @@ async function redialAutomaticProfile(
 	if (code === "100") {
 		if (currentSample()) clearRecoveryLog("ready_redial", id);
 		delete state.disconnectedSince;
+		owedDials.delete(key);
 		state.connectedSince ??= now;
 		if (now - state.connectedSince >= REDIAL_STABLE_MS) state.failures = 0;
 		return;
@@ -483,13 +518,15 @@ async function redialAutomaticProfile(
 		delete state.disconnectedSince;
 		return;
 	}
-	if ((await deps.readAutoconnect(uuid))?.trim() !== "no") return;
-	if (!(await deps.automaticReady(uuid))) return;
-	if (state.disconnectedSince === undefined) {
-		state.disconnectedSince = now;
-		return;
+	const reason = await redialReason(id, key, uuid);
+	if (reason === undefined) return;
+	if (reason === "prepared") {
+		if (state.disconnectedSince === undefined) {
+			state.disconnectedSince = now;
+			return;
+		}
+		if (now - state.disconnectedSince < REDIAL_DWELL_MS) return;
 	}
-	if (now - state.disconnectedSince < REDIAL_DWELL_MS) return;
 	const spaced = (): boolean => {
 		const previous = lastDispatch.get(key)?.at;
 		return (
@@ -503,9 +540,10 @@ async function redialAutomaticProfile(
 		if (!redialEligible(id, uuid, key) || !spaced()) return;
 		if ((await readDeviceState(uuid)) !== "30") return;
 		if (!registeredForRedial(await deps.readRegistration(id))) return;
-		if ((await deps.readAutoconnect(uuid))?.trim() !== "no") return;
-		if (!(await deps.automaticReady(uuid))) return;
+		const still = await redialReason(id, key, uuid);
+		if (still === undefined) return;
 		if (!redialEligible(id, uuid, key) || !spaced()) return;
+		if (still === "owed-once") owedDials.delete(key);
 		const stamp = stampDial(key);
 		state.failures += 1;
 		delete state.disconnectedSince;
@@ -524,6 +562,7 @@ async function redialAutomaticProfile(
 		logger.info("automatic profile redial", {
 			id,
 			stableKey: key,
+			reason: still === "prepared" ? "prepared" : "owed",
 			result,
 			attempt: state.failures,
 			nextSpacingS: redialDelay(state.failures) / 1000,
