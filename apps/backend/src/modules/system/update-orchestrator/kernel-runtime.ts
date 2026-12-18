@@ -152,6 +152,9 @@ export function createKernelRuntime(port: KernelRuntimePort) {
 	let flight: AbortController | null = null;
 	let record: Awaited<ReturnType<KernelEffects["readState"]>> = null;
 	let conflictingJournal = false;
+	// The board has no kernel updates: its record still blocks a restart, but
+	// package and system checks go on beside it.
+	let offersWithdrawn = false;
 	let forced: string | null = null;
 	let reconciling: Promise<boolean> | null = null;
 	let cleanedRefusal: string | undefined;
@@ -168,7 +171,9 @@ export function createKernelRuntime(port: KernelRuntimePort) {
 	// respect every pending journal, regardless of ownership.
 	const holdsManualCheck = () =>
 		busyWith(
-			record && matchesAttempt(record, port.state().kernelAttempt)
+			!offersWithdrawn &&
+				record &&
+				matchesAttempt(record, port.state().kernelAttempt)
 				? record
 				: null,
 		);
@@ -444,9 +449,11 @@ export function createKernelRuntime(port: KernelRuntimePort) {
 					publish("kernel-failed", "kernel_identity_mismatch");
 				return true;
 			}
+			offersWithdrawn = true;
 			if (phase.startsWith("kernel-")) publish("idle");
 			return false;
 		}
+		offersWithdrawn = false;
 		if (!record || !matchesAttempt(record, attempt)) {
 			conflictingJournal = false;
 			if (

@@ -12,6 +12,7 @@ import {
 	checkOsManifestResult,
 	checkUpdatesNow,
 	getOrchestratorState,
+	getOrchestratorWireState,
 	getOsUpdateSummary,
 	installUpdatesNow,
 	resetOrchestratorRuntimeForTest,
@@ -155,9 +156,11 @@ for (const [index, record] of records.entries()) {
 			);
 			setOrchestratorStateForTest(initialOrchestratorState(0));
 			try {
-				if (mode === "manual")
+				if (mode === "manual") {
 					expect(await checkUpdatesNow()).toEqual({ started: true });
-				else {
+					// The kernel record this board keeps must not grey out the button.
+					expect(getOrchestratorWireState().can_check_now).toBe(true);
+				} else {
 					await runOrchestratorTick();
 					await runOrchestratorTick();
 				}
