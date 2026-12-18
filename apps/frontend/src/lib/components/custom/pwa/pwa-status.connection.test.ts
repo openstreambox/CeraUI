@@ -165,6 +165,84 @@ describe("pwa-status connection band, real store", () => {
 		expect(youreOffline()).toBeNull();
 	});
 
+	it("leaves a requested restart to its own banner, until the device is overdue", () => {
+		mountWithRealStore();
+		const bannerMode = () =>
+			connUx.deriveConnectionUx(
+				{
+					isConnected: false,
+					connectionState: "disconnected",
+					browserOnline: true,
+					showOfflinePage: false,
+					reconnectAttempts: connUx.getReconnectAttempts(),
+					rebooting: connUx.getIsRebooting(),
+					disconnectedSince: connUx.getDisconnectedSince(),
+				},
+				connUx.getGraceNow(),
+			).mode;
+		socket("connected");
+		connUx.markRebooting();
+		socket("disconnected");
+		socket("connecting");
+		outlastGrace();
+
+		expect(bannerMode()).toBe("rebooting");
+		expect(deviceNotConnected()).toBeNull();
+
+		// No further socket event: the store's own clock has to end the window.
+		vi.advanceTimersByTime(connUx.RESTART_WINDOW_MS);
+		flushSync();
+
+		expect(bannerMode()).toBe("reconnecting");
+		expect(deviceNotConnected()).not.toBeNull();
+		expect(connUx.isGraceClockRunning()).toBe(false);
+
+		socket("connected");
+		expect(deviceNotConnected()).toBeNull();
+		socket("disconnected");
+		outlastGrace();
+		expect(deviceNotConnected()).not.toBeNull();
+	});
+
+	it.each([
+		["the page stays awake", true],
+		["the page was suspended", false],
+	])(
+		"a restart that never happened does not explain a later loss when %s",
+		(_name, awake) => {
+			mountWithRealStore();
+			socket("connected");
+			connUx.markRebooting();
+			flushSync();
+			expect(connUx.getIsRebooting()).toBe(true);
+
+			// Nobody clears the request: the dialog that made it is closed.
+			if (awake) {
+				vi.advanceTimersByTime(connUx.RESTART_WINDOW_MS);
+				flushSync();
+				expect(connUx.getIsRebooting()).toBe(false);
+			} else {
+				vi.setSystemTime(Date.now() + 60 * 60_000);
+			}
+			socket("disconnected");
+			outlastGrace();
+
+			expect(connUx.getIsRebooting()).toBe(false);
+			expect(deviceNotConnected()).not.toBeNull();
+		},
+	);
+
+	it("still says the browser is offline during a requested restart", () => {
+		mountWithRealStore();
+		socket("connected");
+		connUx.markRebooting();
+		browser("offline");
+		socket("disconnected");
+		outlastGrace();
+
+		expect(youreOffline()).not.toBeNull();
+	});
+
 	it("keeps the auth-timeout gating while the band names the device", () => {
 		mountWithRealStore();
 		// A saved-session check that never got a socket: the first dial failed.

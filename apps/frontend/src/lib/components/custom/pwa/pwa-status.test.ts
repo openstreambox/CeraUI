@@ -38,6 +38,7 @@ vi.mock("$lib/stores/connection-ux.svelte", () => ({
 	getConnectionLossCause: () => surface.cause,
 	getDisconnectedSince: () => null,
 	getGraceNow: () => 0,
+	getRestartExpected: () => false,
 }));
 
 vi.mock("$lib/stores/pwa.svelte", () => ({

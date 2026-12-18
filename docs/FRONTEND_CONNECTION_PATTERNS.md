@@ -329,6 +329,8 @@ There is deliberately no connection-lost TOAST. The retired `showConnectionLostT
 
 The band's visibility folds both losses into one verdict, but its wording does not. `getConnectionLossCause()` (pure core `deriveConnectionLossCause(browserOfflineSince)`) names the cause: `"browser-offline"` while the browser's own network is down shows "You're offline" (`pwa.offline`); otherwise `"device-unreachable"` shows "Not connected to the device · Trying again…" (`pwa.deviceNotConnected*`). A dropped socket on a working network only means the device cannot be reached from this browser; the device may still be streaming, so the band must not say the operator is offline or suggest the stream stopped.
 
+While a requested restart explains the drop (`getRestartExpected()`, pure core `isRestartExpected(rebooting, disconnectedSince, now)`), the band stays away for `"device-unreachable"`: the one "Rebooting device…" banner already says what is happening. The restart is believed for `RESTART_WINDOW_MS` (two minutes) from the drop. A request that has not taken the connection down within the same time is dropped by the store, whether or not the power dialog is still open, so it cannot hide a later loss. A device that has not answered by then is reported like any other loss: the band appears and `deriveConnectionUx` moves on to "reconnecting" or "failed" with its Retry. `"browser-offline"` is never held back. The grace clock keeps ticking through that window, because nothing else is certain to re-derive either surface at its end.
+
 The full-page `OfflinePage` follows the same cause. It also appears while the browser is online when the page has never reached the device since loading (for example an installed app opened while the device is off). There it reads "Can't reach the device · Trying again…" (`offline.unreachable*`) with checks for the device's power and for being on its network or hotspot, and a failed manual retry says so instead of "Still Offline". Only `"browser-offline"` keeps "You're Offline" and its internet-connection checklist. The first-load origin probe races the socket, so a probe that fails after the socket has connected at least once (`getHasConnected()`) no longer requests the takeover; a later loss stays with the debounced band.
 
 ### Banner modes
@@ -338,14 +340,14 @@ The full-page `OfflinePage` follows the same cause. It also appears while the br
 | `"connected"` | Socket is connected; banner hidden |
 | `"reconnecting"` | Socket is down, attempt count < `MAX_RECONNECT_ATTEMPTS` |
 | `"failed"` | Socket is down, attempt count ≥ `MAX_RECONNECT_ATTEMPTS` |
-| `"rebooting"` | `markRebooting()` was called (explicit reboot/poweroff) |
+| `"rebooting"` | `markRebooting()` was called (an explicit reboot) and the drop is younger than `RESTART_WINDOW_MS` |
 
 The `"failed"` mode shows a "Retry now" button. Clicking it calls `retryConnection()`, which resets the local attempt counter to 0 (so the banner returns to "Reconnecting…") and calls `rpcClient.connect()` to nudge the transport immediately.
 
 ### Precedence in `deriveConnectionUx`
 
 1. Browser-offline PWA page is showing → suppress the banner entirely.
-2. Rebooting latch is set → show "Rebooting…" banner.
+2. Rebooting latch is set and the drop is younger than `RESTART_WINDOW_MS` → show "Rebooting…" banner.
 3. Socket is connected → hide banner.
 4. Browser is offline (but offline page hasn't taken over yet) → suppress banner; defer to the offline page.
 5. Attempt count ≥ threshold → "failed" banner.

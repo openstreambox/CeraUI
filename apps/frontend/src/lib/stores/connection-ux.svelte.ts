@@ -83,6 +83,16 @@ export const RECONNECT_BANNER_GRACE_MS = 3000;
  */
 export const RECONNECT_BANNER_TICK_MS = 500;
 
+/**
+ * How long a drop may last after a requested restart and still be the restart
+ * itself. Inside it the one "rebooting" banner covers the missing connection; a
+ * device that has not answered by then is reported as not reached, with Retry.
+ * The power dialog announces about a minute, so this leaves a slow boot room.
+ * A request that has not taken the connection down within the same time has come
+ * to nothing, and explains no later loss.
+ */
+export const RESTART_WINDOW_MS = 120_000;
+
 // ============================================
 // Types
 // ============================================
@@ -145,7 +155,10 @@ export interface ReconnectState {
 	attempts: number;
 	/** Whether we have ever reached a connected state (distinguishes first connect). */
 	hasConnected: boolean;
-	/** Reboot-in-progress latch; cleared automatically once we reconnect. */
+	/**
+	 * Reboot-in-progress latch; cleared automatically once we reconnect. Read
+	 * through {@link isRestartExpected}, which bounds how long it is believed.
+	 */
 	rebooting: boolean;
 	/**
 	 * When the socket left the connected state, or `null` while connected. Stamped
@@ -216,8 +229,9 @@ export function reduceConnection(
  *
  * Precedence is deliberate:
  * 1. Browser-offline PWA page owns the whole screen → never also show a banner.
- * 2. Rebooting (explicit reboot/poweroff) → "rebooting" treatment, even during
- *    the brief window before the socket actually drops.
+ * 2. Rebooting (an explicit reboot) → "rebooting" treatment, even during the
+ *    brief window before the socket actually drops, until the drop has outlasted
+ *    {@link RESTART_WINDOW_MS}.
  * 3. Connected → nothing.
  * 4. WS down while browser online → reconnecting, escalating to "failed" once
  *    the retry budget is exhausted.
@@ -243,9 +257,11 @@ export function deriveConnectionUx(
 		disconnectedSince,
 	} = input;
 
+	const restartExpected = isRestartExpected(rebooting, disconnectedSince, now);
+
 	if (showOfflinePage) {
 		return {
-			mode: rebooting
+			mode: restartExpected
 				? "rebooting"
 				: isConnected
 					? "connected"
@@ -254,7 +270,7 @@ export function deriveConnectionUx(
 		};
 	}
 
-	if (rebooting) {
+	if (restartExpected) {
 		return { mode: "rebooting", showBanner: true };
 	}
 
@@ -288,6 +304,21 @@ export function hasOutlastedBannerGrace(
 ): boolean {
 	if (disconnectedSince === null) return false;
 	return now - disconnectedSince >= RECONNECT_BANNER_GRACE_MS;
+}
+
+/**
+ * Whether a requested restart still explains a missing connection: from the
+ * request until the drop has lasted {@link RESTART_WINDOW_MS}.
+ */
+export function isRestartExpected(
+	rebooting: boolean,
+	disconnectedSince: number | null,
+	now: number,
+): boolean {
+	if (!rebooting) return false;
+	return (
+		disconnectedSince === null || now - disconnectedSince < RESTART_WINDOW_MS
+	);
 }
 
 export function reduceBrowserOfflineSince(
@@ -351,16 +382,21 @@ export function deriveConnectionLossCause(
 
 /**
  * Whether the grace clock still needs to tick. It runs ONLY inside the grace
- * window: before it, nothing can transition; after it, the banner is already up
+ * window, or inside the longer restart window while a requested restart is
+ * awaited: before it, nothing can transition; after it, the banner is already up
  * and no further tick can change anything. Mirrors `isClockTickNeeded`'s
  * ages-out-deterministically gate rather than adding a second always-on timer.
  */
 export function shouldRunBannerGraceClock(
 	disconnectedSince: number | null,
 	now: number,
+	rebooting = false,
 ): boolean {
 	if (disconnectedSince === null) return false;
-	return now - disconnectedSince < RECONNECT_BANNER_GRACE_MS;
+	return (
+		now - disconnectedSince < RECONNECT_BANNER_GRACE_MS ||
+		isRestartExpected(rebooting, disconnectedSince, now)
+	);
 }
 
 /**
@@ -383,6 +419,7 @@ interface ConnectionUxStore {
 	getReconnectAttempts(): number;
 	getHasConnected(): boolean;
 	getIsRebooting(): boolean;
+	getRestartExpected(): boolean;
 	getDisconnectedSince(): number | null;
 	getConnectionLossCause(): ConnectionLossCause;
 	getGraceNow(): number;
@@ -410,16 +447,32 @@ function createConnectionUxStore(): ConnectionUxStore {
 	// A drop fires no further connection events of its own, so without a tick the
 	// grace window could never elapse and the banner would never appear.
 	const graceClock = createStalenessClock(
-		() => shouldRunBannerGraceClock(disconnectedSince(), Date.now()),
+		() =>
+			shouldRunBannerGraceClock(
+				disconnectedSince(),
+				Date.now(),
+				reconnect.rebooting,
+			),
 		() => {
 			graceNow = Date.now();
 		},
 		RECONNECT_BANNER_TICK_MS,
 	);
 
+	let restartRequestedAt = 0;
+	let unusedRestart: ReturnType<typeof setTimeout> | undefined;
+	// A restart the device never carried out, dropped here because whoever asked
+	// for it may have closed the dialog.
+	const dropUnusedRestart = (): void => {
+		if (reconnect.rebooting && reconnect.disconnectedSince === null)
+			reconnect = { ...reconnect, rebooting: false };
+	};
+
 	// Client-level handler: survives socket replacement across reconnect cycles.
 	const off = rpcClient.onConnectionChange((state) => {
 		const now = Date.now();
+		// A suspended page runs its timers late, so the request's age decides too.
+		if (now - restartRequestedAt >= RESTART_WINDOW_MS) dropUnusedRestart();
 		reconnect = reduceConnection(reconnect, state, now);
 		graceNow = now;
 		graceClock.sync();
@@ -454,6 +507,8 @@ function createConnectionUxStore(): ConnectionUxStore {
 		getReconnectAttempts: () => reconnect.attempts,
 		getHasConnected: () => reconnect.hasConnected,
 		getIsRebooting: () => reconnect.rebooting,
+		getRestartExpected: () =>
+			isRestartExpected(reconnect.rebooting, disconnectedSince(), graceNow),
 		getDisconnectedSince: disconnectedSince,
 		getConnectionLossCause: () =>
 			deriveConnectionLossCause(browserOfflineSince),
@@ -461,9 +516,15 @@ function createConnectionUxStore(): ConnectionUxStore {
 		isGraceClockRunning: () => graceClock.isRunning(),
 		markRebooting: () => {
 			reconnect = { ...reconnect, rebooting: true };
+			restartRequestedAt = Date.now();
+			clearTimeout(unusedRestart);
+			unusedRestart = setTimeout(dropUnusedRestart, RESTART_WINDOW_MS);
+			graceClock.sync();
 		},
 		clearRebooting: () => {
 			reconnect = { ...reconnect, rebooting: false };
+			clearTimeout(unusedRestart);
+			graceClock.sync();
 		},
 		retryConnection: () => {
 			// Reset our local budget and ask the transport to reconnect now.
@@ -472,6 +533,7 @@ function createConnectionUxStore(): ConnectionUxStore {
 		},
 		destroy: () => {
 			off();
+			clearTimeout(unusedRestart);
 			if (typeof window !== "undefined") {
 				window.removeEventListener("offline", handleBrowserOffline);
 				window.removeEventListener("online", handleBrowserOnline);
@@ -515,6 +577,11 @@ export function getIsRebooting(): boolean {
 	return store().getIsRebooting();
 }
 
+/** Whether a requested restart still explains a missing connection. */
+export function getRestartExpected(): boolean {
+	return store().getRestartExpected();
+}
+
 /** When the current disconnect started, or `null` while connected. */
 export function getDisconnectedSince(): number | null {
 	return store().getDisconnectedSince();
@@ -546,6 +613,7 @@ export function markRebooting(): void {
  * reboot that never takes the device down leaves it stuck on — so when the
  * PowerDialog proves the device is still reachable after the restart window, it
  * clears the latch here so the "rebooting" banner stops contradicting reality.
+ * Without the dialog the store drops it itself after {@link RESTART_WINDOW_MS}.
  */
 export function clearRebooting(): void {
 	store().clearRebooting();

@@ -93,6 +93,7 @@ import {
 	getConnectionLossCause,
 	getDisconnectedSince,
 	getGraceNow,
+	getRestartExpected,
 } from '$lib/stores/connection-ux.svelte';
 import { push } from '$lib/stores/notifications.svelte';
 import {
@@ -101,7 +102,7 @@ import {
 	setShowIOSInstallPrompt,
 } from '$lib/stores/pwa.svelte';
 
-const showOfflineBanner = $derived(
+const connectionLost = $derived(
 	deriveConnectionSurfaceUx(
 		{ authTimedOut: false, disconnectedSince: getDisconnectedSince() },
 		getGraceNow(),
@@ -111,6 +112,9 @@ const showOfflineBanner = $derived(
 // is "offline"; a dropped device socket on a working network is named as such,
 // and its wording must not suggest the device stopped streaming.
 const browserOffline = $derived(getConnectionLossCause() === 'browser-offline');
+// A restart the operator asked for takes the device away for about a minute, and
+// `DisconnectedBanner` says so. An alarm about the same drop would contradict it.
+const showOfflineBanner = $derived(connectionLost && (browserOffline || !getRestartExpected()));
 
 // The bar is fixed over the top of the page and takes no space of its own; the
 // height it publishes is what app.css moves the page and its sticky bands by.
