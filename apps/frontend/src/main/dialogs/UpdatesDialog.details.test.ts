@@ -132,8 +132,14 @@ describe("UpdatesDialog — a failed details read on a capable image (C-M3)", ()
 	});
 });
 
+/** The address sits in the closed automation section, inert until it opens. */
+async function openAutomation(): Promise<void> {
+	await fireEvent.click(await screen.findByTestId("update-automation-toggle"));
+}
+
 it("masks a revealed address when reopening before the exit animation finishes", async () => {
 	const { rerender } = render(UpdatesDialog, { open: true });
+	await openAutomation();
 	const address = await screen.findByLabelText<HTMLInputElement>(
 		"Image channel address",
 	);
@@ -164,6 +170,7 @@ it("masks a replacement address after a failed settings reload removes the field
 	const settings = vi.mocked(rpc.system.getUpdateSettings);
 	const newAddress = "https://updates.example.invalid/images/replacement-456";
 	render(UpdatesDialog, { open: true });
+	await openAutomation();
 	const original = await screen.findByLabelText<HTMLInputElement>(
 		"Image channel address",
 	);
