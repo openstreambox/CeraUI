@@ -75,7 +75,7 @@ const captureSources = $derived(
 
 const sessionTargets = $derived(switchTargets ?? activeEncode?.switch_targets);
 const rosterState = $derived(sessionTargets === undefined ? 'unknown' : sessionTargets.length === 0 ? 'empty' : undefined);
-const rows = $derived(sessionTargets === undefined ? captureSources : liveSwitchRows(sessionTargets, sources?.sources ?? []));
+const rows = $derived(sessionTargets === undefined ? captureSources : liveSwitchRows(sessionTargets, sources?.sources ?? [], config?.source));
 
 // The running source, resolved by the SAME rule that decides the lost banner —
 // including the identity-aware lookup that follows a node path retired by a
@@ -165,7 +165,7 @@ function kindBadgeClass(kind: DeviceKind): string {
 
 			<ul class="space-y-2">
 				{#each rows as source (source.id)}
-					{const displayName = $derived('labelKey' in source && source.labelKey ? `${t(source.labelKey)} · ${source.displayName}` : source.displayName)}
+					{const displayName = $derived('labelKey' in source && source.labelKey ? [t(source.labelKey), source.displayName].filter(Boolean).join(' · ') : source.displayName)}
 					{const RowIcon = $derived(KIND_ICON[kindFamily(source.kind)])}
 					{const isActive = $derived(source.id === activeSourceId)}
 					{const sourceMode = $derived('mode' in source ? source.mode : undefined)}

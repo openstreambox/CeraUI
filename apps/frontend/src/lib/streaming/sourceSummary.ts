@@ -594,10 +594,11 @@ export interface ActiveSummary {
 	/**
 	 * Resolved source label — the REAL capture device name from the sources list
 	 * when the active id resolves to a capture source, else the raw source/input id
-	 * (engine `active_input`, else saved input/pipeline).
+	 * (engine `active_input`, else saved input/pipeline). Undefined on a live
+	 * network leg, which `sourceLabelKey` names on its own.
 	 */
 	source: string | undefined;
-	/** Localized kind qualifier for an engine-owned session leg. */
+	/** Localized name or kind qualifier for an engine-owned session leg. */
 	sourceLabelKey?: string;
 	/** Display resolution — a token (`1080p`) when resolvable, else the raw `WxH`. */
 	resolution: string | undefined;
@@ -653,13 +654,23 @@ export function findSourceById(
 	);
 }
 
-/** The `origin` of the active source id in the sources list, or undefined. */
-function resolveSourceOrigin(
-	sourceId: string | undefined,
+/**
+ * The label key of a live network leg. The engine names that leg after the port
+ * it reads (`srt_port_4000`), for RTMP and SRT alike, so the id says nothing to
+ * an operator and matches no row. Switching to a network leg never rewrites
+ * `config.source`, so the saved source still tells which of the two it is. With
+ * another source saved, only the kind is known.
+ */
+export function networkLegLabelKey(
+	legId: string,
+	configSource: string | undefined,
 	sources: readonly StreamSource[] | undefined,
-): StreamSource["origin"] | undefined {
-	if (!sourceId) return undefined;
-	return findSourceById(sourceId, sources)?.origin;
+): string {
+	for (const id of [legId, configSource]) {
+		const row = findSourceById(id, sources);
+		if (row?.origin === "network") return row.labelKey;
+	}
+	return "live.inputPicker.groups.network";
 }
 
 /**
@@ -704,16 +715,32 @@ export function deriveActiveSummary(
 
 	const codecToken = live ? activeEncode?.codec : config?.video_codec;
 
-	const isNetworkSource =
-		resolveSourceOrigin(sourceId || undefined, sources) === "network";
 	const inputCodecToken = live ? activeEncode?.input_codec : undefined;
 	const sessionTarget = activeEncode?.switch_targets?.find(
 		(target) => target.input_id === sourceId,
 	);
+	const sourceRow = findSourceById(sourceId, sources);
+	// An older engine names no session legs, but it reports an incoming codec for
+	// a feed read over the network and for nothing else.
+	const unlistedNetworkLeg =
+		activeEncode?.switch_targets === undefined &&
+		sourceRow === undefined &&
+		inputCodecToken !== undefined;
+	const networkLabelKey =
+		live &&
+		sourceId &&
+		(sessionTarget?.kind === "network" ||
+			sourceRow?.origin === "network" ||
+			unlistedNetworkLeg)
+			? networkLegLabelKey(sourceId, config?.source, sources)
+			: undefined;
 
 	return {
 		live,
-		source: resolveSourceName(sourceId || undefined, sources),
+		source: networkLabelKey
+			? undefined
+			: resolveSourceName(sourceId || undefined, sources),
+		...(networkLabelKey ? { sourceLabelKey: networkLabelKey } : {}),
 		...(sessionTarget?.kind === "synthetic"
 			? { sourceLabelKey: "settings.sources.test" }
 			: {}),
@@ -721,7 +748,7 @@ export function deriveActiveSummary(
 		framerate: typeof framerate === "number" ? framerate : undefined,
 		codec: codecToken ? formatCodec(codecToken) : undefined,
 		inputCodec:
-			inputCodecToken && isNetworkSource
+			inputCodecToken && networkLabelKey
 				? formatCodec(inputCodecToken)
 				: undefined,
 		passthrough: live ? activeEncode?.passthrough : undefined,

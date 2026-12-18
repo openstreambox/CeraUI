@@ -65,11 +65,14 @@ interface Segment {
 }
 const segments = $derived.by<Segment[]>(() => {
 	const segs: Segment[] = [];
-	if (summary.source) {
-		const text = summary.sourceLabelKey
-			? `${resolveMessageKey(summary.sourceLabelKey)} · ${summary.source}`
-			: summary.source;
-		segs.push({ key: 'source', values: [{ key: 'source', text }] });
+	const source = [
+		summary.sourceLabelKey && resolveMessageKey(summary.sourceLabelKey),
+		summary.source,
+	]
+		.filter(Boolean)
+		.join(' · ');
+	if (source) {
+		segs.push({ key: 'source', values: [{ key: 'source', text: source }] });
 	}
 	const modeValues: { key: string; text: string }[] = [];
 	if (summary.resolution) modeValues.push({ key: 'resolution', text: summary.resolution });

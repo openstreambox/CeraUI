@@ -19,7 +19,11 @@ switch this control needs.
 Two distinct roster members form a switchable pair, including one HDMI capture
 plus one synthetic leg. The current leg renders the ordinary Active affirmation,
 not a button. Synthetic labels use the translated Test Pattern name plus the
-session identifier, in both the selector and live summary. Discovery can supply
+session identifier, in both the selector and live summary. A network leg is named
+after the saved RTMP or SRT source ("RTMP Ingest"), never by its identifier: the
+engine calls it after the port it reads (`srt_port_4000`) for both protocols. With
+another source saved it reads "Network Ingest". The same holds for an engine that
+reports no `switch_targets`. Discovery can supply
 capture display names, but cannot add or remove a session target.
 
 The roster has three distinct readings:

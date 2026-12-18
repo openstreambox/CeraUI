@@ -4,11 +4,12 @@ import type {
 	StreamSource,
 } from "@ceraui/rpc/schemas";
 import { formatCaptureMode, STANDBY_LEG_ID } from "./capture-failover";
-import { findSourceById } from "./sourceSummary";
+import { findSourceById, networkLegLabelKey } from "./sourceSummary";
 
 export interface LiveSwitchRow {
 	readonly id: string;
-	readonly displayName: string;
+	/** Absent when `labelKey` is the whole name. */
+	readonly displayName?: string;
 	readonly labelKey?: string;
 	readonly kind: DeviceKind;
 	readonly lost: boolean;
@@ -19,6 +20,7 @@ export interface LiveSwitchRow {
 export function liveSwitchRows(
 	targets: readonly SessionSwitchTarget[],
 	sources: readonly StreamSource[],
+	configSource?: string,
 ): LiveSwitchRow[] {
 	const rows: LiveSwitchRow[] = [];
 	for (const target of targets) {
@@ -54,8 +56,7 @@ export function liveSwitchRows(
 			case "network":
 				rows.push({
 					id: target.input_id,
-					displayName: target.input_id,
-					labelKey: "live.inputPicker.groups.network",
+					labelKey: networkLegLabelKey(target.input_id, configSource, sources),
 					kind: "network",
 					lost: false,
 					...modeField,
