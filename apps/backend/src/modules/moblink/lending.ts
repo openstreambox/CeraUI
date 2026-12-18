@@ -77,15 +77,22 @@ const DEFAULTS: Settings = {
 	modems: "all",
 };
 
+/**
+ * Without the spaces the service leaves out. A byte order mark is not one, so
+ * `trim()` would change a password that starts with it.
+ */
+const trimmed = (text: string) =>
+	text.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
+
 /** Reads the service's `KEY=value` settings as far as they make sense. */
 export function parseLendingSettings(text: string): StoredSettings {
 	const values = new Map<string, string>();
 	let invalid = false;
 	for (const raw of text.split("\n")) {
-		const line = raw.trim();
+		const line = trimmed(raw);
 		if (line === "" || line.startsWith("#")) continue;
 		const at = line.indexOf("=");
-		const key = line.slice(0, Math.max(at, 0)).trim();
+		const key = trimmed(line.slice(0, Math.max(at, 0)));
 		if (
 			!["LEND", "PASSWORD", "STREAMS", "MODEMS"].includes(key) ||
 			values.has(key)
@@ -93,7 +100,7 @@ export function parseLendingSettings(text: string): StoredSettings {
 			invalid = true;
 			continue;
 		}
-		values.set(key, line.slice(at + 1).trim());
+		values.set(key, trimmed(line.slice(at + 1)));
 	}
 	const lend = values.get("LEND") ?? "off";
 	if (lend !== "on" && lend !== "off") invalid = true;
@@ -211,6 +218,17 @@ export class ModemLending {
 	/** Exists from before a change is stored until the service has restarted. */
 	private get marker() {
 		return path.join(this.deps.directory, ".not-applied");
+	}
+
+	/** The service moves settings it can't change away when it is switched off. */
+	private setAside(): boolean {
+		const { directory } = this.deps;
+		return (
+			fs.existsSync(directory) &&
+			fs
+				.readdirSync(directory)
+				.some((name) => name.startsWith("settings.unusable"))
+		);
 	}
 
 	private stored() {
@@ -501,6 +519,12 @@ export class ModemLending {
 						if (current.settings.password !== password) return false;
 						this.secure();
 						return true;
+					}
+					if (this.setAside()) {
+						logger.warn(
+							"modem lending: it was switched off with settings it could not change; set it up again in Settings",
+						);
+						return false;
 					}
 					if (
 						password !== password.trim() ||

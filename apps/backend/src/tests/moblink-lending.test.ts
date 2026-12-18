@@ -6,6 +6,7 @@ import fs, {
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
+	renameSync,
 	rmSync,
 	statSync,
 	symlinkSync,
@@ -246,6 +247,15 @@ describe("settings file", () => {
 		});
 		expect(parseLendingSettings("")).toMatchObject({
 			enabled: false,
+			invalid: false,
+		});
+	});
+
+	test("a byte order mark belongs to the password, as for the service", () => {
+		const password = "\uFEFFsecret\uFEFF";
+		const text = formatLendingSettings({ ...AUTO, enabled: false, password });
+		expect(parseLendingSettings(text)).toMatchObject({
+			password,
 			invalid: false,
 		});
 	});
@@ -1216,6 +1226,23 @@ describe("the credential saved before the service existed", () => {
 		await f.lending.set({ enabled: true, password: "new" });
 		expect(existsSync(f.oldFile)).toBe(false);
 		expect(heldLendingPassword(f.directory)).toBe("new");
+	});
+
+	test("doesn't bring lending back after the service moved its settings away", async () => {
+		for (const name of ["settings.unusable", "settings.unusable.2"]) {
+			const f = fixture();
+			await f.old.set("earlier-secret");
+			f.byHand("LEND=on\nPASSWORD=other\n");
+			renameSync(f.file, join(f.directory, name));
+			await f.lending.adopt();
+			expect(existsSync(f.file)).toBe(false);
+			expect(readFileSync(f.oldFile, "utf8")).toBe("earlier-secret");
+			expect(f.calls).toEqual([]);
+			// Setting it up again is a choice.
+			const chosen = { enabled: true, password: "new" };
+			expect((await f.lending.set(chosen)).success).toBe(true);
+			expect(heldLendingPassword(f.directory)).toBe("new");
+		}
 	});
 
 	test("stays where it is when the service could not take it as it is", async () => {
