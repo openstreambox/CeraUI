@@ -1,6 +1,9 @@
 import { expect, spyOn, test } from "bun:test";
 import fs from "node:fs";
-import { modemLending, noteLendingUse } from "../../modules/moblink/runtime.ts";
+import {
+	modemLending,
+	watchLendingUse,
+} from "../../modules/moblink/runtime.ts";
 import {
 	otaStreamingMarkerPath,
 	setCarryingOtaProtection,
@@ -92,27 +95,36 @@ test("a backend restart stays protected and repeated reports do not rewrite the 
 	}
 });
 
-test("a stream through a lent modem protects the box as client traffic does", () => {
-	const carrying = spyOn(modemLending(), "carrying");
+test("a stream through a lent modem protects the box as client traffic does", async () => {
+	const carrying = spyOn(modemLending(), "carrying").mockReturnValue(false);
 	const unbindLiveness = bindStreamLiveness(() => "idle");
-	const clock = spyOn(performance, "now").mockReturnValue(
-		performance.now() + 1_000_000,
-	);
+	const start = Math.ceil(performance.now()) + 1_000_000;
+	const clock = spyOn(performance, "now").mockReturnValue(start);
 	const marker = () => fs.readFileSync(otaStreamingMarkerPath(), "utf8");
+	const unwatch = watchLendingUse();
 	try {
-		carryingTracker.upload(performance.now(), {});
-		carrying.mockReturnValue(false);
-		noteLendingUse();
+		await tickCarrying();
 		expect(getCarryingLiveness()).toBe("idle");
 		expect(fs.existsSync(otaStreamingMarkerPath())).toBe(false);
+		// The main line is cut right after that tick. An update or restart asked
+		// for before the next one already waits.
 		carrying.mockReturnValue(true);
-		noteLendingUse();
-		expect(getCarryingLiveness()).toBe("streaming");
+		clock.mockReturnValue(start + 2_000);
 		expect(getDisruptiveActionDecision().allowed).toBe(false);
+		// What was seen then counts, though it is over at the next tick.
+		carrying.mockReturnValue(false);
+		clock.mockReturnValue(start + 5_000);
+		await tickCarrying();
+		expect(getCarryingLiveness()).toBe("streaming");
 		// The lending service goes on only beside exactly this line.
 		expect(marker()).toBe("carrying\n");
+		clock.mockReturnValue(start + 121_999);
+		expect(getCarryingLiveness()).toBe("streaming");
+		clock.mockReturnValue(start + 122_000);
+		carryingTracker.upload(performance.now(), {});
+		expect(getCarryingLiveness()).toBe("idle");
 	} finally {
-		carryingTracker.session("modem-lending", false, performance.now());
+		unwatch();
 		setCarryingOtaProtection(false);
 		clock.mockRestore();
 		carrying.mockRestore();

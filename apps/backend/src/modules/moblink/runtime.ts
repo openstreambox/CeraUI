@@ -104,15 +104,10 @@ export const modemLending = (): ModemLending => {
 
 /**
  * A stream that runs through this box's modems is as much in use as one of its
- * own: updates, restarts and power-off wait for it. Asked on the heartbeat,
- * since the service only writes down what it does.
+ * own: updates, restarts and power-off wait for it.
  */
-export const noteLendingUse = (): void =>
-	carryingTracker.session(
-		"modem-lending",
-		modemLending().carrying(),
-		performance.now(),
-	);
+export const watchLendingUse = (): (() => void) =>
+	carryingTracker.probe(() => modemLending().carrying());
 
 export const restoreMoblink = (): Promise<void> =>
 	restoreRelay({

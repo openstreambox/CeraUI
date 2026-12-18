@@ -873,9 +873,9 @@ describe("status", () => {
 	test("updates and restarts wait for the lent stream, and two minutes longer", () => {
 		const f = fixture();
 		const tracker = new CarryingTracker();
-		const decide = (seconds: number) => {
-			tracker.session("modem-lending", f.lending.carrying(), seconds * 1000);
-			return decideDisruptiveAction({
+		tracker.probe(() => f.lending.carrying());
+		const decide = (seconds: number) =>
+			decideDisruptiveAction({
 				streamLiveness: deriveStreamLiveness({
 					reconciled: true,
 					live: false,
@@ -885,7 +885,6 @@ describe("status", () => {
 				}),
 				updateBusy: [],
 			});
-		};
 		f.state.report = report({ modems: [modem(0, "standby")] });
 		expect(decide(0)).toEqual({ allowed: true });
 		f.state.report = report({ modems: [modem(0, "carrying")] });
@@ -893,8 +892,8 @@ describe("status", () => {
 		// The service is gone, for instance killed in the middle of the cut.
 		f.state.report = undefined;
 		expect(decide(10)).toEqual({ allowed: false, reason: "streaming" });
-		expect(decide(129)).toEqual({ allowed: false, reason: "streaming" });
-		expect(decide(130)).toEqual({ allowed: true });
+		expect(decide(124)).toEqual({ allowed: false, reason: "streaming" });
+		expect(decide(125)).toEqual({ allowed: true });
 	});
 
 	test("paused is passed on, and off is off whatever was reported before", async () => {

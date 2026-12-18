@@ -1,7 +1,7 @@
 import {
-	noteLendingUse,
 	restoreMoblink,
 	stopMoblinkRelay,
+	watchLendingUse,
 } from "./modules/moblink/runtime";
 import {
 	initCarrying,
@@ -519,7 +519,7 @@ async function observeNetwork(): Promise<void> {
 	await guardNonCritical("uplink-steering", initUplinkSteering);
 	await guardNonCritical("wifi-roaming", initConfiguredWifiRoaming);
 	await guardNonCritical("uplink-shaper", initUplinkShaper);
-	noteLendingUse();
+	watchLendingUse();
 	await tickCarrying();
 	await guardNonCritical("sharing-diag", initSharingDiag);
 
@@ -923,7 +923,6 @@ onHeartbeatTick(broadcastHealthIfChanged);
 // srtla link telemetry: fold into the status flow on the same tick, on-change
 onHeartbeatTick(broadcastLinkTelemetryIfChanged);
 onHeartbeatTick(() => {
-	noteLendingUse();
 	void tickCarrying();
 	void tickUplinkShaper();
 });

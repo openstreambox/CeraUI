@@ -20360,7 +20360,7 @@
 	],
 	"dependencies": {
 		"apps/backend/src/helpers/config-schemas.ts": "2bc43c89693d5c68dc85427cf7f7547cc9f800d8ff1b98595e48c23475563a6a",
-		"apps/backend/src/main.ts": "7af2bba1db5dcb3d9bc98ed4219dc3593e38389331f39c901d7d0f1404a6d9dc",
+		"apps/backend/src/main.ts": "9f78cee240ad17199d5e4772177defaa2c9dc7038e343a313b367049fbdfcea0",
 		"apps/backend/src/mocks/mock-service.ts": "6ae24e1466c4a9807583b680224b70b1151fee6e2109665fa3588a19b3f97ffd",
 		"apps/backend/src/mocks/providers/streaming.ts": "75b66fd2f9522b848218dba5f0338473434c0837c5878bab5d3747c12177c925",
 		"apps/backend/src/mocks/scenario-control.ts": "3eb585b206dc2ed1a2db94313deb3deb0dda251addfc332e9327bcd147c31893",
@@ -20406,7 +20406,7 @@
 		"apps/backend/src/modules/streaming/streaming.ts": "fb628e941fbd125f763c1e43639e23dc6697643cca914dcd6d222a5bf2404abd",
 		"apps/backend/src/modules/system/apt-progress.ts": "d7813bc7d07cef5c4e0c0c8199272a5e3ebe0d7c8f6a8c197c30a50b30dc7a8a",
 		"apps/backend/src/modules/system/carrying-runtime.ts": "6da838e79a881adfc3b6ed9415870802c48da5cefee6e665e4e94deda9d2b3da",
-		"apps/backend/src/modules/system/carrying.ts": "2ebddf550a97b1d7a2978afe98cca50423daf8e779b30dc1112c99e05adb539c",
+		"apps/backend/src/modules/system/carrying.ts": "a56bcbc5d29bb63f2b08349490b358dee3721a8bb578a7bbb93939ff60bc5551",
 		"apps/backend/src/modules/system/collectors/cpufreq.ts": "9d47ec1f943ad148334baa4629d58f5ab140337071e5eba1c584f738e0d5f5a8",
 		"apps/backend/src/modules/system/collectors/ddr.ts": "04b912ca2207f7921fb597005a83de98cdc78c724b542b97d5f28ca2b8d09a15",
 		"apps/backend/src/modules/system/collectors/gpu.ts": "376b311b6431f74018414c9733bbb6924acd328a7ff1b7be556fc95c915f3b21",

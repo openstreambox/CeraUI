@@ -88,6 +88,18 @@ through the next login, and silence is counted across logouts of up to 20
 seconds. It keeps this in memory only, and starts over when it restarts the
 service or has not looked for 45 seconds.
 
+### Updates and restarts while lending
+
+While a lent modem carries a stream, this device counts as in use, as it
+does for a client's stream over its own network: package and image updates,
+restarts and power-off wait, until two minutes after the modem last carried it. A modem
+that is only ready holds nothing back. That is its normal state for hours while
+the streamer's own connection works, and the device could otherwise never be
+updated. Lending that has stopped or isn't reporting holds nothing back either.
+
+An update started while the modems were only ready is not interrupted when they
+start to carry. The restart at its end checks again and waits.
+
 ### Taking over an earlier password
 
 At the first start with the service installed, a credential saved by the backend

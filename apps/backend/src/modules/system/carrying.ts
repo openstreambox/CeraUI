@@ -26,6 +26,7 @@ export class CarryingTracker {
 		return activity.length ? Math.max(...activity) : null;
 	}
 	private sessions = new Map<string, { active: boolean | null; at: number }>();
+	private probes = new Set<() => boolean>();
 	private previous: {
 		at: number;
 		bytes: Readonly<Record<string, number>>;
@@ -48,6 +49,14 @@ export class CarryingTracker {
 		this.sessions.set(source, { active, at: now });
 		if (active) this.lastEvidence = now;
 		this.onChange?.();
+	}
+
+	/** For use that nobody reports as it starts and ends. Asked at every read, so
+	 * an update or restart is decided on the present, not on the last heartbeat.
+	 * Reading never calls `onChange`: the next tick publishes what it found. */
+	probe(active: () => boolean): () => void {
+		this.probes.add(active);
+		return () => this.probes.delete(active);
 	}
 
 	upload(now: number, bytes: Readonly<Record<string, number>> | null): void {
@@ -110,6 +119,7 @@ export class CarryingTracker {
 			(this.lastAboveAt !== null && now - this.lastAboveAt < DWELL_MS) ||
 			this.uploadUnknown ||
 			(this.uploadAt !== null && now - this.uploadAt > MAX_SAMPLE_MS);
+		for (const active of this.probes) if (active()) this.lastEvidence = now;
 		for (const { active } of this.sessions.values()) {
 			if (active === null) unknown = true;
 			else if (active) return "streaming";
