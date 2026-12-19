@@ -275,13 +275,13 @@ const powerOff = record(500, {
 	MESSAGE: "System is rebooting.",
 });
 
-test("a Rock reboot whose journal ends while the flush unit stops is never called unclean", () => {
-	// Nothing after the hand-off is on disk, so a power cut in the rest of the
-	// shutdown looks the same: the outcome stays unknown, not clean.
+test("a requested Rock reboot whose journal ends while the flush unit stops is clean", () => {
+	// Nothing after the hand-off is on disk. The logind request makes it an
+	// orderly power-off; the flush stop alone proves nothing.
 	expect(classifyBoot({ ...input(), tail: [...rockTail(), powerOff] })).toEqual(
 		{
-			shutdown: "unknown",
-			evidence: ["shutdown_journal_handoff"],
+			shutdown: "clean",
+			evidence: ["journal_relinquished"],
 		},
 	);
 	expect(classifyBoot({ ...input(), tail: rockTail() })).toEqual({
@@ -293,8 +293,8 @@ test("a Rock reboot whose journal ends while the flush unit stops is never calle
 test("the hand-off is recognised even in a short tail", () => {
 	const short = rockTail().slice(0, rockRebootEnd.length);
 	expect(classifyBoot({ ...input(), tail: [...short, powerOff] })).toEqual({
-		shutdown: "unknown",
-		evidence: ["shutdown_journal_handoff"],
+		shutdown: "clean",
+		evidence: ["journal_relinquished"],
 	});
 	expect(classifyBoot({ ...input(), tail: short })).toEqual({
 		shutdown: "unknown",

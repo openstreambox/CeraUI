@@ -67,8 +67,10 @@ export function classifyBoot(input: {
 		)
 	)
 		return { shutdown: "unclean", evidence: ["next_boot_unclean_journal"] };
+	// Nothing after the hand-off reaches the disk. A requested power-off that
+	// got this far is reported as orderly, as image 10 does.
 	if (hasShutdownHandoff(input.tail))
-		return { shutdown: "unknown", evidence: ["shutdown_journal_handoff"] };
+		return { shutdown: "clean", evidence: ["journal_relinquished"] };
 	if (input.tail.length >= 20)
 		return {
 			shutdown: "unknown",

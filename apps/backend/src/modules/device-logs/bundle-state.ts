@@ -141,7 +141,7 @@ const EVIDENCE = new Set([
 	"shutdown_target",
 	"journal_stopped",
 	"next_boot_unclean_journal",
-	"shutdown_journal_handoff",
+	"journal_relinquished",
 	"no_shutdown_markers",
 	"shutdown_requested_event",
 	"no_entries",

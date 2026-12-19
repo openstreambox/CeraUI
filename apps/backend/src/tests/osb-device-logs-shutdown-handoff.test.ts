@@ -20,13 +20,13 @@ const flushStop = record(100, {
 const noise = Array.from({ length: 59 }, (_, n) => record(n));
 const input = { isCurrent: false, nextBootHead: [], storeEvents: [] };
 
-test("a reset after the persistent journal handoff leaves the shutdown outcome unknown", () => {
+test("a requested shutdown whose journal ends at the handoff is clean", () => {
 	// The native reverse reader supplies this order even across a clock step.
 	expect(
 		classifyBoot({ ...input, tail: [flushStop, ...noise, shutdown] }),
 	).toEqual({
-		shutdown: "unknown",
-		evidence: ["shutdown_journal_handoff"],
+		shutdown: "clean",
+		evidence: ["journal_relinquished"],
 	});
 });
 
@@ -43,7 +43,7 @@ test("an application syslog tag cannot turn a handoff into an unclean shutdown",
 				}),
 			],
 		}),
-	).toEqual({ shutdown: "unknown", evidence: ["shutdown_journal_handoff"] });
+	).toEqual({ shutdown: "clean", evidence: ["journal_relinquished"] });
 });
 
 test.each([

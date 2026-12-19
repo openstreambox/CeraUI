@@ -18,7 +18,7 @@ The first matching rule wins:
 | PID 1 names exactly shutdown/reboot/poweroff/final.target in UNIT | clean | shutdown_target |
 | Newest lifecycle record is journald stopped | clean | journal_stopped |
 | Following boot's trusted `systemd-journald.service` message contains `uncleanly shut down` or `corrupted` | unclean | next_boot_unclean_journal |
-| Latest logind shutdown decision precedes PID 1 stopping the journal flush unit | unknown | shutdown_journal_handoff |
+| Latest logind shutdown decision precedes PID 1 stopping the journal flush unit | clean | journal_relinquished |
 | At least 20 tail records without shutdown evidence | unknown | no_shutdown_markers |
 | Empty tail | unknown | no_entries |
 | Fewer than 20 records without markers | unknown | too_few_entries |
@@ -32,9 +32,13 @@ persistent storage before the targets or journal stop are logged. The fallback
 requires the structured initiation record from `systemd-logind.service` and a
 later PID 1 stop job for `systemd-journal-flush.service` in the same journal
 tail. A cancellation or a newer flush start invalidates the corresponding
-earlier evidence. The handoff describes how far shutdown reached in the journal.
-The outcome remains unknown with handoff evidence alone and the support bundle
-keeps that evidence code.
+earlier evidence. CeraLive images bind /var/log from /data, so neither the shutdown targets nor
+journald's stop ever persist there; the hand-off is the last shutdown step the
+disk can hold. A requested shutdown that reached it is reported clean. A power
+cut in the rest of that shutdown cannot be told apart, because nothing after
+the hand-off is persisted; the support bundle keeps the evidence token, so a
+reader can see that the end was inferred. A flush stop without a later logind
+request (for example a manual stop) proves nothing.
 A stored `shutdown_requested` adds `shutdown_requested_event` only to
 `no_shutdown_markers`; intent and `service_stopping` never prove completion.
 
