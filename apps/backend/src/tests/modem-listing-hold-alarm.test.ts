@@ -19,6 +19,7 @@ import type { TelemetryControlClient } from "@ceraui/srtla-send/control";
 import type { Telemetry } from "@ceraui/srtla-send/telemetry";
 
 import { MODEM_LISTING_HOLD_MS } from "../modules/network/modem-listing-hold.ts";
+import { SRTLA_REGISTRATION_GRACE_MS } from "../modules/streaming/constants.ts";
 import {
 	broadcastHealthIfChanged,
 	clearStreamProcessExit,
@@ -26,11 +27,9 @@ import {
 } from "../modules/streaming/health.ts";
 import { setLifecycleIndicatorDepsForTest } from "../modules/streaming/lifecycle-indicators.ts";
 import {
-	SENDER_LINK_SETTLE_MS,
 	setControlClientFactoryForTest,
 	setIfaceResolverForTest,
 	setMockLinkTelemetryProvider,
-	setSenderSettleClockForTest,
 	setTelemetryClockForTest,
 	startLinkTelemetry,
 	stopLinkTelemetry,
@@ -49,7 +48,7 @@ const link = (id: number) => ({
 	bitrate_bps: 0,
 });
 
-/** Milliseconds since the sender was launched, on both clocks the path reads. */
+/** Milliseconds since the sender was launched. */
 let sinceLaunch = 0;
 const WALL_EPOCH = 1_800_000_000_000;
 
@@ -61,7 +60,13 @@ async function startedOnTheWiredLink() {
 		notify: (name) => notices.push(name),
 		removeNotification: () => {},
 	});
-	let push: ((s: Telemetry | null, activeLinks?: number) => void) | undefined;
+	let push:
+		| ((
+				s: Telemetry | null,
+				activeLinks?: number,
+				timedOutLinks?: number,
+		  ) => void)
+		| undefined;
 	const subscribed = Promise.withResolvers<void>();
 	const client: TelemetryControlClient = {
 		getCapabilities: async (): Promise<SenderCapabilityDocument> => ({
@@ -95,7 +100,10 @@ async function startedOnTheWiredLink() {
 	await subscribed.promise;
 	return {
 		notices,
-		/** The sender's 1 Hz report: `listed` links, `active` of them connected. */
+		/**
+		 * The sender's 1 Hz report: `listed` links, `active` of them connected.
+		 * None of them has timed out: the missing ones never registered.
+		 */
 		report(listed: 1 | 2, active: 0 | 1 | 2) {
 			push?.(
 				{
@@ -104,6 +112,7 @@ async function startedOnTheWiredLink() {
 					connections: [link(0), link(1)].slice(0, listed),
 				},
 				active,
+				0,
 			);
 		},
 		heartbeat: () => broadcastHealthIfChanged(),
@@ -120,7 +129,6 @@ beforeEach(() => {
 	setMockLinkTelemetryProvider(null);
 	setIfaceResolverForTest((id) => (id === "0" ? "eth0" : "wwan0"));
 	setTelemetryClockForTest(() => WALL_EPOCH + sinceLaunch);
-	setSenderSettleClockForTest(() => sinceLaunch);
 	resetHealthBroadcastState();
 	clearStreamProcessExit();
 	updateStatus(true);
@@ -134,7 +142,6 @@ afterEach(() => {
 	setLifecycleIndicatorDepsForTest(null);
 	setIfaceResolverForTest(null);
 	setTelemetryClockForTest(null);
-	setSenderSettleClockForTest(null);
 	resetHealthBroadcastState();
 });
 
@@ -169,7 +176,7 @@ test("the modem's link is listed two seconds after the Start, before any link ha
 });
 
 test("the modem's link is listed only at the end of the longest wait, after the sender's settling time: still no all-links-down alarm", async () => {
-	expect(MODEM_LISTING_HOLD_MS).toBeGreaterThan(SENDER_LINK_SETTLE_MS);
+	expect(MODEM_LISTING_HOLD_MS).toBeGreaterThan(SRTLA_REGISTRATION_GRACE_MS);
 	const stream = await startedOnTheWiredLink();
 
 	sinceLaunch = 3_000;
