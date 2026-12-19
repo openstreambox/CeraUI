@@ -36,7 +36,10 @@ import { setStreamIdRedactionSource } from "../helpers/stream-id-secret.ts";
 import { MOCK_CONFIG_PAIRING_DEFAULTS } from "../mocks/mock-config.ts";
 import { shouldUseMocks } from "../mocks/mock-service.ts";
 import { getPasswordHash, setPasswordHash } from "../rpc/state/password.ts";
-import { announceConfigSave } from "./config-save-listeners.ts";
+import {
+	announceConfigSave,
+	announceConfigSaved,
+} from "./config-save-listeners.ts";
 import { getSshPasswordHash, setSshPasswordHash } from "./system/ssh.ts";
 
 /**
@@ -137,6 +140,7 @@ function writeConfigSnapshot(snapshot: RuntimeConfig): void {
 	// finishing before return. Atomic (temp+fsync+rename) so a crash mid-write
 	// can't corrupt config.json — add-on state lives here too (E3).
 	writeFileAtomicSync(configFile, JSON.stringify(dataToSave), { mode: 0o600 });
+	announceConfigSaved(config);
 }
 
 /** False until a strict load has succeeded; the boot owner retries until it does. */
