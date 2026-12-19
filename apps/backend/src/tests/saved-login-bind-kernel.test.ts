@@ -160,7 +160,7 @@ function savedLogin(issued: number, takeover: () => Promise<void>) {
 	});
 	return verifyModemCredential("1000", {
 		...defaultCredentialVerifyDeps,
-		isRealDevice: async () => true,
+		canManageModems: async () => true,
 		resolveTarget: () => ({
 			ifname: "dongle0",
 			adminUrl: "http://192.168.8.1",

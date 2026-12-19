@@ -29,10 +29,11 @@ function ciPreviewOrigin(): string {
 
 type WorkerFixtures = {
 	backendScenario: string;
-	backendHost: { start(): Promise<WorkerBackend> };
+	backendHost: { start(usbCalmNotice: boolean): Promise<WorkerBackend> };
 };
 
 type Fixtures = {
+	usbCalmNotice: boolean;
 	workerBackend: WorkerBackend;
 	backendRpc: BackendRpc;
 	authedPage: Page;
@@ -46,6 +47,8 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
 	// so the scenario is part of the worker key and parallel workers never share a
 	// mismatched backend. Default keeps every existing spec on multi-modem-wifi.
 	backendScenario: ['multi-modem-wifi', { scope: 'worker', option: true }],
+	// Test-scoped because each test acquires a fresh backend.
+	usbCalmNotice: [false, { option: true }],
 
 	// Keep the process until the next test acquires a backend: auth.spec.ts has
 	// an explicit serial flow that retains its own page without requesting fixtures.
@@ -54,9 +57,9 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
 			let backend: WorkerBackend | undefined;
 			try {
 				await use({
-					async start() {
+					async start(usbCalmNotice) {
 						await backend?.stop();
-						backend = await startWorkerBackend({ scenario: backendScenario });
+						backend = await startWorkerBackend({ scenario: backendScenario, usbCalmNotice });
 						return backend;
 					},
 				});
@@ -68,8 +71,8 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
 	],
 	// Test-scoped acquisition resets process globals, timers AND CWD state through
 	// the existing stop/seed/start path before either a page or an RPC client uses it.
-	workerBackend: async ({ backendHost }, use, testInfo) => {
-		const backend = await backendHost.start();
+	workerBackend: async ({ backendHost, usbCalmNotice }, use, testInfo) => {
+		const backend = await backendHost.start(usbCalmNotice);
 		testInfo.annotations.push({
 			type: 'backend-port',
 			description: String(backend.port),
