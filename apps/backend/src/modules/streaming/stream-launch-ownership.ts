@@ -24,6 +24,11 @@ export function currentStreamLaunchOwner(): () => boolean {
 	return () => context === undefined || !context.cancelled();
 }
 
+/** Whether an operator Stop waits for this launch and settles what it leaves. */
+export function operatorSettlesCurrentLaunch(): () => boolean {
+	return launches.getStore()?.operatorSettlesLaunch ?? (() => false);
+}
+
 export type LaunchRollback =
 	| { readonly kind: "transaction"; readonly run: () => Promise<void> }
 	| {
