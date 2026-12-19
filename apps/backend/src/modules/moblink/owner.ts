@@ -100,6 +100,24 @@ export class MoblinkOwner {
 			this.deps.health?.(true);
 		}
 	}
+	/**
+	 * Offers the saved credential's file to the service that replaces this owner.
+	 * It is removed only after `keep` reports the credential stored.
+	 */
+	handOver(keep: (file: string) => boolean): Promise<void> {
+		const operation = this.tail.then(() => {
+			if (
+				!this.checked(this.deps.directory, true) ||
+				!this.checked(this.file(), false)
+			)
+				return;
+			if (!keep(this.file())) return;
+			fs.rmSync(this.file());
+			this.sweep();
+		});
+		this.tail = operation.catch(() => undefined);
+		return operation;
+	}
 	set(password: string) {
 		return this.mutate(password);
 	}

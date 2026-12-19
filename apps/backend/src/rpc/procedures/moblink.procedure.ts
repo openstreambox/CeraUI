@@ -1,13 +1,20 @@
 import {
 	moblinkCredentialInputSchema,
+	moblinkLendingInputSchema,
+	moblinkLendingResultSchema,
+	moblinkLendingSchema,
 	moblinkResultSchema,
 	moblinkStatusSchema,
 } from "@ceraui/rpc/schemas";
 import { ORPCError, os } from "@orpc/server";
+import type { ModemLending } from "../../modules/moblink/lending";
 import type { MoblinkOwner } from "../../modules/moblink/owner";
 import type { RPCContext } from "../types";
 
-export function createMoblinkProcedures(owner: MoblinkOwner) {
+export function createMoblinkProcedures(
+	owner: MoblinkOwner,
+	getLending: () => ModemLending,
+) {
 	const localOperator = os
 		.$context<RPCContext>()
 		.use(async ({ context, next }) => {
@@ -31,5 +38,12 @@ export function createMoblinkProcedures(owner: MoblinkOwner) {
 		clearCredential: localOperator
 			.output(moblinkResultSchema)
 			.handler(() => owner.clear()),
+		getLending: localOperator
+			.output(moblinkLendingSchema)
+			.handler(() => getLending().status()),
+		setLending: localOperator
+			.input(moblinkLendingInputSchema)
+			.output(moblinkLendingResultSchema)
+			.handler(({ input }) => getLending().set(input)),
 	};
 }
