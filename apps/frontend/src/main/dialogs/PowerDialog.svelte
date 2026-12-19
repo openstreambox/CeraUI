@@ -12,6 +12,11 @@
   update is running — this mirrors the backend guard and surfaces the reason
   inline so the operator knows why the buttons are disabled.
 
+  A hung stream engine leaves the stream state unknown, and the backend refuses
+  a reboot with `stream_liveness_unknown`. The dialog then asks once more and
+  sends the reboot again with `confirmUnknown`; a live stream or an update
+  still refuses it.
+
   This composes the shared AppDialog chrome; the confirmation is a second,
   nested AppDialog with `destructive` set so its primary button is red.
 -->
@@ -74,6 +79,9 @@ type PendingAction = 'reboot' | 'poweroff';
 
 let confirmOpen = $state(false);
 let shutdownInhibited = $state(false);
+// The backend could not tell whether a stream is running (hung engine) and
+// refused the reboot; the operator may send it once more with confirmUnknown.
+let rebootUnknownAsk = $state(false);
 let pending = $state<PendingAction | null>(null);
 // Re-entry protection + in-flight state: reboot/poweroff each run through the
 // keyed async-operation machine (osCommand), so `busy` is derived from whichever
@@ -107,13 +115,19 @@ function request(action: PendingAction) {
 // systemd takes the host down). A backend-refused op (streaming / updating guard)
 // returns `{ success: false }`. The named device notification explains a typed
 // refusal; osCommand reports other failures. Neither advances to "rebooting"/close.
-async function confirmAction() {
+async function confirmAction(confirmUnknown = false) {
 	const action = pending;
 	if (!action || (action === 'poweroff' ? powerBlocked : blocked)) return;
+	rebootUnknownAsk = false;
 	const result = await osCommand({
 		key: action,
 		target: action,
-		rpc: () => (action === 'reboot' ? rpc.system.reboot() : rpc.system.poweroff()),
+		rpc: () =>
+			action === 'reboot'
+				? confirmUnknown
+					? rpc.system.reboot({ confirmUnknown: true })
+					: rpc.system.reboot()
+				: rpc.system.poweroff(),
 		confirmOnResolve: true,
 		failMessage: (result) => {
 			switch (result?.failureReason) {
@@ -126,6 +140,11 @@ async function confirmAction() {
 		},
 	});
 	shutdownInhibited = result?.failureReason === 'shutdown_inhibited';
+	rebootUnknownAsk =
+		action === 'reboot' &&
+		!confirmUnknown &&
+		result?.success === false &&
+		result.error === 'stream_liveness_unknown';
 	pending = null;
 	// undefined → re-entry no-op or a thrown RPC (osCommand already toasted);
 	// success:false → refused op (device notification). Either way, do NOT
@@ -206,6 +225,7 @@ $effect(() => {
 $effect(() => {
 	if (!open) {
 		shutdownInhibited = false;
+		rebootUnknownAsk = false;
 		if (rebootPhase !== 'idle') resetReboot();
 	}
 });
@@ -217,6 +237,12 @@ function retryReboot() {
 	resetReboot();
 	pending = 'reboot';
 	void confirmAction();
+}
+
+function rebootAnyway() {
+	if (blocked) return;
+	pending = 'reboot';
+	void confirmAction(true);
 }
 
 function dismissRecovery() {
@@ -279,6 +305,34 @@ function dismissRecovery() {
 			{#if shutdownInhibited}
 				<p class="text-xs text-muted-foreground">{m["settings.dialogs.powerOverride"]()}</p>
 			{/if}
+
+		{#if rebootUnknownAsk && !blocked}
+			<!-- The engine does not answer, so the device cannot rule out a
+			     running stream. Ask once; the reply goes back with confirmUnknown. -->
+			<div
+				class="border-status-warning/30 bg-status-warning/10 text-foreground space-y-3 rounded-lg border px-4 py-3"
+				data-testid="reboot-unknown-ask"
+				role="alert"
+			>
+				<div class="flex items-start gap-3">
+					<AlertTriangle class="text-status-warning mt-0.5 size-4 shrink-0" />
+					<div class="space-y-1">
+						<p class="text-sm font-medium">{m["settings.dialogs.livenessUnknownTitle"]()}</p>
+						<p class="text-muted-foreground text-xs">{m["settings.dialogs.rebootUnknownBody"]()}</p>
+					</div>
+				</div>
+				<Button
+					class="min-h-11 w-full gap-2"
+					data-testid="reboot-anyway"
+					disabled={busy}
+					onclick={rebootAnyway}
+					variant="destructive"
+				>
+					<RotateCcw class="size-4" />
+					{m["settings.dialogs.rebootAnyway"]()}
+				</Button>
+			</div>
+		{/if}
 
 		{#if blocked}
 			<!-- Why the actions are unavailable right now. -->
@@ -347,7 +401,7 @@ function dismissRecovery() {
 <AppDialog
 	bind:open={confirmOpen}
 	destructive
-	onPrimary={confirmAction}
+	onPrimary={() => void confirmAction()}
 	primaryDisabled={busy || (pending === 'poweroff' ? powerBlocked : blocked)}
 	primaryLabel={confirmLabel}
 	title={m["dialogs.areYouSure"]()}

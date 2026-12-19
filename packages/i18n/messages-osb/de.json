@@ -957,5 +957,10 @@
 	"network.restart.status.lastState": "{name} ist wieder da, aber noch nicht verbunden. Letzter Status: {state}.",
 	"network.restart.refused.staleTarget": "Das Modem hat sich geändert. Öffne seinen aktuellen Eintrag und versuche es erneut.",
 	"network.restart.refused.unitIdentity": "Dieses Modem konnte nicht eindeutig erkannt werden. Prüfe, ob es angeschlossen ist, und versuche es erneut.",
-	"network.restart.refused.streamUnknown": "Das Gerät kann noch nicht feststellen, ob ein Stream läuft. Warte, bis der Streamstatus aktualisiert ist."
+	"network.restart.refused.streamUnknown": "Das Gerät kann noch nicht feststellen, ob ein Stream läuft. Warte, bis der Streamstatus aktualisiert ist.",
+	"settings.dialogs.livenessUnknownTitle": "Streamstatus unbekannt",
+	"settings.dialogs.rebootUnknownBody": "Die Stream-Engine antwortet nicht, daher kann das Gerät nicht bestätigen, dass kein Stream läuft. Ein Neustart startet die Engine neu und beendet einen eventuell noch laufenden Stream.",
+	"settings.dialogs.sshUnknownBody": "Die Stream-Engine antwortet nicht, daher kann das Gerät nicht bestätigen, dass kein Stream läuft. Sie können SSH trotzdem starten, zum Beispiel um die Engine zu prüfen.",
+	"settings.dialogs.rebootAnyway": "Trotzdem neu starten",
+	"settings.dialogs.sshStartAnyway": "SSH trotzdem starten"
 }

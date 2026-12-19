@@ -1,5 +1,5 @@
 import { setup } from "../setup.ts";
-import { carryingTracker } from "./carrying.ts";
+import { carryingTracker, getCarryingLiveness } from "./carrying.ts";
 import {
 	type DisruptiveActionDecision,
 	decideDisruptiveAction,
@@ -42,6 +42,13 @@ export function getDisruptiveActionDecision(options?: {
 	readonly powerAction?: PowerAction;
 	/** This request's own read from `readDisruptivePowerEvidence`. */
 	readonly powerEvidence?: DisruptivePowerEvidence | null;
+	/**
+	 * The operator confirmed an unknown answer (Reboot, Start SSH). It counts
+	 * only while client traffic reads idle: then the unknown part is the box's
+	 * own engine, which may never answer again. Client traffic that is still
+	 * being checked settles by itself, so it keeps refusing.
+	 */
+	readonly confirmUnknown?: boolean;
 }): DisruptiveActionDecision {
 	if (options?.heldBy !== undefined && !isActiveDisruptiveOwner(options.heldBy))
 		return { allowed: false, reason: "update_in_progress" };
@@ -52,37 +59,43 @@ export function getDisruptiveActionDecision(options?: {
 			pendingPowerOwner(options.powerAction) === undefined)
 	)
 		return { allowed: false, reason: "update_in_progress" };
-	return decideDisruptiveAction({
-		// A phone-only box may power off while only the restart window's blanket
-		// carrying hold says unknown. Encoder uncertainty and client traffic that
-		// is still qualifying keep refusing.
-		streamLiveness: getStreamLiveness({
-			waiveCarryingStartupHold:
-				options?.powerAction === "poweroff" &&
-				setup.engine === "none" &&
-				carryingTracker.startupChecking(performance.now()),
-		}),
-		updateBusy: [
-			...getOrchestratorDisruptionBusyReasons({
-				bootNeutral: options?.powerAction === undefined,
-				powerEvidence: options?.powerEvidence ?? null,
-			}).filter(
-				(reason) =>
-					options?.scope === undefined ||
-					reason !== SCOPE_PASSES[options.scope],
-			),
-			...(isUpdating() ? ["package-install" as const] : []),
-			...(isSoftwareUpdateRecoveryInconclusive()
-				? ["update-recovery" as const]
-				: []),
-			...(!isDisruptiveUpdateAuthoritySettled() &&
-			getBootReadiness().degradedSubsystems.includes(
-				"update-orchestrator-maintenance",
-			)
-				? ["maintenance" as const]
-				: []),
-		],
-	});
+	return decideDisruptiveAction(
+		{
+			// A phone-only box may power off while only the restart window's blanket
+			// carrying hold says unknown. Encoder uncertainty and client traffic that
+			// is still qualifying keep refusing.
+			streamLiveness: getStreamLiveness({
+				waiveCarryingStartupHold:
+					options?.powerAction === "poweroff" &&
+					setup.engine === "none" &&
+					carryingTracker.startupChecking(performance.now()),
+			}),
+			updateBusy: [
+				...getOrchestratorDisruptionBusyReasons({
+					bootNeutral: options?.powerAction === undefined,
+					powerEvidence: options?.powerEvidence ?? null,
+				}).filter(
+					(reason) =>
+						options?.scope === undefined ||
+						reason !== SCOPE_PASSES[options.scope],
+				),
+				...(isUpdating() ? ["package-install" as const] : []),
+				...(isSoftwareUpdateRecoveryInconclusive()
+					? ["update-recovery" as const]
+					: []),
+				...(!isDisruptiveUpdateAuthoritySettled() &&
+				getBootReadiness().degradedSubsystems.includes(
+					"update-orchestrator-maintenance",
+				)
+					? ["maintenance" as const]
+					: []),
+			],
+		},
+		{
+			confirmUnknown:
+				options?.confirmUnknown === true && getCarryingLiveness() === "idle",
+		},
+	);
 }
 
 const REMOTE_DISRUPTIVE_TYPES: ReadonlySet<string> = new Set([

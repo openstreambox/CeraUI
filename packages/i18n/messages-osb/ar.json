@@ -957,5 +957,10 @@
 	"network.restart.status.lastState": "عاد {name} لكنه غير متصل بعد. آخر حالة: {state}.",
 	"network.restart.refused.staleTarget": "تغيّر المودم. افتح صفه الحالي وحاول مرة أخرى.",
 	"network.restart.refused.unitIdentity": "تعذّر تحديد هذا المودم بشكل فريد. تأكد من توصيله وحاول مرة أخرى.",
-	"network.restart.refused.streamUnknown": "لا يستطيع الجهاز بعد معرفة ما إذا كان هناك بث جارٍ. انتظر تحديث حالة البث."
+	"network.restart.refused.streamUnknown": "لا يستطيع الجهاز بعد معرفة ما إذا كان هناك بث جارٍ. انتظر تحديث حالة البث.",
+	"settings.dialogs.livenessUnknownTitle": "حالة البث غير معروفة",
+	"settings.dialogs.rebootUnknownBody": "محرك البث لا يستجيب، لذلك لا يستطيع الجهاز التأكد من عدم وجود بث قيد التشغيل. إعادة التشغيل تعيد تشغيل المحرك وتنهي أي بث لا يزال قيد التشغيل.",
+	"settings.dialogs.sshUnknownBody": "محرك البث لا يستجيب، لذلك لا يستطيع الجهاز التأكد من عدم وجود بث قيد التشغيل. لا يزال بإمكانك تشغيل SSH، مثلًا لفحص المحرك.",
+	"settings.dialogs.rebootAnyway": "إعادة التشغيل على أي حال",
+	"settings.dialogs.sshStartAnyway": "تشغيل SSH على أي حال"
 }

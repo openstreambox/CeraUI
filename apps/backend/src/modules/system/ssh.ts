@@ -544,10 +544,13 @@ export async function startStopSsh(
 	conn: MessageSocket,
 	cmd: "start_ssh" | "stop_ssh",
 	statusDeps: Partial<SshStatusDeps> = {},
+	options: { readonly confirmUnknown?: boolean } = {},
 ) {
 	const ssh_user = resolveSshUser();
 
 	const action = cmd === "start_ssh" ? "start" : "stop";
+	// Only a start carries the operator's confirmation of an unknown answer.
+	const confirmUnknown = action === "start" && options.confirmUnknown === true;
 
 	// Dev/mock seam: flip the SSH active state and broadcast it without spawning
 	// systemctl (or resetting a real password), so the toggle works on a dev box.
@@ -576,7 +579,10 @@ export async function startStopSsh(
 					// Held from here to the end of the start, so no mirror begins in
 					// between. A stream still can, so ask again before the start.
 					if ((await resetSshPassword(conn)) === undefined) return false;
-					const decision = getDisruptiveActionDecision({ heldBy: owner });
+					const decision = getDisruptiveActionDecision({
+						heldBy: owner,
+						confirmUnknown,
+					});
 					if (!decision.allowed)
 						throw new DisruptiveActionRefusal(decision.reason);
 				}
@@ -587,9 +593,10 @@ export async function startStopSsh(
 				unit: "ssh.service",
 				owner,
 				decision: () =>
-					getDisruptiveActionDecision(
-						besideSlotMirror ? { scope: "ssh-service" } : undefined,
-					),
+					getDisruptiveActionDecision({
+						...(besideSlotMirror ? { scope: "ssh-service" } : {}),
+						confirmUnknown,
+					}),
 				// The refusal above precedes the start, so nothing is left running.
 				positiveFailure: (err) => err instanceof DisruptiveActionRefusal,
 			},

@@ -957,5 +957,10 @@
 	"network.restart.status.lastState": "{name} volvió, pero aún no está conectado. Último estado: {state}.",
 	"network.restart.refused.staleTarget": "El módem cambió. Abre su fila actual y vuelve a intentarlo.",
 	"network.restart.refused.unitIdentity": "No se pudo identificar este módem de forma inequívoca. Comprueba que esté conectado y vuelve a intentarlo.",
-	"network.restart.refused.streamUnknown": "El dispositivo aún no puede determinar si hay una transmisión en curso. Espera a que se actualice su estado."
+	"network.restart.refused.streamUnknown": "El dispositivo aún no puede determinar si hay una transmisión en curso. Espera a que se actualice su estado.",
+	"settings.dialogs.livenessUnknownTitle": "Estado del stream desconocido",
+	"settings.dialogs.rebootUnknownBody": "El motor de stream no responde, así que el dispositivo no puede confirmar que no haya ningún stream en curso. Un reinicio reinicia el motor y termina cualquier stream que siga en curso.",
+	"settings.dialogs.sshUnknownBody": "El motor de stream no responde, así que el dispositivo no puede confirmar que no haya ningún stream en curso. Aun así puedes iniciar SSH, por ejemplo para revisar el motor.",
+	"settings.dialogs.rebootAnyway": "Reiniciar de todos modos",
+	"settings.dialogs.sshStartAnyway": "Iniciar SSH de todos modos"
 }

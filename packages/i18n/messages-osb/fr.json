@@ -957,5 +957,10 @@
 	"network.restart.status.lastState": "{name} est de retour mais n’est pas encore connecté. Dernier état : {state}.",
 	"network.restart.refused.staleTarget": "Le modem a changé. Ouvrez sa ligne actuelle et réessayez.",
 	"network.restart.refused.unitIdentity": "Ce modem n’a pas pu être identifié de façon unique. Vérifiez qu’il est branché, puis réessayez.",
-	"network.restart.refused.streamUnknown": "L’appareil ne peut pas encore déterminer si une diffusion est en cours. Attendez la mise à jour de son état."
+	"network.restart.refused.streamUnknown": "L’appareil ne peut pas encore déterminer si une diffusion est en cours. Attendez la mise à jour de son état.",
+	"settings.dialogs.livenessUnknownTitle": "État du stream inconnu",
+	"settings.dialogs.rebootUnknownBody": "Le moteur de stream ne répond pas, l’appareil ne peut donc pas confirmer qu’aucun stream n’est en cours. Un redémarrage relance le moteur et arrête tout stream encore en cours.",
+	"settings.dialogs.sshUnknownBody": "Le moteur de stream ne répond pas, l’appareil ne peut donc pas confirmer qu’aucun stream n’est en cours. Vous pouvez quand même démarrer SSH, par exemple pour examiner le moteur.",
+	"settings.dialogs.rebootAnyway": "Redémarrer quand même",
+	"settings.dialogs.sshStartAnyway": "Démarrer SSH quand même"
 }

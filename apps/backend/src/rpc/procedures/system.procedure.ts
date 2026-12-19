@@ -8,6 +8,7 @@ import {
 	autostartInputSchema,
 	autostartOutputSchema,
 	cloudProviderEndpointSchema,
+	confirmUnknownInputSchema,
 	installUpdatesNowInputSchema,
 	KIOSK_UNAVAILABLE_ERROR,
 	kioskConfigureInputSchema,
@@ -259,8 +260,9 @@ export const poweroffProcedure = authedProcedure
 	});
 
 export const rebootProcedure = authedProcedure
+	.input(confirmUnknownInputSchema)
 	.output(powerResponseSchema)
-	.handler(async () => {
+	.handler(async ({ input }) => {
 		if (isDevelopment()) {
 			logger.info("dev: skipping spawn", {
 				module: "system.power",
@@ -271,7 +273,12 @@ export const rebootProcedure = authedProcedure
 			return { success: true };
 		}
 		const powerEvidence = await readDisruptivePowerEvidence();
-		return submitPowerCommand("reboot", powerCommandRunner, powerEvidence);
+		return submitPowerCommand(
+			"reboot",
+			powerCommandRunner,
+			powerEvidence,
+			input?.confirmUnknown === true,
+		);
 	});
 
 /**
@@ -381,11 +388,14 @@ export const checkForUpdatesProcedure = authedProcedure
  * Start SSH procedure
  */
 export const sshStartProcedure = authedProcedure
+	.input(confirmUnknownInputSchema)
 	.output(successResponseSchema)
-	.handler(async ({ context }) => {
-		return sshDisruptiveResponse(() => startStopSsh(context.ws, "start_ssh"), {
-			scope: "ssh-service",
-		});
+	.handler(async ({ context, input }) => {
+		const confirmUnknown = input?.confirmUnknown === true;
+		return sshDisruptiveResponse(
+			() => startStopSsh(context.ws, "start_ssh", {}, { confirmUnknown }),
+			{ scope: "ssh-service", confirmUnknown },
+		);
 	});
 
 /**

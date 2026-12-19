@@ -7,7 +7,10 @@ import {
 
 export async function sshDisruptiveResponse(
 	effect: () => Promise<boolean>,
-	options?: { readonly scope?: DisruptiveActionScope },
+	options?: {
+		readonly scope?: DisruptiveActionScope;
+		readonly confirmUnknown?: boolean;
+	},
 ): Promise<{ success: boolean; error?: string }> {
 	const decision = getDisruptiveActionDecision(options);
 	if (!decision.allowed) {

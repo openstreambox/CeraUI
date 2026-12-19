@@ -20,9 +20,14 @@ export function submitPowerCommand(
 	command: "reboot" | "poweroff",
 	runner: (command: "reboot" | "poweroff") => PowerRunnerOutcome | undefined,
 	powerEvidence: DisruptivePowerEvidence | null = null,
+	confirmUnknown = false,
 ): { success: boolean; error?: string; failureReason?: PowerFailureReason } {
 	const admission = reservePowerAction(
-		getDisruptiveActionDecision({ powerAction: command, powerEvidence }),
+		getDisruptiveActionDecision({
+			powerAction: command,
+			powerEvidence,
+			confirmUnknown,
+		}),
 		command,
 	);
 	if (!admission.allowed) {

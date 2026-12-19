@@ -957,5 +957,10 @@
 	"network.restart.status.lastState": "{name} は復帰しましたが、まだ接続していません。直近の状態：{state}。",
 	"network.restart.refused.staleTarget": "モデムが変わりました。現在の行を開き、もう一度お試しください。",
 	"network.restart.refused.unitIdentity": "このモデムを一意に識別できませんでした。接続を確認し、もう一度お試しください。",
-	"network.restart.refused.streamUnknown": "配信が実行中かどうかをまだ確認できません。配信状態が更新されるまでお待ちください。"
+	"network.restart.refused.streamUnknown": "配信が実行中かどうかをまだ確認できません。配信状態が更新されるまでお待ちください。",
+	"settings.dialogs.livenessUnknownTitle": "配信状態が不明です",
+	"settings.dialogs.rebootUnknownBody": "配信エンジンが応答しないため、配信が行われていないことをデバイスで確認できません。再起動するとエンジンが再起動し、まだ続いている配信は終了します。",
+	"settings.dialogs.sshUnknownBody": "配信エンジンが応答しないため、配信が行われていないことをデバイスで確認できません。エンジンを調べるためなど、SSH は起動できます。",
+	"settings.dialogs.rebootAnyway": "それでも再起動",
+	"settings.dialogs.sshStartAnyway": "それでも SSH を起動"
 }

@@ -9,6 +9,7 @@ import {
 	autostartInputSchema,
 	autostartOutputSchema,
 	cloudProviderEndpointSchema,
+	confirmUnknownInputSchema,
 	installUpdatesNowInputSchema,
 	kioskConfigureInputSchema,
 	kioskConfigureOutputSchema,
@@ -69,7 +70,7 @@ export const systemContract = oc.router({
 	/**
 	 * Reboot the device
 	 */
-	reboot: oc.output(powerResponseSchema),
+	reboot: oc.input(confirmUnknownInputSchema).output(powerResponseSchema),
 
 	/**
 	 * Start software update
@@ -102,7 +103,7 @@ export const systemContract = oc.router({
 	/**
 	 * Start SSH service
 	 */
-	sshStart: oc.output(successResponseSchema),
+	sshStart: oc.input(confirmUnknownInputSchema).output(successResponseSchema),
 
 	/**
 	 * Stop SSH service

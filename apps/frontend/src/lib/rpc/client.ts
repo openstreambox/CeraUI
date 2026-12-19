@@ -26,6 +26,7 @@ import type {
 	ClaimCodeOutput,
 	CompletePairingInput,
 	CompletePairingOutput,
+	ConfirmUnknownInput,
 	EsimOperationInput,
 	EsimOperationOutput,
 	EventBootRecord,
@@ -1225,11 +1226,11 @@ export interface TypedRPC {
 		getLog: (input?: LogInput) => Promise<unknown>;
 		getSyslog: (input?: SyslogInput) => Promise<unknown>;
 		poweroff: () => Promise<PowerResponse>;
-		reboot: () => Promise<PowerResponse>;
+		reboot: (input?: ConfirmUnknownInput) => Promise<PowerResponse>;
 		startUpdate: () => Promise<SuccessResponse>;
 		updateOutcome: (input: UpdateOutcomeInput) => Promise<UpdateOutcome>;
 		checkForUpdates: () => Promise<SuccessResponse>;
-		sshStart: () => Promise<SuccessResponse>;
+		sshStart: (input?: ConfirmUnknownInput) => Promise<SuccessResponse>;
 		sshStop: () => Promise<SuccessResponse>;
 		sshSetPersistent: (input: SshPersistentInput) => Promise<SuccessResponse>;
 		sshResetPassword: () => Promise<{ success: boolean; password?: string }>;

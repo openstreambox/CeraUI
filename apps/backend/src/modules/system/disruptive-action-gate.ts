@@ -32,13 +32,21 @@ export type DisruptiveActionDecision =
 				| "update_in_progress";
 	  };
 
+/**
+ * `confirmUnknown`: the operator saw the unknown answer and asked to go on.
+ * It lets `unknown` through and nothing else: a live stream and update work
+ * still refuse. A hung engine never answers, so without it Reboot and Start
+ * SSH, the ways out, would stay refused for good.
+ */
 export function decideDisruptiveAction(
 	evidence: DisruptiveActionEvidence,
+	options: { readonly confirmUnknown?: boolean } = {},
 ): DisruptiveActionDecision {
 	switch (evidence.streamLiveness) {
 		case "streaming":
 			return { allowed: false, reason: "streaming" };
 		case "unknown":
+			if (options.confirmUnknown === true) break;
 			return { allowed: false, reason: "stream_liveness_unknown" };
 		case "idle":
 			break;

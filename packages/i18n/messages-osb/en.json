@@ -960,5 +960,10 @@
 	"network.restart.status.lastState": "{name} is back but not connected yet. Last state: {state}.",
 	"network.restart.refused.staleTarget": "The modem changed. Open its current row and try again.",
 	"network.restart.refused.unitIdentity": "This modem could not be uniquely identified. Check that it is plugged in and try again.",
-	"network.restart.refused.streamUnknown": "The device can’t tell whether a stream is running yet. Wait for the stream status to update."
+	"network.restart.refused.streamUnknown": "The device can’t tell whether a stream is running yet. Wait for the stream status to update.",
+	"settings.dialogs.livenessUnknownTitle": "Stream state unknown",
+	"settings.dialogs.rebootUnknownBody": "The stream engine is not answering, so the device cannot confirm that no stream is running. A reboot restarts the engine and ends any stream that is still running.",
+	"settings.dialogs.sshUnknownBody": "The stream engine is not answering, so the device cannot confirm that no stream is running. You can still start SSH, for example to check the engine.",
+	"settings.dialogs.rebootAnyway": "Reboot anyway",
+	"settings.dialogs.sshStartAnyway": "Start SSH anyway"
 }

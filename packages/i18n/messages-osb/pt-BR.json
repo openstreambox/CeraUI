@@ -957,5 +957,10 @@
 	"network.restart.status.lastState": "{name} voltou, mas ainda não está conectado. Último estado: {state}.",
 	"network.restart.refused.staleTarget": "O modem mudou. Abra a linha atual dele e tente novamente.",
 	"network.restart.refused.unitIdentity": "Não foi possível identificar este modem de forma única. Verifique se está conectado e tente novamente.",
-	"network.restart.refused.streamUnknown": "O dispositivo ainda não consegue determinar se há uma transmissão em andamento. Aguarde a atualização do estado."
+	"network.restart.refused.streamUnknown": "O dispositivo ainda não consegue determinar se há uma transmissão em andamento. Aguarde a atualização do estado.",
+	"settings.dialogs.livenessUnknownTitle": "Estado da transmissão desconhecido",
+	"settings.dialogs.rebootUnknownBody": "O mecanismo de transmissão não está respondendo, então o dispositivo não consegue confirmar que nenhuma transmissão está em andamento. Reiniciar reinicia o mecanismo e encerra qualquer transmissão que ainda esteja em andamento.",
+	"settings.dialogs.sshUnknownBody": "O mecanismo de transmissão não está respondendo, então o dispositivo não consegue confirmar que nenhuma transmissão está em andamento. Você ainda pode iniciar o SSH, por exemplo para verificar o mecanismo.",
+	"settings.dialogs.rebootAnyway": "Reiniciar mesmo assim",
+	"settings.dialogs.sshStartAnyway": "Iniciar SSH mesmo assim"
 }

@@ -957,5 +957,10 @@
 	"network.restart.status.lastState": "{name} 已恢复，但尚未连接。最近状态：{state}。",
 	"network.restart.refused.staleTarget": "调制解调器已发生变化。请打开当前设备所在行，然后重试。",
 	"network.restart.refused.unitIdentity": "无法唯一识别此调制解调器。请检查设备是否已接入，然后重试。",
-	"network.restart.refused.streamUnknown": "设备暂时无法判断是否正在直播。请等待直播状态更新。"
+	"network.restart.refused.streamUnknown": "设备暂时无法判断是否正在直播。请等待直播状态更新。",
+	"settings.dialogs.livenessUnknownTitle": "推流状态未知",
+	"settings.dialogs.rebootUnknownBody": "推流引擎没有响应，因此设备无法确认当前没有推流在运行。重启会重新启动引擎，并结束任何仍在运行的推流。",
+	"settings.dialogs.sshUnknownBody": "推流引擎没有响应，因此设备无法确认当前没有推流在运行。你仍然可以启动 SSH，例如用来检查引擎。",
+	"settings.dialogs.rebootAnyway": "仍然重启",
+	"settings.dialogs.sshStartAnyway": "仍然启动 SSH"
 }

@@ -19,6 +19,11 @@
   The pairing is also what makes the outage this fixes VISIBLE: a device that is
   `active` but not `enabled` looks perfectly healthy and silently loses SSH on the
   next reboot, so exactly that combination renders a standing advisory band.
+
+  A hung stream engine leaves the stream state unknown, and the backend refuses
+  Start with `stream_liveness_unknown`. The dialog then asks once more and sends
+  Start again with `confirmUnknown`, so SSH stays reachable to look at the
+  engine. A live stream or an update still refuses it.
 -->
 <script lang="ts">
 import { m } from '@ceraui/i18n/svelte';
@@ -84,6 +89,9 @@ let show = $state(false);
 // matches the target (the 15 s TTL valve is the backstop).
 const busy = $derived(getOperationPhase('ssh') === 'pending');
 let toggleTarget = $state<boolean | null>(null);
+// Start was refused because the device cannot tell whether a stream is running
+// (hung engine); the operator may send it once more with confirmUnknown.
+let startUnknownAsk = $state(false);
 
 // Boot persistence runs the SAME G4 machinery under its OWN key, so a pending
 // Start/Stop can never refuse it (or move its switch) and vice versa.
@@ -114,20 +122,39 @@ async function resetPassword() {
 	}
 }
 
-async function toggle() {
+async function toggle(confirmUnknown = false) {
 	const target = !active;
 	toggleTarget = target;
-	await osCommand({
+	startUnknownAsk = false;
+	const result = await osCommand({
 		key: 'ssh',
 		target,
 		rpc: async () => {
-			const result = await (target ? rpc.system.sshStart() : rpc.system.sshStop());
+			const result = await (target
+				? confirmUnknown
+					? rpc.system.sshStart({ confirmUnknown: true })
+					: rpc.system.sshStart()
+				: rpc.system.sshStop());
 			return result;
 		},
 		failMessage: () => m["network.os.operationFailed"](),
 		busyMessage: () => m["network.os.deviceBusy"](),
 	});
+	startUnknownAsk =
+		target &&
+		!confirmUnknown &&
+		result?.success === false &&
+		result.error === 'stream_liveness_unknown';
 }
+
+function startAnyway() {
+	if (active) return;
+	void toggle(true);
+}
+
+$effect(() => {
+	if (!open || active) startUnknownAsk = false;
+});
 
 // Confirm the toggle once the live snapshot reports the target SSH state.
 $effect(() => {
@@ -316,6 +343,33 @@ $effect(() => {
 		<!-- Public keys for the same user. Password login above stays on. -->
 		<SshKeysField {user} />
 
+		<!-- The engine does not answer, so the device cannot rule out a running
+		     stream. Ask once; the reply goes back with confirmUnknown. -->
+		{#if startUnknownAsk}
+			<div
+				class="border-status-warning/40 bg-status-warning/10 space-y-3 rounded-lg border px-4 py-3"
+				data-testid="ssh-unknown-ask"
+				role="alert"
+			>
+				<div class="flex items-start gap-2.5">
+					<TriangleAlert aria-hidden="true" class="text-status-warning mt-0.5 size-4 shrink-0" />
+					<div class="space-y-1">
+						<p class="text-sm font-medium">{m["settings.dialogs.livenessUnknownTitle"]()}</p>
+						<p class="text-muted-foreground text-xs">{m["settings.dialogs.sshUnknownBody"]()}</p>
+					</div>
+				</div>
+				<Button
+					class="min-h-11 w-full"
+					data-testid="ssh-start-anyway"
+					disabled={busy}
+					onclick={startAnyway}
+					variant="outline"
+				>
+					{m["settings.dialogs.sshStartAnyway"]()}
+				</Button>
+			</div>
+		{/if}
+
 		<!-- Start / stop -->
 		<Button
 			class={cn(
@@ -325,7 +379,7 @@ $effect(() => {
 					: 'bg-primary text-primary-foreground hover:bg-primary/90',
 			)}
 			disabled={busy}
-			onclick={toggle}
+			onclick={() => void toggle()}
 		>
 			{active ? m["advanced.stopSSH"]() : m["advanced.startSSH"]()}
 		</Button>

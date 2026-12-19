@@ -37,3 +37,11 @@ export const powerResponseSchema = successResponseSchema.extend({
 });
 
 export type PowerResponse = z.infer<typeof powerResponseSchema>;
+
+// Reboot and Start SSH: the operator saw `stream_liveness_unknown` and asks
+// again anyway. A live stream and update work still refuse.
+export const confirmUnknownInputSchema = z
+	.object({ confirmUnknown: z.boolean().optional() })
+	.strict()
+	.optional();
+export type ConfirmUnknownInput = z.infer<typeof confirmUnknownInputSchema>;

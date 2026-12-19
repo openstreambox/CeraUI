@@ -957,5 +957,10 @@
 	"network.restart.status.lastState": "{name} वापस आ गया है, लेकिन अभी कनेक्ट नहीं है। पिछली स्थिति: {state}।",
 	"network.restart.refused.staleTarget": "मॉडेम बदल गया है। उसकी मौजूदा पंक्ति खोलें और फिर कोशिश करें।",
 	"network.restart.refused.unitIdentity": "इस मॉडेम की अलग से पहचान नहीं हो सकी। देखें कि यह लगा हुआ है और फिर कोशिश करें।",
-	"network.restart.refused.streamUnknown": "डिवाइस अभी तय नहीं कर पा रहा कि कोई स्ट्रीम चल रही है या नहीं। स्ट्रीम की स्थिति अपडेट होने तक प्रतीक्षा करें।"
+	"network.restart.refused.streamUnknown": "डिवाइस अभी तय नहीं कर पा रहा कि कोई स्ट्रीम चल रही है या नहीं। स्ट्रीम की स्थिति अपडेट होने तक प्रतीक्षा करें।",
+	"settings.dialogs.livenessUnknownTitle": "स्ट्रीम की स्थिति अज्ञात",
+	"settings.dialogs.rebootUnknownBody": "स्ट्रीम इंजन जवाब नहीं दे रहा है, इसलिए डिवाइस पुष्टि नहीं कर सकता कि कोई स्ट्रीम नहीं चल रही है। रीबूट करने से इंजन फिर से शुरू होता है और अभी भी चल रही कोई भी स्ट्रीम बंद हो जाती है।",
+	"settings.dialogs.sshUnknownBody": "स्ट्रीम इंजन जवाब नहीं दे रहा है, इसलिए डिवाइस पुष्टि नहीं कर सकता कि कोई स्ट्रीम नहीं चल रही है। आप फिर भी SSH शुरू कर सकते हैं, उदाहरण के लिए इंजन की जाँच करने के लिए।",
+	"settings.dialogs.rebootAnyway": "फिर भी रीबूट करें",
+	"settings.dialogs.sshStartAnyway": "फिर भी SSH शुरू करें"
 }
