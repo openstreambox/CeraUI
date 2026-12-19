@@ -126,9 +126,13 @@ describe("B2: a matching receipt settles only after a fresh finished-and-clean p
 				await runOrchestratorTick();
 			}
 			const isRefusal = reason === "slot-sync refused (exit 75)";
-			expect(getOrchestratorState().phase).toBe(isRefusal ? "idle" : "failed");
+			const missing = reason === "slot-sync-unit-absent";
+			expect(getOrchestratorState().phase).toBe(missing ? "failed" : "idle");
 			expect(getOrchestratorState().failureReason).toBe(
-				isRefusal ? null : reason,
+				missing ? reason : null,
+			);
+			expect(getOrchestratorState().inactiveSlotFailure?.reason).toBe(
+				isRefusal || missing ? undefined : reason,
 			);
 			if (isRefusal)
 				expect(getOrchestratorState()).toMatchObject({
