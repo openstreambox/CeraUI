@@ -316,7 +316,7 @@ type StopRuntime = Parameters<
 
 /** The session's Stop: the backend's own, else a confirming one. */
 function backendStop(backend: CerastreamBackend): StopRuntime {
-	return (_generation, _confirmUnknown, deadline) =>
+	return (_generation, _confirmUnknown, _request, deadline) =>
 		new Promise<void>((resolve, reject) => {
 			if (!backend.stop(resolve, reject, deadline))
 				void backend.confirmStop(deadline).then(resolve, reject);
