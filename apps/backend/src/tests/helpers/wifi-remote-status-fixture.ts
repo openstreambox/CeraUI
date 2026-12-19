@@ -1,13 +1,11 @@
-import { mock, spyOn } from "bun:test";
+import { spyOn } from "bun:test";
 import type { WifiAdapterCapabilities } from "@ceraui/rpc/schemas";
 import * as dns from "../../modules/network/dns.ts";
 import * as ssh from "../../modules/system/ssh.ts";
 import * as capabilities from "../../modules/wifi/wifi-capabilities.ts";
 import * as compat from "../../rpc/compat.ts";
-import { connectRemote } from "./remote-privacy-socket.ts";
+import { connectRemote, stubRemoteSocket } from "./remote-privacy-socket.ts";
 import { StubRemoteSocket } from "./status-client.ts";
-
-mock.module("ws", () => ({ default: StubRemoteSocket }));
 
 export const caps: WifiAdapterCapabilities = {
 	phy: "phy1",
@@ -24,7 +22,7 @@ export function wifiStatusFrames(frames: readonly string[]): string[] {
 	return frames.filter((bytes) => "wifi" in (JSON.parse(bytes).status ?? {}));
 }
 
-export function stubRemoteWifiStatus(): void {
+export function stubRemoteWifiStatus(): () => void {
 	spyOn(compat, "broadcastMsg").mockRestore();
 	spyOn(dns, "dnsCacheResolve").mockResolvedValue({
 		addrs: ["127.0.0.1"],
@@ -32,6 +30,7 @@ export function stubRemoteWifiStatus(): void {
 	});
 	spyOn(ssh, "getSshStatus").mockResolvedValue(undefined);
 	spyOn(capabilities, "getWifiCapabilitiesForInterface").mockReturnValue(caps);
+	return stubRemoteSocket();
 }
 
 export async function connectRemoteWifiStatus() {
