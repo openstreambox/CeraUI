@@ -33,6 +33,7 @@ import {
 	detachIdPathFromUdev,
 	parseUdevPropertyBlock,
 	type UdevCellularAttach,
+	udevInventoryFromDatabase,
 	wirelessLanIdPathFromUdev,
 } from "../modules/cellular/udev-cellular-events.ts";
 import {
@@ -211,6 +212,21 @@ function exportDbOf(...blocks: readonly (readonly string[])[]): string {
 		.join("\n\n");
 }
 
+/** A wlan interface on the modem's own port: a composite WWAN + WLAN device. */
+const COMPOSITE_WLAN_BLOCK = T3U_WLAN_BLOCK.map((line) =>
+	line.startsWith("ID_PATH=") ? `ID_PATH=${PORT_PATH}:1.4` : line,
+);
+
+/** A different unknown-vendor device on the port the weak fixture used. */
+const OTHER_WEAK_BLOCK = WEAK_BLOCK.map((line) =>
+	line.startsWith("ID_VENDOR_ID=") ? "ID_VENDOR_ID=dcba" : line,
+);
+
+/** An unknown-vendor modem on the port the T3U used. */
+const WEAK_ON_T3U_BLOCK = WEAK_BLOCK.map((line) =>
+	line.startsWith("ID_PATH=") ? `ID_PATH=${T3U_PATH}` : line,
+);
+
 function wirelessPathOf(lines: readonly string[]): string {
 	const event = parseUdevPropertyBlock(lines);
 	if (event === undefined) throw new Error("fixture carries no ACTION");
@@ -374,6 +390,26 @@ describe("udev property blocks — what is, and is NOT, an attach", () => {
 			exportDbOf(T3U_DEVICE_BLOCK),
 		);
 		expect(attaches.map((attach) => attach.idPath)).toEqual([T3U_PATH]);
+	});
+
+	test("Given a strong-evidence modem whose port also carries a wlan interface, When boot inventory is decoded, Then the modem is still admitted and the port is named Wi-Fi", () => {
+		const inventory = udevInventoryFromDatabase(
+			exportDbOf(RNDIS_BLOCK, COMPOSITE_WLAN_BLOCK),
+		);
+		expect(inventory.attaches.map((attach) => attach.idPath)).toEqual([
+			PORT_PATH,
+		]);
+		expect([...inventory.wirelessLanKeys]).toEqual([PORT_KEY]);
+	});
+
+	test("Given the T3U and its wlan interface in export-db, When boot inventory is decoded, Then the Wi-Fi port is reported for refusal", () => {
+		const inventory = udevInventoryFromDatabase(
+			exportDbOf(T3U_DEVICE_BLOCK, T3U_WLAN_BLOCK),
+		);
+		expect(inventory.attaches).toEqual([]);
+		expect([...inventory.wirelessLanKeys]).toEqual([
+			deriveModemStableKey(T3U_PATH),
+		]);
 	});
 
 	test.each(["ID_MM_DEVICE_PROCESS=1", "ID_MM_CANDIDATE=1"])(
@@ -574,8 +610,8 @@ describe("provisional rows — precedence is one-directional", () => {
 		cache.noteAttach(attach);
 		cache.noteAuthoritativeCycle(new Set());
 		cache.noteAuthoritativeCycle(new Set());
-		cache.replaceInventory([attach]);
-		cache.replaceInventory([attach]);
+		cache.replaceInventory({ attaches: [attach], wirelessLanKeys: new Set() });
+		cache.replaceInventory({ attaches: [attach], wirelessLanKeys: new Set() });
 		cache.noteAttach(attach);
 		expect(cache.readProvisionalSources(new Set())).toEqual([]);
 	});
@@ -584,7 +620,8 @@ describe("provisional rows — precedence is one-directional", () => {
 		["detach", (store: UdevProvisionalCache) => store.noteDetach(PORT_PATH)],
 		[
 			"empty inventory",
-			(store: UdevProvisionalCache) => store.replaceInventory([]),
+			(store: UdevProvisionalCache) =>
+				store.replaceInventory({ attaches: [], wirelessLanKeys: new Set() }),
 		],
 		["clear", (store: UdevProvisionalCache) => store.clear()],
 		["reset", (store: UdevProvisionalCache) => store.reset()],
@@ -615,21 +652,43 @@ describe("provisional rows — precedence is one-directional", () => {
 		expect(seen).toEqual([0]);
 	});
 
-	test("Given a strong-evidence row, When a wlan interface lands on its port, Then it is retired too", () => {
+	test("Given a strong-evidence row, When a wlan interface lands on its port, Then the cellular evidence keeps the row", () => {
 		const attach = attachOf(RNDIS_BLOCK);
 		expect(attach.strength).toBe("strong");
 		cache.noteAttach(attach);
-		cache.noteWirelessLan(`${PORT_PATH}:1.0`);
-		expect(cache.readProvisionalSources(new Set())).toEqual([]);
+		cache.noteWirelessLan(wirelessPathOf(COMPOSITE_WLAN_BLOCK));
+		expect(
+			cache.readProvisionalSources(new Set()).map((row) => row.stableKey),
+		).toEqual([PORT_KEY]);
 	});
 
-	test("Given a Wi-Fi port, When inventory and add repeat, Then it stays absent", () => {
+	test("Given a composite device's wlan interface first, When its strong-evidence add follows, Then the modem row is admitted", () => {
+		cache.noteWirelessLan(wirelessPathOf(COMPOSITE_WLAN_BLOCK));
+		cache.noteAttach(attachOf(RNDIS_BLOCK));
+		expect(
+			cache.readProvisionalSources(new Set()).map((row) => row.stableKey),
+		).toEqual([PORT_KEY]);
+	});
+
+	test("Given a Wi-Fi port, When the decoded inventory and add repeat, Then it stays absent", () => {
 		const attach = attachOf(T3U_DEVICE_BLOCK);
 		cache.noteWirelessLan(wirelessPathOf(T3U_WLAN_BLOCK));
 		cache.noteAttach(attach);
-		cache.replaceInventory([attach]);
+		cache.replaceInventory(
+			udevInventoryFromDatabase(exportDbOf(T3U_DEVICE_BLOCK, T3U_WLAN_BLOCK)),
+		);
 		cache.noteAttach(attach);
 		expect(cache.readProvisionalSources(new Set())).toEqual([]);
+	});
+
+	test("Given a retired weak key, When a different device attaches on that port, Then its row appears", () => {
+		cache.noteAttach(attachOf(WEAK_BLOCK));
+		cache.noteAuthoritativeCycle(new Set());
+		cache.noteAuthoritativeCycle(new Set());
+		cache.noteAttach(attachOf(OTHER_WEAK_BLOCK));
+		expect(
+			cache.readProvisionalSources(new Set()).map((row) => row.stableKey),
+		).toEqual([PORT_KEY]);
 	});
 
 	test("Given a wlan interface on another port, When it lands, Then the modem row stays", () => {
@@ -644,7 +703,8 @@ describe("provisional rows — precedence is one-directional", () => {
 		["detach", (store: UdevProvisionalCache) => store.noteDetach(T3U_PATH)],
 		[
 			"empty inventory",
-			(store: UdevProvisionalCache) => store.replaceInventory([]),
+			(store: UdevProvisionalCache) =>
+				store.replaceInventory({ attaches: [], wirelessLanKeys: new Set() }),
 		],
 		["clear", (store: UdevProvisionalCache) => store.clear()],
 		["reset", (store: UdevProvisionalCache) => store.reset()],
@@ -859,6 +919,65 @@ describe("the supervised udevadm monitor child", () => {
 		expect(rowCount()).toBe(0);
 	});
 
+	test("Given a refused Wi-Fi port, When the monitor respawns with it still attached, Then a replayed device add stays refused", async () => {
+		inventory = exportDbOf(T3U_DEVICE_BLOCK, T3U_WLAN_BLOCK);
+		supervisor.start();
+		await until(() => spawned.length === 1);
+		(spawned[0] as FakeUdevProcess).die();
+		await until(() => spawned.length === 2);
+		const second = spawned[1] as FakeUdevProcess;
+		second.write(
+			`${T3U_DEVICE_BLOCK.join("\n")}\n\n${RNDIS_BLOCK.join("\n")}\n\n`,
+		);
+		await until(() => rowCount() === 1);
+		expect(
+			cache.readProvisionalSources(new Set()).map((row) => row.stableKey),
+		).toEqual([PORT_KEY]);
+	});
+
+	test.each([
+		["a strong-evidence modem", RNDIS_BLOCK],
+		["a different weak device", OTHER_WEAK_BLOCK],
+	] as const)(
+		"Given a retired weak key, When %s replaces it while the monitor is down, Then the new device's row appears",
+		async (_label, replacement) => {
+			inventory = exportDbOf(WEAK_BLOCK);
+			supervisor.start();
+			await until(() => spawned.length === 1 && rowCount() === 1);
+			cache.noteAuthoritativeCycle(new Set());
+			cache.noteAuthoritativeCycle(new Set());
+			expect(rowCount()).toBe(0);
+			inventory = exportDbOf(replacement);
+			(spawned[0] as FakeUdevProcess).die();
+			await until(() => spawned.length === 2);
+			await until(() => rowCount() === 1);
+		},
+	);
+
+	test("Given a Wi-Fi port, When a modem replaces the adapter while the monitor is down, Then the modem's row appears", async () => {
+		inventory = exportDbOf(T3U_DEVICE_BLOCK, T3U_WLAN_BLOCK);
+		supervisor.start();
+		await until(() => spawned.length === 1);
+		const first = spawned[0] as FakeUdevProcess;
+		first.write(
+			`${T3U_WLAN_BLOCK.join("\n")}\n\n${T3U_DEVICE_BLOCK.join("\n")}\n\n${RNDIS_BLOCK.join("\n")}\n\n`,
+		);
+		await until(() => rowCount() === 1);
+		inventory = exportDbOf(WEAK_ON_T3U_BLOCK);
+		first.die();
+		await until(() => spawned.length === 2);
+		await until(() => rowCount() === 1);
+		expect(
+			cache.readProvisionalSources(new Set()).map((row) => row.stableKey),
+		).toEqual([deriveModemStableKey(T3U_PATH)]);
+	});
+
+	test("Given a composite WWAN + WLAN modem in the boot inventory, When the monitor starts, Then its row is reconstructed", async () => {
+		inventory = exportDbOf(RNDIS_BLOCK, COMPOSITE_WLAN_BLOCK);
+		supervisor.start();
+		await until(() => spawned.length === 1 && rowCount() === 1);
+	});
+
 	test("Given the monitor's arguments, When the child is spawned, Then device adds and Wi-Fi interface adds are both subscribed", () => {
 		expect(UDEVADM_MONITOR_ARGS).toContain("--subsystem-match=usb/usb_device");
 		expect(UDEVADM_MONITOR_ARGS).toContain("--subsystem-match=net/wlan");
@@ -1057,9 +1176,7 @@ describe("the optimistic row on the REAL modems payload", () => {
 
 	test("Given the verbatim T3U in the boot inventory, When the real modem payload is built, Then no row appears", () => {
 		getUdevProvisionalCache().replaceInventory(
-			cellularAttachesFromUdevDatabase(
-				exportDbOf(T3U_DEVICE_BLOCK, T3U_WLAN_BLOCK),
-			),
+			udevInventoryFromDatabase(exportDbOf(T3U_DEVICE_BLOCK, T3U_WLAN_BLOCK)),
 		);
 		expect(wireRows()).toEqual([]);
 	});

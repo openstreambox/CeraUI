@@ -70,7 +70,10 @@ import { deriveModemStableKey } from "@ceraui/rpc/schemas";
 import type { ProjectedModemSource } from "../modems/modem-wire-projection.ts";
 import { routerCellularDisplayName } from "../modems/physical-identity.ts";
 
-import type { UdevCellularAttach } from "./udev-cellular-events.ts";
+import type {
+	UdevCellularAttach,
+	UdevInventory,
+} from "./udev-cellular-events.ts";
 
 /**
  * The wire token a provisional row carries as its `availability_reason`.
@@ -87,6 +90,8 @@ export type ProvisionalCacheListener = () => void;
 
 interface ProvisionalEntry {
 	readonly stableKey: string;
+	/** The device identity on the port; see {@link deviceFingerprint}. */
+	readonly fingerprint: string;
 	readonly idPath: string;
 	readonly displayName: string;
 	readonly evidence: string;
@@ -112,6 +117,18 @@ function provisionalDisplayName(attach: UdevCellularAttach): string {
 }
 
 /**
+ * What tells two devices on one port apart: vendor, product and serial, plus
+ * the strength of the claim. A modeswitch of the same stick changes the product
+ * id, which is a different composition and may be a modem where the first was
+ * not, so it counts as a different device too.
+ */
+function deviceFingerprint(attach: UdevCellularAttach): string {
+	return [attach.vid, attach.pid, attach.serial, attach.strength]
+		.map((part) => part ?? "")
+		.join("/");
+}
+
+/**
  * The provisional-row store.
  *
  * A class rather than module-level state so a test can own an isolated instance,
@@ -122,11 +139,20 @@ export class UdevProvisionalCache {
 	readonly #listeners = new Set<ProvisionalCacheListener>();
 	readonly #entries = new Map<string, ProvisionalEntry>();
 	/**
-	 * Keys refused until the device detaches or leaves the inventory: a weak
-	 * entry that outlived its authoritative cycles, or a device that registered
-	 * a Wi-Fi interface. A repeat `usb_device` add must not bring either back.
+	 * Weak entries that outlived their authoritative cycles, keyed by port, with
+	 * the device fingerprint that was retired. A repeat `usb_device` add of the
+	 * SAME device must not bring the row back; a different device on that port
+	 * (a swap whose detach was missed while the monitor was down) is a new
+	 * candidate and is admitted.
 	 */
-	readonly #refusedKeys = new Set<string>();
+	readonly #retiredWeak = new Map<string, string>();
+	/**
+	 * Ports that carry a Wi-Fi interface. Only weak attaches are refused there:
+	 * a strong attach's modem udev tag or cellular vendor id is independent
+	 * evidence that the Wi-Fi function of a composite device does not cancel.
+	 * Rebuilt from every complete inventory, so it never outlives the adapter.
+	 */
+	readonly #wirelessLanKeys = new Set<string>();
 
 	/**
 	 * Record a cellular-class attach.
@@ -153,7 +179,7 @@ export class UdevProvisionalCache {
 				entry.strength === "weak" &&
 				entry.missingAuthoritativeCycles >= UNDRIVEABLE_AUTHORITATIVE_CYCLES
 			) {
-				this.#refusedKeys.add(entry.stableKey);
+				this.#retiredWeak.set(entry.stableKey, entry.fingerprint);
 				changed = this.#drop(entry.stableKey) || changed;
 				continue;
 			}
@@ -168,22 +194,39 @@ export class UdevProvisionalCache {
 		if (changed) this.#notify();
 	}
 
-	replaceInventory(attaches: readonly UdevCellularAttach[]): void {
-		const attachedKeys = new Set<string>();
-		let changed = false;
+	/**
+	 * Reconcile with a complete inventory (monitor start and every restart).
+	 *
+	 * Both refusal kinds are rebuilt from the snapshot BEFORE any attach is
+	 * admitted: Wi-Fi refusals are exactly the snapshot's Wi-Fi ports, and a
+	 * retired weak key survives only while the same device is still on its port.
+	 * Anything that happened while the monitor was down is then answered by the
+	 * snapshot, not by what the cache last heard.
+	 */
+	replaceInventory({ attaches, wirelessLanKeys }: UdevInventory): void {
+		const attachedFingerprints = new Map<string, string>();
 		for (const attach of attaches) {
 			const stableKey = deriveModemStableKey(attach.idPath);
-			if (stableKey === undefined) continue;
-			attachedKeys.add(stableKey);
-			changed = this.#insertAttach(attach) || changed;
+			if (stableKey !== undefined) {
+				attachedFingerprints.set(stableKey, deviceFingerprint(attach));
+			}
 		}
-		for (const stableKey of [...this.#entries.keys()]) {
-			if (!attachedKeys.has(stableKey)) {
+		this.#wirelessLanKeys.clear();
+		for (const stableKey of wirelessLanKeys)
+			this.#wirelessLanKeys.add(stableKey);
+		for (const [stableKey, fingerprint] of [...this.#retiredWeak]) {
+			if (attachedFingerprints.get(stableKey) !== fingerprint) {
+				this.#retiredWeak.delete(stableKey);
+			}
+		}
+		let changed = false;
+		for (const [stableKey, entry] of [...this.#entries]) {
+			if (!attachedFingerprints.has(stableKey) || this.#refuses(entry)) {
 				changed = this.#drop(stableKey) || changed;
 			}
 		}
-		for (const stableKey of this.#refusedKeys) {
-			if (!attachedKeys.has(stableKey)) this.#refusedKeys.delete(stableKey);
+		for (const attach of attaches) {
+			changed = this.#insertAttach(attach) || changed;
 		}
 		if (changed) this.#notify();
 	}
@@ -197,24 +240,27 @@ export class UdevProvisionalCache {
 		if (this.#drop(stableKey)) {
 			this.#notify();
 		}
-		this.#refusedKeys.delete(stableKey);
+		this.#retiredWeak.delete(stableKey);
+		this.#wirelessLanKeys.delete(stableKey);
 	}
 
 	/**
-	 * Retire and refuse the device behind a Wi-Fi interface.
+	 * Mark a port as Wi-Fi and retire a weak row on it.
 	 *
 	 * `idPath` is the wlan interface's own path; it reduces to its `usb_device`'s
-	 * key. Strength does not matter: a Wi-Fi radio is not a modem whatever its
-	 * vendor id says, and an authoritative row never depends on this cache, so
-	 * retiring a wrong optimistic row costs nothing a real modem shows.
+	 * key. A weak row there was only ever an interface-class shape, which a USB
+	 * Wi-Fi adapter shares with a QMI modem, so the wlan child settles it. A
+	 * strong row stays: a composite WWAN + WLAN device still carries the modem
+	 * udev tag or cellular vendor id that admitted it.
 	 */
 	noteWirelessLan(idPath: string): void {
 		const stableKey = deriveModemStableKey(idPath);
 		if (stableKey === undefined) {
 			return;
 		}
-		this.#refusedKeys.add(stableKey);
-		if (this.#drop(stableKey)) {
+		this.#wirelessLanKeys.add(stableKey);
+		const entry = this.#entries.get(stableKey);
+		if (entry !== undefined && this.#refuses(entry) && this.#drop(stableKey)) {
 			this.#notify();
 		}
 	}
@@ -227,7 +273,8 @@ export class UdevProvisionalCache {
 	 * retires only devices absent from the complete inventory.
 	 */
 	clear(): void {
-		this.#refusedKeys.clear();
+		this.#retiredWeak.clear();
+		this.#wirelessLanKeys.clear();
 		if (this.#entries.size === 0) {
 			return;
 		}
@@ -290,7 +337,8 @@ export class UdevProvisionalCache {
 
 	/** Drop every entry and listener (test isolation / teardown). */
 	reset(): void {
-		this.#refusedKeys.clear();
+		this.#retiredWeak.clear();
+		this.#wirelessLanKeys.clear();
 		for (const key of [...this.#entries.keys()]) {
 			this.#drop(key);
 		}
@@ -306,16 +354,31 @@ export class UdevProvisionalCache {
 		return true;
 	}
 
+	/** Is this entry's port refused for it (Wi-Fi port or retired device)? */
+	#refuses(
+		entry: Pick<ProvisionalEntry, "stableKey" | "strength" | "fingerprint">,
+	): boolean {
+		if (
+			entry.strength === "weak" &&
+			this.#wirelessLanKeys.has(entry.stableKey)
+		) {
+			return true;
+		}
+		return this.#retiredWeak.get(entry.stableKey) === entry.fingerprint;
+	}
+
 	#insertAttach(attach: UdevCellularAttach): boolean {
 		const stableKey = deriveModemStableKey(attach.idPath);
-		if (
-			stableKey === undefined ||
-			this.#entries.has(stableKey) ||
-			this.#refusedKeys.has(stableKey)
-		)
+		if (stableKey === undefined || this.#entries.has(stableKey)) return false;
+		const fingerprint = deviceFingerprint(attach);
+		if (this.#refuses({ stableKey, strength: attach.strength, fingerprint })) {
 			return false;
+		}
+		// A different device on a retired port: the old refusal is spent.
+		this.#retiredWeak.delete(stableKey);
 		this.#entries.set(stableKey, {
 			stableKey,
+			fingerprint,
 			idPath: attach.idPath,
 			displayName: provisionalDisplayName(attach),
 			evidence: attach.evidence,

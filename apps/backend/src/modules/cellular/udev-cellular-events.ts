@@ -126,18 +126,31 @@ export function parseUdevPropertyBlock(
 	return action === undefined ? undefined : { action, properties };
 }
 
+/** What a complete `udevadm info --export-db` snapshot says about the ports. */
+export interface UdevInventory {
+	/** Cellular-class `usb_device` attaches the cache may show rows for. */
+	readonly attaches: readonly UdevCellularAttach[];
+	/**
+	 * `stable_key`s of ports that carry a Wi-Fi interface right now. The cache
+	 * rebuilds its Wi-Fi refusals from this set on every monitor (re)start, so a
+	 * restart neither forgets an adapter nor keeps refusing a port whose adapter
+	 * was swapped for a modem while the monitor was down.
+	 */
+	readonly wirelessLanKeys: ReadonlySet<string>;
+}
+
 /**
- * The provisional attaches in a complete `udevadm info --export-db` snapshot.
+ * Decode a complete `udevadm info --export-db` snapshot.
  *
- * A `usb_device` whose port also carries a Wi-Fi interface is left out: the
- * snapshot already holds the child that proves it is not a modem, so admitting
- * it first and retiring it on the next event would only flash a wrong row.
+ * A WEAK `usb_device` whose port also carries a Wi-Fi interface is left out of
+ * the attaches: the snapshot already holds the child that proves it is not a
+ * modem, so admitting it first and retiring it on the next event would only
+ * flash a wrong row. A strong one stays: its modem udev tag or cellular vendor
+ * id is evidence the Wi-Fi function of a composite device does not cancel.
  */
-export function cellularAttachesFromUdevDatabase(
-	exportDb: string,
-): readonly UdevCellularAttach[] {
+export function udevInventoryFromDatabase(exportDb: string): UdevInventory {
 	const attaches: UdevCellularAttach[] = [];
-	const wirelessKeys = new Set<string>();
+	const wirelessLanKeys = new Set<string>();
 	for (const block of exportDb.split(/\n\s*\n/)) {
 		const event = parseUdevPropertyBlock(block.split("\n"), "add");
 		if (event === undefined) continue;
@@ -147,13 +160,23 @@ export function cellularAttachesFromUdevDatabase(
 			continue;
 		}
 		const wirelessKey = deriveModemStableKey(wirelessLanIdPathFromUdev(event));
-		if (wirelessKey !== undefined) wirelessKeys.add(wirelessKey);
+		if (wirelessKey !== undefined) wirelessLanKeys.add(wirelessKey);
 	}
-	if (wirelessKeys.size === 0) return attaches;
-	return attaches.filter((attach) => {
-		const stableKey = deriveModemStableKey(attach.idPath);
-		return stableKey === undefined || !wirelessKeys.has(stableKey);
-	});
+	return {
+		attaches: attaches.filter((attach) => {
+			if (attach.strength === "strong") return true;
+			const stableKey = deriveModemStableKey(attach.idPath);
+			return stableKey === undefined || !wirelessLanKeys.has(stableKey);
+		}),
+		wirelessLanKeys,
+	};
+}
+
+/** The provisional attaches in a complete `udevadm info --export-db` snapshot. */
+export function cellularAttachesFromUdevDatabase(
+	exportDb: string,
+): readonly UdevCellularAttach[] {
+	return udevInventoryFromDatabase(exportDb).attaches;
 }
 
 function isUsbDevice(event: UdevPropertyEvent): boolean {

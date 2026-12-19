@@ -63,10 +63,10 @@ import { readUdevExportDb } from "../modems/modem-id-path-source.ts";
 import { hasCapability } from "../system/board-capabilities.ts";
 
 import {
-	cellularAttachesFromUdevDatabase,
 	cellularAttachFromUdev,
 	detachIdPathFromUdev,
 	parseUdevPropertyBlock,
+	udevInventoryFromDatabase,
 	wirelessLanIdPathFromUdev,
 } from "./udev-cellular-events.ts";
 import {
@@ -196,7 +196,7 @@ export class UdevMonitorSupervisor {
 		this.#proc = proc;
 		try {
 			const inventory = await this.readInventory();
-			this.cache.replaceInventory(cellularAttachesFromUdevDatabase(inventory));
+			this.cache.replaceInventory(udevInventoryFromDatabase(inventory));
 		} catch (error) {
 			logger.warn("udev inventory rebuild failed; retaining attached rows", {
 				error,
