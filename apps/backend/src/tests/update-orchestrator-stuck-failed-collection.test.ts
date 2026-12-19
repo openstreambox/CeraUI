@@ -45,7 +45,13 @@ for (const boundary of ["persisted", "evidence"] as const) {
 						return evidence;
 					},
 				});
-				await entered.promise;
+				// A recovery that ends before the read (a refused lock holder) fails
+				// here with its result instead of waiting out the test timeout.
+				const early = await Promise.race([
+					entered.promise.then(() => undefined),
+					recovery.then((value) => ({ value })),
+				]);
+				expect(early).toBeUndefined();
 				expect(f.paths.map(compete)).toEqual([75, 75, 75, 75]);
 				// When the injected monotonic deadline expires before the read returns.
 				now = 30_000;
@@ -66,5 +72,7 @@ for (const boundary of ["persisted", "evidence"] as const) {
 				blocked.resolve();
 				await f.close();
 			}
-		});
+			// Nine real perl children (one holder, eight probes) under a loaded
+			// multi-worker suite: headroom over the holder's startup budget.
+		}, 30_000);
 }

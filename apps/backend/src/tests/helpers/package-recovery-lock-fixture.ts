@@ -10,6 +10,11 @@ import { readPackageConsistency } from "../../modules/system/update-orchestrator
 import { acquirePackageRecoveryLocks } from "../../modules/system/update-orchestrator/package-recovery-lock.ts";
 import { initialOrchestratorState } from "../../modules/system/update-orchestrator/types.ts";
 
+// The production holder must be ready within 2 s. A loaded multi-worker suite
+// can stall a real child past that, and the fixture tests locking, not the
+// startup budget, so it gives the holder room. Probes still demand 75 and 0.
+const HOLDER_STARTUP_MS = 10_000;
+
 export async function lockFixture() {
 	const dir = await mkdtemp(join(tmpdir(), "package-recovery-fence-"));
 	const paths = ["frontend", "dpkg", "lists", "archives"].map((name) =>
@@ -34,7 +39,10 @@ export async function lockFixture() {
 		current: () => true,
 		acquireControl: held,
 		acquireUpdateLock: held,
-		acquirePackageLocks: () => acquirePackageRecoveryLocks(paths),
+		acquirePackageLocks: () =>
+			acquirePackageRecoveryLocks(paths, {
+				startupTimeoutMs: HOLDER_STARTUP_MS,
+			}),
 		readPersisted: async () => before,
 		readPackageEvidence: async (locks) => ({
 			...(await readPackageConsistency(
