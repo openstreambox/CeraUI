@@ -257,6 +257,45 @@ describe("control channel when paired", () => {
 		expect(isConnected()).toBe(true);
 		expect(replacement.timers).toEqual([]);
 	});
+
+	test("send throws once without disconnect", async () => {
+		const h = harness();
+		await initControlChannel({
+			...h.deps,
+			createSocket: (url, authToken) => {
+				const socket = h.deps.createSocket?.(url, authToken);
+				if (socket === undefined) throw new Error("no fake socket");
+				const send = socket.send;
+				let thrown = false;
+				return {
+					...socket,
+					send: (data, complete) => {
+						if (!thrown && data.includes('"type":"notifications"')) {
+							thrown = true;
+							throw new Error("send failed once");
+						}
+						send(data, complete);
+					},
+				};
+			},
+		});
+		h.sockets[0]?.fireOpen();
+		const notices = () =>
+			h.sockets[0]?.sent.filter((data) =>
+				data.includes('"type":"notifications"'),
+			) ?? [];
+		expect(notices()).toEqual([]);
+		expect(isConnected()).toBe(true);
+		// The relay ticks every 250 ms and sends at most one frame a second.
+		const deadline = Date.now() + 3000;
+		while (notices().length === 0 && Date.now() < deadline)
+			await new Promise((resolve) => setTimeout(resolve, 50));
+		expect(notices()).toHaveLength(1);
+		expect(JSON.parse(notices()[0] ?? "{}")).toMatchObject({
+			type: "notifications",
+			payload: { full: true },
+		});
+	});
 });
 
 describe("control channel authenticated dial", () => {
