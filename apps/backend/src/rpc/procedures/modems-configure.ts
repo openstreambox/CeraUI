@@ -14,7 +14,10 @@ import {
 	applyModemConfig,
 	type ModemConfigOutcome,
 } from "../../modules/modems/modems.ts";
-import { getModem } from "../../modules/modems/modems-state.ts";
+import {
+	getModem,
+	modemRegistrationToken,
+} from "../../modules/modems/modems-state.ts";
 import { modemStableKeyForId } from "../../modules/modems/mutation-identity.ts";
 import { withJournaledModemMutation } from "../../modules/modems/mutation-lease.ts";
 import { modemDeviceLinkId } from "../../modules/modems/physical-identity-source.ts";
@@ -89,7 +92,20 @@ export async function configureModem(
 		if (ownRunFailed) throw ownRunFailed.error;
 	};
 
+	// The modem this save was admitted for, and the lease below is held for.
+	// A poll ahead of it in the lock can find the index renumbered and register
+	// another modem there; the save must not go on to that modem's profile.
+	const admittedRegistration = modemRegistrationToken(modemId);
+	const admittedKey = modemStableKeyForId(modemId);
+
 	const runRadioConfig = async (): Promise<void> => {
+		if (
+			modemRegistrationToken(modemId) !== admittedRegistration ||
+			modemStableKeyForId(modemId) !== admittedKey
+		) {
+			state.outcome = { ok: false, reason: "unconfigured_modem" };
+			return;
+		}
 		state.outcome = await applyModemConfig(
 			{
 				device: modemId,
@@ -161,7 +177,7 @@ export async function configureModem(
 
 	const before = getModem(modemId)?.config;
 	const guarded = await withJournaledModemMutation(
-		modemStableKeyForId(modemId),
+		admittedKey,
 		"modem-config",
 		{
 			apn: before?.apn ?? "",

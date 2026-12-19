@@ -410,7 +410,10 @@ export const SUPPORT_LOG_TEMPLATES: readonly (readonly string[])[] = [
 		"Refusing a network type change on modem ",
 		": it needs a restart, and its USB device has no qualified one",
 	],
-	["Refusing modem config for modem ", ": the index now names another modem"],
+	[
+		"Refusing modem config for modem ",
+		": a read could not confirm the index still names this modem",
+	],
 	["Registered modem"],
 	["Removed ", " superseded hotspot connection profile(s) after starting ", ""],
 	["Repository uplink observation unavailable"],

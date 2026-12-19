@@ -23,6 +23,7 @@ import {
 	resetStatusRelay,
 	setControlChannel,
 } from "../modules/remote-control/status-relay.ts";
+import { confirmModemIdentityReads } from "./helpers/modem-identity-read.ts";
 import { usePrivacyConfig } from "./helpers/remote-privacy-config.ts";
 
 usePrivacyConfig();
@@ -31,6 +32,7 @@ beforeEach(() => {
 	previous = { ...getModems() };
 	for (const id of Object.keys(getModems())) removeModem(Number(id));
 	spyOn(mockService, "shouldUseMocks").mockReturnValue(false);
+	confirmModemIdentityReads();
 });
 afterEach(() => {
 	for (const id of Object.keys(getModems())) removeModem(Number(id));

@@ -27,7 +27,12 @@ import {
 	test,
 } from "bun:test";
 
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { call } from "@orpc/server";
 import * as runner from "../helpers/run.ts";
+import * as mockService from "../mocks/mock-service.ts";
 import type { Modem, ModemId } from "../modules/modems/mmcli.ts";
 import {
 	type ModemInfo,
@@ -36,14 +41,16 @@ import {
 	mmGetModem,
 } from "../modules/modems/mmcli.ts";
 import { setModemReadyActivationDepsForTest } from "../modules/modems/modem-ready-activation.ts";
-import {
-	modemReadNamesAnotherModem,
-	refreshModemStatus,
-} from "../modules/modems/modem-registration.ts";
+import { refreshModemStatus } from "../modules/modems/modem-registration.ts";
 import {
 	runModemStatusPoll,
 	setModemPresenceDepsForTest,
 } from "../modules/modems/modem-update-loop.ts";
+import {
+	refreshModemIdPaths,
+	resetModemWireProducer,
+	setModemIdPathReader,
+} from "../modules/modems/modem-wire-producer.ts";
 import {
 	applyModemConfig,
 	type ModemApplyDeps,
@@ -59,6 +66,11 @@ import {
 	onModemsChange,
 	setModemsState,
 } from "../modules/modems/state/modems-state-cache.ts";
+import * as deviceLock from "../modules/network/state/device-lock.ts";
+import { resetLifecycleInterlock } from "../modules/streaming/lifecycle-admission.ts";
+import { resetRecoveryBarrier } from "../modules/streaming/recovery-barrier.ts";
+import { configureModemProcedure } from "../rpc/procedures/modems.procedure.ts";
+import { makeRpcContext } from "./helpers/bond-toggle-fixture.ts";
 
 type Physical = "dell" | "fm350";
 
@@ -334,7 +346,7 @@ describe("a save that runs before the poll caught up", () => {
 		expect(writes).toEqual([HARDWARE.fm350.profile]);
 	});
 
-	test("an unreadable modem saves as before", async () => {
+	test("a modem that cannot be read refuses the save and writes nothing", async () => {
 		numbering = AFTER_RESTART;
 
 		const outcome = await applyModemConfig(
@@ -342,64 +354,130 @@ describe("a save that runs before the poll caught up", () => {
 			deps(async () => undefined),
 		);
 
-		expect(outcome.ok).toBe(true);
-		expect(writes).toEqual([HARDWARE.fm350.profile]);
+		expect(outcome).toEqual({ ok: false, reason: "unconfigured_modem" });
+		expect(writes).toEqual([]);
+	});
+
+	test("a read that names neither identifier refuses the save and writes nothing", async () => {
+		const outcome = await applyModemConfig(
+			SAVE_FOR_INDEX_1,
+			deps(
+				async () =>
+					mmcliParseSep(
+						"modem.generic.state : registered",
+					) as unknown as ModemInfo,
+			),
+		);
+
+		expect(outcome).toEqual({ ok: false, reason: "unconfigured_modem" });
+		expect(writes).toEqual([]);
 	});
 });
 
-describe("which read names another modem", () => {
-	const ID: ModemId = 7;
-	const ROW = { ifname: "wwan0" };
+describe("a save queued behind the poll that renumbered its index", () => {
+	const commands: string[] = [];
+	const originalJournal = process.env.CERALIVE_MODEM_MUTATION_DIR;
+	let scratch: string;
 
-	function read(deviceId: string, ifname: string | undefined): ModemInfo {
-		const ports = ifname
-			? ["cdc-wdm0 (mbim)", `${ifname} (net)`]
-			: ["cdc-wdm0 (mbim)"];
-		return mmcliParseSep(
-			[
-				`modem.generic.device-identifier : ${deviceId}`,
-				`modem.generic.ports.length : ${ports.length}`,
-				...ports.map((p, n) => `modem.generic.ports.value[${n + 1}] : ${p}`),
-			].join("\n"),
-		) as unknown as ModemInfo;
-	}
-
-	afterEach(() => modemsState.rememberModemDeviceId(ID, undefined));
-
-	test("the same identifier and interface name the same modem", () => {
-		modemsState.rememberModemDeviceId(ID, "aaaa");
-		expect(modemReadNamesAnotherModem(ID, ROW, read("aaaa", "wwan0"))).toBe(
-			false,
+	beforeEach(async () => {
+		scratch = await mkdtemp(join(tmpdir(), "modem-index-swap-"));
+		process.env.CERALIVE_MODEM_MUTATION_DIR = scratch;
+		commands.length = 0;
+		numbering = BEFORE_RESTART;
+		resetLifecycleInterlock();
+		resetRecoveryBarrier();
+		setModemPresenceDepsForTest(null);
+		spyOn(mockService, "shouldUseMocks").mockReturnValue(false);
+		spyOn(runner, "run").mockImplementation(async (binary, args) => {
+			commands.push(`${binary} ${args.join(" ")}`);
+			if (binary !== mmcliBinary) return "";
+			const m = args.indexOf("-m");
+			if (m >= 0) return modemText(Number(args[m + 1]));
+			return "";
+		});
+		setModemIdPathReader(
+			async () =>
+				new Map([
+					[HARDWARE.dell.ifname, "platform-usb-0:1:1.0"],
+					[HARDWARE.fm350.ifname, "platform-usb-0:2:1.0"],
+				]),
 		);
+		await registerBoth();
+		await refreshModemIdPaths();
 	});
 
-	test("another identifier names another modem, on the same interface name", () => {
-		modemsState.rememberModemDeviceId(ID, "aaaa");
-		expect(modemReadNamesAnotherModem(ID, ROW, read("bbbb", "wwan0"))).toBe(
-			true,
-		);
+	afterEach(async () => {
+		mock.restore();
+		setModemIdPathReader(null);
+		resetModemWireProducer();
+		for (const id of getModemIds()) removeModem(id);
+		setModemsState({});
+		resetLifecycleInterlock();
+		resetRecoveryBarrier();
+		if (originalJournal === undefined)
+			delete process.env.CERALIVE_MODEM_MUTATION_DIR;
+		else process.env.CERALIVE_MODEM_MUTATION_DIR = originalJournal;
+		await rm(scratch, { recursive: true, force: true });
 	});
 
-	test("another interface names another modem of the same build", () => {
-		modemsState.rememberModemDeviceId(ID, "aaaa");
-		expect(modemReadNamesAnotherModem(ID, ROW, read("aaaa", "wwan1"))).toBe(
-			true,
+	test("a save admitted for the FM350 at index 1 does not write the Dell registered there meanwhile", async () => {
+		// The save waits for the modem update lock behind a poll; the poll finds
+		// the index renumbered and registers the Dell there. A read now confirms
+		// the Dell, so only what the save was admitted for can stop it.
+		const withLock = deviceLock.withModemUpdateLock;
+		let queued: () => void = () => undefined;
+		const saveQueued = new Promise<void>((resolve) => {
+			queued = resolve;
+		});
+		spyOn(deviceLock, "withModemUpdateLock").mockImplementation(
+			(fn, onDropped) => {
+				const run = withLock(fn, onDropped);
+				if (onDropped) queued();
+				return run;
+			},
 		);
-	});
+		let release: () => void = () => undefined;
+		const pollMayGoOn = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		let pollRunning: () => void = () => undefined;
+		const pollStarted = new Promise<void>((resolve) => {
+			pollRunning = resolve;
+		});
+		const poll = withLock(async () => {
+			pollRunning();
+			await pollMayGoOn;
+			numbering = AFTER_RESTART;
+			removeModem(1);
+			await fakeRegister(1);
+			await refreshModemIdPaths();
+		});
+		await pollStarted;
 
-	test("a row without a noted identifier goes by the interface", () => {
-		expect(modemReadNamesAnotherModem(ID, ROW, read("bbbb", "wwan0"))).toBe(
-			false,
+		const save = call(
+			configureModemProcedure,
+			{
+				device: "1",
+				network_type: "4g3g",
+				roaming: false,
+				network: "",
+				autoconfig: false,
+				apn: "changed.apn",
+				username: "",
+				password: "",
+			},
+			{ context: makeRpcContext() },
 		);
-		expect(modemReadNamesAnotherModem(ID, ROW, read("bbbb", "wwan1"))).toBe(
-			true,
-		);
-	});
+		await saveQueued;
+		release();
+		const result = await save;
+		await poll;
 
-	test("a read without a network port says nothing about the interface", () => {
-		modemsState.rememberModemDeviceId(ID, "aaaa");
-		expect(modemReadNamesAnotherModem(ID, ROW, read("aaaa", undefined))).toBe(
-			false,
-		);
+		expect(getModem(1)?.config?.conn).toBe(HARDWARE.dell.profile);
+		expect(result).toMatchObject({
+			success: false,
+			error: "unconfigured_modem",
+		});
+		expect(commands.filter((c) => /^nmcli .*\bmodify\b/.test(c))).toEqual([]);
 	});
 });

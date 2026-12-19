@@ -411,6 +411,9 @@ async function handleDeviceState(device: string): Promise<void> {
 			dropReplacedModemRows([id]);
 			await registerModemSafe(id);
 			if (getModem(id)) armModemReadyActivation(id);
+			// The modem now here can be on another interface, and quiet polls
+			// only read ID_PATHs on a presence change.
+			await refreshModemIdPaths();
 		}
 		publishModemsSnapshot();
 	});

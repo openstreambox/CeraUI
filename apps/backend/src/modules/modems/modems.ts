@@ -115,7 +115,7 @@ import {
 } from "./modem-ready-activation.ts";
 import {
 	isModemPairAtStableKey,
-	modemReadNamesAnotherModem,
+	modemReadConfirmsModem,
 	type ReadyModemSim,
 	readReadyModemSim,
 } from "./modem-registration.ts";
@@ -552,7 +552,7 @@ export type ModemApplyDeps = {
 	 * A fresh ModemManager read of the modem at this index, taken before the
 	 * save writes anything, to prove the index still names the modem whose
 	 * profile the registry holds. `undefined`: it could not be read, and the
-	 * save goes on as before. Optional: absent, the check is skipped.
+	 * save is refused. Optional: absent, the check is skipped.
 	 */
 	readonly readModemInfo?: (device: number) => Promise<ModemInfo | undefined>;
 	readonly setNetworkTypes: (
@@ -949,20 +949,6 @@ export async function applyModemConfig(
 		return { ok: false, reason: "unconfigured_modem" };
 	}
 
-	// ModemManager numbers its modems again when it restarts, and the registry
-	// row at this index may still hold the profile of the modem that had the
-	// index before. Writing it would change the other modem's profile, so the
-	// save is refused until the status poll has registered the index again.
-	// `unconfigured_modem`: the row is not yet set up for the modem now there,
-	// and the dialog says to wait for the modem to finish starting up.
-	const liveInfo = await deps.readModemInfo?.(msg.device);
-	if (liveInfo && modemReadNamesAnotherModem(msg.device, modem, liveInfo)) {
-		logger.warn(
-			`Refusing modem config for modem ${msg.device}: the index now names another modem`,
-		);
-		return { ok: false, reason: "unconfigured_modem" };
-	}
-
 	// Ensure the configuration message has all the required fields
 	if (
 		(msg.roaming !== true && msg.roaming !== false) ||
@@ -998,6 +984,25 @@ export async function applyModemConfig(
 			`Received unavailable network ${msg.network} for modem ${msg.device}`,
 		);
 		return { ok: false, reason: "unavailable_network" };
+	}
+
+	// ModemManager numbers its modems again when it restarts, and the registry
+	// row at this index may still hold the profile of the modem that had the
+	// index before. Writing it would change the other modem's profile, so the
+	// save is refused until the status poll has registered the index again.
+	// The read must name the row's own modem: one that fails, times out or
+	// names neither identifier is refused too, because the next poll may be
+	// about to find the index renumbered.
+	// `unconfigured_modem`: the row is not yet set up for the modem now there,
+	// and the dialog says to wait for the modem to finish starting up.
+	if (deps.readModemInfo) {
+		const liveInfo = await deps.readModemInfo(msg.device);
+		if (!liveInfo || !modemReadConfirmsModem(msg.device, modem, liveInfo)) {
+			logger.warn(
+				`Refusing modem config for modem ${msg.device}: a read could not confirm the index still names this modem`,
+			);
+			return { ok: false, reason: "unconfigured_modem" };
+		}
 	}
 
 	// A radio-mode write shares ONE slot with the 5G/LTE choice, taken before

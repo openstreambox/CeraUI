@@ -31,6 +31,7 @@ import { resetLifecycleInterlock } from "../modules/streaming/lifecycle-admissio
 import { resetRecoveryBarrier } from "../modules/streaming/recovery-barrier.ts";
 import { configureModemProcedure } from "../rpc/procedures/modems.procedure.ts";
 import { makeRpcContext } from "./helpers/bond-toggle-fixture.ts";
+import { confirmModemIdentityReads } from "./helpers/modem-identity-read.ts";
 
 const UUID = "00000000-0000-4000-8000-000000000286";
 const originalJournal = process.env.CERALIVE_MODEM_MUTATION_DIR;
@@ -98,6 +99,7 @@ beforeEach(async () => {
 		expect: () => {},
 	});
 	spyOn(mockService, "shouldUseMocks").mockReturnValue(false);
+	confirmModemIdentityReads();
 	spyOn(runner, "run").mockImplementation(async (binary, args) => {
 		commands.push(`${binary} ${args.join(" ")}`);
 		if (binary === "mmcli" && args.some((a) => a.startsWith("--set-allowed")))
