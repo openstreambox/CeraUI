@@ -393,6 +393,33 @@ describe("restart connection tap", () => {
 		}
 	});
 
+	test("production wiring: only the device's own restart, on its own Stop, may recover a wedge", async () => {
+		const owner = await import("./stream-session-orchestrator.ts");
+		const { spyOn } = await import("bun:test");
+		const { connectionRestartDeps } = await import("./connection-restart.ts");
+		const recoverWedge = async () => true;
+		const restart = {
+			stopped: Promise.resolve({ result: "stopped" as const }),
+			current: () => false,
+			retire: () => {},
+			recoverWedge,
+		};
+		const stop = spyOn(owner, "stopForProfileRestart").mockReturnValue(restart);
+		try {
+			const auto = await connectionRestartDeps("link-recovery");
+			expect(auto.stop().recoverWedge).toBe(recoverWedge);
+			const tap = await connectionRestartDeps("ui");
+			expect(tap.stop().recoverWedge).toBeUndefined();
+			// A joined grant is its opener's: neither its release nor its recovery.
+			stop.mockReturnValue({ ...restart, joined: true });
+			const joined = auto.stop();
+			expect(joined.recoverWedge).toBeUndefined();
+			expect(joined.retire).toBeUndefined();
+		} finally {
+			stop.mockRestore();
+		}
+	});
+
 	test("production wiring: an idle or unconfirmed answer grants no restart", async () => {
 		const owner = await import("./stream-session-orchestrator.ts");
 		const { spyOn } = await import("bun:test");
@@ -553,6 +580,105 @@ describe("automatic restart when nothing else carries the stream", () => {
 			"restarted",
 			"announce:new_address",
 		]);
+	});
+
+	/** A Stop that ended in `stop_timeout`, and the wedge recovery on its claim. */
+	function wedged(
+		calls: string[],
+		recovered: boolean,
+		reason = "stop_timeout",
+	): ConnectionRestartDeps["stop"] {
+		return () => {
+			let claim = false;
+			return {
+				stopped: Promise.resolve({ result: "stop_failed", reason }),
+				current: () => claim,
+				recoverWedge: async () => {
+					calls.push("recover");
+					claim = recovered;
+					if (recovered) calls.push("recovered");
+					return recovered;
+				},
+			};
+		};
+	}
+
+	test("a Stop that wedged the engine is recovered, then the restart starts the stream", async () => {
+		const calls: string[] = [];
+		const f = fixture({
+			stop: wedged(calls, true),
+			start: async () => {
+				calls.push("start");
+				return { result: "started" };
+			},
+			announce: (kind) => calls.push(`announce:${kind}`),
+			announceFailure: (failed) => calls.push(`failed:${failed}`),
+		});
+		const a = auto();
+		const request = a.restarts.request(9, f.deps);
+		expect(await request.done).toBe("started");
+		expect(calls).toEqual([
+			"recover",
+			"recovered",
+			"start",
+			"announce:new_address",
+		]);
+	});
+
+	test("a wedge the recovery declines still fails the Stop", async () => {
+		const calls: string[] = [];
+		const f = fixture({ stop: wedged(calls, false) });
+		const a = auto();
+		expect(await a.restarts.request(9, f.deps).done).toBe("stop_failed");
+		expect(calls).toEqual(["recover"]);
+		expect(f.calls).toEqual(["restarting", "restarted", "failed:stop"]);
+	});
+
+	test("only a Stop that timed out is a wedge to recover", async () => {
+		const calls: string[] = [];
+		const f = fixture({
+			stop: wedged(calls, true, "sender_ownership_unproven"),
+		});
+		const a = auto();
+		expect(await a.restarts.request(9, f.deps).done).toBe("stop_failed");
+		expect(calls).toEqual([]);
+	});
+
+	test("an operator Stop during the wedge recovery wins: no Start", async () => {
+		const calls: string[] = [];
+		const f = fixture({
+			start: async () => {
+				calls.push("start");
+				return { result: "started" };
+			},
+		});
+		const recover = wedged(calls, true);
+		f.deps = {
+			...f.deps,
+			stop: () => {
+				const stop = recover();
+				return {
+					...stop,
+					recoverWedge: async () => {
+						f.operatorStops();
+						return (await stop.recoverWedge?.()) === true;
+					},
+				};
+			},
+		};
+		const a = auto();
+		expect(await a.restarts.request(9, f.deps).done).toBe("cancelled");
+		expect(calls).toEqual(["recover", "recovered"]);
+	});
+
+	test("a tap never recovers a wedge", async () => {
+		const calls: string[] = [];
+		const f = fixture({ stop: wedged(calls, true) });
+		f.notice.offer(9, { count: 1 });
+		expect(await requestConnectionRestart("tok", f.deps).done).toBe(
+			"stop_failed",
+		);
+		expect(calls).toEqual([]);
 	});
 
 	test("cannot repeat within the cooldown, and can after it", async () => {

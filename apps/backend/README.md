@@ -674,7 +674,11 @@ a journal that may have lost lines answers "unknown", which falls back to the 30
 probe and never stops or restarts anything. It never touches a stream on another
 input or one whose frames advance. Each attempt's Start checks
 for an operator Stop after its last await, so a Stop is never overtaken. A restart after every link was lost bypasses the five-minute stale-address
-cooldown. A restart whose Stop did not complete leaves that notice saying so. An
+cooldown. A restart whose Stop did not complete leaves that notice saying so. When that
+Stop ran into its deadline and the engine proves wedged, the backend first restarts the
+engine process and the restart goes on to its Start
+([engine seam](docs/agents/streaming-engine-seam.md#wedged-engine-after-a-connection-restart-stop-exists)).
+An
 operator Stop during the restart or the window leaves none, nor does an attempt whose
 Start was cancelled (a Stop, another Start, or the engine), which ends the window without
 retrying and spends the restoration marker of the stream the window held; the next

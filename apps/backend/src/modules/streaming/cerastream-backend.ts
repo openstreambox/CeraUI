@@ -269,6 +269,11 @@ import { PROCESS_ERROR_CODES } from "./streamloop/process-error-patterns.ts";
 const CERASTREAM_PIPELINE_PATH = "/tmp/cerastream-pipeline.txt";
 /** The engine's wire id for the silent leg of a live audio switch. */
 const AUDIO_SILENCE_LEG_ID = "silence";
+/**
+ * How long a no-target Stop that confirms an empty session snapshot may wait
+ * for its answer. An idle engine answers at once; a wedged one never does.
+ */
+export const LEGACY_IDLE_CONFIRM_MS = 2_000;
 
 function engineAdvertises(feature: string): boolean {
 	const capabilities = getLastCapabilities();
@@ -886,6 +891,42 @@ export async function askEngineSession(
 			? "no-report"
 			: "no-reply";
 	}
+}
+
+/**
+ * Whether an engine whose snapshot shows no session is idle. A legacy engine
+ * that deadlocked while it drained its pipeline still answers that snapshot
+ * at once, with no session, but never answers a Stop. A no-target Stop that
+ * gets any answer proves the engine idle; one that gets none is the wedge.
+ */
+export async function confirmEngineIdle(
+	client: CerastreamClient,
+): Promise<EngineSessionReply> {
+	try {
+		await client.stop({});
+		return "none";
+	} catch (error) {
+		// An error reply still came from an engine that handles a Stop.
+		return error instanceof CerastreamRpcError || isZodLikeError(error)
+			? "none"
+			: "no-reply";
+	}
+}
+
+/**
+ * Whether an engine shows no session, for a check that still asks after the
+ * snapshot: an empty snapshot is confirmed by `confirm`'s no-target Stop only
+ * while `stillAsking` holds. A snapshot that comes after the check gave up
+ * proves nothing and sends no Stop, which by then could end a successor.
+ */
+export async function confirmedNoSession(
+	client: CerastreamClient,
+	stillAsking: () => boolean,
+	confirm: (client: CerastreamClient) => Promise<boolean>,
+): Promise<boolean> {
+	if ((await askEngineSession(client)) !== "none") return false;
+	if (!stillAsking()) return false;
+	return confirm(client);
 }
 
 /**
@@ -1748,6 +1789,65 @@ export class CerastreamBackend implements StreamingBackend {
 		return this.boundStream;
 	}
 
+	/**
+	 * One question on a fresh control connection: does the engine still report
+	 * a session? No session is confirmed with a no-target Stop (only a wedged
+	 * Stop's probe asks this). Bounded by `boundMs`: a connect or reply that
+	 * does not arrive in time is `no-reply`. Never binds, adopts or subscribes.
+	 * The confirming Stop goes out only while the bound holds and `current`
+	 * still says the wedged Stop is the one to end; otherwise an empty snapshot
+	 * proves nothing (`no-report`, or nothing late), since a no-target Stop
+	 * then could end a successor admitted meanwhile.
+	 */
+	async askEngineSessionOnce(
+		boundMs: number,
+		onLateReply?: (reply: EngineSessionReply) => void,
+		current: () => boolean = () => true,
+	): Promise<EngineSessionReply> {
+		let client: CerastreamClient | undefined;
+		let expired = false;
+		const asked = (async (): Promise<EngineSessionReply | undefined> => {
+			try {
+				client = await this.deps.connect({
+					...this.deps.connectOptions,
+					autoReconnect: false,
+				});
+			} catch {
+				return "no-reply";
+			}
+			// A connection that arrives after the bound asks nothing more.
+			if (expired) return undefined;
+			const reply = await askEngineSession(client);
+			if (reply !== "none") return reply;
+			if (expired) return undefined;
+			if (!current()) return "no-report";
+			return confirmEngineIdle(client);
+		})();
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		try {
+			return await Promise.race([
+				asked.then((reply) => reply ?? "no-reply"),
+				new Promise<EngineSessionReply>((resolve) => {
+					timer = this.deps.scheduleTimeout(() => {
+						expired = true;
+						resolve("no-reply");
+					}, boundMs);
+				}),
+			]);
+		} finally {
+			if (timer !== undefined) this.deps.cancelTimeout(timer);
+			void asked
+				.then((reply) => {
+					// An answer already out when the bound passed still counts.
+					if (expired && reply !== undefined) onLateReply?.(reply);
+					return client?.close();
+				})
+				.catch(() => {
+					// Closing a late client is best effort.
+				});
+		}
+	}
+
 	getAudioOffActive(): boolean | undefined {
 		const session = this.delaySession;
 		const launched = pinnedLaunchedAudio();
@@ -1878,9 +1978,35 @@ export class CerastreamBackend implements StreamingBackend {
 			schedule: this.deps.scheduleTimeout,
 			cancel: this.deps.cancelTimeout,
 			warn: (message, meta) => this.deps.logger.warn(message, meta),
-			showsNoSession: async (client) =>
-				(await askEngineSession(client)) === "none",
+			showsNoSession: (client, stillAsking) =>
+				confirmedNoSession(client, stillAsking, (asked) =>
+					this.confirmEngineIdleWithin(asked),
+				),
 		};
+	}
+
+	/**
+	 * A wedged legacy engine shows the same empty snapshot as an idle one, so
+	 * a handback check also needs a no-target Stop answered within
+	 * LEGACY_IDLE_CONFIRM_MS. No answer leaves the Stop unproven.
+	 */
+	private async confirmEngineIdleWithin(
+		client: CerastreamClient,
+	): Promise<boolean> {
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		try {
+			return await Promise.race([
+				confirmEngineIdle(client).then((reply) => reply === "none"),
+				new Promise<boolean>((resolve) => {
+					timer = this.deps.scheduleTimeout(
+						() => resolve(false),
+						LEGACY_IDLE_CONFIRM_MS,
+					);
+				}),
+			]);
+		} finally {
+			if (timer !== undefined) this.deps.cancelTimeout(timer);
+		}
 	}
 
 	private stopOwnsAttempt(attemptId: string): boolean {

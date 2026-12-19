@@ -42,6 +42,7 @@ import { clearCapabilitiesCache } from "../modules/streaming/capabilities.ts";
 import {
 	CerastreamBackend,
 	cerastreamBackend,
+	LEGACY_IDLE_CONFIRM_MS,
 } from "../modules/streaming/cerastream-backend.ts";
 import {
 	broadcastConfigChangePhase,
@@ -1932,7 +1933,7 @@ test("legacy engine without status snapshots / an operator Stop confirms on its 
 	expect(s.session.snapshot().state).toBe("idle");
 	expect(s.marked()).toBe(false);
 	expect(s.confirmedStops).toMatchObject([{ cause: "operator" }]);
-	expect(s.engine.stops()).toEqual([{}]);
+	expect(s.engine.stops()).toEqual([{}, {}]);
 	expect(s.sweeps).toHaveLength(1);
 	expect((await s.start()).result).toBe("started");
 });
@@ -1965,8 +1966,50 @@ test("legacy engine without status snapshots / a Stop with a hold present settle
 	expect(s.marked()).toBe(false);
 	expect(s.log).toContain("handback-unconfirmed");
 	expect(s.confirmedStops).toEqual([]);
-	expect(s.engine.stops()).toEqual([{}]);
+	expect(s.engine.stops()).toEqual([{}, {}]);
 	expect(s.sweeps).toHaveLength(1);
+	expect((await s.start()).result).toBe("started");
+});
+
+test("legacy engine without status snapshots / a wedged engine's empty snapshot does not settle a held Stop", async () => {
+	const s = await stage(legacyQuiet);
+	expect((await s.start()).result).toBe("started");
+	const release = s.holdSweep();
+	const stopped = s.session.stop("operator");
+	await s.sweepStarted;
+	s.engine.setFacts(liveY, false);
+	release();
+	expect(await unaided(stopped, s.clock, STOP_DEADLINE_MS)).toMatchObject({
+		result: "stop_failed",
+	});
+	expect(s.marked()).toBe(true);
+	// The engine deadlocked while it drained: its snapshot names no session at
+	// once, and a Stop gets no answer.
+	s.engine.wedge();
+	const confirmSent = s.engine.nextStop();
+	const reconciled = s.session.reconcileLostSession(() => true);
+	await first({
+		reconciled,
+		armed: Promise.all([
+			confirmSent,
+			s.clock.whenArmed(LEGACY_IDLE_CONFIRM_MS),
+		]),
+	});
+	s.clock.fire(LEGACY_IDLE_CONFIRM_MS);
+	await unaided(reconciled, s.clock, STOP_DEADLINE_MS);
+	expect(s.session.snapshot().state).not.toBe("idle");
+	expect(s.marked()).toBe(true);
+	expect(s.engine.stops()).toEqual([{}, {}]);
+	// Once the engine answers a Stop, the same check settles it.
+	s.engine.wedge(false);
+	s.engine.setFacts(vacantFacts, false);
+	await unaided(
+		s.session.reconcileLostSession(() => true),
+		s.clock,
+		STOP_DEADLINE_MS,
+	);
+	expect(s.session.snapshot().state).toBe("idle");
+	expect(s.marked()).toBe(false);
 	expect((await s.start()).result).toBe("started");
 });
 
