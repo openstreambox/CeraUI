@@ -64,25 +64,30 @@ or unloaded unit keeps every one of them failed. No mark-good is ever issued.
    wall-clock ambiguity, never supersede; timestamps alone never establish slot
    identity. Superseding returns directly to idle with a recovered notice and the
    retry count reset, without replaying mirror cleanup or removing quarantine.
-   For numbered failures and refusals other than the historical exit 75 below, it
-   is the only way out: without that proof they stay failed.
+   Numbered refusals other than the historical exit 75 below require this proof
+   to leave the failed phase.
 2. **Historical exit-75 release** (`SYNC_REFUSAL_RELEASED`): an exact recorded
    `slot-sync refused (exit 75)`, persisted by an older build, returns to idle
    with its mirror due now, without proof reads, a receipt or a recovered notice.
    It is never superseded; a current build records a refusal as idle with a
    back-off instead.
 3. **Transient retry** (`SYNC_FAILURE_RETRY_SCHEDULED`): `slot-sync-unit-absent`
-   and `slot-sync-incomplete` say nothing about the mirror itself. A clean unit
-   without this run's receipt is most often a run started just before a reboot,
-   whose job and refusal died with the boot. When no later mirror supersedes them
-   (a missing, future-dated or unreadable proof counts as not superseding, for
-   these two reasons only), they return to idle with the failure cleared and a
+   says nothing about the mirror itself. A clean unit without this run's receipt
+   is most often a run started just before a reboot, whose job and refusal died
+   with the boot. When a later mirror cannot be proven, a recorded absent-unit
+   failure returns to idle with the failure cleared and a
    fresh mirror due after the refusal back-off: 15 minutes doubling to a six-hour
    cap, counted in `slotSync.consecutiveRefusals` and reset by a successful or
    superseding mirror. The number of attempts is not capped, and each failed one
    records its own `update_failed`. Like the exit-75 release it clears any
    recovered notice and raises none. Manual "Check now" runs this recovery before
    its busy check, so a released box checks at once.
+
+At startup, a recorded `slot-sync-incomplete` or numbered `slot-sync failed
+(exit N)` with no superseding proof moves to idle with an inactive-slot
+warning. Package and image checks can continue, and automatic mirroring
+stays on hold. An unsafe OS recovery record or active attempt blocks the
+migration.
 
 The two notice-producing transitions, package-commit settlement
 (`COMMIT_RESUME_SETTLED_CONSISTENT`) and mirror supersession
