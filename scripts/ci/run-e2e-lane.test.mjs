@@ -326,7 +326,9 @@ async function nested(mode, chromium = false) {
 		else expect(existsSync(marker), log).toBe(true);
 		expect(leftovers, mode).toEqual([]);
 		if (!chromium) expect(json(acknowledged)).toEqual({ published: false, temporary: true });
-		if (writer) expect(() => process.kill(writer, 'SIGUSR2')).toThrow('ESRCH');
+		// An existence probe: a real signal to an exited PID could reach a
+		// process that reused it.
+		if (writer) expect(() => process.kill(writer, 0)).toThrow('ESRCH');
 		expect(status, log).toBe(mode === 'success' ? 0 : 1);
 		if (!external) expect(log).toContain('timeout or cancellation');
 		for (const pid of targets) expect(() => process.kill(pid, 0)).toThrow('ESRCH');
