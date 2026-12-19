@@ -21,6 +21,7 @@ import {
 	getRelays,
 	setRelaysCacheMock,
 } from "../modules/remote/remote-relays.ts";
+import { clearCapabilitiesCache } from "../modules/streaming/capabilities.ts";
 import { savedLaunchesRunning } from "../modules/streaming/network-input-recovery.ts";
 import {
 	initPipelines,
@@ -134,6 +135,7 @@ afterAll(async () => {
 	stopMockService();
 	setMockHardware("rk3588");
 	await initPipelines();
+	clearCapabilitiesCache();
 	if (savedMockMode === undefined) delete process.env.MOCK_MODE;
 	else process.env.MOCK_MODE = savedMockMode;
 });
