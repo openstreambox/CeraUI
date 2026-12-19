@@ -83,9 +83,15 @@ describe.skipIf(!NETNS_ISOLATED)(
 				const result = JSON.parse(stdout.trim()) as {
 					readonly localPackets: number;
 					readonly clientPackets: number;
+					readonly unansweredClientPackets: number;
+					readonly unansweredStreamPackets: number;
 				};
 				expect(result.localPackets).toBeGreaterThan(0);
 				expect(result.clientPackets).toBeGreaterThan(0);
+				// A client flow that never gets a reply stays in conntrack state
+				// new; every one of its packets must keep the client mark.
+				expect(result.unansweredClientPackets).toBe(20);
+				expect(result.unansweredStreamPackets).toBe(0);
 			} finally {
 				await rm(temp, { recursive: true, force: true });
 			}

@@ -143,7 +143,7 @@ export function apportionWeightBuckets(
 }
 
 function renderRestoreRule(zone: ClientZone, uplink: SteeringUplink): string {
-	return `\t\tiifname "${zone.ifname}" ip saddr ${zone.ipv4Cidr} ct state established,related ct mark & ${hexMark(UPLINK_MARK_MASK)} == ${hexMark(uplink.mark)} meta mark set meta mark & ${hexMark(UNOWNED_MARK_MASK)} | ${hexMark(uplink.mark)} comment "restore client flow"`;
+	return `\t\tiifname "${zone.ifname}" ip saddr ${zone.ipv4Cidr} ct state new,established,related ct mark & ${hexMark(UPLINK_MARK_MASK)} == ${hexMark(uplink.mark)} meta mark set meta mark & ${hexMark(UNOWNED_MARK_MASK)} | ${hexMark(uplink.mark)} comment "restore client flow"`;
 }
 
 function renderSelectionRule(zone: ClientZone): string {
