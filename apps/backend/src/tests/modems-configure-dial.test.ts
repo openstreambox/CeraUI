@@ -245,7 +245,7 @@ test("a save on a modem that dropped since the last poll dials it", async () => 
 		context: makeRpcContext(),
 	});
 
-	expect(commands.filter((c) => c.endsWith(" -K -m 0"))).toHaveLength(1);
+	expect(modemReads(afterIdentityRead())).toHaveLength(1);
 	expect(nmcliVerbs()).toEqual(["nmcli -w 10 conn up <profile>"]);
 	expect(result.reconnected).toBe(true);
 	expect(result.disconnected).toBeUndefined();
@@ -263,6 +263,20 @@ function statusFrames(): unknown[] {
 const modemReads = (from = 0): string[] =>
 	commands.slice(from).filter((c) => c.endsWith(" -K -m 0"));
 
+/**
+ * Where the save's other reads start: every save first reads the modem once,
+ * before it writes anything, to prove index 0 still names the modem whose
+ * profile the row holds.
+ */
+function afterIdentityRead(): number {
+	const at = commands.findIndex((c) => c.endsWith(" -K -m 0"));
+	expect(at).toBeGreaterThanOrEqual(0);
+	expect(
+		commands.slice(0, at).some((c) => / conn (up|down|modify) /.test(c)),
+	).toBe(false);
+	return at + 1;
+}
+
 test("after a dial that failed the row says what the modem is doing now", async () => {
 	// The row is from the last poll and shows the connection this save took
 	// down. Sent again as it is, the page never sees the modem go down, and a
@@ -277,8 +291,8 @@ test("after a dial that failed the row says what the modem is doing now", async 
 	});
 
 	expect(result.disconnected).toBe(true);
-	// One read of the modem, after the dial.
-	expect(modemReads()).toHaveLength(1);
+	// Past the identity read, one read of the modem, after the dial.
+	expect(modemReads(afterIdentityRead())).toHaveLength(1);
 	expect(
 		modemReads(commands.findIndex((c) => / conn up /.test(c))),
 	).toHaveLength(1);
@@ -352,7 +366,7 @@ test("a dial that connected reads no row", async () => {
 	});
 
 	expect(result.reconnected).toBe(true);
-	expect(modemReads()).toEqual([]);
+	expect(modemReads(afterIdentityRead())).toEqual([]);
 });
 
 test("an idle profile is not dialled on a modem that is not registered now", async () => {
@@ -381,7 +395,7 @@ test("an unchanged save on a connected modem asks NetworkManager once and nothin
 	});
 
 	expect(commands.filter((c) => c.includes("GENERAL.STATE"))).toHaveLength(1);
-	expect(commands.filter((c) => c.endsWith(" -K -m 0"))).toEqual([]);
+	expect(modemReads(afterIdentityRead())).toEqual([]);
 	expect(nmcliVerbs()).toEqual([]);
 	expect(result.reconnected).toBe(false);
 });

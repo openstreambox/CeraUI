@@ -96,6 +96,7 @@ import { getGsmConnections, resetGsmConnections } from "./gsm-connections.ts";
 import { reconcileDuplicateGsmProfiles } from "./gsm-duplicate-reconcile.ts";
 import { setGsmOperatorName } from "./gsm-operators-cache.ts";
 import {
+	type ModemInfo,
 	mmcliBinary,
 	mmcliParseSep,
 	mmGetModem,
@@ -114,6 +115,7 @@ import {
 } from "./modem-ready-activation.ts";
 import {
 	isModemPairAtStableKey,
+	modemReadNamesAnotherModem,
 	type ReadyModemSim,
 	readReadyModemSim,
 } from "./modem-registration.ts";
@@ -546,6 +548,13 @@ export type ModemApplyDeps = {
 	 * profile that read idle.
 	 */
 	readonly readRegistered?: (device: number) => Promise<boolean | undefined>;
+	/**
+	 * A fresh ModemManager read of the modem at this index, taken before the
+	 * save writes anything, to prove the index still names the modem whose
+	 * profile the registry holds. `undefined`: it could not be read, and the
+	 * save goes on as before. Optional: absent, the check is skipped.
+	 */
+	readonly readModemInfo?: (device: number) => Promise<ModemInfo | undefined>;
 	readonly setNetworkTypes: (
 		id: number,
 		allowed: string,
@@ -852,6 +861,12 @@ export const defaultModemApplyDeps: ModemApplyDeps = {
 			? read.info["modem.generic.state"] === "registered"
 			: undefined;
 	},
+	readModemInfo: async (device) => {
+		const read = await mmReadModem(device, {
+			timeoutMs: DIAL_DECISION_READ_MS,
+		});
+		return read.ok ? read.info : undefined;
+	},
 	setNetworkTypes: mmSetNetworkTypes,
 	autoconfigSupported: resolveGsmAutoconfigSupport,
 	carrierApn: readCarrierApn,
@@ -931,6 +946,20 @@ export async function applyModemConfig(
 	if (!connUuid || !modem.config) {
 		logger.warn(`Ignoring modem config for unconfigured modem ${msg.device}`);
 		logger.debug("Modem config", modem.config);
+		return { ok: false, reason: "unconfigured_modem" };
+	}
+
+	// ModemManager numbers its modems again when it restarts, and the registry
+	// row at this index may still hold the profile of the modem that had the
+	// index before. Writing it would change the other modem's profile, so the
+	// save is refused until the status poll has registered the index again.
+	// `unconfigured_modem`: the row is not yet set up for the modem now there,
+	// and the dialog says to wait for the modem to finish starting up.
+	const liveInfo = await deps.readModemInfo?.(msg.device);
+	if (liveInfo && modemReadNamesAnotherModem(msg.device, modem, liveInfo)) {
+		logger.warn(
+			`Refusing modem config for modem ${msg.device}: the index now names another modem`,
+		);
 		return { ok: false, reason: "unconfigured_modem" };
 	}
 

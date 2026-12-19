@@ -131,6 +131,14 @@ export type Modem = {
 
 const modemsState: Record<ModemId, Modem> = {};
 const modemRegistrations = new Map<ModemId, symbol>();
+/**
+ * ModemManager's device identifier for each registered index: the key the
+ * row's NetworkManager profile was found by (`gsm.device-id`). In memory only
+ * and never on the wire. ModemManager numbers its modems again when it
+ * restarts, so one index can name another modem afterwards; this is what tells
+ * the two apart (`modemReadNamesAnotherModem`).
+ */
+const modemDeviceIds = new Map<ModemId, string>();
 
 export function getModems() {
 	return modemsState;
@@ -157,8 +165,23 @@ export function setModem(id: ModemId, modem: Modem) {
 
 export function removeModem(id: ModemId) {
 	modemRegistrations.delete(id);
+	modemDeviceIds.delete(id);
 	forgetModemRecoveryLogs(id);
 	delete modemsState[id];
+}
+
+/** Record the device identifier the registration read; empty or absent forgets it. */
+export function rememberModemDeviceId(
+	id: ModemId,
+	deviceId: string | undefined,
+): void {
+	const value = deviceId?.trim();
+	if (value) modemDeviceIds.set(id, value);
+	else modemDeviceIds.delete(id);
+}
+
+export function modemDeviceIdForId(id: ModemId): string | undefined {
+	return modemDeviceIds.get(id);
 }
 
 export function getAvailableNetworksForModem(modem: Modem) {

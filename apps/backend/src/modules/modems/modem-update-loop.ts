@@ -343,14 +343,38 @@ export async function carryPortSettingsToModems(): Promise<void> {
 /** A row whose latest status read failed still says what an earlier read saw. */
 const statusReadAnswered = (id: ModemId): boolean => !modemStatusReadFailed(id);
 
+/**
+ * Forget everything held under a modem index. The caller publishes.
+ */
+function dropModemRow(id: ModemId): void {
+	forgetModemReadyActivation(id);
+	removeModem(id);
+	forgetModemIdentity(id);
+	forgetModemStatusReads(id);
+}
+
+/**
+ * The index now names another modem (`refreshModemStatus` said `"replaced"`):
+ * the row goes, published as gone, so every client drops the old modem's
+ * settings with it, and the modem now listed there is registered as new. It
+ * then resolves its own NetworkManager profile.
+ */
+function dropReplacedModemRows(ids: ReadonlyArray<ModemId>): void {
+	if (ids.length === 0) return;
+	for (const id of ids) dropModemRow(id);
+	publishModemsSnapshot();
+}
+
 /** A `modem-added` event: register (or refresh if already known) then publish. */
 async function handleModemAdded(id: ModemId): Promise<void> {
 	await withModemUpdateLock(async () => {
 		const readStarted = modemListReadStarts();
-		if (getModem(id)) {
-			// Already present (e.g. discovered at startup) — refresh, don't re-register.
-			await refreshModemStatus(id);
-		} else {
+		// Already present (e.g. discovered at startup): refresh, don't re-register,
+		// unless the index now names another modem.
+		if (getModem(id) && (await refreshModemStatus(id)) === "replaced") {
+			dropReplacedModemRows([id]);
+		}
+		if (!getModem(id)) {
 			await registerModemSafe(id);
 		}
 		await refreshModemIdPaths();
@@ -370,10 +394,7 @@ async function handleModemRemoved(id: ModemId): Promise<void> {
 			return;
 		}
 		logger.warn(`Modem ${id} removed`);
-		forgetModemReadyActivation(id);
-		removeModem(id);
-		forgetModemIdentity(id);
-		forgetModemStatusReads(id);
+		dropModemRow(id);
 		// Publish: reconciles as `removed` → gsm reset + broadcast (no hot-plug recovery).
 		publishModemsSnapshot();
 	});
@@ -386,7 +407,11 @@ async function handleDeviceState(device: string): Promise<void> {
 		if (id === undefined) {
 			return;
 		}
-		await refreshModemStatus(id);
+		if ((await refreshModemStatus(id)) === "replaced") {
+			dropReplacedModemRows([id]);
+			await registerModemSafe(id);
+			if (getModem(id)) armModemReadyActivation(id);
+		}
 		publishModemsSnapshot();
 	});
 }
@@ -458,19 +483,39 @@ async function reconcileModemPresenceLocked(
 	// Status reads run side by side: one modem whose reads hang costs the poll
 	// one bounded read, not a delay for every modem listed after it. Every read
 	// settles before the lock is released, even when one of them throws.
-	const refreshAll = async (ids: Iterable<ModemId>): Promise<void> => {
+	// A row whose index now names another modem is dropped and published as
+	// gone before anything else runs, and that index is registered again below.
+	const refreshAll = async (
+		ids: Iterable<ModemId>,
+	): Promise<Array<ModemId>> => {
+		const list = [...ids];
 		const results = await Promise.allSettled(
-			[...ids].map((id) => presenceDeps.refreshStatus(id)),
+			list.map((id) => presenceDeps.refreshStatus(id)),
 		);
+		const replaced = list.filter((_id, n) => {
+			const result = results[n];
+			return result?.status === "fulfilled" && result.value === "replaced";
+		});
+		dropReplacedModemRows(replaced);
 		const failed = results.find((result) => result.status === "rejected");
 		if (failed) throw failed.reason;
+		return replaced;
+	};
+	const registerIds = async (ids: Iterable<ModemId>): Promise<void> => {
+		for (const id of ids) {
+			await presenceDeps.registerModem(id);
+			if (getModem(id)) armModemReadyActivation(id);
+		}
 	};
 
 	if (modemList === undefined) {
 		// The roster shown stays as it was, but nothing may look lost on a read
-		// that failed: a modem could be returning right now.
+		// that failed: a modem could be returning right now. An index whose read
+		// answered for another modem is listed, so it is registered again.
 		noteModemRosterIncomplete();
-		await refreshAll(getModemIds());
+		const replaced = await refreshAll(getModemIds());
+		await registerIds(replaced);
+		if (replaced.length > 0) await presenceDeps.refreshIdPaths();
 		publishModemsSnapshot();
 		return;
 	}
@@ -484,21 +529,17 @@ async function reconcileModemPresenceLocked(
 	for (const id of getModemIds()) {
 		if (!present.has(id)) {
 			logger.warn(`Modem ${id} removed`);
-			forgetModemReadyActivation(id);
-			removeModem(id);
-			forgetModemIdentity(id);
-			forgetModemStatusReads(id);
+			dropModemRow(id);
 			presenceChanged = true;
 		}
 	}
-	await refreshAll(modemList.filter((id) => getModem(id) !== undefined));
-	for (const id of modemList) {
-		if (!getModem(id)) {
-			await presenceDeps.registerModem(id);
-			if (getModem(id)) armModemReadyActivation(id);
-			presenceChanged = true;
-		}
-	}
+	const replaced = await refreshAll(
+		modemList.filter((id) => getModem(id) !== undefined),
+	);
+	if (replaced.length > 0) presenceChanged = true;
+	const unregistered = modemList.filter((id) => !getModem(id));
+	if (unregistered.length > 0) presenceChanged = true;
+	await registerIds(unregistered);
 
 	// An ID_PATH names where a device is PLUGGED IN, so only a presence EDGE can
 	// move it — refreshing on every quiet tick buys a udev read per tick and

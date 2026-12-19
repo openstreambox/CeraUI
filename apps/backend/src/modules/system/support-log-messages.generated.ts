@@ -286,6 +286,10 @@ export const SUPPORT_LOG_TEMPLATES: readonly (readonly string[])[] = [
 	["Modem ", " did not connect after its settings were saved"],
 	["Modem ", " has no qualified restart for its USB device"],
 	["Modem ", " is not responding to status reads"],
+	[
+		"Modem ",
+		" now names another modem (ModemManager numbered its modems again); registering it again",
+	],
 	["Modem ", " removed"],
 	["Modem config"],
 	["Modem list read for a waiting link failed"],
@@ -406,6 +410,7 @@ export const SUPPORT_LOG_TEMPLATES: readonly (readonly string[])[] = [
 		"Refusing a network type change on modem ",
 		": it needs a restart, and its USB device has no qualified one",
 	],
+	["Refusing modem config for modem ", ": the index now names another modem"],
 	["Registered modem"],
 	["Removed ", " superseded hotspot connection profile(s) after starting ", ""],
 	["Repository uplink observation unavailable"],
