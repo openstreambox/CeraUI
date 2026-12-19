@@ -16,6 +16,7 @@ import {
 } from "../../modules/modems/modems.ts";
 import {
 	getModem,
+	modemRegistrationId,
 	modemRegistrationToken,
 } from "../../modules/modems/modems-state.ts";
 import { modemStableKeyForId } from "../../modules/modems/mutation-identity.ts";
@@ -42,6 +43,13 @@ export async function configureModem(
 	const network = input.network ?? "";
 	const autoconfig = input.autoconfig ?? false;
 	const modemId = Number(input.device);
+
+	// The dialog names the modem it was opened for. Another modem at this index
+	// now, or the same one registered there again, is not what the operator
+	// was editing: refuse before anything is queued or written.
+	if (namesAnotherModem(input, modemId)) {
+		return { success: false, error: "modem_replaced" };
+	}
 
 	// AWAITED, and its outcome is REPORTED. This used to dispatch the apply
 	// fire-and-forget through `handleModems` and answer `{success: true}` no
@@ -103,7 +111,13 @@ export async function configureModem(
 			modemRegistrationToken(modemId) !== admittedRegistration ||
 			modemStableKeyForId(modemId) !== admittedKey
 		) {
-			state.outcome = { ok: false, reason: "unconfigured_modem" };
+			// A save that named its modem is told why: another one is there now.
+			state.outcome = {
+				ok: false,
+				reason: namesAnotherModem(input, modemId)
+					? "modem_replaced"
+					: "unconfigured_modem",
+			};
 			return;
 		}
 		state.outcome = await applyModemConfig(
@@ -239,6 +253,23 @@ export async function configureModem(
 				: {}),
 		},
 	};
+}
+
+/**
+ * Whether the save names a modem other than the one registered at its index.
+ * Only what the request names is compared: a client that sends no identity is
+ * judged by the checks it always had, and a row that has not resolved its
+ * `stable_key` yet is not refused for that alone.
+ */
+function namesAnotherModem(input: ModemConfigInput, modemId: number): boolean {
+	if (
+		input.registration_id !== undefined &&
+		input.registration_id !== modemRegistrationId(modemId)
+	)
+		return true;
+	if (input.stable_key === undefined) return false;
+	const current = modemStableKeyForId(modemId);
+	return current !== undefined && current !== input.stable_key;
 }
 
 /**

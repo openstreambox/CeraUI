@@ -2082,6 +2082,11 @@ export const modemSchema = z.object({
 	// nothing else — see the derivation block above for why the numeric id,
 	// the ifname and the MAC all fail.
 	stable_key: z.string().optional(),
+	// Opaque, minted each time a modem is registered at its index and kept while
+	// it stays registered. Full rows only. The same modem plugged back into the
+	// same port keeps its `stable_key` and gets a new registration id, so a
+	// client holding a modem by index tells a replacement apart with THIS.
+	registration_id: z.string().optional(),
 	// An authoritative partial update uses null to withdraw earlier evidence.
 	restart_confirmation: z
 		.object({ token: z.string().min(1).max(64), name: z.string() })
@@ -2124,6 +2129,11 @@ export const modemConfigInputSchema = z
 		password: z.string(),
 		data_usage_cycle_day: z.number().int().min(1).max(31).nullable().optional(),
 		data_usage_threshold_bytes: z.number().int().nonnegative().nullable().optional(),
+		// The modem the save is for, as the row named it when the dialog opened.
+		// A save whose identity no longer matches the modem at `device` is
+		// refused with `modem_replaced` instead of landing on another modem.
+		registration_id: z.string().optional(),
+		stable_key: z.string().optional(),
 	})
 	.refine((data) => data.autoconfig !== false || data.apn.length > 0, {
 		message: 'APN is required when auto-configuration is disabled',
@@ -2168,6 +2178,9 @@ export const modemConfigRefusalSchema = z.enum([
 	'restart_unavailable',
 	'unknown_modem',
 	'unconfigured_modem',
+	// The save named a modem that is no longer the one at its index: it left
+	// and another one (or the same one, plugged in again) was registered there.
+	'modem_replaced',
 	'invalid_config',
 	'unsupported_network_type',
 	'unavailable_network',

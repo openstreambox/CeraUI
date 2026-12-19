@@ -36,6 +36,7 @@ import {
 	getModemIds,
 	type Modem,
 	type ModemConfig,
+	modemRegistrationId,
 	type SimLock,
 } from "./modems-state.ts";
 import { type ApnSource, deriveApnSource } from "./provider-apn.ts";
@@ -59,6 +60,7 @@ export type ModemsResponseModemBase = {
 	radio_health?: RadioHealth | undefined;
 	restart_confirmation?: WireModem["restart_confirmation"];
 	stable_key?: NonNullable<WireModem["stable_key"]>;
+	registration_id?: NonNullable<WireModem["registration_id"]>;
 	status?: ModemsResponseModemStatus;
 };
 
@@ -211,8 +213,9 @@ export function buildModemsWireMessage(
 function buildModemsWireRows(
 	modemsFullState: Record<number, true> | undefined,
 ): { message: ModemsResponseMessage; projected: boolean } {
+	let built: { message: ModemsResponseMessage; projected: boolean };
 	try {
-		return {
+		built = {
 			message: buildProjectedModemsMessage(modemsFullState),
 			projected: true,
 		};
@@ -220,7 +223,22 @@ function buildModemsWireRows(
 		logger.warn("modem wire projection failed; serving the legacy message", {
 			error,
 		});
-		return { message: buildModemsMessage(modemsFullState), projected: false };
+		built = { message: buildModemsMessage(modemsFullState), projected: false };
+	}
+	attachRegistrationIds(built.message);
+	return built;
+}
+
+/**
+ * Each full row names the registration it describes. A status-only row leaves
+ * it out: clients keep what the last full row said, and a new registration at
+ * an index always goes out as a full row.
+ */
+function attachRegistrationIds(message: ModemsResponseMessage): void {
+	for (const [id, row] of Object.entries(message)) {
+		if (!("name" in row)) continue;
+		const registrationId = modemRegistrationId(Number(id));
+		if (registrationId !== undefined) row.registration_id = registrationId;
 	}
 }
 

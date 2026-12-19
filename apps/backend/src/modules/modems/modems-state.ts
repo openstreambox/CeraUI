@@ -15,6 +15,7 @@
     along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
+import { randomUUID } from "node:crypto";
 import { forgetModemRecoveryLogs } from "./automatic-recovery-log.ts";
 import { getGsmOperatorName } from "./gsm-operators-cache.ts";
 import type {
@@ -130,7 +131,12 @@ export type Modem = {
 };
 
 const modemsState: Record<ModemId, Modem> = {};
-const modemRegistrations = new Map<ModemId, symbol>();
+/**
+ * One entry per registration of a modem at its index: `token` for checks in
+ * this process, `id` for clients (`registration_id` on the wire). Both are new
+ * each time the index is registered and kept while the row is only updated.
+ */
+const modemRegistrations = new Map<ModemId, { token: symbol; id: string }>();
 /**
  * ModemManager's device identifier for each registered index: the key the
  * row's NetworkManager profile was found by (`gsm.device-id`). In memory only
@@ -154,11 +160,17 @@ export function getModem(id: ModemId) {
 
 /** An index can be reused after detach. Updates to a registered row keep its token. */
 export function modemRegistrationToken(id: ModemId): symbol | undefined {
-	return modemRegistrations.get(id);
+	return modemRegistrations.get(id)?.token;
+}
+
+/** The registration's opaque id as clients see it; undefined when the index is empty. */
+export function modemRegistrationId(id: ModemId): string | undefined {
+	return modemRegistrations.get(id)?.id;
 }
 
 export function setModem(id: ModemId, modem: Modem) {
-	if (modemsState[id] === undefined) modemRegistrations.set(id, Symbol());
+	if (modemsState[id] === undefined)
+		modemRegistrations.set(id, { token: Symbol(), id: randomUUID() });
 	carryRadioRegistration(modemsState[id], modem);
 	modemsState[id] = modem;
 }

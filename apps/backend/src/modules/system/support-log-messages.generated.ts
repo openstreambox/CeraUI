@@ -1522,6 +1522,7 @@ export const SUPPORT_LOG_TEMPLATES: readonly (readonly string[])[] = [
 	[
 		"udev named no network interface with an ID_PATH; every modem will report an unresolved identity and refuse mutations",
 	],
+	["udev: Wi-Fi interface at ", "; not a modem"],
 	["udev: cellular-class attach at ", " (", ")"],
 	["unclaimed wireless/BT adapters detected"],
 	["unclaimed-adapter refresh degraded: ", ""],
@@ -2663,6 +2664,7 @@ export const SUPPORT_REASON_TEMPLATES: readonly (readonly string[])[] = [
 	["missing_file"],
 	["mode_none"],
 	["modem-unreadable"],
+	["modem_replaced"],
 	["module did not re-enumerate"],
 	["module reset pending"],
 	["multiple_lines"],

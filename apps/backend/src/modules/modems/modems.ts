@@ -883,6 +883,7 @@ export type ModemConfigRefusal =
 	| "restart_unavailable"
 	| "unknown_modem"
 	| "unconfigured_modem"
+	| "modem_replaced"
 	| "invalid_config"
 	| "unsupported_network_type"
 	| "unavailable_network"

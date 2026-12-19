@@ -42,6 +42,7 @@ import {
 } from "../modules/modems/mmcli.ts";
 import { setModemReadyActivationDepsForTest } from "../modules/modems/modem-ready-activation.ts";
 import { refreshModemStatus } from "../modules/modems/modem-registration.ts";
+import { buildModemsWireMessage } from "../modules/modems/modem-status.ts";
 import {
 	runModemStatusPoll,
 	setModemPresenceDepsForTest,
@@ -182,6 +183,13 @@ function row(hw: Hardware): Modem {
 			password: "",
 			roaming: false,
 			network: "",
+		},
+		status: {
+			connection: "connected",
+			network: "Test Carrier",
+			network_type: "4G",
+			signal: 60,
+			roaming: false,
 		},
 	} as unknown as Modem;
 }
@@ -479,5 +487,132 @@ describe("a save queued behind the poll that renumbered its index", () => {
 			error: "unconfigured_modem",
 		});
 		expect(commands.filter((c) => /^nmcli .*\bmodify\b/.test(c))).toEqual([]);
+	});
+
+	/** What the dialog opened for index 1 holds of that modem. */
+	function openedFor(id: ModemId): {
+		registration_id?: string;
+		stable_key?: string;
+	} {
+		const wire = buildModemsWireMessage() as Record<
+			string,
+			{ registration_id?: string; stable_key?: string }
+		>;
+		const opened = wire[String(id)];
+		return {
+			registration_id: opened?.registration_id,
+			stable_key: opened?.stable_key,
+		};
+	}
+
+	const SAVE = {
+		device: "1",
+		network_type: "4g3g",
+		roaming: false,
+		network: "",
+		autoconfig: false,
+		apn: "changed.apn",
+		username: "",
+		password: "",
+	};
+
+	function modifies(): string[] {
+		return commands.filter((c) => /^nmcli .*\bmodify\b/.test(c));
+	}
+
+	test("Given the same modem registered again on its port, When a save from before arrives, Then it is refused as replaced", async () => {
+		const opened = openedFor(1);
+		expect(opened.registration_id).toEqual(expect.any(String));
+
+		removeModem(1);
+		await fakeRegister(1);
+		await refreshModemIdPaths();
+		expect(openedFor(1).stable_key).toBe(opened.stable_key);
+
+		const result = await call(
+			configureModemProcedure,
+			{ ...SAVE, ...opened },
+			{ context: makeRpcContext() },
+		);
+
+		expect(result).toEqual({ success: false, error: "modem_replaced" });
+		expect(modifies()).toEqual([]);
+	});
+
+	test("Given another modem at the index, When a save names the earlier port, Then it is refused as replaced", async () => {
+		const opened = openedFor(1);
+		expect(opened.stable_key).toEqual(expect.any(String));
+
+		numbering = AFTER_RESTART;
+		removeModem(1);
+		await fakeRegister(1);
+		await refreshModemIdPaths();
+
+		const result = await call(
+			configureModemProcedure,
+			{ ...SAVE, stable_key: opened.stable_key },
+			{ context: makeRpcContext() },
+		);
+
+		expect(result).toEqual({ success: false, error: "modem_replaced" });
+		expect(modifies()).toEqual([]);
+	});
+
+	test("Given a save admitted for its modem, When another modem registers before it runs, Then it is refused as replaced", async () => {
+		const opened = openedFor(1);
+		const withLock = deviceLock.withModemUpdateLock;
+		let queued: () => void = () => undefined;
+		const saveQueued = new Promise<void>((resolve) => {
+			queued = resolve;
+		});
+		spyOn(deviceLock, "withModemUpdateLock").mockImplementation(
+			(fn, onDropped) => {
+				const run = withLock(fn, onDropped);
+				if (onDropped) queued();
+				return run;
+			},
+		);
+		let release: () => void = () => undefined;
+		const pollMayGoOn = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		let pollRunning: () => void = () => undefined;
+		const pollStarted = new Promise<void>((resolve) => {
+			pollRunning = resolve;
+		});
+		const poll = withLock(async () => {
+			pollRunning();
+			await pollMayGoOn;
+			removeModem(1);
+			await fakeRegister(1);
+			await refreshModemIdPaths();
+		});
+		await pollStarted;
+
+		const save = call(
+			configureModemProcedure,
+			{ ...SAVE, ...opened },
+			{ context: makeRpcContext() },
+		);
+		await saveQueued;
+		release();
+		const result = await save;
+		await poll;
+
+		expect(result).toEqual({ success: false, error: "modem_replaced" });
+		expect(modifies()).toEqual([]);
+	});
+
+	test("Given the modem the dialog opened for, When its save arrives, Then identity does not refuse it", async () => {
+		const opened = openedFor(1);
+
+		const result = await call(
+			configureModemProcedure,
+			{ ...SAVE, ...opened },
+			{ context: makeRpcContext() },
+		);
+
+		expect(result).not.toMatchObject({ error: "modem_replaced" });
+		expect(result).not.toMatchObject({ error: "unconfigured_modem" });
 	});
 });
