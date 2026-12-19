@@ -124,8 +124,15 @@ function clearModems(): void {
  * The whole wire, compared byte-for-byte across two boots: the mock seeds fixed
  * signals, so `status.signal`, the additive block and the key ORDER all hold.
  */
+/**
+ * The wire as a string, with each row's `registration_id` masked. That id is a
+ * fresh UUID for every registration, so two separate boots never share it;
+ * everything else must match.
+ */
 function stableWire(): string {
-	return JSON.stringify(buildModemsWireMessage());
+	return JSON.stringify(buildModemsWireMessage(), (key, value) =>
+		key === "registration_id" ? "<registration>" : value,
+	);
 }
 
 beforeEach(() => {
