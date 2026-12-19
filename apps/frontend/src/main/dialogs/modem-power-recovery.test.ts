@@ -218,10 +218,10 @@ describe("every refusal and every power string has copy, in all ten locales", ()
 	const ALL = [...REQUIRED_REFUSAL_KEYS, ...REQUIRED_POWER_KEYS];
 
 	it("the derived list is non-trivial", () => {
-		// Seventeen refusals folded onto ten classes, plus the card's own strings.
+		// Eighteen refusals folded onto eleven classes, plus the card's own strings.
 		// The SET is what matters, not the sum.
-		expect(modemConfigRefusalSchema.options.length).toBe(17);
-		expect(REQUIRED_REFUSAL_KEYS).toHaveLength(10);
+		expect(modemConfigRefusalSchema.options.length).toBe(18);
+		expect(REQUIRED_REFUSAL_KEYS).toHaveLength(11);
 		expect(REQUIRED_REFUSAL_KEYS).toContain(
 			modemRefusalCopyKey("streaming_active"),
 		);
