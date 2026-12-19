@@ -97,6 +97,9 @@ const NOT_I18N_KEYS = new Set<string>([
 	// carrier watch's `ip -o monitor link`), collides with the `network.*`
 	// namespace.
 	"network.wifiCarrierWatch",
+	// file name prefix the moblink-lend service gives settings it moved away,
+	// `modules/moblink/lending.ts` — collides with the `settings.*` namespace.
+	"settings.unusable",
 ]);
 
 /**
