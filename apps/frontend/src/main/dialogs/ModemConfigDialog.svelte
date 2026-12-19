@@ -144,6 +144,7 @@ import {
 	Wrench,
 	Zap,
 } from '@lucide/svelte';
+import { onDestroy } from 'svelte';
 import { toast } from 'svelte-sonner';
 import Badge from '$lib/components/custom/Badge.svelte';
 import CollapsibleSection from '$lib/components/custom/CollapsibleSection.svelte';
@@ -198,6 +199,7 @@ import {
 } from '$lib/modem/signal-detail';
 import { rpc } from '$lib/rpc';
 import {
+	clearOperation,
 	confirmOperation,
 	failOperation,
 	getOperationPhase,
@@ -328,7 +330,23 @@ let {
 // guard on each key is the local anti-double-dispatch protection; a second client
 // is still answered with the device's visible `already_scanning` refusal.
 const scanKey = $derived(`modem-scan:${deviceId}`);
-const configKey = $derived(`modem-config:${deviceId}`);
+// A save belongs to the registration the dialog was opened for: a modem that
+// takes the index later is a different operation and opens with nothing saving.
+const configKey = $derived(
+	openedRegistrationId === undefined
+		? `modem-config:${deviceId}`
+		: `modem-config:${deviceId}:${openedRegistrationId}`,
+);
+// The page unmounts the dialog when the modem behind it leaves or is replaced.
+// A save still out then belongs to nobody: drop it, so neither the next dialog
+// on this index nor a late answer finds it. Only this dialog dispatches on
+// these keys, because the page mounts one settings dialog at a time.
+let mounted = true;
+const dispatchedConfigKeys: string[] = [];
+onDestroy(() => {
+	mounted = false;
+	for (const key of dispatchedConfigKeys) clearOperation(key);
+});
 
 // ── No-SIM detection — the ROW's predicate, not a second one ──────────────────
 // `isSimlessModem` is the one answer every cellular surface reads, and it
@@ -795,8 +813,10 @@ async function handleSave() {
 		username: input.username,
 		password: input.password,
 	};
+	if (!dispatchedConfigKeys.includes(configKey)) dispatchedConfigKeys.push(configKey);
 	const result = await osCommand({
 		key: configKey,
+		isCurrent: () => mounted,
 		// The device answers after its dial, which it waits up to 10 s for.
 		pendingTtlMs: modemBoundMs('configure'),
 		rpc: async () => {
@@ -820,6 +840,7 @@ async function handleSave() {
 	// Keep a late reply attached to its original save/open, including when the
 	// dialog was reopened after the latch timed out without another dispatch.
 	if (
+		!mounted ||
 		!open ||
 		attempt !== saveAttemptGeneration ||
 		generation !== dialogLoadGeneration ||

@@ -226,3 +226,88 @@ describe("the identity a save carries", () => {
 		expect(configure.mock.calls[0]?.[0]).not.toHaveProperty("registration_id");
 	});
 });
+
+describe("a save that was still out when its modem was replaced", () => {
+	// The page unmounts the dialog when the modem behind it leaves or is
+	// replaced, and mounts a new one for whatever takes the index. A save the
+	// first dialog sent belongs to that dialog alone: the new one opens calm,
+	// and the first one's late answer settles nothing in it.
+	function deferred<T>() {
+		let resolve!: (value: T) => void;
+		const promise = new Promise<T>((r) => {
+			resolve = r;
+		});
+		return { promise, resolve };
+	}
+
+	function mountFor(live: Modem, registration: string | null) {
+		const states: string[] = [];
+		publishModems({ "0": live });
+		const view = render(ModemConfigDialog, {
+			props: {
+				open: true,
+				modem: live,
+				deviceId: "0",
+				...(registration === null ? {} : { registrationId: registration }),
+				stableKey: live.stable_key ?? undefined,
+				onEditStateChange: (s: string) => states.push(s),
+			},
+		});
+		return { view, states };
+	}
+
+	async function saveThenUnmount(first: Modem, registration: string | null) {
+		const reply = deferred<unknown>();
+		configure.mockReturnValueOnce(reply.promise);
+		const a = mountFor(first, registration);
+		await fireEvent.click(roamingSwitch());
+		await fireEvent.click(saveButton());
+		await waitFor(() => expect(configure).toHaveBeenCalledTimes(1));
+		await waitFor(() => expect(a.states.at(-1)).toBe("saving"));
+		a.view.unmount();
+		return reply;
+	}
+
+	it("opens the replacement's settings with nothing saving", async () => {
+		const reply = await saveThenUnmount(modem(), "reg-a");
+		const replaced = { ...modem(), registration_id: "reg-b" } as Modem;
+
+		const b = mountFor(replaced, "reg-b");
+		await tick();
+
+		expect(b.states.at(-1)).toBe("none");
+		expect(saveButton().getAttribute("aria-busy")).not.toBe("true");
+
+		reply.resolve({ success: true });
+		await tick();
+		await tick();
+		expect(b.states.at(-1)).toBe("none");
+		expect(screen.queryByTestId("modem-save-refused")).toBeNull();
+	});
+
+	it("drops the save with its dialog when the device reports no registration", async () => {
+		const bare = modem() as Record<string, unknown>;
+		delete bare.registration_id;
+		const reply = await saveThenUnmount(bare as unknown as Modem, null);
+
+		const b = mountFor(bare as unknown as Modem, null);
+		await tick();
+
+		expect(b.states.at(-1)).toBe("none");
+
+		// The new dialog can save at once: no earlier attempt holds its key.
+		configure.mockResolvedValueOnce({
+			success: true,
+			disconnected: true,
+			applied: { ...CONFIG, network_type: "4g", roaming: false },
+		});
+		await fireEvent.click(roamingSwitch());
+		await fireEvent.click(saveButton());
+		await waitFor(() => expect(configure).toHaveBeenCalledTimes(2));
+
+		reply.resolve({ success: false, error: "write_failed" });
+		await tick();
+		await tick();
+		expect(screen.queryByTestId("modem-save-refused")).toBeNull();
+	});
+});
