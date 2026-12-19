@@ -22,6 +22,16 @@ await startUpdateOrchestrator({
 	acquireOsStageControl: acquireTestOsStageControl,
 });
 
+// A worker backend is a fresh process on a host that has been up for a while,
+// which the backend treats as a restart: for its first seconds an empty Wi-Fi or
+// modem list says "looking" (modules/network/link-discovery.ts). The specs drive
+// a settled box, so both lists are final from the first frame.
+const { linkDiscoveryClock } = await import(
+	'../../../../backend/src/modules/network/link-discovery-clock.js'
+);
+linkDiscoveryClock.kernelUptimeS = () => Number.POSITIVE_INFINITY;
+linkDiscoveryClock.processAgeMs = () => Number.POSITIVE_INFINITY;
+
 await import('../../../../backend/src/main.js');
 const { getMockState } = await import('../../../../backend/src/mocks/mock-service.js');
 // Read-only: what the mock engine runs, for tests comparing it with what is saved.
