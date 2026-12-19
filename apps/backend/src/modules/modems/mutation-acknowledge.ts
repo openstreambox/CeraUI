@@ -51,6 +51,13 @@ import type {
 
 import { logger } from "../../helpers/logger.ts";
 import { verifyRouterSubnet } from "../network/router-subnet-verify.ts";
+import { isForwardActive } from "../streaming/forward-activity.ts";
+import {
+	isLifecycleHeld,
+	tryAcquireLifecycle,
+} from "../streaming/lifecycle-admission.ts";
+import { isStreamSessionUnconfirmed } from "../streaming/stream-liveness.ts";
+import { getIsStreaming } from "../streaming/streaming.ts";
 
 import { refreshMutationBlocks } from "./mutation-blocks.ts";
 import {
@@ -64,7 +71,10 @@ import {
 	isMutationJournalRevisionCurrent,
 	mutationJournalRevision,
 } from "./mutation-journal-revision.ts";
-import { isLegalMutationTransition } from "./mutation-journal-state.ts";
+import {
+	isLegalMutationTransition,
+	owesReplayRollback,
+} from "./mutation-journal-state.ts";
 import { withRetirementKey } from "./mutation-retirement-key.ts";
 import { statesMatch } from "./mutation-rollback.ts";
 import { resolveMutationDevice } from "./router-subnet-recovery-device.ts";
@@ -145,14 +155,59 @@ export function acknowledgeMutation(
 	);
 }
 
+/**
+ * Finish the rollback a startup replay could not run because the modem was
+ * absent, now that it is back. The caller holds the stable key's journal key.
+ *
+ * This is the operator's verified-rollback proof and nothing more: the same
+ * unit, a state equal to the journaled one, and router-subnet's own record
+ * check, which runs only with no stream live and holds stream admission off
+ * until it has settled. Every refusal answers without a journal write, so the
+ * row keeps its block and its notice.
+ */
+export function retireReturnedReplayRow(
+	stableKey: string,
+): Promise<ModemMutationAckOutput> {
+	return acknowledgeHeld(stableKey, "verified-rollback", true);
+}
+
+async function verifyReturnedRouter(
+	entry: ModemMutationEntry,
+	ifname: string | undefined,
+	revision: bigint,
+): Promise<ModemMutationAckOutput> {
+	const result = await verifyRouterSubnet(entry.preState, ifname);
+	if (!isMutationJournalRevisionCurrent(revision)) return fail("not_blocked");
+	if ("error" in result) return fail(result.error);
+	if (!result.isCurrent()) return fail("read_failed");
+	return archiveAcknowledged(
+		entry,
+		"verified-rollback",
+		"returned router's DHCP record verified after replay",
+	);
+}
+
+/** A stream is live, being launched or forwarding. */
+function streamLive(): boolean {
+	return (
+		getIsStreaming() ||
+		isStreamSessionUnconfirmed() ||
+		isForwardActive() ||
+		isLifecycleHeld()
+	);
+}
+
 async function acknowledgeHeld(
 	stableKey: string,
 	mode: ModemMutationAckMode,
+	returned = false,
 ): Promise<ModemMutationAckOutput> {
 	const revision = mutationJournalRevision();
 	const entry = await readMutationEntry(stableKey);
 	if (entry === undefined) return fail("no_entry");
 	if (entry.stableKey !== stableKey) return fail("state_mismatch");
+	if (returned && !(entry.state === "failed" && owesReplayRollback(entry)))
+		return fail("not_blocked");
 	if (entry.state === "acknowledged") {
 		if (!isMutationJournalRevisionCurrent(revision)) return fail("not_blocked");
 		return archiveAcknowledged(entry, mode, "resume acknowledged retirement");
@@ -165,7 +220,8 @@ async function acknowledgeHeld(
 
 	const device = await resolveMutationDevice(entry);
 	if (!isMutationJournalRevisionCurrent(revision)) return fail("not_blocked");
-	if (device.status === "absent") return quarantine(entry);
+	if (device.status === "absent")
+		return returned ? fail("device_absent") : quarantine(entry);
 	if (device.status !== "present") return fail("read_failed");
 
 	if (mode === "verified-rollback") {
@@ -176,11 +232,23 @@ async function acknowledgeHeld(
 			device.identity === "usb-descriptor" &&
 			device.unitLinkId !== entry.unitLinkId
 		)
-			return quarantine(entry);
+			return returned ? fail("state_mismatch") : quarantine(entry);
 		// Its unit was never proven, so matching descriptors could be a replacement.
 		if (entry.unitUnproven === true) return fail("state_mismatch");
 		// Descriptor equality cannot verify an irreversible eUICC profile operation.
 		if (entry.kind === "esim") return fail("state_mismatch");
+		if (entry.kind === "router-subnet" && returned) {
+			// The record check talks to the router: never under a live stream,
+			// and no stream may be admitted until it has settled.
+			if (streamLive()) return fail("read_failed");
+			const lifecycle = tryAcquireLifecycle("modem-transition");
+			if (!lifecycle.admitted) return fail("read_failed");
+			try {
+				return await verifyReturnedRouter(entry, device.ifname, revision);
+			} finally {
+				lifecycle.lease.release();
+			}
+		}
 		if (entry.kind === "router-subnet") {
 			const result = await verifyRouterSubnet(entry.preState, device.ifname);
 			if (!isMutationJournalRevisionCurrent(revision))
@@ -195,7 +263,13 @@ async function acknowledgeHeld(
 		}
 		return device.identity === "usb-descriptor" &&
 			statesMatch(entry.preState, device.state)
-			? archiveAcknowledged(entry, mode, "rollback verified against the device")
+			? archiveAcknowledged(
+					entry,
+					mode,
+					returned
+						? "returned device verified against its pre-state after replay"
+						: "rollback verified against the device",
+				)
 			: fail("state_mismatch");
 	}
 
