@@ -385,6 +385,24 @@ describe("BondedLinksSection — scanning label", () => {
 		).toBe("Scanning");
 	});
 
+	it("names a modem that is on the network while no data gets through", () => {
+		const link = {
+			...linkFor("usb0", 0),
+			connectionState: "disconnected" as const,
+			isConnected: false,
+			noData: true as const,
+			throughputKbps: 0,
+		};
+		const { container } = render(BondedLinksSection, {
+			props: { links: [link], modemEntries: [], linkTelemetry: null },
+		});
+		expect(
+			within(cardFor(container, "usb0"))
+				.getByTestId("link-badge-state")
+				.textContent?.trim(),
+		).toBe("No data");
+	});
+
 	it("names no state for a connected modem", () => {
 		const { container } = render(BondedLinksSection, {
 			props: {

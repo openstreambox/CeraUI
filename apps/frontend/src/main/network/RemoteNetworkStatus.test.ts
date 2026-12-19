@@ -1,4 +1,4 @@
-import { wifiStatusSchema } from "@ceraui/rpc/schemas";
+import { type ModemList, wifiStatusSchema } from "@ceraui/rpc/schemas";
 import { render } from "@testing-library/svelte";
 import { expect, it } from "vitest";
 import RemoteNetworkStatus from "./RemoteNetworkStatus.svelte";
@@ -18,4 +18,29 @@ it("shows neutral labels and connection state without local management controls"
 	expect(getByText("Wi-Fi 1")).toBeTruthy();
 	expect(getByText("Connected")).toBeTruthy();
 	expect(container.querySelectorAll("button,input")).toHaveLength(0);
+});
+
+it("says no data for a connected modem whose bearer carries nothing", () => {
+	const modem = {
+		ifname: "wwan0",
+		name: "Modem 1",
+		network_type: { supported: ["4G"], active: "4G" },
+		status: {
+			connection: "connected",
+			signal: 65,
+			roaming: false,
+			network_type: "4G",
+		},
+	};
+	const row = (modems: ModemList) =>
+		render(RemoteNetworkStatus, {
+			props: { wifi: undefined, modems, netif: undefined },
+		}).container.textContent;
+
+	expect(row({ "0": modem } as unknown as ModemList)).toContain("Connected");
+	const lost = row({
+		"0": { ...modem, availability_reason: "modem_no_data" },
+	} as unknown as ModemList);
+	expect(lost).toContain("No data");
+	expect(lost).not.toContain("Connected");
 });
