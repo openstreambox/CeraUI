@@ -113,12 +113,19 @@ export interface UsbRestartDeps {
 	readonly sysfsRoot: string;
 }
 
+/**
+ * The clock every restart time is kept on, and compared against: monotonic, so
+ * the wall clock's first NTP step after a cold boot without a kept RTC (often
+ * days or months forward) cannot end a cooldown or a bound early.
+ */
+export const usbRestartClock = (): number => performance.now();
+
 export const defaultUsbRestartDeps: UsbRestartDeps = {
 	readFile: (path) => readFile(path, "utf8"),
 	writeFile: (path, data) => writeFile(path, data),
 	realpath,
 	sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-	now: () => Date.now(),
+	now: usbRestartClock,
 	sysfsRoot: "/",
 };
 
@@ -216,13 +223,17 @@ export function usbRestartAdmission(
 /** When the last restart of this modem was dispatched, while it is in bound. */
 export function modemRestartingSince(
 	stableKey: string,
-	now: number = Date.now(),
+	now: number = usbRestartClock(),
 ): number | undefined {
 	const at = lastAttempt.get(stableKey);
 	return at !== undefined && now - at < USB_RESTART_BOUND_MS ? at : undefined;
 }
 
-/** When the last restart of this modem was attempted, if ever. */
+/**
+ * When the last restart of this modem was attempted, if ever, on
+ * {@link usbRestartClock}: compare it only with that clock, never show it as a
+ * date.
+ */
 export function lastModemRestartAt(stableKey: string): number | undefined {
 	return lastAttempt.get(stableKey);
 }

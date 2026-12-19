@@ -1,7 +1,8 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 
 import {
 	claimUsbRestart,
+	defaultUsbRestartDeps,
 	modemRestartingSince,
 	resetUsbModemRestartForTest,
 	resolveUsbRestartTarget,
@@ -70,7 +71,10 @@ const TARGET = {
 	device: "4:3",
 };
 
-afterEach(() => resetUsbModemRestartForTest());
+afterEach(() => {
+	resetUsbModemRestartForTest();
+	setSystemTime();
+});
 
 describe("resolving the USB device behind a modem's data interface", () => {
 	test("walks up from the interface to the device that carries the USB id", async () => {
@@ -214,5 +218,22 @@ describe("the restart slot is held from before the write until the restart ran",
 		if (!first.ok) throw new Error("unreachable");
 		first.claim.release();
 		expect(usbRestartAdmission(TARGET, deps)).toBe("ok");
+	});
+});
+
+describe("a forward wall-clock step after a restart", () => {
+	// The first NTP sync after a cold boot without a kept RTC steps the wall
+	// clock forward, often by months.
+	const STEP_MS = 30 * 24 * 60 * 60_000;
+
+	test("ends neither the cooldown nor the restarting bound", async () => {
+		const { deps } = sysfs();
+		const clocked = { ...deps, now: defaultUsbRestartDeps.now };
+		expect(await restartUsbModem(TARGET, "not-responding", clocked)).toEqual({
+			kind: "dispatched",
+		});
+		setSystemTime(new Date(Date.now() + STEP_MS));
+		expect(usbRestartAdmission(TARGET)).toBe("cooldown");
+		expect(modemRestartingSince("key-a")).toBeDefined();
 	});
 });

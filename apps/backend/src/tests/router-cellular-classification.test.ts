@@ -1211,8 +1211,8 @@ eth0: flags=4163<UP,BROADCAST,RUNNING,MULTICAST>  mtu 1500
 
 		it("re-evaluates waiting rows when the modem service answers again", async () => {
 			await lostFm350();
-			const clock = spyOn(Date, "now");
-			let now = Date.now();
+			const clock = spyOn(performance, "now");
+			let now = performance.now();
 			clock.mockImplementation(() => now);
 			let broadcasts = 0;
 			try {
