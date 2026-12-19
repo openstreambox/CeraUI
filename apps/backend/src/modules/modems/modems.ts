@@ -1118,6 +1118,17 @@ export async function applyModemConfig(
 			connUuid,
 			networkType,
 			deps,
+			// The mode command goes to the index as well: the same read, right
+			// before it, has to prove the index still names this modem.
+			async () => {
+				if (!deps.readModemInfo) return true;
+				const now = await deps.readModemInfo(msg.device).catch(() => undefined);
+				return (
+					now !== undefined &&
+					modemDeviceIdForId(msg.device) === admittedDeviceId &&
+					modemReadConfirmsModem(msg.device, modem, now)
+				);
+			},
 			restartPlan,
 			attachPlan === undefined ||
 				attachDeps === undefined ||
@@ -1235,6 +1246,7 @@ async function applyModemConfigClaimed(
 	connUuid: ConnectionUUID,
 	networkType: NetworkType,
 	deps: ModemApplyDeps,
+	confirmsModem: () => Promise<boolean>,
 	restartPlan?: RestartPlan,
 	attachRun?: AttachRun,
 ): Promise<ModemConfigOutcome> {
@@ -1347,6 +1359,9 @@ async function applyModemConfigClaimed(
 	// as "Saved" with the requested value locked into the dialog.
 	let networkTypeWritten = true;
 	let restarting = false;
+	// The index no longer names this modem for certain: no read by it says
+	// whether to dial, and nothing more goes to the radio.
+	let modemLost = false;
 	// Asked again right before the mode command: everything since the first
 	// check (a carrier lookup, the profile write, a disconnect) took time, and
 	// a ModemManager restart in between can hand this index to another modem.
@@ -1362,6 +1377,19 @@ async function applyModemConfigClaimed(
 		networkTypeWritten = false;
 		logger.warn(
 			`Not writing network type ${msg.network_type} to modem ${msg.device}: its index no longer names the USB device the restart targets`,
+		);
+	} else if (
+		restartPlan === undefined &&
+		msg.network_type !== modem.network_type.active &&
+		!(await confirmsModem())
+	) {
+		// A plain mode command has no USB device to check, so the modem is read
+		// again: a ModemManager restart during the profile write can hand this
+		// index to another modem.
+		networkTypeWritten = false;
+		modemLost = true;
+		logger.warn(
+			`Not writing network type ${msg.network_type} to modem ${msg.device}: a read could not confirm the index still names this modem`,
 		);
 	} else if (msg.network_type !== modem.network_type.active) {
 		const result = await deps.setNetworkTypes(
@@ -1470,7 +1498,7 @@ async function applyModemConfigClaimed(
 	// also after the save took the profile down, unless ModemManager shows the
 	// modem registered by the time the profile is read.
 	let attach: AttachApnResult | undefined;
-	if (!restarting && written && attachRun !== undefined) {
+	if (!restarting && !modemLost && written && attachRun !== undefined) {
 		attach = await repairAttachApn(
 			attachRun.plan,
 			connUuid,
@@ -1515,7 +1543,8 @@ async function applyModemConfigClaimed(
 	let upAlready = false;
 	// The index no longer names this modem for certain, so no state read by it
 	// says whether to dial. Its own dial comes when it is registered again.
-	const modemUnconfirmed = attach?.ok === false && attach.step === "identity";
+	const modemUnconfirmed =
+		modemLost || (attach?.ok === false && attach.step === "identity");
 	if (restarting || modemUnconfirmed) {
 		afterSave = undefined;
 	} else if (decision.reactivate && attach === undefined) {

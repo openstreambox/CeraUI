@@ -336,6 +336,11 @@ export const SUPPORT_LOG_TEMPLATES: readonly (readonly string[])[] = [
 	[
 		"Not writing network type ",
 		" to modem ",
+		": a read could not confirm the index still names this modem",
+	],
+	[
+		"Not writing network type ",
+		" to modem ",
 		": its index no longer names the USB device the restart targets",
 	],
 	["Notification deferred: dismissal store unavailable"],

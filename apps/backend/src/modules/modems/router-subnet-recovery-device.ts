@@ -17,7 +17,7 @@ import {
 	captureUsbDescriptor,
 	enumerateMutationUsb,
 	isCoherentState,
-	observedUnitLinkId,
+	observedUnitEvidence,
 } from "./mutation-rollback.ts";
 
 type MutationDevicePresence =
@@ -29,6 +29,8 @@ type MutationDevicePresence =
 			readonly state: Readonly<Record<string, unknown>>;
 			/** The unit seen in the same enumeration, when the journal recorded one. */
 			readonly unitLinkId?: string;
+			/** A serial was read, but this read could not tie it to the device. */
+			readonly unitUnproven?: true;
 	  };
 
 const USB_SYSFS = "/sys/bus/usb/devices";
@@ -190,16 +192,17 @@ async function observeMutationDevice(
 		}
 		// The unit comes from the same enumeration as the state, so a hotplug
 		// between two reads cannot pair one device's state with another's unit.
-		const unitLinkId =
+		const unit =
 			entry.unitLinkId === undefined
-				? undefined
-				: await observedUnitLinkId(device, devices);
+				? {}
+				: await observedUnitEvidence(device, devices);
 		return {
 			status: "present",
 			identity: "usb-descriptor",
 			state,
 			ifname,
-			...(unitLinkId === undefined ? {} : { unitLinkId }),
+			...(unit.id === undefined ? {} : { unitLinkId: unit.id }),
+			...(unit.unproven ? { unitUnproven: true } : {}),
 		};
 	}
 

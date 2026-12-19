@@ -225,6 +225,15 @@ async function acknowledgeHeld(
 	if (device.status !== "present") return fail("read_failed");
 
 	if (mode === "verified-rollback") {
+		// The unit could not be established in this read (its device number
+		// could not be read, or changed under it): asked again, never taken
+		// for another unit.
+		if (
+			entry.unitLinkId !== undefined &&
+			device.identity === "usb-descriptor" &&
+			device.unitUnproven === true
+		)
+			return fail("read_failed");
 		// A different unit at the journaled port is not the original device.
 		// Its unit comes from the same observation as the state compared below.
 		if (

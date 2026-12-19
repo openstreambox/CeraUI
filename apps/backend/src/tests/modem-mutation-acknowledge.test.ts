@@ -515,11 +515,12 @@ describe("a journaled unit link and the state come from one observation", () => 
 		expect((await operatorMutationBlocks()).map((b) => b.checkable)).toEqual([
 			false,
 		]);
+		// The unit is not proven either way: asked again, not quarantined.
 		expect(await acknowledgeMutation(KEY, "verified-rollback")).toEqual({
 			success: false,
-			error: "device_absent",
+			error: "read_failed",
 		});
-		expect(await readMutationEntry(KEY)).toBeDefined();
+		expect((await readMutationEntry(KEY))?.state).toBe("failed");
 
 		// Control: the same read while device 7 still holds is that unit's.
 		devnum = "7";
@@ -550,8 +551,9 @@ describe("a journaled unit link and the state come from one observation", () => 
 		]);
 		expect(await acknowledgeMutation(KEY, "verified-rollback")).toEqual({
 			success: false,
-			error: "device_absent",
+			error: "read_failed",
 		});
+		expect((await readMutationEntry(KEY))?.state).toBe("failed");
 		expect(devnumReads).toBe(0);
 	});
 

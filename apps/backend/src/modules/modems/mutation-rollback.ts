@@ -259,6 +259,19 @@ export function observedUnitLinkId(
 }
 
 /**
+ * The unit evidence of a device from one enumeration, read with the active
+ * capture deps: its link id, or `unproven` when the device number that ties
+ * its serial to this lifetime could not be read or had changed. That is a
+ * read to repeat, not another unit.
+ */
+export function observedUnitEvidence(
+	device: UsbDeviceSnapshot,
+	devices: readonly UsbDeviceSnapshot[],
+): Promise<{ id?: string; unproven?: true }> {
+	return unitEvidence(device, devices, activeDeps);
+}
+
+/**
  * Record an opaque unit identity if the enumerated modem has a reliable serial.
  * A census that does not list the modem proves nothing about its unit, so the
  * journal holds it as unproven; only a modem it lists without a serial keeps

@@ -301,6 +301,50 @@ describe("a modem that returns after replay", () => {
 		await expectRetired();
 	});
 
+	test("a device number that cannot be read is retried, not refused", async () => {
+		// The unit's serial is read from sysfs and tied to this lifetime by the
+		// kernel's device number. A read of that number can fail on its own.
+		let devnum: string | undefined = "7";
+		const useSysfsUnit = () => {
+			useDevice("qmi");
+			setMutationCaptureDeps({
+				enumerate: () =>
+					Promise.resolve([
+						{
+							vendorId: "2c7c",
+							productId: "0801",
+							model: PRE_STATE.model,
+							firmwareRevision: PRE_STATE.firmwareRevision,
+							bDeviceClass: 0,
+							ifname: "wwan0",
+							physicalUid: KEY,
+							sysfsPath: `/sys${CONTROLLER}/1-1/1-1.4/1-1.4.1`,
+							udevProperties: { DEVNUM: "7" },
+							interfaces: INTERFACES.qmi,
+						},
+					] as never),
+				readSerial: async () => "fixture-unit-a",
+				readDevnum: async () => devnum,
+			});
+		};
+		useSysfsUnit();
+		const unitLinkId = await captureModemUnitLinkId(KEY);
+		expect(unitLinkId).toBeDefined();
+		await commitMutationEntry(returnedRow("modem-config", { unitLinkId }));
+		await initMutationRecovery();
+
+		devnum = undefined;
+		await reconcileReturnedMutationBlocks();
+		expect(await state()).toBe("failed");
+		expect(proofs).toBe(1);
+
+		// The next poll reads it again and proves the same unit.
+		devnum = "7";
+		await reconcileReturnedMutationBlocks();
+		expect(proofs).toBe(2);
+		await expectRetired();
+	});
+
 	test("a unit never proven when the change began is refused", async () => {
 		await commitMutationEntry(
 			returnedRow("modem-config", { unitUnproven: true }),

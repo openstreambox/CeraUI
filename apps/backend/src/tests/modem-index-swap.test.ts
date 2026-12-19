@@ -32,6 +32,7 @@ import {
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { deriveModemStableKey } from "@ceraui/rpc/schemas";
 import { call } from "@orpc/server";
 import * as runner from "../helpers/run.ts";
 import * as mockService from "../mocks/mock-service.ts";
@@ -67,11 +68,13 @@ import {
 	removeModem,
 	setModem,
 } from "../modules/modems/modems-state.ts";
+import * as mutationJournal from "../modules/modems/mutation-journal.ts";
 import * as mutationLease from "../modules/modems/mutation-lease.ts";
 import {
 	onModemsChange,
 	setModemsState,
 } from "../modules/modems/state/modems-state-cache.ts";
+import * as usagePolicy from "../modules/modems/usage-policy.ts";
 import {
 	getCachedUsagePolicy,
 	resetUsagePolicyState,
@@ -188,7 +191,10 @@ function row(hw: Hardware): Modem {
 		model: hw.model,
 		sim_network: "Test Carrier",
 		network_type: {
-			supported: { "4g3g": { allowed: "3g|4g", preferred: "4g" } },
+			supported: {
+				"4g3g": { allowed: "3g|4g", preferred: "4g" },
+				"4g": { allowed: "4g", preferred: "none" },
+			},
 			active: "4g3g",
 		},
 		config: {
@@ -382,6 +388,79 @@ describe("a save that runs before the poll caught up", () => {
 		expect(writes).toEqual([]);
 	});
 
+	test("a network type change goes to the saved modem when the numbering holds", async () => {
+		const modeWrites: number[] = [];
+		const outcome = await applyModemConfig(
+			{ ...SAVE_FOR_INDEX_1, network_type: "4g" },
+			{
+				...deps(async (id) => (await mmGetModem(id)) ?? undefined),
+				setNetworkTypes: async (device) => {
+					modeWrites.push(device);
+					return true;
+				},
+			},
+		);
+
+		expect(outcome.ok).toBe(true);
+		expect(modeWrites).toEqual([1]);
+	});
+
+	test("a swap after the profile write puts the network type on neither modem", async () => {
+		const modeWrites: number[] = [];
+		const dialled: string[] = [];
+		const outcome = await applyModemConfig(
+			{ ...SAVE_FOR_INDEX_1, network_type: "4g" },
+			{
+				...deps(async (id) => (await mmGetModem(id)) ?? undefined),
+				writeConnection: async (uuid, _config, _carrier, beforeWrite) => {
+					await beforeWrite?.();
+					writes.push(uuid);
+					// ModemManager restarts while NetworkManager writes the profile.
+					numbering = AFTER_RESTART;
+					return true;
+				},
+				setNetworkTypes: async (device) => {
+					modeWrites.push(device);
+					return true;
+				},
+				connect: async (uuid) => {
+					dialled.push(uuid);
+					return true;
+				},
+				readActivation: async () => "idle",
+				readRegistered: async () => true,
+			},
+		);
+
+		expect(writes).toEqual([HARDWARE.fm350.profile]);
+		expect(modeWrites).toEqual([]);
+		expect(dialled).toEqual([]);
+		expect(outcome).toEqual({ ok: false, reason: "write_failed" });
+	});
+
+	test("a modem that cannot be read after the profile write gets no network type write", async () => {
+		const modeWrites: number[] = [];
+		let reads = 0;
+		const outcome = await applyModemConfig(
+			{ ...SAVE_FOR_INDEX_1, network_type: "4g" },
+			{
+				...deps(async (id) => {
+					reads++;
+					return reads === 1
+						? ((await mmGetModem(id)) ?? undefined)
+						: undefined;
+				}),
+				setNetworkTypes: async (device) => {
+					modeWrites.push(device);
+					return true;
+				},
+			},
+		);
+
+		expect(modeWrites).toEqual([]);
+		expect(outcome).toEqual({ ok: false, reason: "write_failed" });
+	});
+
 	test("a read that names neither identifier refuses the save and writes nothing", async () => {
 		const outcome = await applyModemConfig(
 			SAVE_FOR_INDEX_1,
@@ -569,6 +648,140 @@ describe("a save queued behind the poll that renumbered its index", () => {
 			delete process.env.CERALIVE_MODEM_MUTATION_DIR;
 		else process.env.CERALIVE_MODEM_MUTATION_DIR = originalJournal;
 		await rm(scratch, { recursive: true, force: true });
+	});
+
+	test("a save's cycle day stays with its modem when a poll renumbers the index before the save is answered", async () => {
+		spyOn(modemsModule, "applyModemConfig").mockResolvedValue({
+			ok: true,
+			reconnected: false,
+		});
+		const owners: usagePolicy.UsagePolicyOwner[] = [];
+		spyOn(usagePolicy, "writeModemUsagePolicy").mockImplementation(
+			async (owner, change) => {
+				owners.push(owner);
+				return {
+					ok: true,
+					policy: { cycleDay: change.cycleDay ?? undefined },
+				} as never;
+			},
+		);
+		// A poll that was queued behind the save runs once the save's radio
+		// part is done, while its journal entry is being retired: ModemManager
+		// restarted and the Dell is index 1 now.
+		const remove = mutationJournal.removeMutationEntry;
+		spyOn(mutationJournal, "removeMutationEntry").mockImplementation(
+			async (key) => {
+				numbering = AFTER_RESTART;
+				removeModem(1);
+				await fakeRegister(1);
+				await refreshModemIdPaths();
+				return remove(key);
+			},
+		);
+
+		const result = await call(
+			configureModemProcedure,
+			{
+				device: "1",
+				network_type: "4g3g",
+				roaming: false,
+				network: "",
+				autoconfig: false,
+				apn: "fm350.apn",
+				username: "",
+				password: "",
+				data_usage_cycle_day: 15,
+			},
+			{ context: makeRpcContext() },
+		);
+
+		expect(getModem(1)?.ifname).toBe(HARDWARE.dell.ifname);
+		expect(result).toMatchObject({ success: true });
+		expect(owners).toHaveLength(1);
+		expect(owners[0]?.stableKey).toBe(
+			deriveModemStableKey("platform-usb-0:2:1.0"),
+		);
+		expect(owners[0]?.stableKey).not.toBe(
+			deriveModemStableKey("platform-usb-0:1:1.0"),
+		);
+	});
+
+	test("a delayed save valid on both modems keeps to its modem while a fresh save after the swap changes the other", async () => {
+		// The profile each save's radio part writes: the one its index names
+		// while it holds the lock.
+		const applied: { profile: string | undefined; apn: string }[] = [];
+		spyOn(modemsModule, "applyModemConfig").mockImplementation(async (msg) => {
+			applied.push({
+				profile: getModem(Number(msg.device))?.config?.conn,
+				apn: msg.apn,
+			});
+			return { ok: true, reconnected: false };
+		});
+		const owners: { stableKey: string; cycleDay: number | null | undefined }[] =
+			[];
+		spyOn(usagePolicy, "writeModemUsagePolicy").mockImplementation(
+			async (owner, change) => {
+				owners.push({ stableKey: owner.stableKey, cycleDay: change.cycleDay });
+				return {
+					ok: true,
+					policy: { cycleDay: change.cycleDay ?? undefined },
+				} as never;
+			},
+		);
+		// The poll queued behind the delayed save renumbers the modems once,
+		// while that save's journal entry is being retired.
+		const remove = mutationJournal.removeMutationEntry;
+		let swapped = false;
+		spyOn(mutationJournal, "removeMutationEntry").mockImplementation(
+			async (key) => {
+				if (!swapped) {
+					swapped = true;
+					numbering = AFTER_RESTART;
+					removeModem(1);
+					await fakeRegister(1);
+					await refreshModemIdPaths();
+				}
+				return remove(key);
+			},
+		);
+		// One payload that either modem would take.
+		const payload = {
+			device: "1",
+			network_type: "4g3g",
+			roaming: false,
+			network: "",
+			autoconfig: false,
+			username: "",
+			password: "",
+		} as const;
+
+		const delayed = await call(
+			configureModemProcedure,
+			{ ...payload, apn: "shared.apn", data_usage_cycle_day: 15 },
+			{ context: makeRpcContext() },
+		);
+		// The control: a fresh save made after the swap, for the Dell now at 1.
+		const fresh = await call(
+			configureModemProcedure,
+			{ ...payload, apn: "control.apn", data_usage_cycle_day: 20 },
+			{ context: makeRpcContext() },
+		);
+
+		const fm350Key = deriveModemStableKey("platform-usb-0:2:1.0");
+		const dellKey = deriveModemStableKey("platform-usb-0:1:1.0");
+		expect(swapped).toBe(true);
+		expect(delayed).toMatchObject({ success: true });
+		expect(fresh).toMatchObject({ success: true });
+		// Each save changed its own modem's profile and cycle day, and the
+		// delayed one left the Dell alone.
+		expect(applied).toEqual([
+			{ profile: HARDWARE.fm350.profile, apn: "shared.apn" },
+			{ profile: HARDWARE.dell.profile, apn: "control.apn" },
+		]);
+		expect(owners).toEqual([
+			{ stableKey: fm350Key, cycleDay: 15 },
+			{ stableKey: dellKey, cycleDay: 20 },
+		]);
 	});
 
 	test("a save admitted for the FM350 at index 1 does not write the Dell registered there meanwhile", async () => {
