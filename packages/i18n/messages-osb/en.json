@@ -384,6 +384,7 @@
 	"settings.updates.packages.checkOnly": "Check packages only",
 	"settings.updates.system.checkAll": "Check system and packages",
 	"settings.updates.refusal.osRecoveryUnproven": "A system update was interrupted, and the device cannot yet prove what it left on the other system copy, so system updates stay paused. You can keep streaming. Check again later. If this message stays, contact support and include the system log.",
+	"settings.updates.refusal.slotHealthPending": "The running system has not been confirmed healthy since this restart, so a system update cannot start yet. You can keep streaming. Try again in a few minutes. If this message stays, restart the device.",
 	"settings.updates.automation.packagesCheck": "Check for package updates automatically",
 	"settings.updates.automation.packagesNeutral": "Automatic package updates",
 	"settings.updates.automation.packagesManualHint": "Package updates on this device are installed by hand.",

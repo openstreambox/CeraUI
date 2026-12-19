@@ -59,6 +59,22 @@ export function failedAdmissionPredicate(
 	return changed ? `baseline-changed:${changed}` : null;
 }
 
+/**
+ * A stage refusal an operator can act on or wait out, named for the Install
+ * reply. Only an unproven running slot qualifies: this boot's health check has
+ * not yet recorded it good, so staging the other slot would risk the only
+ * known-good system. Every other failed predicate stays a plain refusal.
+ */
+export type OsStageOperatorRefusal = "slot_health_pending";
+
+export function operatorStageRefusal(
+	snapshot: RaucStageSnapshot | null,
+): OsStageOperatorRefusal | undefined {
+	return failedAdmissionPredicate(snapshot) === "booted-unhealthy"
+		? "slot_health_pending"
+		: undefined;
+}
+
 export const MAX_DETAIL = 200;
 
 const ERROR_CLASSES = new Set([
