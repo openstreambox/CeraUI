@@ -766,5 +766,7 @@
 	"network.view.wifiLooking": "正在查找 WiFi 适配器",
 	"network.view.wifiLookingBody": "仍在启动中。找到适配器后会显示在这里。",
 	"network.view.modemsLooking": "正在查找调制解调器",
-	"network.view.modemsLookingBody": "仍在启动中。找到调制解调器后会显示在这里。"
+	"network.view.modemsLookingBody": "仍在启动中。找到调制解调器后会显示在这里。",
+	"systemLogs.events.noPreviousBoot": "日志中没有更早的启动记录。",
+	"systemLogs.events.timeUnverified": "时间未经验证"
 }
