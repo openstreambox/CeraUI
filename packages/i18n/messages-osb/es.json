@@ -845,5 +845,10 @@
 	"advanced.sshKeys.error.notFound": "Esta clave ya no está en la lista.",
 	"advanced.sshKeys.error.storeUnavailable": "No se puede leer la lista de claves en este dispositivo. No se cambió nada.",
 	"advanced.sshKeys.error.writeFailed": "No se pudo guardar la lista de claves. No se cambió nada.",
-	"settings.updates.slots.backupUnavailable": "La partición de respaldo no está disponible. Este dispositivo funciona con normalidad. Podrás volver a la versión anterior cuando se repare la partición de respaldo o se complete una actualización del sistema."
+	"settings.updates.slots.backupUnavailable": "La partición de respaldo no está disponible. Este dispositivo funciona con normalidad. Podrás volver a la versión anterior cuando se repare la partición de respaldo o se complete una actualización del sistema.",
+	"live.updateRestartRequired.title": "Reinicia para terminar la actualización del sistema",
+	"live.updateRestartRequired.body": "La nueva versión del sistema se aplica cuando el equipo se reinicia. Hasta entonces no se pueden iniciar transmisiones, y el equipo no se reinicia por sí solo.",
+	"live.startFailure.updateRestartRequired": "Una actualización del sistema espera un reinicio y el equipo no puede iniciar una transmisión hasta entonces.",
+	"live.startFailure.next.restartForUpdate": "Reinicia el equipo para aplicarla y vuelve a iniciar la transmisión.",
+	"notifications.streamStartUpdateRestartRequiredFailed": "No se pudo iniciar: una actualización del sistema espera un reinicio. Reinicia el equipo para aplicarla y vuelve a iniciar."
 }

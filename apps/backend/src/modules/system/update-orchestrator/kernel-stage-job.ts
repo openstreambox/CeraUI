@@ -262,6 +262,9 @@ export async function armKernelActivation(
 		["systemctl", "start", `ceralive-rauc-arm@${now ? "now" : "arm"}.service`],
 		{ timeoutMs: 30_000 },
 	);
+	// The code says systemd refused: an older success of the unit is not this one.
 	if (result.exitCode !== 0)
-		throw new KernelUpdateError("kernel_activation_failed");
+		throw Object.assign(new KernelUpdateError("kernel_activation_failed"), {
+			code: result.exitCode,
+		});
 }

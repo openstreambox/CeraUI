@@ -848,5 +848,10 @@
 	"advanced.sshKeys.error.notFound": "This key is no longer in the list.",
 	"advanced.sshKeys.error.storeUnavailable": "The key list can't be read on this device. Nothing was changed.",
 	"advanced.sshKeys.error.writeFailed": "The key list couldn't be saved. Nothing was changed.",
-	"settings.updates.slots.backupUnavailable": "Backup system slot unavailable. This device is running normally. Rollback is unavailable until the backup slot is repaired or a system update succeeds."
+	"settings.updates.slots.backupUnavailable": "Backup system slot unavailable. This device is running normally. Rollback is unavailable until the backup slot is repaired or a system update succeeds.",
+	"live.updateRestartRequired.title": "Restart to finish the system update",
+	"live.updateRestartRequired.body": "The new system version applies when the device restarts. Streams can't start until then, and the device doesn't restart on its own.",
+	"live.startFailure.updateRestartRequired": "A system update is waiting for a restart, and the device can't start a stream until then.",
+	"live.startFailure.next.restartForUpdate": "Restart the device to apply it, then start again.",
+	"notifications.streamStartUpdateRestartRequiredFailed": "Couldn't start: a system update is waiting for a restart. Restart the device to apply it, then start again."
 }

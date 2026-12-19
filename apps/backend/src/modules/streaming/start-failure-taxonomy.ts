@@ -222,6 +222,7 @@ export function typedUpdateInProgressFailure(
 		readonly phase: OrchestratorPhase;
 		readonly percent: number;
 		readonly etaSeconds: number;
+		readonly restartRequired?: true;
 	},
 ): StartFailure {
 	return {
@@ -231,6 +232,7 @@ export function typedUpdateInProgressFailure(
 		updatePhase: update.phase,
 		updatePercent: update.percent,
 		updateEtaSeconds: update.etaSeconds,
+		...(update.restartRequired ? { updateRestartRequired: true } : {}),
 		retriable: isRetriableStartFailure("update_in_progress", "params"),
 	};
 }

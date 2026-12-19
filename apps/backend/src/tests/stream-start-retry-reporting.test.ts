@@ -128,3 +128,36 @@ test("a receiver that did not answer is named, not called an engine error", () =
 		removeClient(ws);
 	}
 });
+
+test("an update refusal that waits for a restart asks for the restart", () => {
+	const messages: string[] = [];
+	const ws = {
+		send: (message: string) => messages.push(message),
+		data: { isAuthenticated: true, lastActive: Date.now() },
+	} as unknown as AppWebSocket;
+	addClient(ws);
+	try {
+		reportStartTerminalFailure({
+			attemptId: "att_restart",
+			phase: "params",
+			class: "update_in_progress",
+			updateRestartRequired: true,
+			retry: {
+				state: "not_retriable",
+				attempt: 1,
+				maxAttempts: 5,
+				suppressed: false,
+			},
+		});
+		const notification = messages
+			.flatMap((message) => JSON.parse(message).notification?.show ?? [])
+			.find((value) => value?.name === "stream_start_failed");
+		expect(notification.key).toBe(
+			"notifications.streamStartUpdateRestartRequiredFailed",
+		);
+		expect(notification.msg).toContain("Restart the device");
+		expect(notification.msg).not.toContain("finishes");
+	} finally {
+		removeClient(ws);
+	}
+});

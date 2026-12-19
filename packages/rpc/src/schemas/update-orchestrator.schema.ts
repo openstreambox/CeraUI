@@ -208,5 +208,8 @@ export const updateOrchestratorWireStateSchema = z.object({
 	cellular_override_id: z.string().nullable(),
 	rollbackAttemptId: z.uuid().optional(),
 	inactiveSlotUnavailable: z.literal(true).optional(),
+	// An activation without a reboot ran in this process: Start stays refused
+	// until the device restarts, whatever the phase says.
+	startAwaitsRestart: z.literal(true).optional(),
 });
 export type UpdateOrchestratorWireState = z.infer<typeof updateOrchestratorWireStateSchema>;

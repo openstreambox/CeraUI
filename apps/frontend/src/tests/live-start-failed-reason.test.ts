@@ -764,6 +764,28 @@ describe("LiveView start refusals end in a next step (phone UX)", () => {
 		expect(reboot).not.toHaveBeenCalled();
 	});
 
+	it("an update that waits for a restart asks for the restart, not for waiting", async () => {
+		state.failure = {
+			class: "update_in_progress",
+			phase: "params",
+			retriable: false,
+			attemptId: "att_update_restart",
+			updatePhase: "os-activation-armed",
+			updatePercent: 0,
+			updateEtaSeconds: 0,
+			updateRestartRequired: true,
+		};
+		const { findByTestId } = render(LiveView);
+		await tick();
+		expect(toastError).toHaveBeenLastCalledWith(
+			`${startFailure.updateRestartRequired} ${startFailure.next.restartForUpdate}`,
+			nextStep(startFailure.action.restartBox),
+		);
+		action()?.action.onClick();
+		expect(await findByTestId("power-dialog-open")).toBeTruthy();
+		expect(reboot).not.toHaveBeenCalled();
+	});
+
 	it("Open Network goes to the Network page", async () => {
 		state.failure = {
 			class: "mutation_blocked",

@@ -6,8 +6,10 @@
  *
  * `update_in_progress` is neither "kept failing after retries" nor "won't
  * recover by retrying": it clears by itself when the update finishes, so its
- * suffix tells the operator to start again then (C-m2). Nothing here retries
- * automatically; `retriable` stays the backend's verdict.
+ * suffix tells the operator to start again then (C-m2). One that waits for a
+ * restart (`updateRestartRequired`) never clears by itself, so it offers
+ * Restart box instead. Nothing here retries automatically; `retriable` stays
+ * the backend's verdict.
  */
 import { m } from "@ceraui/i18n/svelte";
 import type { StartFailure } from "@ceraui/rpc/schemas";
@@ -15,7 +17,8 @@ import type { StartFailure } from "@ceraui/rpc/schemas";
 export type StartFailureCopyInput = Pick<
 	StartFailure,
 	"class" | "retriable" | "captureCause" | "phase" | "code"
->;
+> &
+	Partial<Pick<StartFailure, "updateRestartRequired">>;
 
 /** The retry-state suffix's key; two of the three send the operator to System Logs. */
 /**
@@ -26,7 +29,8 @@ export type StartFailureCopyInput = Pick<
  *   the same kind of failure comes back right after a retry;
  * - `start_invalid`: Open stream setup;
  * - `mutation_blocked`: Open Network, where the modem controls live;
- * - an explicit HDMI audio pick the engine cannot list: Use No audio.
+ * - an explicit HDMI audio pick the engine cannot list: Use No audio;
+ * - an update that waits for a restart: Restart box, whatever else blocks Start.
  *
  * Every other class keeps its existing copy and View logs.
  */
@@ -35,7 +39,8 @@ type StartFailureNextStep =
 	| "restartBox"
 	| "openSetup"
 	| "openNetwork"
-	| "useNoAudio";
+	| "useNoAudio"
+	| "restartForUpdate";
 
 /** The backend's `code` for an explicit HDMI audio pick it cannot list. */
 export const HDMI_AUDIO_NOT_DETECTED = "hdmi_audio_not_detected";
@@ -73,12 +78,15 @@ function startFailureNextStep(
 		case "modem_transition_active":
 		case "recovery_pending":
 		case "capture_source_unavailable":
-		case "update_in_progress":
 			return undefined;
+		case "update_in_progress":
+			return failure.updateRestartRequired ? "restartForUpdate" : undefined;
 	}
 }
 
 function classReason(failure: StartFailureCopyInput): string {
+	if (failure.class === "update_in_progress" && failure.updateRestartRequired)
+		return m["live.startFailure.updateRestartRequired"]();
 	if (
 		failure.class === "capture_source_unavailable" &&
 		failure.captureCause === undefined

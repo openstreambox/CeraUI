@@ -677,6 +677,11 @@ let packageHoldAttempt: DownloadInterruption | undefined;
 let updateAdmissionProbe: Promise<boolean> | undefined;
 let osForceActivated = false;
 let osActivationInFlight = false;
+// An activation without a reboot (`--now`, OS or kernel) completed in this
+// process. Its reboot reservation is kept until the process ends, so Start
+// stays refused until a restart; see `startAwaitsRestart`.
+let activationAwaitsRestart = false;
+let consumedActivationWarned = false;
 let slotSyncUndecidedReason: string | null = null;
 let slotIdentityUnknownWarned = false;
 // The persisted `syncing` this process started from: its run belongs to an
@@ -753,13 +758,19 @@ const kernelRuntime = createKernelRuntime({
 			!getDisruptiveActionDecision().allowed
 		)
 			return false;
-		if (now)
+		if (now) {
 			await withServiceReservation(action, {
 				unit: "ceralive-rauc-arm@now.service",
 				decision: () => getDisruptiveActionDecision({ powerAction: "reboot" }),
 				shutdownAction: "reboot",
+				// As for the forced OS activation: a timed-out call that systemd
+				// later confirms still leaves Start waiting for the restart.
+				onCompleted: () => {
+					activationAwaitsRestart = true;
+					publishWireState();
+				},
 			});
-		else await action();
+		} else await action();
 		return true;
 	},
 });
@@ -856,6 +867,8 @@ export function resetOrchestratorRuntimeForTest(): void {
 	updateAdmissionProbe = undefined;
 	osForceActivated = false;
 	osActivationInFlight = false;
+	activationAwaitsRestart = false;
+	consumedActivationWarned = false;
 	slotSyncUndecidedReason = null;
 	slotIdentityUnknownWarned = false;
 	slotSyncInherited = false;
@@ -942,7 +955,18 @@ export function getOrchestratorWireState(): UpdateOrchestratorWireState {
 		cellular_override_id: state.cellularOverrideId,
 		...(rollbackAttemptId === undefined ? {} : { rollbackAttemptId }),
 		...(state.inactiveSlotFailure ? { inactiveSlotUnavailable: true } : {}),
+		...(startAwaitsRestart() ? { startAwaitsRestart: true } : {}),
 	};
+}
+
+/**
+ * Start is refused until the device restarts: an activation without a reboot
+ * completed in this process and its reboot reservation is still held. Keyed on
+ * that reservation, not on how long the update was staged, so it holds for any
+ * activation that selects the other slot and leaves the reboot to the owner.
+ */
+export function startAwaitsRestart(): boolean {
+	return activationAwaitsRestart && isDisruptiveActionPending();
 }
 
 export type OsUpdateSummary = {
@@ -1299,6 +1323,7 @@ export type StreamStartUpdateAdmission =
 			readonly phase: OrchestratorPhase;
 			readonly percent: number;
 			readonly etaSeconds: number;
+			readonly restartRequired?: true;
 	  };
 
 const COMMIT_STAGE_REFUSAL: StreamStartUpdateAdmission = {
@@ -1308,6 +1333,20 @@ const COMMIT_STAGE_REFUSAL: StreamStartUpdateAdmission = {
 	percent: 0,
 	etaSeconds: 0,
 };
+
+// A pending disruptive action refuses Start. When it is the reboot an
+// activation left to the owner, the refusal says so: only a restart ends it.
+function pendingActionRefusal(): StreamStartUpdateAdmission {
+	if (!startAwaitsRestart()) return COMMIT_STAGE_REFUSAL;
+	return {
+		allowed: false,
+		reason: "update_in_progress",
+		phase: state.phase,
+		percent: 0,
+		etaSeconds: 0,
+		restartRequired: true,
+	};
+}
 
 async function commitStageRunning(): Promise<boolean> {
 	try {
@@ -1322,7 +1361,7 @@ async function commitStageRunning(): Promise<boolean> {
 }
 
 export async function admitAndPrepareStreamStart(): Promise<StreamStartUpdateAdmission> {
-	if (isDisruptiveActionPending()) return COMMIT_STAGE_REFUSAL;
+	if (isDisruptiveActionPending()) return pendingActionRefusal();
 	if (!recoveryPersistenceValid) startupReadiness.assertReady(false);
 	if (publishingIntentPending(deps.osAttemptIntentStore))
 		await awaitPublishingIntentForStream({
@@ -1333,7 +1372,7 @@ export async function admitAndPrepareStreamStart(): Promise<StreamStartUpdateAdm
 			readJob: deps.readOsStageJob ?? readOsStageJob,
 		});
 	if (pendingPackageSuccess.pending) return COMMIT_STAGE_REFUSAL;
-	if (isDisruptiveActionPending()) return COMMIT_STAGE_REFUSAL;
+	if (isDisruptiveActionPending()) return pendingActionRefusal();
 	const cached = admitStreamStart(state);
 	if (!cached.allowed) return cached;
 
@@ -2856,15 +2895,32 @@ async function reconcileOsActivation(): Promise<void> {
 		const { getDisruptiveActionDecision } = await import(
 			"../disruptive-action-runtime.ts"
 		);
-		if (
-			!control.held() ||
-			deps.isStreamLive() ||
-			osForceActivated ||
-			state.phase !== "os-activation-armed" ||
-			!(deps.now() - receipt.stagedAt >= OS_FORCE_ACTIVATION_MS)
-		)
+		const stillDue = () =>
+			control.held() &&
+			!isDisruptiveActionPending() &&
+			!deps.isStreamLive() &&
+			!osForceActivated &&
+			state.phase === "os-activation-armed" &&
+			deps.now() - receipt.stagedAt >= OS_FORCE_ACTIVATION_MS &&
+			getDisruptiveActionDecision().allowed;
+		if (!stillDue()) return;
+		// The activation already ran (an earlier process or the owner ran it, or
+		// the bootloader fell back from the staged slot): running it again only
+		// fails in the image's activate script, every tick. The read is async, so
+		// everything above is checked again after it.
+		const consumed = await stagedActivationConsumed();
+		if (!stillDue()) return;
+		if (consumed) {
+			osForceActivated = true;
+			if (!consumedActivationWarned) {
+				consumedActivationWarned = true;
+				logger.info(
+					"update-orchestrator: staged slot activation already ran; not running it again",
+					{ version: receipt.version },
+				);
+			}
 			return;
-		if (!getDisruptiveActionDecision().allowed) return;
+		}
 		try {
 			await withServiceReservation(
 				() => {
@@ -2876,18 +2932,34 @@ async function reconcileOsActivation(): Promise<void> {
 					decision: () =>
 						getDisruptiveActionDecision({ powerAction: "reboot" }),
 					shutdownAction: "reboot",
+					// Also when the call itself timed out and systemd confirms the
+					// unit later: the reboot reservation stays either way, so Start
+					// waits for a restart.
+					onCompleted: () => {
+						osForceActivated = true;
+						activationAwaitsRestart = true;
+						publishWireState();
+					},
 				},
 			);
 		} finally {
 			osActivationInFlight = false;
 		}
 		if (!control.held()) return;
-		osForceActivated = true;
 		notifyUpdate({
 			kind: "os-activation-requested",
 			id: receipt.version,
 			version: receipt.version,
 		});
+	}
+}
+
+async function stagedActivationConsumed(): Promise<boolean> {
+	try {
+		return (await deps.readStagedActivation()) === "consumed";
+	} catch {
+		// Unreadable: the activation runs, and its own checks decide.
+		return false;
 	}
 }
 
