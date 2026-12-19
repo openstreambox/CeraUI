@@ -55,7 +55,10 @@ import { streamProfileOf } from "../modules/streaming/stream-profile.ts";
 import { armStreamRestoration } from "../modules/streaming/stream-restoration.ts";
 import * as owner from "../modules/streaming/stream-session-orchestrator.ts";
 import { streamSessionProductionDeps } from "../modules/streaming/stream-session-production.ts";
-import { reportStartTerminalFailure } from "../modules/streaming/stream-start-retry-reporting.ts";
+import {
+	raiseStartTerminalNotice,
+	reportStartTerminalFailure,
+} from "../modules/streaming/stream-start-retry-reporting.ts";
 import * as streaming from "../modules/streaming/streaming.ts";
 import { start as startSession } from "../modules/streaming/streamloop/session.ts";
 import * as streamloop from "../modules/streaming/streamloop.ts";
@@ -317,6 +320,7 @@ async function profileCut(
 		},
 		queryRuntime: async () => "idle",
 		reportTerminalFailure: reportStartTerminalFailure,
+		raiseTerminalNotice: raiseStartTerminalNotice,
 	});
 	const launch = async ({ attemptId }: { readonly attemptId: string }) => {
 		launched.push(getConfig().srt_latency);
