@@ -851,5 +851,6 @@
 	"live.updateRestartRequired.body": "La nueva versión del sistema se aplica cuando el equipo se reinicia. Hasta entonces no se pueden iniciar transmisiones, y el equipo no se reinicia por sí solo.",
 	"live.startFailure.updateRestartRequired": "Una actualización del sistema espera un reinicio y el equipo no puede iniciar una transmisión hasta entonces.",
 	"live.startFailure.next.restartForUpdate": "Reinicia el equipo para aplicarla y vuelve a iniciar la transmisión.",
-	"notifications.streamStartUpdateRestartRequiredFailed": "No se pudo iniciar: una actualización del sistema espera un reinicio. Reinicia el equipo para aplicarla y vuelve a iniciar."
+	"notifications.streamStartUpdateRestartRequiredFailed": "No se pudo iniciar: una actualización del sistema espera un reinicio. Reinicia el equipo para aplicarla y vuelve a iniciar.",
+	"advanced.sshPasswordNotSet": "Esta contraseña aún no está establecida en el dispositivo, así que no sirve para iniciar sesión. Restablécela para obtener una nueva."
 }
