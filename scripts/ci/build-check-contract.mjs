@@ -345,9 +345,18 @@ function assertBrowserGraph(root) {
 		[
 			runStep('Frontend typecheck (svelte-check)', 'bun run --filter frontend check'),
 			runStep('Build frontend once', 'bun run build:frontend', { CERAUI_BUILD_ID: 'ci-e2e' }),
+			runStep('Build federation bundles', 'bun run build:federation'),
 			runStep(
 				'Bundle size report (initial-route JS gzip budget)',
 				'bun scripts/ci/bundle-report.mjs',
+			),
+			runStep(
+				'Federation bundle report (complete graph and budgets)',
+				'bun scripts/ci/bundle-report.mjs --federation-only',
+			),
+			runStep(
+				'Federation catalog tests (built registry)',
+				'bun run --filter frontend test:federation-catalog',
 			),
 			{
 				name: 'Upload frontend dist',

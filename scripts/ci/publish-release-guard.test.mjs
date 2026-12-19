@@ -493,12 +493,12 @@ test.each([
 	if (name.startsWith('netns-semantics')) {
 		expect(step.env.CERALIVE_NETNS_ISOLATED).toBe('1');
 		expect(step.run).toBe(
-			'bun test apps/backend/src/tests/uplink-steering-netns.test.ts apps/backend/src/tests/uplink-shaper-netns.test.ts apps/backend/src/tests/update-transport-netns.test.ts',
+			'bun apps/backend/scripts/test-with-temp.mjs apps/backend/src/tests/hotspot-steering-lifecycle-netns.test.ts apps/backend/src/tests/uplink-steering-netns.test.ts apps/backend/src/tests/uplink-shaper-netns.test.ts apps/backend/src/tests/uplink-shaper-transitions-netns.test.ts apps/backend/src/tests/update-transport-netns.test.ts',
 		);
 	}
 	if (name.startsWith('update UID'))
 		expect(step.run).toBe(
-			'sudo -n unshare -n env CERALIVE_NETNS_ISOLATED=1 "$(command -v bun)" test apps/backend/src/tests/update-transport-pin-netns.test.ts',
+			'sudo -n unshare -n env CERALIVE_NETNS_ISOLATED=1 "$(command -v bun)" apps/backend/scripts/test-with-temp.mjs apps/backend/src/tests/update-transport-pin-netns.test.ts',
 		);
 	expect(order === 'before' ? index < backendUnitIndex : index > backendUnitIndex).toBe(true);
 });
