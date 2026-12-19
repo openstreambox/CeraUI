@@ -847,5 +847,6 @@
 	"advanced.sshKeys.error.storeFull": "The key file on this device is full, so this key was not saved. Remove a key you no longer use, or delete old lines from ~/.ssh/authorized_keys over SSH.",
 	"advanced.sshKeys.error.notFound": "This key is no longer in the list.",
 	"advanced.sshKeys.error.storeUnavailable": "The key list can't be read on this device. Nothing was changed.",
-	"advanced.sshKeys.error.writeFailed": "The key list couldn't be saved. Nothing was changed."
+	"advanced.sshKeys.error.writeFailed": "The key list couldn't be saved. Nothing was changed.",
+	"settings.updates.slots.backupUnavailable": "Backup system slot unavailable. This device is running normally. Rollback is unavailable until the backup slot is repaired or a system update succeeds."
 }

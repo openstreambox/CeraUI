@@ -844,5 +844,6 @@
 	"advanced.sshKeys.error.storeFull": "Die Schlüsseldatei auf diesem Gerät ist voll, daher wurde dieser Schlüssel nicht gespeichert. Entfernen Sie einen Schlüssel, den Sie nicht mehr verwenden, oder löschen Sie alte Zeilen aus ~/.ssh/authorized_keys per SSH.",
 	"advanced.sshKeys.error.notFound": "Dieser Schlüssel ist nicht mehr in der Liste.",
 	"advanced.sshKeys.error.storeUnavailable": "Die Schlüsselliste kann auf diesem Gerät nicht gelesen werden. Es wurde nichts geändert.",
-	"advanced.sshKeys.error.writeFailed": "Die Schlüsselliste konnte nicht gespeichert werden. Es wurde nichts geändert."
+	"advanced.sshKeys.error.writeFailed": "Die Schlüsselliste konnte nicht gespeichert werden. Es wurde nichts geändert.",
+	"settings.updates.slots.backupUnavailable": "Der Ersatz-System-Slot ist nicht verfügbar. Dieses Gerät funktioniert normal. Eine Rückkehr zur vorherigen Version ist erst möglich, wenn der Ersatz-Slot repariert wurde oder ein Systemupdate erfolgreich war."
 }

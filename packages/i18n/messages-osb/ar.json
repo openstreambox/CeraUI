@@ -844,5 +844,6 @@
 	"advanced.sshKeys.error.storeFull": "ملف المفاتيح على هذا الجهاز ممتلئ، لذلك لم يُحفظ هذا المفتاح. أزل مفتاحاً لم تعد تستخدمه، أو احذف الأسطر القديمة من ~/.ssh/authorized_keys عبر SSH.",
 	"advanced.sshKeys.error.notFound": "لم يعد هذا المفتاح في القائمة.",
 	"advanced.sshKeys.error.storeUnavailable": "تتعذر قراءة قائمة المفاتيح على هذا الجهاز. لم يتغير شيء.",
-	"advanced.sshKeys.error.writeFailed": "تعذر حفظ قائمة المفاتيح. لم يتغير شيء."
+	"advanced.sshKeys.error.writeFailed": "تعذر حفظ قائمة المفاتيح. لم يتغير شيء.",
+	"settings.updates.slots.backupUnavailable": "فتحة النظام الاحتياطية غير متاحة. يعمل هذا الجهاز بشكل طبيعي. لا يمكن الرجوع إلى الإصدار السابق حتى تُصلَح الفتحة الاحتياطية أو ينجح تحديث النظام."
 }
