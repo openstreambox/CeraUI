@@ -106,6 +106,18 @@ export function netdevRunning(name: string): boolean {
 	);
 }
 
+/**
+ * The kernel's carrier flag for `name`, read now. `false` also when it cannot
+ * be read (no such netdev, or one that is administratively down).
+ */
+export function netdevCarrierUp(name: string): boolean {
+	return (
+		readSysfs(() =>
+			readFileSync(`/sys/class/net/${name}/carrier`, "utf8").trim(),
+		) === "1"
+	);
+}
+
 const witnesses = new Map<string, NetdevWitness>();
 const epochs = new Map<string, number>();
 type RetirementListener = (

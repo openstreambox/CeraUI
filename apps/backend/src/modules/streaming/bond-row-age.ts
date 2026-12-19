@@ -3,10 +3,13 @@
 
   The live bond's carrier rule (`streamloop/srtla-ip-preparation.ts`) counts a
   link as a backup for a Wi-Fi radio that lost its access point only when the
-  sender's telemetry shows it carrying. Telemetry is keyed by interface, so
-  right after an address change the interface's `carrying` can still describe
-  the socket for the old address. This record says since when each `iface ip`
-  row has been in every IP list that reached the sender.
+  sender reports that link registered. A report describes the sockets the
+  sender held when it was made, so right after a link returns to the list it
+  can still describe the socket the link had before it left. This record says
+  since when each row has been in every IP list that reached the sender. A row
+  is its interface, its address and its link id: the sender keeps a link's
+  socket across a reload only while all three stay the same, so another device
+  under the same interface name and address is a new row.
 
   It is stamped in the writer's own settlement (`publishSrtlaBond`'s
   `onSettled`), so it follows publication order for every caller and for the
@@ -27,8 +30,8 @@ const heldSince = new Map<string, number>();
 // in doubt.
 let inDoubt = false;
 
-export const bondRowKey = (entry: Pick<BondEntry, "iface" | "ip">) =>
-	`${entry.iface} ${entry.ip}`;
+export const bondRowKey = (entry: Pick<BondEntry, "iface" | "ip" | "linkId">) =>
+	`${entry.iface} ${entry.ip} ${entry.linkId ?? ""}`;
 
 /** Monotonic milliseconds, the clock every age is measured on. */
 export function bondRowClock(): number {
@@ -60,7 +63,7 @@ export function noteBondRowsWritten(
 
 /** Since when `entry` has been in every IP list the sender read, if it is. */
 export function bondRowHeldSince(
-	entry: Pick<BondEntry, "iface" | "ip">,
+	entry: Pick<BondEntry, "iface" | "ip" | "linkId">,
 ): number | undefined {
 	return heldSince.get(bondRowKey(entry));
 }
