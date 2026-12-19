@@ -86,7 +86,7 @@ import { resetRecoveryBarrier } from "../modules/streaming/recovery-barrier.ts";
 import { configureModemProcedure } from "../rpc/procedures/modems.procedure.ts";
 import { makeRpcContext } from "./helpers/bond-toggle-fixture.ts";
 
-type Physical = "dell" | "fm350" | "fm350b";
+type Physical = "dell" | "fm350" | "fm350b" | "fm350twin";
 
 interface Hardware {
 	readonly deviceId: string;
@@ -114,6 +114,13 @@ const HARDWARE: Readonly<Record<Physical, Hardware>> = {
 		ifname: "enx001122334466",
 		model: "FM350-GL",
 		profile: "8d4a3c2b-fm350b-profile",
+	},
+	/** A second FM350-GL whose device identifier is the first one's. */
+	fm350twin: {
+		deviceId: "9a7b5c3d1e0f2a4b6c8d0e1f3a5b7c9d1e3f0002",
+		ifname: "enx001122334477",
+		model: "FM350-GL",
+		profile: "5e1c7a3f-fm350twin-profile",
 	},
 };
 
@@ -173,7 +180,10 @@ async function fakeRegister(id: ModemId): Promise<void> {
 	const info = await mmGetModem(id);
 	if (!info) return;
 	const deviceId = info["modem.generic.device-identifier"];
-	const hw = Object.values(HARDWARE).find((h) => h.deviceId === deviceId);
+	const ports = info["modem.generic.ports"] ?? [];
+	const hw = Object.values(HARDWARE).find(
+		(h) => h.deviceId === deviceId && ports.includes(`${h.ifname} (net)`),
+	);
 	if (!hw) return;
 	setModem(id, row(hw));
 	// Absent on code that never noted it; the row then holds only its interface.
@@ -580,6 +590,38 @@ describe("ModemManager restarts while a save on one of two FM350-GL is under way
 			reconnected: false,
 			attachApn: "failed",
 		});
+	});
+
+	test("a twin with the same device identifier and no net port in its read gets neither the mode nor the attach write", async () => {
+		numbering = { 0: "fm350twin", 1: "fm350" };
+		await registerBoth();
+		const modeWrites: number[] = [];
+		const withModes: ModemApplyDeps = {
+			...deps(() => {
+				// The twin takes index 1; its read lists its control port and the
+				// shared identifier, but no net port yet.
+				numbering = { 0: "fm350", 1: "fm350twin" };
+				answer = (text) =>
+					text
+						.split("\n")
+						.filter((line) => !/ \(net\)$/.test(line))
+						.join("\n");
+			}),
+			setNetworkTypes: async (id) => {
+				modeWrites.push(Number(id));
+				return true;
+			},
+		};
+
+		const outcome = await applyModemConfig(
+			{ ...SAVE_FOR_INDEX_1, network_type: "4g" },
+			withModes,
+		);
+
+		expect(modeWrites).toEqual([]);
+		expect(attachWrites()).toEqual([]);
+		expect(dialled).toEqual([]);
+		expect(outcome).toMatchObject({ ok: false });
 	});
 
 	test("a modem that no longer says which one it is gets no attach write either", async () => {

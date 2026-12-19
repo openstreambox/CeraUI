@@ -1560,9 +1560,11 @@ export function modemReadNamesAnotherModem(
 
 /**
  * Whether a read PROVES the index still names the modem the row was registered
- * for: the device identifier it was registered with, or, for a row registered
- * without one, its net interface. A write to the row's profile needs this; a
- * read that names neither proves nothing.
+ * for: the device identifier it was registered with, and the row's net
+ * interface when it has one. Two modems of one build can share an identifier,
+ * so the identifier alone is no proof while the row knows its interface. A
+ * write to the row's profile or radio needs this; a read that names neither
+ * proves nothing.
  */
 export function modemReadConfirmsModem(
 	id: ModemId,
@@ -1571,10 +1573,13 @@ export function modemReadConfirmsModem(
 ): boolean {
 	if (modemReadNamesAnotherModem(id, row, modemInfo)) return false;
 	const registered = modemDeviceIdForId(id);
-	if (registered !== undefined) {
-		return modemInfo["modem.generic.device-identifier"]?.trim() === registered;
-	}
-	return row.ifname !== "" && modemNetIfname(modemInfo) === row.ifname;
+	if (
+		registered !== undefined &&
+		modemInfo["modem.generic.device-identifier"]?.trim() !== registered
+	)
+		return false;
+	if (row.ifname !== "") return modemNetIfname(modemInfo) === row.ifname;
+	return registered !== undefined;
 }
 
 /** Register a modem, swallowing failures so a single bad modem can't break the batch. */

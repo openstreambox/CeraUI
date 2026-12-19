@@ -80,10 +80,24 @@ describe("which read names another modem", () => {
 });
 
 describe("which read confirms the modem for a save", () => {
-	test("the noted identifier confirms it", () => {
+	test("the noted identifier with the row's interface confirms it", () => {
 		rememberModemDeviceId(ID, "aaaa");
 		expect(modemReadConfirmsModem(ID, ROW, read("aaaa", "wwan0"))).toBe(true);
-		expect(modemReadConfirmsModem(ID, ROW, read("aaaa", undefined))).toBe(true);
+	});
+
+	test("the noted identifier alone does not, while the row knows its interface", () => {
+		// Two modems of one build can share an identifier.
+		rememberModemDeviceId(ID, "aaaa");
+		expect(modemReadConfirmsModem(ID, ROW, read("aaaa", undefined))).toBe(
+			false,
+		);
+	});
+
+	test("the noted identifier confirms a row registered without an interface", () => {
+		rememberModemDeviceId(ID, "aaaa");
+		expect(
+			modemReadConfirmsModem(ID, { ifname: "" }, read("aaaa", undefined)),
+		).toBe(true);
 	});
 
 	test("another identifier or interface does not", () => {
