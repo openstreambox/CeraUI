@@ -323,3 +323,44 @@ test("a creation reply survives command timeout and retains exact cleanup author
 	expect(await ensureConcurrentApInterface("wlan0")).toBeUndefined();
 	expect(targets).toEqual(new Map());
 });
+
+test("the creation hook runs once every check passed, right before the add, and not on a late refusal", async () => {
+	const calls: string[][] = [];
+	const hooked: string[][][] = [];
+	setConcurrentInterfaceDepsForTest(
+		async (_bin, args) => {
+			calls.push(args);
+			if (args.at(-1) === "info") throw new Error("No such device");
+			if (args.includes("add")) throw new Error("Fixture stops at the add");
+			throw new Error("Unexpected fixture operation");
+		},
+		async () => false,
+	);
+
+	// Admission is lost after the caller's own checks: nothing is created.
+	let admitted = true;
+	await ensureConcurrentApInterface(
+		"wlan0",
+		() => admitted,
+		undefined,
+		undefined,
+		{
+			beforeCreate: async () => {
+				admitted = false;
+				return true;
+			},
+			onCreate: () => hooked.push([...calls]),
+		},
+	);
+	expect(hooked).toEqual([]);
+	expect(calls.some((args) => args.includes("add"))).toBe(false);
+
+	calls.length = 0;
+	await ensureConcurrentApInterface("wlan0", () => true, undefined, undefined, {
+		beforeCreate: async () => true,
+		onCreate: () => hooked.push([...calls]),
+	});
+	expect(hooked).toHaveLength(1);
+	expect(hooked[0]?.some((args) => args.includes("add"))).toBe(false);
+	expect(calls.some((args) => args.includes("add"))).toBe(true);
+});
