@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { updateCapabilityFileSchema } from "@ceraui/rpc/schemas";
 import {
+	fetchOsChannelFiles,
 	setOsStageEntryDepsForTest,
 	stageOsBundle,
 } from "../modules/system/update-orchestrator/os-agent.ts";
@@ -53,6 +54,7 @@ test.each([
 	["replayed-newer", "serial_replayed"],
 	["expired", "expired"],
 	["quarantined", "version_quarantined"],
+	["missing-signature", "manifest_changed_before_stage"],
 	["still-admitted", null],
 ] as const)(
 	"real stage entry handles %s through fresh strict admission",
@@ -78,6 +80,15 @@ test.each([
 			}),
 			readSigned: async () => {
 				reads++;
+				if (kind === "missing-signature") {
+					const files = await fetchOsChannelFiles(
+						"https://images.ceralive.tv/channels/stable/rock-5b-plus.json",
+						"/tmp",
+						987,
+						async (url) => !url.endsWith(".sig"),
+					);
+					if (!files) return files;
+				}
 				return {
 					data: new TextEncoder().encode(JSON.stringify(pointer)),
 					signature: new Uint8Array([1]),
