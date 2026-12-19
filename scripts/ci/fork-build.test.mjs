@@ -3,7 +3,8 @@ import { readFileSync } from 'node:fs';
 import { YAML } from 'bun';
 
 const workflow = YAML.parse(readFileSync('.github/workflows/fork-build.yml', 'utf8'));
-const buildCheck = YAML.parse(readFileSync('.github/workflows/build-check.yml', 'utf8'));
+// Build Check runs its frontend unit shards from the reusable shared-tests workflow.
+const sharedTests = YAML.parse(readFileSync('.github/workflows/shared-tests.yml', 'utf8'));
 const {
 	artifacts,
 	check,
@@ -110,18 +111,36 @@ test('rejects a commented-out sender export that would skip live producer tests'
 	expect(() => expectBackendRuntime(withoutExport)).toThrow();
 });
 
+// The shard and blob-merge contract: what runs, how it is split and what the
+// merged report reads. Action pins and cache wiring may differ, because the fork
+// has no other job that saves the Bun cache.
+function shardContract(job) {
+	return {
+		name: job.name,
+		'runs-on': job['runs-on'],
+		strategy: job.strategy,
+		env: job.env,
+		needs: job.needs,
+		if: job.if,
+		steps: job.steps
+			.filter(
+				(step) =>
+					step.run !== undefined ||
+					step.uses?.startsWith('actions/upload-artifact@') ||
+					step.uses?.startsWith('actions/download-artifact@'),
+			)
+			.map((step) => ({ ...step, uses: step.uses?.split('@')[0] })),
+	};
+}
+
 test('fork checks use the Build Check four-shard and blob-merge contract on the current run', () => {
-	const buildCheckFrontend = buildCheck.jobs['test-fe'];
-	const buildCheckReports = buildCheck.jobs['merge-fe-reports'];
+	const sharedFrontend = sharedTests.jobs['test-fe'];
+	const sharedReports = sharedTests.jobs['merge-fe-reports'];
 	expect(frontend.strategy.matrix.shard).toEqual([1, 2, 3, 4]);
-	expect({ ...frontend, needs: buildCheckFrontend.needs, if: buildCheckFrontend.if }).toEqual(
-		buildCheckFrontend,
-	);
-	expect(reports).toEqual({
-		...buildCheckReports,
-		needs: 'test-fe',
-		if: `${'$'}{{ !cancelled() }}`,
-	});
+	expect(shardContract(frontend)).toEqual(shardContract(sharedFrontend));
+	expect(reports.needs).toBe('test-fe');
+	expect(reports.if).toBe(`${'$'}{{ !cancelled() }}`);
+	expect(shardContract(reports)).toEqual(shardContract(sharedReports));
 });
 
 test('delivery fails on missing artifacts and uses the reviewed packaging entrypoint', () => {
