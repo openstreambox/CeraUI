@@ -31,6 +31,7 @@ import {
 	collisionGroups,
 	isMappableEntry,
 	renderIpsFile,
+	sameMapping,
 } from "../modules/streaming/bind-map.ts";
 import {
 	defaultBindMapWriterDeps,
@@ -254,7 +255,7 @@ describe("ADR-003 publication protocol", () => {
 		expect(statSync(deps.sidecarFile).mode & 0o077).toBe(0);
 	});
 
-	test("generation advances on every publication, mapping-only included", async () => {
+	test("generation advances on mapping changes and stays stable on no-op publication", async () => {
 		const deps = writerDeps();
 		const first = await publishBondMapping(
 			[entry("10.0.0.1", "eth0", "lnk_a")],
@@ -275,6 +276,10 @@ describe("ADR-003 publication protocol", () => {
 		expect(second.ok && second.generation).toBe(2);
 		expect(second.changed).toBe(true);
 		expect(third.changed).toBe(false);
+		expect(third.ok && third.generation).toBe(2);
+		expect(third.ok && third.ipsFileSha256).toBe(
+			second.ok && second.ipsFileSha256,
+		);
 	});
 
 	test("overlapping publications cannot reuse a generation or leave the older map on disk", async () => {
@@ -346,6 +351,47 @@ describe("ADR-003 publication protocol", () => {
 			await publication;
 		}
 		expect(steps).toEqual(["capture 1 lnk_a", "ips", "sidecar"]);
+	});
+
+	test("a capture that never settles costs only the proof, also for the next publication", async () => {
+		const deps = writerDeps();
+		let captures = 0;
+		const stalled = {
+			...deps,
+			deadlineMs: 400,
+			captureAdapterProof: () => {
+				captures += 1;
+				return new Promise<void>(() => {});
+			},
+		};
+		const first = await publishBondMapping(
+			[entry("10.0.0.1", "eth0", "lnk_a")],
+			stalled,
+		);
+		expect(first.ok && first.generation).toBe(1);
+		const second = await publishBondMapping(
+			[entry("10.0.0.1", "eth9", "lnk_a")],
+			stalled,
+		);
+		expect(second.ok && second.generation).toBe(2);
+		expect(captures).toBe(2);
+		expect(JSON.parse(readFileSync(deps.sidecarFile, "utf8")).generation).toBe(
+			2,
+		);
+	});
+
+	test("a capture hook that throws before it returns still publishes the map", async () => {
+		const deps = writerDeps();
+		const result = await publishBondMapping(
+			[entry("10.0.0.1", "eth0", "lnk_a")],
+			{
+				...deps,
+				captureAdapterProof: () => {
+					throw new Error("synchronous hook failure");
+				},
+			},
+		);
+		expect(result.ok && result.generation).toBe(1);
 	});
 
 	test("unavailable adapter proof still publishes the map", async () => {
@@ -443,8 +489,82 @@ describe("ADR-003 publication protocol", () => {
 				.pathname,
 			"utf8",
 		);
-		expect(session).toContain(
-			"if (publication.changed && getIsStreaming()) restartSrtla();",
+		// A cleared Wi-Fi mark also reloads (`wifiCarrierReadmissions`), so a
+		// link whose fresh bind failed while it was out is bound again.
+		expect(session.replace(/\s+/g, " ")).toContain(
+			"if ((publication.changed || readmitted) && getIsStreaming()) void restartSrtla();",
 		);
 	});
+});
+
+test("a queued withdrawal is never coalesced into a readmission", async () => {
+	const deps = writerDeps();
+	let release!: () => void;
+	const barrier = new Promise<void>((r) => {
+		release = r;
+	});
+	const writes: string[] = [];
+	let first = true;
+	const slowed = {
+		...deps,
+		writeFile: async (path: string, contents: string, target?: string) => {
+			if (first) {
+				first = false;
+				await barrier;
+			}
+			return deps.writeFile(path, contents, target);
+		},
+		onSettled: (entries: readonly BondEntry[]) => {
+			writes.push(entries.map((e) => e.clatGeneration ?? e.iface).join(","));
+		},
+	};
+	const old = [
+		{ ...entry("10.254.0.3", "clat3", "lnk_physical"), clatGeneration: "old" },
+	];
+	const next = [
+		{ ...entry("10.254.0.3", "clat3", "lnk_physical"), clatGeneration: "new" },
+	];
+	const a = publishBondMapping(old, slowed);
+	const withdrawal = publishBondMapping([], slowed);
+	const b = publishBondMapping(next, slowed);
+	release();
+	await Promise.all([a, withdrawal, b]);
+	expect(writes).toEqual(["old", "", "new"]);
+});
+
+test("a CLAT activation change advances mapping generation with identical IP bytes", async () => {
+	const deps = writerDeps();
+	const old = [
+		{ ...entry("10.254.0.3", "clat3", "lnk_physical"), clatGeneration: "old" },
+	];
+	const next = [
+		{ ...entry("10.254.0.3", "clat3", "lnk_physical"), clatGeneration: "new" },
+	];
+	expect(sameMapping(old, next)).toBe(false);
+	const a = await publishBondMapping(old, deps);
+	const b = await publishBondMapping(next, deps);
+	expect(a.ok && b.ok && b.generation > a.generation && b.changed).toBe(true);
+});
+
+test("source revalidation runs after queued and observer work, before writing", async () => {
+	const deps = writerDeps();
+	let valid = true;
+	const written: string[] = [];
+	let registered: readonly BondEntry[] = [];
+	await publishBondMapping([entry("10.254.0.3", "clat3", "lnk_physical")], {
+		...deps,
+		reserve: async () => {
+			valid = false;
+		},
+		prepareEntries: async (entries) => (valid ? entries : []),
+		writeFile: async (path, contents, target) => {
+			written.push(contents);
+			await deps.writeFile(path, contents, target);
+		},
+		onSettled: (entries) => {
+			registered = entries;
+		},
+	});
+	expect(written[0]).toBe("");
+	expect(registered).toEqual([]);
 });
