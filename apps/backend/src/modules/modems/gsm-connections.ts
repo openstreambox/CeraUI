@@ -158,7 +158,8 @@ async function readGsmConnections(): Promise<GsmConnections | undefined> {
 		const fields = withAutoconfig
 			? ([...gsmConnectionFields, "gsm.auto-config"] as const)
 			: gsmConnectionFields;
-		const connInfo = await nmConnGetFields(uuid, fields);
+		// The saved password is part of the modem settings shown for editing.
+		const connInfo = await nmConnGetFields(uuid, fields, undefined, true);
 		// A partial index cannot prove absence before creating a GSM profile.
 		if (connInfo === undefined || connInfo.length < fields.length)
 			return undefined;

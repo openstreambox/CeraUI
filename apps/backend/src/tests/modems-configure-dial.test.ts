@@ -122,8 +122,9 @@ beforeEach(async () => {
 		}
 		if (args.join(" ") === "--terse --fields uuid,type,state connection show")
 			return `${UUID}:gsm:activated`;
-		if (args[4] === "--get-values")
-			return (args[5] ?? "")
+		const getValues = args.indexOf("--get-values");
+		if (getValues >= 0)
+			return (args[getValues + 1] ?? "")
 				.split(",")
 				.map((field) =>
 					field === "GENERAL.STATE" ? `${profileState}\n` : "\n",

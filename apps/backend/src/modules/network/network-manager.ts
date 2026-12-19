@@ -298,11 +298,17 @@ function splitNmValues(stdout: string): string[] {
 	return (stdout.endsWith("\n") ? stdout.slice(0, -1) : stdout).split("\n");
 }
 
+/**
+ * Secrets are read only on request. NetworkManager fetches them through
+ * GetSecrets, and NetworkManager 1.52 emits Settings.Connection.Updated for
+ * the profile after such a read, which a watcher cannot tell apart from an
+ * edit. Callers that need a secret value pass `true` for `secrets`.
+ */
 export async function nmConnGetFields<Tupel extends Readonly<Array<string>>>(
 	uuid: ConnectionUUID,
 	fields: Tupel,
 	layout?: "fixed",
-	secrets = true,
+	secrets = false,
 ) {
 	try {
 		if (
