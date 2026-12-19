@@ -1,0 +1,193 @@
+name: Fork development artifacts
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+      - run: bun install --frozen-lockfile
+      - name: Prepare packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ruby-dev build-essential jq
+          sudo gem install --no-document fpm -v 1.17.0
+      - run: bun run lint
+      - run: bun run check:tech-debt
+      - run: bun test scripts/ci/fork-build.test.mjs
+      - run: bun run --filter @ceraui/rpc test
+      - run: bun run --filter @ceraui/i18n test
+      - run: bun run --filter @ceraui/srtla-send test
+      - run: bun run --filter frontend test:hardware-preflight
+      # The release contracts probe nested mounts with unshare on this runner.
+      - name: Enable unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: bun run test:release-package-contracts
+
+  test-be:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+      - run: bun install --frozen-lockfile
+      - run: bun run --filter @ceraui/i18n generate:i18n
+      - name: Prepare backend runtime
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo install -d -o "$(id -u)" -g "$(id -g)" /run/ceralive /var/run/bcrpt
+          mkdir -p .ci-runtime
+          curl --fail --location --silent --show-error -o .ci-runtime/srtla.deb \
+            https://github.com/CERALIVE/srtla-send-rs/releases/download/v4.1.0/srtla_4.1.0_amd64.deb
+          echo '496217e93cde36eeac0bde1b742c21fed6347a198f05a8cd898be116946b1eb8  .ci-runtime/srtla.deb' | sha256sum --check
+          test "$(dpkg-deb --field .ci-runtime/srtla.deb Package)" = srtla
+          test "$(dpkg-deb --field .ci-runtime/srtla.deb Version)" = 4.1.0
+          test "$(dpkg-deb --field .ci-runtime/srtla.deb Architecture)" = amd64
+          dpkg-deb --extract .ci-runtime/srtla.deb .ci-runtime/root
+          chmod +x .ci-runtime/root/usr/bin/srtla_send
+          echo "SRTLA_SEND_BIN=$PWD/.ci-runtime/root/usr/bin/srtla_send" >> "$GITHUB_ENV"
+      - run: bun run --filter backend test
+
+  # Match Build Check's FE shard and report jobs. Fork builds test the pushed
+  # commit (also without a PR); Build Check on a PR tests its merge ref.
+  test-fe:
+    name: FE unit shard ${{ matrix.shard }}/4
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    env:
+      VITEST_SHARD: ${{ matrix.shard }}/4
+    steps:
+      - name: Checkout CeraUI
+        uses: actions/checkout@v7
+        with:
+          path: CeraUI
+          fetch-depth: 0 # old-tab-config-clear.test.ts runs a historical commit's handler.
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+
+      - name: Cache Bun install
+        uses: actions/cache@v6
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-store-${{ hashFiles('CeraUI/bun.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-bun-store-
+
+      - name: Install dependencies
+        working-directory: CeraUI
+        run: bun install --frozen-lockfile
+
+      - name: Unit tests (vitest shard)
+        working-directory: CeraUI
+        run: bun run --filter frontend test:ci-shard
+
+      - name: Upload vitest blob report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: vitest-blob-${{ matrix.shard }}
+          path: CeraUI/apps/frontend/.vitest/blob
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+
+  merge-fe-reports:
+    name: Merge FE unit blob reports
+    # Include failing shards in the report. Artifacts also need test-fe itself.
+    if: ${{ !cancelled() }}
+    needs: test-fe
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout CeraUI
+        uses: actions/checkout@v7
+        with:
+          path: CeraUI
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+
+      - name: Cache Bun install
+        uses: actions/cache@v6
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-store-${{ hashFiles('CeraUI/bun.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-bun-store-
+
+      - name: Install dependencies
+        working-directory: CeraUI
+        run: bun install --frozen-lockfile
+
+      - name: Download vitest blob reports
+        uses: actions/download-artifact@v8
+        with:
+          path: CeraUI/apps/frontend/.vitest/blob
+          pattern: vitest-blob-*
+          merge-multiple: true
+
+      - name: Merge vitest reports
+        working-directory: CeraUI
+        run: bun run --filter frontend test:ci-merge
+
+  artifacts:
+    needs: [check, test-be, test-fe, merge-fe-reports]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        architecture: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+      - run: bun install --frozen-lockfile
+      - name: Build and package development payload
+        env:
+          BUILD_ARCH: ${{ matrix.architecture }}
+        run: scripts/fork/package.sh artifacts
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ceraui-${{ matrix.architecture }}
+          path: artifacts/
+          if-no-files-found: error
