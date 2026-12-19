@@ -6,6 +6,7 @@ import {
 	formatThresholdGb,
 	isThresholdInvalid,
 	readUsagePolicyForm,
+	rebaseUsagePolicySeed,
 	toUsagePolicyWireFields,
 } from "./modem-usage-policy";
 
@@ -190,6 +191,46 @@ describe("diffUsagePolicyWireFields — the three states, kept apart", () => {
 		expect(
 			diffUsagePolicyWireFields(seeded, { ...seeded, thresholdGb: "-1" }),
 		).toBeUndefined();
+	});
+});
+
+describe("rebaseUsagePolicySeed — a re-check moves each sent field on its own", () => {
+	const seed = { cycleDay: "1", thresholdGb: "5" };
+
+	it("takes a sent day the device reports, and keeps the threshold it was not sent", () => {
+		expect(
+			rebaseUsagePolicySeed(
+				seed,
+				{ data_usage_cycle_day: 2 },
+				{ cycleDay: "2", thresholdGb: "8" },
+			),
+		).toEqual({ cycleDay: "2", thresholdGb: "5" });
+	});
+
+	it("keeps the baseline of a sent field the device reports otherwise", () => {
+		expect(
+			rebaseUsagePolicySeed(
+				seed,
+				{ data_usage_cycle_day: 2, data_usage_threshold_bytes: 10 * GB },
+				{ cycleDay: "3", thresholdGb: "10" },
+			),
+		).toEqual({ cycleDay: "1", thresholdGb: "10" });
+	});
+
+	it("takes a cleared field the device reports cleared", () => {
+		expect(
+			rebaseUsagePolicySeed(
+				seed,
+				{ data_usage_cycle_day: null, data_usage_threshold_bytes: null },
+				{ cycleDay: "", thresholdGb: "" },
+			),
+		).toEqual({ cycleDay: "", thresholdGb: "" });
+	});
+
+	it("keeps both baselines when the save sent no policy", () => {
+		expect(
+			rebaseUsagePolicySeed(seed, {}, { cycleDay: "9", thresholdGb: "9" }),
+		).toEqual(seed);
 	});
 });
 

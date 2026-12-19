@@ -294,7 +294,9 @@ import {
 	diffUsagePolicyWireFields,
 	isThresholdInvalid,
 	readUsagePolicyForm,
+	rebaseUsagePolicySeed,
 	type UsagePolicyForm,
+	type UsagePolicyWireFields,
 } from './modem-usage-policy';
 
 interface Props {
@@ -431,6 +433,9 @@ let formSeed = $state.raw(readModemConfig());
 // The config we dispatched, captured at save time; drives the echo confirm and
 // is cleared once the op settles. Absent ⇒ no save in flight.
 let saveExpected = $state<ModemConfigSent | undefined>(undefined);
+// The usage-policy fields that save sent, for a re-check to compare field by
+// field with what the device reports.
+let policySent: UsagePolicyWireFields = {};
 // The latest scan generation visible when this attempt was dispatched. Only a
 // newer lifecycle marker may settle it, even when the operator list is unchanged.
 let scanGenerationBaseline = $state(0);
@@ -473,6 +478,7 @@ $effect(() => {
 	formSeed = readModemConfig();
 	usagePolicySeed = usagePolicyOf(formData);
 	saveExpected = undefined;
+	policySent = {};
 	scanGenerationBaseline = modem.network_scan?.generation ?? 0;
 	scanFailure = undefined;
 	saveRefusal = undefined;
@@ -752,17 +758,16 @@ function reconcileSave() {
 		})
 	) {
 		// The device holds what was sent, so it is the form's baseline now. An
-		// edit made since the save still counts, and the usage policy moves only
-		// when the device reports the one the form holds.
+		// edit made since the save still counts. Each usage-policy field the save
+		// sent moves only when the device reports the value sent.
 		formSeed = rebaseModemConfigSeed(formSeed, $state.snapshot(formData), expected);
-		const livePolicy = usagePolicyOf(readUsagePolicyForm(modem.data_usage_policy));
-		if (
-			modem.data_usage_policy !== undefined &&
-			livePolicy.cycleDay === formData.cycleDay &&
-			livePolicy.thresholdGb === formData.thresholdGb
-		) {
-			formSeed = { ...formSeed, ...livePolicy };
-			usagePolicySeed = livePolicy;
+		if (modem.data_usage_policy !== undefined) {
+			const livePolicy = readUsagePolicyForm(modem.data_usage_policy);
+			formSeed = {
+				...formSeed,
+				...rebaseUsagePolicySeed(usagePolicyOf(formSeed), policySent, livePolicy),
+			};
+			usagePolicySeed = rebaseUsagePolicySeed(usagePolicySeed, policySent, livePolicy);
 		}
 		saveUnconfirmed = false;
 		unconfirmedExpectation = undefined;
@@ -799,6 +804,9 @@ async function handleSave() {
 		saveRefusedAt = Date.now();
 		return;
 	}
+	const sentPolicy: UsagePolicyWireFields = usagePolicyWritable
+		? (diffUsagePolicyWireFields(usagePolicySeed, formData) ?? {})
+		: {};
 	const input = {
 		device: String(deviceId),
 		...(openedRegistrationId !== undefined
@@ -812,9 +820,7 @@ async function handleSave() {
 		apn: formData.apn,
 		username: formData.username,
 		password: formData.password,
-		...(usagePolicyWritable
-			? (diffUsagePolicyWireFields(usagePolicySeed, formData) ?? {})
-			: {}),
+		...sentPolicy,
 	};
 	// Capture the dispatched config as the echo baseline BEFORE the broadcast can
 	// land, so the confirm compares against what we sent — never a later edit.
@@ -827,6 +833,7 @@ async function handleSave() {
 		username: input.username,
 		password: input.password,
 	};
+	policySent = sentPolicy;
 	if (!dispatchedConfigKeys.includes(configKey)) dispatchedConfigKeys.push(configKey);
 	const result = await osCommand({
 		key: configKey,

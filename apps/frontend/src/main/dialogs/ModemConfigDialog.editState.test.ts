@@ -151,8 +151,7 @@ const roamingSwitch = () => screen.getByRole("switch", { name: /roaming/i });
 const saveButton = () =>
 	screen.getByRole("button", { name: m["network.modem.save"]() });
 
-function mount() {
-	const subject = modem();
+function mount(subject: Modem = modem()) {
 	publishModems({ "0": subject });
 	return render(ModemConfigDialog, {
 		props: {
@@ -343,5 +342,62 @@ describe("a save whose answer was lost, then confirmed by a re-check", () => {
 		// Typing back what the device stored is no edit at all.
 		await fireEvent.input(apnInput(), { target: { value: "internet" } });
 		await waitFor(() => expect(last()).toBe("none"));
+	});
+});
+
+describe("a usage policy save whose answer was lost, then checked again", () => {
+	// Roaming went off and the cycle day from 1 to 2, and the answer was lost.
+	// The device then showed the settings stored, with day 2. Each policy field
+	// the save sent is the device's once the device reports that value,
+	// whatever the rest of the form holds.
+	const withPolicy = (cycleDay: number, config = CONFIG) =>
+		({
+			...modem(),
+			config: { ...config },
+			data_usage_policy: { supported: true, cycle_day: cycleDay },
+		}) as Modem;
+	const cycleDaySelect = () =>
+		screen.getByTestId("modem-usage-cycle-day-select");
+
+	async function saveDayTwoLostThenRecheck(beforeEcho?: () => Promise<void>) {
+		configure.mockRejectedValue(new Error("socket closed"));
+		const { rerender } = mount(withPolicy(1));
+		await fireEvent.click(roamingSwitch());
+		await fireEvent.change(cycleDaySelect(), { target: { value: "2" } });
+		await fireEvent.click(saveButton());
+		await screen.findByTestId("modem-save-unconfirmed");
+		expect(configure).toHaveBeenLastCalledWith(
+			expect.objectContaining({ data_usage_cycle_day: 2 }),
+		);
+		await beforeEcho?.();
+		const echoed = withPolicy(2, { ...CONFIG, roaming: false });
+		publishModems({ "0": echoed });
+		await rerender({ modem: echoed });
+		await fireEvent.click(screen.getByTestId("modem-save-reconcile"));
+		await waitFor(() =>
+			expect(screen.queryByTestId("modem-save-unconfirmed")).toBeNull(),
+		);
+	}
+
+	it("is none once the re-check found the sent day stored", async () => {
+		await saveDayTwoLostThenRecheck();
+
+		expect(last()).toBe("none");
+	});
+
+	it("keeps the day put back while the save was unconfirmed, and sends it", async () => {
+		await saveDayTwoLostThenRecheck(async () => {
+			await fireEvent.change(cycleDaySelect(), { target: { value: "1" } });
+		});
+
+		expect(last()).toBe("unsaved");
+
+		configure.mockResolvedValue({ success: true });
+		await fireEvent.click(saveButton());
+		await waitFor(() =>
+			expect(configure).toHaveBeenLastCalledWith(
+				expect.objectContaining({ data_usage_cycle_day: 1 }),
+			),
+		);
 	});
 });

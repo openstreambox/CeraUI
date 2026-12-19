@@ -136,6 +136,41 @@ export function diffUsagePolicyWireFields(
 	};
 }
 
+/**
+ * The baseline after a re-check found a save stored.
+ *
+ * Each field the save sent becomes the device's once the device reports the
+ * value sent, whatever the form holds now: an operator who put a field back
+ * after saving still has an edit the device does not. A field the save left
+ * alone, or one the device reports otherwise, keeps its baseline.
+ */
+export function rebaseUsagePolicySeed(
+	seed: UsagePolicyForm,
+	sent: UsagePolicyWireFields,
+	live: UsagePolicyForm,
+): UsagePolicyForm {
+	const stored = readUsagePolicyForm({
+		...(typeof sent.data_usage_cycle_day === "number"
+			? { cycle_day: sent.data_usage_cycle_day }
+			: {}),
+		...(typeof sent.data_usage_threshold_bytes === "number"
+			? { threshold_bytes: sent.data_usage_threshold_bytes }
+			: {}),
+	});
+	return {
+		cycleDay:
+			sent.data_usage_cycle_day !== undefined &&
+			live.cycleDay === stored.cycleDay
+				? live.cycleDay
+				: seed.cycleDay,
+		thresholdGb:
+			sent.data_usage_threshold_bytes !== undefined &&
+			live.thresholdGb === stored.thresholdGb
+				? live.thresholdGb
+				: seed.thresholdGb,
+	};
+}
+
 /** Sentinel for a cycle-day entry outside 1..31, kept off the `null` channel. */
 const INVALID = Symbol("invalid-cycle-day");
 
