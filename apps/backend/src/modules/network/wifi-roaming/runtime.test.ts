@@ -32,8 +32,10 @@ import {
 	roamingBlocker,
 	STATUS_REFRESH_MS,
 	STOP_DEADLINE_MS,
+	type StallPort,
 } from "./runtime.ts";
 import type { SenderPort, SenderView } from "./sender-port.ts";
+import { STALL_TICK_MS, type StallFire } from "./stall-watch.ts";
 import type { SteerStatus } from "./steer-coordinator.ts";
 
 describe("when the observer starts", () => {
@@ -48,6 +50,10 @@ describe("when the observer starts", () => {
 			"two-radio-coordinator-enabled",
 		);
 		expect(roamingBlocker({ level: "steer" }, false)).toBeNull();
+		expect(roamingBlocker({ level: "rescue" }, true)).toBe(
+			"two-radio-coordinator-enabled",
+		);
+		expect(roamingBlocker({ level: "rescue" }, false)).toBeNull();
 	});
 });
 
@@ -190,6 +196,8 @@ describe("the observer runtime", () => {
 				reply: () => undefined,
 				stop: () => gate.promise,
 				status: () => ({ waiting }) as unknown as SteerStatus,
+				stalled: () => undefined,
+				hold: async () => null,
 			},
 		});
 		const rt = createObserverRuntime(f.deps);
@@ -234,6 +242,8 @@ describe("the observer runtime", () => {
 					return why === "stop" ? Promise.resolve() : gate.promise;
 				},
 				status: () => ({}) as SteerStatus,
+				stalled: () => undefined,
+				hold: async () => null,
 			},
 		});
 		const rt = createObserverRuntime(f.deps);
@@ -265,6 +275,8 @@ describe("the observer runtime", () => {
 					if (why === "flag-off") await gate.promise;
 				},
 				status: () => ({}) as SteerStatus,
+				stalled: () => undefined,
+				hold: async () => null,
 			},
 		});
 		const rt = createObserverRuntime(f.deps);
@@ -312,6 +324,8 @@ describe("the observer runtime", () => {
 				reply: () => undefined,
 				stop: () => Promise.reject(new Error("bus")),
 				status: () => ({}) as SteerStatus,
+				stalled: () => undefined,
+				hold: async () => null,
 			},
 		});
 		const rt = createObserverRuntime(f.deps);
@@ -425,6 +439,172 @@ describe("the dead-link watch", () => {
 		expect(f.watched).toEqual([["wlan1", "wlan2"]]);
 		await rt.stop();
 		expect(f.journal.map((l) => JSON.parse(l).event)).toContain("ap-lost");
+	});
+});
+
+describe("the stall watch", () => {
+	const FIRE: StallFire = {
+		radio: "02:00:00:00:f0:01/1:1:p",
+		ifname: "wlan1",
+		origin: "aa:00:00:00:00:01",
+		path: "unacked",
+		stalledMs: 410,
+		inactiveMs: 500,
+		txDuring: 2,
+		at: 77,
+		generation: 1,
+	};
+	function rig() {
+		const f = fakeDeps();
+		const ticks = new Map<number, () => void>();
+		const cleared: unknown[] = [];
+		f.deps.setInterval = (fn, ms) => {
+			ticks.set(ms, fn);
+			return ms;
+		};
+		f.deps.clearInterval = (h) => {
+			cleared.push(h);
+		};
+		const log: string[] = [];
+		const watched: unknown[] = [];
+		const out = {
+			fires: [] as StallFire[],
+			held: [] as {
+				radio: string;
+				ifname: string;
+				why: string;
+				stalledMs: number;
+				at: number;
+			}[],
+			dropped: 0,
+		};
+		const stall: StallPort = {
+			watch: (radios) => {
+				watched.push(radios);
+			},
+			tick: async () => {
+				log.push("tick");
+			},
+			drain: () => {
+				const d = {
+					fires: out.fires.splice(0),
+					held: out.held.splice(0),
+					dropped: out.dropped,
+				};
+				out.dropped = 0;
+				return d;
+			},
+			status: (id) =>
+				id === FIRE.radio
+					? { armed: true, flowing: true, share: 1, lastFire: null }
+					: null,
+			close: () => {
+				log.push("close");
+			},
+		};
+		const fired: StallFire[] = [];
+		f.deps.stall = stall;
+		f.deps.level = "rescue";
+		f.deps.steer = {
+			round: () => undefined,
+			reply: () => undefined,
+			stop: async () => undefined,
+			status: () => ({ waiting: "restart" }) as unknown as SteerStatus,
+			stalled: (fire) => {
+				fired.push(fire);
+			},
+			hold: async () => null,
+		};
+		return { f, ticks, cleared, log, watched, out, fired };
+	}
+
+	test("is told each admitted client radio and its access point, every round", async () => {
+		const { f, watched } = rig();
+		const base = (await f.deps.radios.read()).radios[0] as RadioView;
+		f.deps.radios.read = async () => ({
+			radios: [
+				base,
+				{ ...base, id: "x/2", ifname: "wlan2", link: null, station: false },
+				{ ...base, id: "x/3", ifname: "wlan3", reserved: true },
+			],
+			skipped: [],
+		});
+		const rt = createObserverRuntime(f.deps);
+		await rt.round();
+		expect(watched).toEqual([
+			[
+				{ id: base.id, ifname: "wlan1", bssid: "aa:00:00:00:00:01" },
+				{ id: "x/2", ifname: "wlan2", bssid: null },
+			],
+		]);
+		await rt.stop();
+	});
+
+	test("ticks on its own timer; a fire goes to steering, a held stall to the journal", async () => {
+		const { f, ticks, log, out, fired } = rig();
+		const rt = createObserverRuntime(f.deps);
+		const tick = ticks.get(STALL_TICK_MS);
+		if (tick === undefined) throw new Error("no stall timer");
+		out.fires.push(FIRE);
+		out.held.push({
+			radio: FIRE.radio,
+			ifname: "wlan1",
+			why: "scanning",
+			stalledMs: 420,
+			at: 90,
+		});
+		out.dropped = 2;
+		tick();
+		await Bun.sleep(0);
+		expect(log).toEqual(["tick"]);
+		expect(fired).toEqual([FIRE]);
+		await rt.round();
+		const doc = JSON.parse(f.statuses.at(-1) as string);
+		expect(doc).toMatchObject({
+			level: "rescue",
+			stallDropped: 2,
+			radios: [{ stall: { armed: true, flowing: true } }],
+		});
+		await rt.stop();
+		const lines = f.journal.map((l) => JSON.parse(l));
+		expect(lines).toContainEqual({
+			at: 5_000,
+			event: "stall-held",
+			radio: FIRE.radio,
+			ifname: "wlan1",
+			why: "scanning",
+			stalledMs: 420,
+			stallAt: 90,
+		});
+	});
+
+	test("a stop ends its timer and closes it; a tick after that does nothing", async () => {
+		const { f, ticks, cleared, log, out, fired } = rig();
+		const rt = createObserverRuntime(f.deps);
+		await rt.stop();
+		expect(cleared).toContain(STALL_TICK_MS);
+		expect(log).toEqual(["close"]);
+		out.fires.push(FIRE);
+		ticks.get(STALL_TICK_MS)?.();
+		await Bun.sleep(0);
+		expect(log).toEqual(["close"]);
+		expect(fired).toEqual([]);
+	});
+
+	test("without it no stall timer runs and nothing of it shows in the status", async () => {
+		const f = fakeDeps();
+		const intervals: number[] = [];
+		f.deps.setInterval = (_fn, ms) => {
+			intervals.push(ms);
+			return intervals.length;
+		};
+		const rt = createObserverRuntime(f.deps);
+		expect(intervals).not.toContain(STALL_TICK_MS);
+		await rt.round();
+		const doc = JSON.parse(f.statuses.at(-1) as string);
+		expect(doc).not.toHaveProperty("stallDropped");
+		expect(doc.radios[0]).not.toHaveProperty("stall");
+		await rt.stop();
 	});
 });
 
