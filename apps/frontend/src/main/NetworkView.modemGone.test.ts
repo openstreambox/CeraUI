@@ -260,3 +260,103 @@ describe("a modem that leaves while its settings are open", () => {
 		expect(toast.warning).toHaveBeenCalledTimes(1);
 	});
 });
+
+describe("a different modem that takes the place of the one being edited", () => {
+	const REGISTERED: Modem = { ...MODEM, registration_id: "reg-a" } as Modem;
+	// The same port, plugged again or reset: the port path is unchanged and
+	// only the registration tells the two apart.
+	const REPLUGGED: Modem = { ...MODEM, registration_id: "reg-b" } as Modem;
+	// Another modem at the index the dialog was opened for.
+	const SWAPPED: Modem = {
+		...OTHER,
+		registration_id: "reg-c",
+	} as unknown as Modem;
+
+	beforeEach(async () => {
+		await roster({ "0": REGISTERED });
+	});
+
+	it("hands the dialog the identity it was opened for", async () => {
+		await openSettings("0");
+
+		expect(stub()?.dataset.registration).toBe("reg-a");
+		expect(stub()?.dataset.stableKey).toBe(MODEM.stable_key);
+	});
+
+	it("closes and says the edit was not saved when another modem takes the index", async () => {
+		await openSettings("0");
+		await report("unsaved");
+
+		await roster({ "0": SWAPPED });
+
+		expect(stub()).toBeNull();
+		expect(toast.warning).toHaveBeenCalledTimes(1);
+		expect(toast.warning).toHaveBeenCalledWith(
+			m["network.modem.replacedEditNotSaved"](),
+			expect.objectContaining({ id: "modem-config-gone" }),
+		);
+		expect(configure).not.toHaveBeenCalled();
+	});
+
+	it("closes when the same port comes back as a new registration", async () => {
+		await openSettings("0");
+		await report("saving");
+
+		await roster({ "0": REPLUGGED });
+
+		expect(stub()).toBeNull();
+		expect(toast.warning).toHaveBeenCalledWith(
+			m["network.modem.replacedSaveUnconfirmed"](),
+			expect.objectContaining({ id: "modem-config-gone" }),
+		);
+		expect(configure).not.toHaveBeenCalled();
+	});
+
+	it("says why the dialog closed even when it held no edit", async () => {
+		await openSettings("0");
+
+		await roster({ "0": SWAPPED });
+
+		expect(stub()).toBeNull();
+		expect(toast.warning).toHaveBeenCalledWith(
+			m["network.modem.replacedClosed"](),
+			expect.objectContaining({ id: "modem-config-gone" }),
+		);
+	});
+
+	it("does not reopen on the replacement once it has closed", async () => {
+		await openSettings("0");
+		await roster({ "0": SWAPPED });
+		await roster({ "0": SWAPPED });
+
+		expect(stub()).toBeNull();
+		expect(toast.warning).toHaveBeenCalledTimes(1);
+	});
+
+	it("stays open while the same registration only reports new status", async () => {
+		await openSettings("0");
+		await report("unsaved");
+
+		await roster({
+			"0": {
+				...REGISTERED,
+				status: { ...MODEM.status, signal: 40 },
+			} as Modem,
+		});
+
+		expect(stub()?.dataset.device).toBe("0");
+		expect(toast.warning).not.toHaveBeenCalled();
+	});
+
+	it("stays open on a device that sends no identity at all", async () => {
+		const bare = { ...MODEM } as Record<string, unknown>;
+		delete bare.stable_key;
+		await roster({ "0": bare as unknown as Modem });
+		await openSettings("0");
+
+		await roster({ "0": { ...bare, signal: 1 } as unknown as Modem });
+
+		expect(stub()?.dataset.device).toBe("0");
+		expect(toast.warning).not.toHaveBeenCalled();
+	});
+});

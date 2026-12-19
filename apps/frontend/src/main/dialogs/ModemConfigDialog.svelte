@@ -305,9 +305,23 @@ interface Props {
 	 * the only one left to tell the operator what was lost.
 	 */
 	onEditStateChange?: (state: ModemConfigEditState) => void;
+	/**
+	 * The registration and port path of the modem the page opened the dialog
+	 * for, captured at open. Every save carries them, so the device refuses a
+	 * save that no longer names the modem at `deviceId` (`modem_replaced`).
+	 */
+	registrationId?: string;
+	stableKey?: string;
 }
 
-let { open = $bindable(false), modem, deviceId, onEditStateChange }: Props = $props();
+let {
+	open = $bindable(false),
+	modem,
+	deviceId,
+	onEditStateChange,
+	registrationId: openedRegistrationId,
+	stableKey: openedStableKey,
+}: Props = $props();
 
 // Keyed async-operation domains. Scan and configure are tracked SEPARATELY so an
 // in-flight scan never gates a save and vice-versa. The `osCommand` re-entry
@@ -740,8 +754,25 @@ async function handleSave() {
 	let callFailed = false;
 	unconfirmedExpectation = undefined;
 	reconcileUnresolved = false;
+	// The modem at this index is a new registration: the page closes the
+	// dialog when it sees that, and this covers a click that lands first.
+	// Nothing is sent, and the refusal reads as the device's own would.
+	if (
+		openedRegistrationId !== undefined &&
+		modem.registration_id !== undefined &&
+		modem.registration_id !== openedRegistrationId
+	) {
+		saveCallOpen = false;
+		saveRefusal = 'modem_replaced';
+		saveRefusedAt = Date.now();
+		return;
+	}
 	const input = {
 		device: String(deviceId),
+		...(openedRegistrationId !== undefined
+			? { registration_id: openedRegistrationId }
+			: {}),
+		...(openedStableKey !== undefined ? { stable_key: openedStableKey } : {}),
 		network_type: formData.selectedNetwork,
 		roaming: formData.roaming,
 		network: !formData.roaming || formData.network === '-1' ? '' : formData.network,

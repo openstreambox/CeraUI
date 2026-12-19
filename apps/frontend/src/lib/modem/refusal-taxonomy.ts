@@ -158,6 +158,7 @@ export const REFUSAL_CLASSES = [
 	"admission-refused",
 	"reconciliation-required",
 	"identity-unresolved",
+	"modem-replaced",
 	"hardware-gone",
 	"unreachable",
 	"invalid-request",
@@ -218,6 +219,8 @@ export function refusalCopyKey(refusalClass: RefusalClass): string {
 			return `${REFUSAL_COPY_PREFIX}.reconciliationRequired`;
 		case "identity-unresolved":
 			return `${REFUSAL_COPY_PREFIX}.identityUnresolved`;
+		case "modem-replaced":
+			return `${REFUSAL_COPY_PREFIX}.modemReplaced`;
 		case "hardware-gone":
 			return `${REFUSAL_COPY_PREFIX}.hardwareGone`;
 		case "unreachable":
@@ -265,6 +268,10 @@ export const REFUSAL_CLASS_OF = {
 	// A modem still bringing its mobile profile up has not refused anything
 	// durable; the remedy is to let it finish.
 	unconfigured_modem: "blocked-by-state",
+	// The save named a modem that is no longer the one at its index: another
+	// modem took the index, or the same port came back as a new registration.
+	// Nothing was written, and the way on is the replacement's own settings.
+	modem_replaced: "modem-replaced",
 
 	// ── The credential ladder — three causes, three remedies, never merged ──
 	auth_failed: "auth-failed",

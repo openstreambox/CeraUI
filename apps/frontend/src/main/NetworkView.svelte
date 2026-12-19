@@ -27,7 +27,11 @@ import {
 import { getHudState } from '$lib/stores/hud.svelte';
 import { getLinkNames } from '$lib/stores/link-names.svelte';
 import type { LinkSignal } from '$lib/types/hud';
-import type { ModemConfigEditState } from './dialogs/modem-config-edit';
+import {
+	type ModemConfigEditState,
+	type ModemConfigIdentity,
+	modemConfigReplaced,
+} from './dialogs/modem-config-edit';
 import BluetoothSection from './network/BluetoothSection.svelte';
 import BondedLinksSection from './network/BondedLinksSection.svelte';
 import CaptivePortal from './network/CaptivePortal.svelte';
@@ -206,6 +210,18 @@ function openWifiSelector(deviceId: string) {
 let modemDialogOpen = $state(false);
 let configModemId = $state<string | null>(null);
 const configModem = $derived(modemEntries.find(([id]) => id === configModemId)?.[1]);
+// The modem the dialog was opened for, captured when it opens and never
+// adopted from a later row. The index alone does not say which modem it is:
+// another modem can take the index, and the same port can come back as a new
+// registration, while the dialog is open.
+let configModemIdentity = $state.raw<ModemConfigIdentity>({});
+const configModemReplaced = $derived(
+	configModem !== undefined &&
+		modemConfigReplaced(configModemIdentity, {
+			registration_id: configModem.registration_id,
+			stable_key: configModem.stable_key,
+		}),
+);
 
 // The dialog is mounted only while its modem is in the roster, so a modem that
 // leaves (unplugged, reset, or listed again under a new index) takes the dialog
@@ -214,21 +230,35 @@ const configModem = $derived(modemEntries.find(([id]) => id === configModemId)?.
 // written: the settings were meant for a modem that is no longer there. The
 // dialog is closed for good, so a modem that comes back under the same index
 // does not reopen it on a fresh form as if nothing had happened.
+//
+// A different modem at the index closes the dialog the same way, and that is
+// always said, edit or not: the dialog went away under the operator, and its
+// settings were never the new modem's. The dialog is unmounted the moment the
+// replacement shows, so it cannot save for a modem it was not opened for.
 let configModemEdit: ModemConfigEditState = 'none';
 const MODEM_GONE_TOAST_MS = 10_000;
 $effect(() => {
-	if (!modemDialogOpen || configModemId === null || configModem !== undefined) return;
+	if (!modemDialogOpen || configModemId === null) return;
+	if (configModem !== undefined && !configModemReplaced) return;
+	const replaced = configModem !== undefined;
 	const edit = configModemEdit;
 	configModemEdit = 'none';
 	modemDialogOpen = false;
 	configModemId = null;
-	if (edit === 'none') return;
-	toast.warning(
-		edit === 'unsaved'
-			? m['network.modem.goneEditNotSaved']()
-			: m['network.modem.goneSaveUnconfirmed'](),
-		{ id: 'modem-config-gone', duration: MODEM_GONE_TOAST_MS },
-	);
+	configModemIdentity = {};
+	const message = replaced
+		? edit === 'none'
+			? m['network.modem.replacedClosed']()
+			: edit === 'unsaved'
+				? m['network.modem.replacedEditNotSaved']()
+				: m['network.modem.replacedSaveUnconfirmed']()
+		: edit === 'none'
+			? undefined
+			: edit === 'unsaved'
+				? m['network.modem.goneEditNotSaved']()
+				: m['network.modem.goneSaveUnconfirmed']();
+	if (message === undefined) return;
+	toast.warning(message, { id: 'modem-config-gone', duration: MODEM_GONE_TOAST_MS });
 });
 
 // Router-dongle settings — one instance, keyed like the others.
@@ -303,6 +333,10 @@ function openModemConfig(id: string) {
 		return;
 	}
 	configModemEdit = 'none';
+	configModemIdentity = {
+		registration_id: modem?.registration_id,
+		stable_key: modem?.stable_key,
+	};
 	configModemId = id;
 	modemDialogOpen = true;
 }
@@ -455,11 +489,13 @@ function openModemConfig(id: string) {
 
 <LazyDialog dialog={WifiCountryDialog} bind:open={wifiCountryOpen} />
 
-{#if configModem && configModemId}
+{#if configModem && configModemId && !configModemReplaced}
 	<LazyDialog
 		dialog={ModemConfigDialog}
 		bind:open={modemDialogOpen}
 		deviceId={configModemId}
+		registrationId={configModemIdentity.registration_id}
+		stableKey={configModemIdentity.stable_key}
 		modem={configModem}
 		onEditStateChange={(edit: ModemConfigEditState) => (configModemEdit = edit)}
 	/>
