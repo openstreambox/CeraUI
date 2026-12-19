@@ -250,6 +250,7 @@ import {
 	type ModemConfigEditState,
 	modemConfigEditState,
 	modemConfigFormEdited,
+	rebaseModemConfigSeed,
 } from './modem-config-edit';
 import {
 	carrierConfig,
@@ -750,6 +751,19 @@ function reconcileSave() {
 			config: modem.config,
 		})
 	) {
+		// The device holds what was sent, so it is the form's baseline now. An
+		// edit made since the save still counts, and the usage policy moves only
+		// when the device reports the one the form holds.
+		formSeed = rebaseModemConfigSeed(formSeed, $state.snapshot(formData), expected);
+		const livePolicy = usagePolicyOf(readUsagePolicyForm(modem.data_usage_policy));
+		if (
+			modem.data_usage_policy !== undefined &&
+			livePolicy.cycleDay === formData.cycleDay &&
+			livePolicy.thresholdGb === formData.thresholdGb
+		) {
+			formSeed = { ...formSeed, ...livePolicy };
+			usagePolicySeed = livePolicy;
+		}
 		saveUnconfirmed = false;
 		unconfirmedExpectation = undefined;
 		reconcileUnresolved = false;

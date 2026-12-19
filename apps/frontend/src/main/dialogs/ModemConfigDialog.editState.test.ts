@@ -294,3 +294,54 @@ describe("the edit state the dialog reports", () => {
 		await waitFor(() => expect(last()).toBe("none"));
 	});
 });
+
+describe("a save whose answer was lost, then confirmed by a re-check", () => {
+	// The call failed on the way back, the device then broadcast the settings
+	// it stored, and the operator asked the dialog to check. Those settings are
+	// the device's now, so they are no longer an unsaved edit. A field changed
+	// after the save was sent still is.
+	const ECHO = { ...CONFIG, roaming: false };
+
+	async function saveLostThenEcho(beforeEcho?: () => Promise<void>) {
+		configure.mockRejectedValue(new Error("socket closed"));
+		const { rerender } = mount();
+		await fireEvent.click(roamingSwitch());
+		await fireEvent.click(saveButton());
+		await screen.findByTestId("modem-save-unconfirmed");
+		await beforeEcho?.();
+		const echoed = { ...modem(), config: { ...ECHO } } as Modem;
+		publishModems({ "0": echoed });
+		await rerender({ modem: echoed });
+		await fireEvent.click(screen.getByTestId("modem-save-reconcile"));
+		await waitFor(() =>
+			expect(screen.queryByTestId("modem-save-unconfirmed")).toBeNull(),
+		);
+	}
+
+	it("is none once the re-check found the settings stored", async () => {
+		await saveLostThenEcho();
+
+		expect(last()).toBe("none");
+	});
+
+	it("counts an edit made after the re-check", async () => {
+		await saveLostThenEcho();
+
+		await fireEvent.input(apnInput(), { target: { value: "other" } });
+
+		await waitFor(() => expect(last()).toBe("unsaved"));
+	});
+
+	it("keeps an edit made while the save was unconfirmed", async () => {
+		await saveLostThenEcho(async () => {
+			await fireEvent.input(apnInput(), { target: { value: "other" } });
+		});
+
+		expect(apnInput().value).toBe("other");
+		expect(last()).toBe("unsaved");
+
+		// Typing back what the device stored is no edit at all.
+		await fireEvent.input(apnInput(), { target: { value: "internet" } });
+		await waitFor(() => expect(last()).toBe("none"));
+	});
+});

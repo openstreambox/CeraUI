@@ -12,6 +12,8 @@
  * - `saving`: a save whose outcome is not known yet. It may have landed, so
  *   telling the operator it was not saved would be a guess.
  */
+
+import type { ModemConfigSent } from "$lib/rpc/modem-config-echo";
 export type ModemConfigEditState = "none" | "unsaved" | "saving";
 
 /**
@@ -71,4 +73,49 @@ export function modemConfigReplaced(
 		current.stable_key !== undefined &&
 		opened.stable_key !== current.stable_key
 	);
+}
+
+/** The radio settings of the dialog's form, as a save reads them. */
+export interface ModemConfigRadioForm {
+	selectedNetwork: string;
+	roaming: boolean;
+	network: string;
+	autoconfig: boolean;
+	apn: string;
+	username: string;
+	password: string;
+}
+
+/**
+ * The form's baseline once the device has shown that it stored `sent`. A
+ * field the form still holds as it was sent becomes the baseline as it is, so
+ * it no longer counts as an edit. A field changed after the save was sent is
+ * measured against what the device stored, so it still counts. Fields a save
+ * does not carry keep their baseline.
+ */
+export function rebaseModemConfigSeed<T extends ModemConfigRadioForm>(
+	seed: Readonly<T>,
+	form: Readonly<T>,
+	sent: Readonly<ModemConfigSent>,
+): T {
+	const formNetwork =
+		!form.roaming || form.network === "-1" ? "" : form.network;
+	return {
+		...seed,
+		selectedNetwork:
+			form.selectedNetwork === sent.network_type
+				? form.selectedNetwork
+				: sent.network_type,
+		roaming: sent.roaming,
+		network:
+			formNetwork === sent.network
+				? form.network
+				: sent.network === ""
+					? "-1"
+					: sent.network,
+		autoconfig: sent.autoconfig,
+		apn: sent.apn,
+		username: sent.username,
+		password: sent.password,
+	};
 }
