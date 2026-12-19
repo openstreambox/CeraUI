@@ -5,7 +5,6 @@ import { Radio } from '@lucide/svelte';
 import InfoPopover from '$lib/components/custom/InfoPopover.svelte';
 import LinkBadge from '$lib/components/custom/LinkBadge.svelte';
 import LinkCarryingNote from '$lib/components/custom/LinkCarryingNote.svelte';
-import LinkRates from '$lib/components/custom/LinkRates.svelte';
 import LinkTelemetry from '$lib/components/custom/LinkTelemetry.svelte';
 import { aggregateBondBandwidth } from '$lib/helpers/bond-bandwidth';
 import { formatThroughput } from '$lib/helpers/network-speed';
@@ -14,6 +13,7 @@ import { linkSharePercent } from '$lib/streaming/link-standby';
 import type { LinkSignal } from '$lib/types/hud';
 import { cn } from '$lib/utils';
 import { signalLabelKey } from './cellular-row';
+import LinkRates from './LinkRates.svelte';
 import {
 	ambiguousLinkLabels,
 	linkDisambiguation,

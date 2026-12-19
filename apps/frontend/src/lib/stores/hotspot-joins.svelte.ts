@@ -17,16 +17,16 @@ import { m } from "@ceraui/i18n/svelte";
 import type { WifiInterface, WifiStatus } from "@ceraui/rpc/schemas";
 import { toast } from "svelte-sonner";
 
-import { getLinkEpoch } from "$lib/rpc/session-epoch.svelte";
 import {
 	createHotspotJoinTracker,
 	type HotspotApLifetimes,
 	type HotspotOwner,
 	hotspotLifetimeIn,
 	sameHotspot,
-} from "$main/network/hotspot-joins";
+} from "$lib/helpers/hotspot-joins";
+import { getLinkEpoch } from "$lib/rpc/session-epoch.svelte";
 
-export type { HotspotOwner } from "$main/network/hotspot-joins";
+export type { HotspotOwner } from "$lib/helpers/hotspot-joins";
 
 export type HotspotJoin = HotspotOwner & {
 	readonly lifetime: number;

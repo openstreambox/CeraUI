@@ -22,7 +22,6 @@ import BufferingIndicator from '$lib/components/custom/BufferingIndicator.svelte
 import CarryingStatus from '$lib/components/custom/CarryingStatus.svelte';
 import LinkBadge from '$lib/components/custom/LinkBadge.svelte';
 import LinkIndicator from '$lib/components/custom/LinkIndicator.svelte';
-import LinkRates from '$lib/components/custom/LinkRates.svelte';
 import * as Popover from '$lib/components/ui/popover';
 import * as Sheet from '$lib/components/ui/sheet';
 import { getStalenessState, type StalenessState } from '$lib/helpers/staleness';
@@ -34,6 +33,7 @@ import { getStreamHealthRollup, getStreamHealthState, type HealthIndicator, type
 import type { LinkSignal } from '$lib/types/hud';
 import { cn } from '$lib/utils';
 import { visibleLinkCount } from './hud-links-overflow';
+import LinkRates from './network/LinkRates.svelte';
 import { phoneState } from './phone-home';
 
 // Rollup state is coded by ICON SHAPE, not color alone — a check, warning

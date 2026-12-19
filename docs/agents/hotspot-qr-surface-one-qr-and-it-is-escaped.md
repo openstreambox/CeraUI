@@ -46,7 +46,7 @@ only. The card is still the ONE hotspot QR.
 
 **Join notice, no new notification type.** `$lib/stores/hotspot-joins.svelte.ts`
 diffs the `hotspot.clients.stations` roster each wifi snapshot carries
-(`$main/network/hotspot-joins.ts`: first reading is a baseline, an address counts
+(`$lib/helpers/hotspot-joins.ts`: first reading is a baseline, an address counts
 once per page) and calls the existing `svelte-sonner` toast, unless a `WifiCode`
 card for that same hotspot is mounted, which shows "A new device joined · just
 now · Not mine?" in place. Every join carries its access point (wifi device key
