@@ -49,7 +49,16 @@
  * whose lock wait left too little time for the attach part. The write then
  * may queue behind NetworkManager's dial and end silent, and the restart
  * covers that.
+ *
+ * The write addresses the modem by ModemManager's index, and ModemManager
+ * numbers its modems again when it restarts. So the last read before the write
+ * must also prove that the index still names the modem the save was admitted
+ * for. With two FM350-GL in the box the model alone would pass, and the write
+ * would put one modem's APN into the other. A read that names another modem,
+ * or does not say which one it is, writes, restarts and dials nothing.
  */
+
+import type { ModemIdentityRead } from "./modem-registration.ts";
 
 /** What a save reads of the modem before its profile write. */
 export interface AttachApnRead {
@@ -61,6 +70,8 @@ export interface AttachApnRead {
 	readonly family?: string | undefined;
 	/** `modem.generic.primary-port`, NetworkManager's name for the device. */
 	readonly primaryPort?: string | undefined;
+	/** Which modem answered. Absent, the read proves no modem. */
+	readonly identity?: ModemIdentityRead | undefined;
 }
 
 export type AttachApnFamily = "ipv4" | "ipv6" | "ipv4v6";
@@ -75,7 +86,8 @@ export type AttachSetResult = "ok" | "silent" | "detached" | "refused";
 /**
  * Where a repair stopped: `read` when the modem or the profile could not be
  * read, `apn` when the profile has no APN the write takes, `time` when the
- * save had no time left for the write, `busy` when ModemManager showed the
+ * save had no time left for the write, `identity` when the index could not be
+ * confirmed to still name the save's modem, `busy` when ModemManager showed the
  * modem connecting, connected or in a state that takes no write, and the
  * failed write's own `silent`, `detached` or `refused`.
  */
@@ -83,6 +95,7 @@ export type AttachApnStep =
 	| "read"
 	| "apn"
 	| "time"
+	| "identity"
 	| "busy"
 	| Exclude<AttachSetResult, "ok">;
 
@@ -273,6 +286,8 @@ export async function repairAttachApn(
 		/** The save changed the APN the profile dials with, or who picks it. */
 		readonly apnChanged: boolean;
 		readonly deadlineAt: number;
+		/** Whether a read proves the index still names the save's own modem. */
+		readonly confirmsModem: (identity: ModemIdentityRead) => boolean;
 	},
 	deps: AttachApnDeps,
 ): Promise<AttachApnResult | undefined> {
@@ -285,9 +300,13 @@ export async function repairAttachApn(
 	if (apn === undefined) return { ok: false, step: "read" };
 	// Read again right before the write: the save took time since the first
 	// read, a take-down may have done nothing, and NetworkManager may have
-	// started a dial of its own.
+	// started a dial of its own. ModemManager may have restarted as well, and
+	// the index may name another modem now: this same read has to prove it does
+	// not, before anything in it is used.
 	const now = await deps.read(plan.device).catch(() => undefined);
 	if (now === undefined) return { ok: false, step: "read" };
+	if (!opts.confirmsModem(now.identity ?? {}))
+		return { ok: false, step: "identity" };
 	if (!WRITABLE.has(now.state)) return { ok: false, step: "busy" };
 	const offNetwork = now.state !== "registered";
 	if (!opts.apnChanged && !offNetwork) return undefined;

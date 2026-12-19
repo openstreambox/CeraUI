@@ -1514,8 +1514,16 @@ async function registerModem(id: number) {
 	rememberModemIdentity(id, modemInfo["modem.generic.equipment-identifier"]);
 }
 
+/** The fields of a modem read that say which modem answered. */
+export interface ModemIdentityRead {
+	readonly "modem.generic.device-identifier"?: string | undefined;
+	readonly "modem.generic.ports"?: ReadonlyArray<string> | undefined;
+}
+
 /** The modem's network interface, from the ports a read listed. */
-export function modemNetIfname(modemInfo: ModemInfo): string | undefined {
+export function modemNetIfname(
+	modemInfo: ModemIdentityRead,
+): string | undefined {
 	const pattern = / \(net\)$/;
 	for (const port of modemInfo["modem.generic.ports"] ?? []) {
 		if (pattern.test(port)) return port.replace(pattern, "");
@@ -1541,7 +1549,7 @@ export function modemNetIfname(modemInfo: ModemInfo): string | undefined {
 export function modemReadNamesAnotherModem(
 	id: ModemId,
 	row: Pick<Modem, "ifname">,
-	modemInfo: ModemInfo,
+	modemInfo: ModemIdentityRead,
 ): boolean {
 	const registered = modemDeviceIdForId(id);
 	const read = modemInfo["modem.generic.device-identifier"]?.trim();
@@ -1559,7 +1567,7 @@ export function modemReadNamesAnotherModem(
 export function modemReadConfirmsModem(
 	id: ModemId,
 	row: Pick<Modem, "ifname">,
-	modemInfo: ModemInfo,
+	modemInfo: ModemIdentityRead,
 ): boolean {
 	if (modemReadNamesAnotherModem(id, row, modemInfo)) return false;
 	const registered = modemDeviceIdForId(id);

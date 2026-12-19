@@ -99,6 +99,7 @@ const AT = {
 	takenDown: false,
 	apnChanged: true,
 	deadlineAt: ATTACH_DEADLINE_MS,
+	confirmsModem: () => true,
 };
 const SET = `set:internet:ipv4:${ATTACH_STEP_MS.set}`;
 
@@ -270,6 +271,39 @@ describe("the attach write after the profile write", () => {
 			),
 		).toEqual({ ok: true, registered: true });
 		expect(journal.slice(0, 3)).toEqual(["profile", "read", SET]);
+	});
+
+	test("a last read that does not prove the save's own modem writes nothing, whatever its state", async () => {
+		const own = {
+			"modem.generic.device-identifier": "own",
+			"modem.generic.ports": ["eth1 (net)"],
+		};
+		for (const state of ["searching", "registered", "connected"]) {
+			for (const identity of [
+				{ ...own, "modem.generic.device-identifier": "other" },
+				undefined,
+			]) {
+				const { deps, journal } = fake();
+				const read = async () => {
+					journal.push("read");
+					return { ...FM350, state, identity };
+				};
+				expect(
+					await repairAttachApn(
+						plan("searching"),
+						"c",
+						{
+							...AT,
+							confirmsModem: (now) =>
+								now["modem.generic.device-identifier"] === "own",
+						},
+						{ ...deps, read },
+					),
+				).toEqual({ ok: false, step: "identity" });
+				expect(journal).toEqual(["profile", "read"]);
+			}
+		}
+		expect(RESTART_STEPS.has("identity")).toBe(false);
 	});
 
 	test("a modem shown connecting or connected right before the write is busy: nothing written", async () => {

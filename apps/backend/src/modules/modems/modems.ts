@@ -115,12 +115,18 @@ import {
 } from "./modem-ready-activation.ts";
 import {
 	isModemPairAtStableKey,
+	type ModemIdentityRead,
 	modemReadConfirmsModem,
 	type ReadyModemSim,
 	readReadyModemSim,
 } from "./modem-registration.ts";
 import { broadcastModems } from "./modem-status.ts";
-import { getModem, type Modem, type ModemConfig } from "./modems-state.ts";
+import {
+	getModem,
+	type Modem,
+	type ModemConfig,
+	modemDeviceIdForId,
+} from "./modems-state.ts";
 import { modemStableKeyForId } from "./mutation-identity.ts";
 import { tryClaimNetworkModeWrite } from "./network-mode-slot.ts";
 import { expectNetworkTypeAfterRestart } from "./network-type-restart-check.ts";
@@ -760,22 +766,31 @@ const MODEL = "modem.generic.model";
 const STATE = "modem.generic.state";
 const PRIMARY_PORT = "modem.generic.primary-port";
 const EPS_FAMILY = "modem.3gpp.eps.initial-bearer.settings.ip-type";
+const DEVICE_ID = "modem.generic.device-identifier";
+const PORTS = "modem.generic.ports";
 
 const realAttachApnDeps: AttachApnDeps = {
 	read: async (device) => {
 		const read = await mmReadModemFields(
 			device,
-			[MODEL, STATE, PRIMARY_PORT, EPS_FAMILY],
+			[MODEL, STATE, PRIMARY_PORT, EPS_FAMILY, DEVICE_ID],
 			ATTACH_STEP_MS.read,
+			[PORTS],
 		);
-		const model = read?.[MODEL];
-		const state = read?.[STATE];
+		if (read === undefined) return undefined;
+		const { fields, lists } = read;
+		const model = fields[MODEL];
+		const state = fields[STATE];
 		if (model === undefined || state === undefined) return undefined;
 		return {
 			model,
 			state,
-			family: read?.[EPS_FAMILY],
-			primaryPort: read?.[PRIMARY_PORT],
+			family: fields[EPS_FAMILY],
+			primaryPort: fields[PRIMARY_PORT],
+			identity: {
+				[DEVICE_ID]: fields[DEVICE_ID],
+				[PORTS]: lists[PORTS],
+			},
 		};
 	},
 	profileApn: (connection) =>
@@ -1006,6 +1021,8 @@ export async function applyModemConfig(
 		}
 	}
 
+	const admittedDeviceId = modemDeviceIdForId(msg.device);
+
 	// A radio-mode write shares ONE slot with the 5G/LTE choice, taken before
 	// anything is written, so two mode writes never race and a busy slot is an
 	// honest "busy" with nothing changed — not a half-applied save.
@@ -1110,6 +1127,11 @@ export async function applyModemConfig(
 						plan: attachPlan,
 						deadlineAt: attachDeadlineAt,
 						deps: attachDeps,
+						// The identifier is taken now, so a row registered again
+						// for another modem meanwhile confirms nothing.
+						confirmsModem: (identity) =>
+							modemDeviceIdForId(msg.device) === admittedDeviceId &&
+							modemReadConfirmsModem(msg.device, modem, identity),
 					},
 		);
 	} finally {
@@ -1139,6 +1161,8 @@ type AttachRun = {
 	readonly plan: AttachPlan;
 	readonly deadlineAt: number;
 	readonly deps: AttachApnDeps;
+	/** Whether a read proves the index still names the modem being saved. */
+	readonly confirmsModem: (identity: ModemIdentityRead) => boolean;
 };
 
 /**
@@ -1456,6 +1480,7 @@ async function applyModemConfigClaimed(
 					previousFields.apn !== nextFields.apn ||
 					previousFields.autoconfig !== nextFields.autoconfig,
 				deadlineAt: attachRun.deadlineAt,
+				confirmsModem: attachRun.confirmsModem,
 			},
 			attachRun.deps,
 		);
@@ -1488,7 +1513,10 @@ async function applyModemConfigClaimed(
 	// Already up when first read: NetworkManager dialled it by itself after
 	// the write. It counts as connected, without another dial.
 	let upAlready = false;
-	if (restarting) {
+	// The index no longer names this modem for certain, so no state read by it
+	// says whether to dial. Its own dial comes when it is registered again.
+	const modemUnconfirmed = attach?.ok === false && attach.step === "identity";
+	if (restarting || modemUnconfirmed) {
 		afterSave = undefined;
 	} else if (decision.reactivate && attach === undefined) {
 		afterSave = "dial";

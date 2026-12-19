@@ -13,7 +13,9 @@
  * Pinned here: the poll notices that an index names another modem, publishes
  * the row as gone and registers the index again, so the row holds the profile
  * of the modem now at that index; and a save that runs before the poll has
- * caught up is refused instead of writing the other modem's profile.
+ * caught up is refused instead of writing the other modem's profile. A restart
+ * while a save is under way, with two FM350-GL in the box, puts no attach APN
+ * into the other one.
  */
 
 import {
@@ -55,6 +57,7 @@ import {
 import * as modemsModule from "../modules/modems/modems.ts";
 import {
 	applyModemConfig,
+	defaultModemApplyDeps,
 	type ModemApplyDeps,
 } from "../modules/modems/modems.ts";
 import * as modemsState from "../modules/modems/modems-state.ts";
@@ -80,7 +83,7 @@ import { resetRecoveryBarrier } from "../modules/streaming/recovery-barrier.ts";
 import { configureModemProcedure } from "../rpc/procedures/modems.procedure.ts";
 import { makeRpcContext } from "./helpers/bond-toggle-fixture.ts";
 
-type Physical = "dell" | "fm350";
+type Physical = "dell" | "fm350" | "fm350b";
 
 interface Hardware {
 	readonly deviceId: string;
@@ -102,6 +105,12 @@ const HARDWARE: Readonly<Record<Physical, Hardware>> = {
 		ifname: "enx001122334455",
 		model: "FM350-GL",
 		profile: "6b2f1d9e-fm350-profile",
+	},
+	fm350b: {
+		deviceId: "4c2d6e8f0a1b3c5d7e9f1a2b4c6d8e0f2a4b0003",
+		ifname: "enx001122334466",
+		model: "FM350-GL",
+		profile: "8d4a3c2b-fm350b-profile",
 	},
 };
 
@@ -386,6 +395,133 @@ describe("a save that runs before the poll caught up", () => {
 
 		expect(outcome).toEqual({ ok: false, reason: "unconfigured_modem" });
 		expect(writes).toEqual([]);
+	});
+});
+
+describe("ModemManager restarts while a save on one of two FM350-GL is under way", () => {
+	const PROFILE_SET = "--3gpp-profile-manager-set=";
+	const commands: string[] = [];
+	const dialled: string[] = [];
+	/** What a read of a modem answers; a test can take the identity out. */
+	let answer: (text: string) => string = (text) => text;
+
+	/** The save's real ModemManager reads and write; `onWrite` runs at its profile write. */
+	function deps(onWrite: () => void): ModemApplyDeps {
+		const attachApn = defaultModemApplyDeps.attachApn;
+		if (attachApn === undefined) throw new Error("no attach APN write");
+		return {
+			writeConnection: async (_uuid, _config, _carrier, beforeWrite) => {
+				await beforeWrite?.();
+				onWrite();
+				return true;
+			},
+			readConnectionHold: async () => "idle",
+			enforceAcrossProfiles: async () => 0,
+			disconnect: async () => true,
+			connect: async (uuid) => {
+				dialled.push(uuid);
+				return true;
+			},
+			readActivation: async () => "idle",
+			readRegistered: async () => true,
+			setNetworkTypes: async () => true,
+			autoconfigSupported: () => true,
+			readModemInfo: mmGetModem,
+			attachApn: { ...attachApn, profileApn: async () => "changed.apn" },
+		};
+	}
+
+	const SAVE_FOR_INDEX_1 = {
+		device: 1,
+		network_type: "4g3g",
+		roaming: false,
+		network: "",
+		autoconfig: false,
+		apn: "changed.apn",
+		username: "",
+		password: "",
+	};
+
+	beforeEach(async () => {
+		commands.length = 0;
+		dialled.length = 0;
+		answer = (text) => text;
+		numbering = { 0: "fm350b", 1: "fm350" };
+		spyOn(mockService, "shouldUseMocks").mockReturnValue(false);
+		spyOn(runner, "run").mockImplementation(async (binary, args) => {
+			if (binary !== mmcliBinary) return "";
+			commands.push(args.join(" "));
+			const m = args.indexOf("-m");
+			if (args[0] === "-K" && m >= 0)
+				return answer(modemText(Number(args[m + 1])));
+			return "";
+		});
+		setModemPresenceDepsForTest(null);
+		await registerBoth();
+	});
+
+	afterEach(() => {
+		mock.restore();
+	});
+
+	afterAll(() => {
+		for (const id of getModemIds()) removeModem(id);
+		setModemsState({});
+	});
+
+	const attachWrites = () => commands.filter((c) => c.includes(PROFILE_SET));
+
+	test("with the numbering unchanged the APN goes into the saved modem", async () => {
+		const outcome = await applyModemConfig(
+			SAVE_FOR_INDEX_1,
+			deps(() => undefined),
+		);
+
+		expect(outcome).toEqual({
+			ok: true,
+			reconnected: true,
+			attachApn: "applied",
+		});
+		expect(attachWrites()).toHaveLength(1);
+		expect(attachWrites()[0]).toStartWith("-m 1 ");
+	});
+
+	test("a swap before the attach write writes neither FM350-GL, dials nothing and reports the APN as not applied", async () => {
+		const outcome = await applyModemConfig(
+			SAVE_FOR_INDEX_1,
+			deps(() => {
+				numbering = { 0: "fm350", 1: "fm350b" };
+			}),
+		);
+
+		expect(attachWrites()).toEqual([]);
+		expect(dialled).toEqual([]);
+		expect(outcome).toEqual({
+			ok: true,
+			reconnected: false,
+			attachApn: "failed",
+		});
+	});
+
+	test("a modem that no longer says which one it is gets no attach write either", async () => {
+		const outcome = await applyModemConfig(
+			SAVE_FOR_INDEX_1,
+			deps(() => {
+				answer = (text) =>
+					text
+						.split("\n")
+						.filter((line) => !/device-identifier|\.ports\./.test(line))
+						.join("\n");
+			}),
+		);
+
+		expect(attachWrites()).toEqual([]);
+		expect(dialled).toEqual([]);
+		expect(outcome).toEqual({
+			ok: true,
+			reconnected: false,
+			attachApn: "failed",
+		});
 	});
 });
 

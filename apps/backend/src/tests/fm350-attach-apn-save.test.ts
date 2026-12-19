@@ -82,6 +82,7 @@ const LOCKED: AttachApnRead = {
 	state: "searching",
 	family: "ipv4",
 	primaryPort: "ttyUSB7",
+	identity: { "modem.generic.ports": ["eth1 (net)"] },
 };
 
 const TARGET: UsbRestartTarget = {
