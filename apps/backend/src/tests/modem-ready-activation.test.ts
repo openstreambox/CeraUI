@@ -290,6 +290,9 @@ modem.generic.ports.value[1] : wwan0 (net)`;
 				return "";
 			}
 			if (args.includes("GENERAL.STATE")) {
+				// A profile NetworkManager does not hold has an empty state.
+				if (args.includes("connection"))
+					return nmState === "100 (connected)" ? "activated" : "";
 				await onStateRead?.();
 				return nmState;
 			}
@@ -2064,4 +2067,70 @@ test("a terminated state record is accepted only when it is the sole record", as
 	nmState = "30 (disconnected)\n";
 	await runModemStatusPoll();
 	expect(activations()).toHaveLength(1);
+});
+
+test("a redial leaves a profile alone that came up while its own was read", async () => {
+	await runModemStatusPoll();
+	nmState = "100 (connected)";
+	await runModemStatusPoll();
+	now = 60_000;
+	nmState = "30 (disconnected)";
+	oweModemDial(KEY, UUID);
+	let cameUp = false;
+	onModemRead = async () => {
+		if (!isModemMutationHeld(KEY)) return;
+		cameUp = true;
+		nmState = "100 (connected)";
+		activeUuid = OTHER_UUID;
+	};
+	await runModemReadyActivations();
+	expect(cameUp).toBe(true);
+	expect(activations()).toHaveLength(1);
+});
+
+test("a network scan brings nothing up that only ModemManager still calls connected", async () => {
+	await runModemStatusPoll();
+	nmState = "100 (connected)";
+	mmState = "connected";
+	await runModemStatusPoll();
+	expect(getModem(2)?.status?.connection).toBe("connected");
+	nmState = "30 (disconnected)";
+	autoconnect = "no";
+	now = 60_000;
+	await modemNetworkScan(2);
+	mmState = "registered";
+	await pollUntil(600_000);
+	expect(activations()).toHaveLength(1);
+});
+
+test("a network scan before a new modem's first dial still gives its profile back", async () => {
+	nmState = "100 (connected)";
+	mmState = "connected";
+	autoconnect = "no";
+	await discoverModems();
+	await discoverModems();
+	expect(activations()).toEqual([]);
+	expect(await modemNetworkScan(2)).toMatchObject({ ok: true });
+	mmState = "registered";
+	onConnect = async () => {
+		nmState = "100 (connected)";
+	};
+	await pollUntil(600_000);
+	expect(activations()).toHaveLength(1);
+});
+
+test("a new modem whose preparation never finishes says its data connection did not start", async () => {
+	autoconnect = "no";
+	setModemReadyActivationDepsForTest({
+		...baseDeps,
+		automaticReady: async () => false,
+	});
+	await discoverModems();
+	const row = getModem(2);
+	if (row?.config) row.config.autoconfig = true;
+	await pollUntil(150_000);
+	expect(getModem(2)?.data_connection_failed).not.toBe(true);
+	await pollUntil(210_000);
+	expect(getModem(2)?.data_connection_failed).toBe(true);
+	expect(activations()).toEqual([]);
 });

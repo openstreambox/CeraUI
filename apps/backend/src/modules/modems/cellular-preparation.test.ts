@@ -359,8 +359,9 @@ for (const kept of [true, false]) {
 			prepareCellularActivation(UUID, f.target(), undefined, f.current, f.deps);
 		f.serialReset("refused");
 		await expect(run()).rejects.toThrow("did not retire");
+		// Given up at once: the modem is not held a second time for this reset.
 		f.age();
-		expect(await run()).toBe("blocked");
+		expect(await run()).toBe("ready");
 		if (!kept) f.setQmap(1);
 		f.move("power-cycled");
 		let outcome = await run();
@@ -368,7 +369,7 @@ for (const kept of [true, false]) {
 		expect(outcome).toBe("ready");
 		expect(f.calls.filter((c) => c === "qmap-fix")).toHaveLength(1);
 		expect(f.calls.filter((c) => c === "serial-reset")).toHaveLength(1);
-		expect(held(f.calls).filter((call) => call === "blocked")).toHaveLength(1);
+		expect(held(f.calls)).not.toContain("blocked");
 		expect(
 			[...f.records.values()].find((record) => record.kind === "qmap")?.phase,
 		).toBe(kept ? "verified" : "blocked");

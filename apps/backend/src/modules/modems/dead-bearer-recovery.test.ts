@@ -3300,6 +3300,27 @@ describe("runDeadBearerRecovery", () => {
 		expect(await pollUntil(3_600_000)).toEqual([]);
 	});
 
+	for (const changed of ["apn", "password"] as const) {
+		test(`an answer says nothing about a new ${changed} saved on the same profile`, async () => {
+			others = [eth()];
+			autoconnect = "yes";
+			health = record({ state: "up" }, wall);
+			await pollUntil(120_000);
+			const row = modem();
+			if (row.config) row.config[changed] = "synthetic.example";
+			setModem(2, row);
+			// Health still holds the old bearer's last answer for a moment.
+			await pollUntil(135_000);
+			health = dead();
+			expect(await pollUntil(1_200_000)).toEqual([]);
+			// Once the new settings have answered, a dead bearer is reconnected.
+			health = record({ state: "up" }, wall);
+			await pollUntil(now + 120_000);
+			health = dead();
+			expect(await pollUntil(now + 240_000)).not.toEqual([]);
+		});
+	}
+
 	test("a link that read up only under a stream has not answered a probe", async () => {
 		others = [eth()];
 		autoconnect = "yes";

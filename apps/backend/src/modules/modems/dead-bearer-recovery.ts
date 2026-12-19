@@ -15,10 +15,10 @@
   - somebody keeps the profile up, and its path is known to answer probes.
     Cellular preparation owns it (autoconnect `no` and a live preparation
     grant), or NetworkManager autoconnects it and it is either an automatic
-    profile or one that has passed a probe since the backend started
-    (`answered`). NetworkManager redials a bearer the network drops, but one
-    that stays connected and empty looks fine to it, so such a modem was lost
-    until somebody stepped in. A hand-entered APN that has never passed a probe
+    profile or one that has passed a probe with the settings it has now
+    since the backend started (`answered`). NetworkManager redials a bearer
+    the network drops, but one that stays connected and empty looks fine to
+    it, so such a modem was lost until somebody stepped in. A hand-entered APN that has never passed a probe
     may lead into a network that answers none, and is left alone. If the
     reconnect's `up` fails or never goes out, the redial in
     `modem-ready-activation.ts` or NetworkManager brings the profile back;
@@ -222,6 +222,7 @@ import { broadcastModems } from "./modem-status.ts";
 import {
 	getModem,
 	getModemIds,
+	type Modem,
 	modemRegistrationToken,
 	setModem,
 } from "./modems-state.ts";
@@ -1012,8 +1013,13 @@ const lostSeen = dataPathLostSeen;
 const lostIdentity = new Map<string, string>();
 /** When a session without an address was first seen, monotonic. */
 const noAddressSeen = new Map<string, number>();
-/** The profile a probe last got through on, by stable key. */
+/** The profile and its settings a probe last got through on, by stable key. */
 const answered = new Map<string, string>();
+/** Since when each modem has had the profile settings it has now, monotonic. */
+const settingsSeen = new Map<
+	string,
+	{ readonly settings: string; readonly since: number }
+>();
 /** Since when no stream has run, as far as the polls saw, monotonic. */
 let idleSince: { readonly at: number; readonly cycle: number } | undefined;
 
@@ -1035,6 +1041,7 @@ export function setDeadBearerDepsForTest(
 	lostIdentity.clear();
 	noAddressSeen.clear();
 	answered.clear();
+	settingsSeen.clear();
 	idleSince = undefined;
 	pendingSeeded = false;
 	teardownsInFlight.clear();
@@ -1149,7 +1156,8 @@ async function readInput(
 			owned,
 			recoverable:
 				autoconnect === "yes" &&
-				(modem.config?.autoconfig === true || answered.get(key) === uuid),
+				(modem.config?.autoconfig === true ||
+					answered.get(key) === profileSettings(modem)),
 			keptUp: owned || autoconnect === "yes",
 			...(reason !== undefined
 				? { downOnRequest: reason === NM_REASON_USER_REQUESTED }
@@ -1185,16 +1193,40 @@ function sampleStreamForAnswers(): void {
 		idleSince = { at: now, cycle: streamCycle };
 }
 
-/** Remember the profile of a path that answers probes. */
-function noteAnswered(key: string, uuid: string, input: DeadBearerInput): void {
+/** The profile with everything a Save can change about its bearer. */
+function profileSettings(modem: Modem | undefined): string | undefined {
+	const config = modem?.config;
+	return config
+		? JSON.stringify([
+				config.conn,
+				config.apn,
+				config.username,
+				config.password,
+			])
+		: undefined;
+}
+
+/**
+ * Remember the profile settings of a path that answers probes. After a Save
+ * the health record may still speak of the bearer before it, so the new
+ * settings count only once they have been there for a while.
+ */
+function noteAnswered(id: ModemId, key: string, input: DeadBearerInput): void {
+	const settings = profileSettings(getModem(id));
+	if (settings === undefined) return;
+	const seen = settingsSeen.get(key);
+	if (seen?.settings !== settings)
+		settingsSeen.set(key, { settings, since: input.now });
+	const since = settingsSeen.get(key)?.since ?? input.now;
 	if (
+		input.now - since >= DATA_CHECK_SETTLE_MS &&
 		input.stream === "idle" &&
 		idleSince !== undefined &&
 		input.streamCycle === idleSince.cycle &&
 		input.now - idleSince.at >= DATA_CHECK_SETTLE_MS &&
 		pathAnswers(input)
 	)
-		answered.set(key, uuid);
+		answered.set(key, settings);
 }
 
 function armCheck(key: string, cause: DataPathCheckCause): void {
@@ -1798,7 +1830,7 @@ export async function runDeadBearerRecovery(
 			};
 			if (!currentSample()) continue;
 			const input = inputAtDecision(key, first.iface, first.input);
-			noteAnswered(key, first.uuid, input);
+			noteAnswered(id, key, input);
 			if (noteDataPathLost(id, key, input)) lostChanged.push(id);
 			const decision = decideDeadBearer(input);
 			if (check !== undefined && decision.verdict !== undefined)

@@ -53,6 +53,8 @@ interface ActivationIntent {
 	armedAt: number;
 	/** ModemManager reads the modem disabled since then, poll after poll. */
 	disabledSince?: number;
+	/** Registered with the device at rest since then, waiting to be dialled. */
+	restingSince?: number;
 }
 
 export interface ModemReadyActivationDeps {
@@ -352,12 +354,16 @@ async function readReadiness(
 	uuid: string,
 ): Promise<"connected" | "ready" | "takeover" | undefined> {
 	const device = await deps.resolveDevice(uuid);
-	if (device === undefined) return undefined;
+	if (device === undefined) {
+		delete intent.restingSince;
+		return undefined;
+	}
 	const fields = await deps.readDevice(device, "GENERAL.STATE");
 	const raw = singleDeviceValue(fields);
 	const code = raw?.match(/^(\d+)(?: \([^()\r\n]+\))?$/)?.[1];
 	if (!isPending(id, intent) || getModem(id)?.config?.conn !== uuid)
 		return undefined;
+	if (code !== "30") delete intent.restingSince;
 	let takeover = false;
 	if (code === "100") {
 		const carrier = await carriesAnotherSim(id, device, uuid);
@@ -387,6 +393,8 @@ async function readReadiness(
 	// that never registers; the dial enables it again.
 	if (registration !== "disabled") delete intent.disabledSince;
 	else intent.disabledSince ??= deps.now();
+	if (registration !== "registered" || takeover) delete intent.restingSince;
+	else intent.restingSince ??= deps.now();
 	const leftDisabled =
 		!takeover &&
 		intent.disabledSince !== undefined &&
@@ -398,9 +406,15 @@ async function readReadiness(
 		!(takeover && registration === "connected")
 	)
 		return undefined;
+	// A hand-entered profile without autoconnect is dialled only where CeraUI
+	// took it down itself, for a network scan.
 	if (
 		(await deps.readAutoconnect(uuid))?.trim() !== "yes" &&
-		!(await deps.automaticReady(uuid))
+		!(await deps.automaticReady(uuid)) &&
+		!(
+			getModem(id)?.config?.autoconfig === false &&
+			owedDials.get(deps.stableKey(id) ?? "") === uuid
+		)
 	)
 		return undefined;
 	const modem = getModem(id);
@@ -598,10 +612,11 @@ async function redialAutomaticProfile(
 	const outcome = await deps.backgroundMutate(key, async () => {
 		if (currentSample()) clearRecoveryLog("ready_redial", id);
 		if (!redialEligible(id, uuid, key) || !spaced()) return;
-		if ((await readDeviceState(uuid)) !== "30") return;
 		if (!dialableForRedial(await deps.readRegistration(id))) return;
 		const still = await redialReason(id, key, uuid);
 		if (still === undefined) return;
+		// Last: NetworkManager may have brought a profile up during those reads.
+		if ((await readDeviceState(uuid)) !== "30") return;
 		if (!redialEligible(id, uuid, key) || !spaced()) return;
 		if (still === "owed-once") owedDials.delete(key);
 		const stamp = stampDial(key);
@@ -877,6 +892,13 @@ export async function runModemReadyActivations(
 			const key = deps.stableKey(id);
 			if (!key) continue;
 			const readiness = await readReadiness(id, intent, uuid);
+			if (readiness === undefined && intent.restingSince !== undefined)
+				await noteNotStarted(
+					id,
+					uuid,
+					deps.now() - intent.restingSince,
+					configured,
+				);
 			if (readiness !== "ready" && readiness !== "takeover") continue;
 			const takeover = readiness === "takeover";
 			const cooledDown = (): boolean => {

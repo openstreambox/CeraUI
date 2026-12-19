@@ -15,7 +15,7 @@
     along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
-import { nmDisconnect } from "../network/network-manager.ts";
+import { nmConnGetFields, nmDisconnect } from "../network/network-manager.ts";
 
 import { broadcastMsg } from "../ui/websocket-server.ts";
 
@@ -107,6 +107,18 @@ function clearScanningMarker(id: number): void {
 }
 
 /**
+ * Is this profile up, or on its way? NetworkManager answers an empty state for
+ * one it does not hold. ModemManager can keep calling a modem connected after
+ * NetworkManager let it go, so its word counts only where that read failed.
+ */
+async function profileHeld(uuid: string, modem: Modem): Promise<boolean> {
+	const fields = await nmConnGetFields(uuid, ["GENERAL.STATE"] as const);
+	if (fields === undefined) return modem.status?.connection === "connected";
+	const state = (fields[0] ?? "").trim();
+	return state !== "" && state !== "deactivating" && state !== "deactivated";
+}
+
+/**
  * Run a 3GPP network scan, and report what it actually did.
  *
  * The return value exists because the caller has to be able to REFUSE. A scan
@@ -129,13 +141,13 @@ async function runModemNetworkScan(
 		const uuid = modem.config?.conn;
 		if (uuid) {
 			const key = modemStableKeyForId(id);
-			const wasConnected = modem.status?.connection === "connected";
+			const held = await profileHeld(uuid, modem);
 			const down = await nmDisconnect(uuid);
 			// NetworkManager leaves a profile somebody took down alone until it is
 			// activated again, so the status poll dials it once the scan is over.
 			// One that was already down is left as it was. A failed or timed-out
 			// command may still have taken effect.
-			if (key !== undefined && (down || wasConnected)) oweModemDial(key, uuid);
+			if (key !== undefined && (down || held)) oweModemDial(key, uuid);
 		}
 		outcome = await mmNetworkScan(id);
 	} catch {

@@ -316,8 +316,11 @@ async function prepareUnit(
 		try {
 			await control.reset();
 		} catch {
-			if (await deps.present(target))
+			if (await deps.present(target)) {
+				// Given up here and now: waiting out a return would hold it twice.
+				await deps.write({ ...record, phase: "blocked", epoch: epoch(target) });
 				throw new Error("Transport reset did not retire its generation");
+			}
 		}
 		return "waiting-usb";
 	} finally {
