@@ -40,6 +40,8 @@ test("real runtime routes scoped kernel install, continues local staging during 
 			stageOs: async () => {
 				osStages++;
 			},
+			// No RAUC install waits for activation: the host is never asked.
+			readStagedActivation: async () => "consumed" as const,
 			startSlotSync: async () => {
 				mirrors++;
 			},
