@@ -295,6 +295,8 @@
 	"network.modem.networkTypeRestart": "تغيير نوع الشبكة يعيد تشغيل هذا المودم. سيكون غير متصل لمدة دقيقتين تقريبًا.",
 	"network.modem.networkTypeRestarting": "يُعاد تشغيل المودم لتطبيق نوع الشبكة. سيعود خلال دقيقتين تقريبًا.",
 	"network.modem.refusal.restartUnavailable": "يُعاد تشغيل هذا المودم لتغيير نوع الشبكة، ولا يمكن إعادة تشغيله الآن، لذا لم يتغير شيء.",
+	"network.modem.goneEditNotSaved": "لم يعد هذا المودم متصلًا، لذا لم تُحفظ تغييراتك. افتح إعداداته مرة أخرى عند عودته.",
+	"network.modem.goneSaveUnconfirmed": "لم يعد هذا المودم متاحًا قبل تأكيد تغييراتك. تحقّق من إعداداته عند عودته.",
 	"network.hotspot.steeringPending": "التوجيه قيد الانتظار",
 	"network.view.noStreamData": "لا تمر بيانات البث عبر هذا الرابط",
 	"network.view.share": "الحصة",

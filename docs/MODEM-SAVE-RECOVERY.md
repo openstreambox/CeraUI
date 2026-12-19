@@ -12,4 +12,6 @@ If you choose **Save** again, you send another write. Late replies from the earl
 
 Once the pending state has ended, closing and reopening the dialog seeds the form from the latest reported settings. This can replace unsaved edits. A late reply from the previous save cannot overwrite the reopened draft. Reopening does not cancel or confirm the earlier write.
 
+If the modem disappears while the dialog is open, for example because it was unplugged, reset or listed again under a new index, the dialog closes and sends no write. A notice then says that your changes were not saved, or, when a save was still waiting for its result, that the modem left before the changes were confirmed. That earlier write may or may not have reached the modem. Once the modem is back, open its settings and check them. Unchanged forms close without a notice.
+
 These rules have component-level ordering coverage. Real-browser outage recovery and carrier connectivity require separate qualification.

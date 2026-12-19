@@ -295,6 +295,8 @@
 	"network.modem.networkTypeRestart": "Wenn du den Netztyp änderst, startet dieses Modem neu. Es ist dann etwa 2 Minuten offline.",
 	"network.modem.networkTypeRestarting": "Das Modem startet neu, um den Netztyp zu übernehmen. Es ist in etwa 2 Minuten wieder da.",
 	"network.modem.refusal.restartUnavailable": "Dieses Modem startet neu, um den Netztyp zu ändern, und dieser Neustart ist gerade nicht möglich. Es wurde nichts geändert.",
+	"network.modem.goneEditNotSaved": "Dieses Modem ist nicht mehr da, deshalb wurden deine Änderungen nicht gespeichert. Öffne seine Einstellungen erneut, sobald es wieder da ist.",
+	"network.modem.goneSaveUnconfirmed": "Dieses Modem war weg, bevor deine Änderungen bestätigt wurden. Prüfe seine Einstellungen, sobald es wieder da ist.",
 	"network.hotspot.steeringPending": "Routing wird vorbereitet",
 	"network.view.noStreamData": "Keine Streamdaten über diese Verbindung",
 	"network.view.share": "Anteil",

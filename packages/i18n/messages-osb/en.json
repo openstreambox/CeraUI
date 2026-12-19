@@ -298,6 +298,8 @@
 	"network.modem.networkTypeRestart": "Changing the network type restarts this modem. It's offline for about 2 minutes.",
 	"network.modem.networkTypeRestarting": "The modem is restarting to apply the network type. It's back in about 2 minutes.",
 	"network.modem.refusal.restartUnavailable": "This modem restarts to change its network type, and that restart can't run now, so nothing was changed.",
+	"network.modem.goneEditNotSaved": "That modem is no longer there, so your changes weren't saved. Open its settings again once it's back.",
+	"network.modem.goneSaveUnconfirmed": "That modem left before your changes were confirmed. Check its settings once it's back.",
 	"network.hotspot.steeringPending": "Steering pending",
 	"network.view.noStreamData": "No stream data on this link",
 	"network.view.share": "Share",

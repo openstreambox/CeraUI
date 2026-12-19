@@ -295,6 +295,8 @@
 	"network.modem.networkTypeRestart": "Mudar o tipo de rede reinicia este modem. Ele fica offline por cerca de 2 minutos.",
 	"network.modem.networkTypeRestarting": "O modem está reiniciando para aplicar o tipo de rede. Ele volta em cerca de 2 minutos.",
 	"network.modem.refusal.restartUnavailable": "Este modem reinicia para mudar o tipo de rede, e essa reinicialização não é possível agora, então nada foi alterado.",
+	"network.modem.goneEditNotSaved": "Esse modem não está mais disponível, então suas alterações não foram salvas. Abra as configurações dele de novo quando ele voltar.",
+	"network.modem.goneSaveUnconfirmed": "Esse modem ficou indisponível antes de suas alterações serem confirmadas. Confira as configurações dele quando ele voltar.",
 	"network.hotspot.steeringPending": "Roteamento pendente",
 	"network.view.noStreamData": "Nenhum dado da transmissão neste link",
 	"network.view.share": "Parcela",

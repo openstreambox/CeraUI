@@ -288,3 +288,30 @@ dropping `deriveSim`'s preference for `sim_presence` reddens 1; and making
 `isSimlessForBond` positive-evidence-only — the change this one deliberately did
 NOT make — reddens 4, including the explicit bond-membership lock.
 
+
+## …AND AN EDIT THE MODEM TAKES WITH IT IS ANNOUNCED BY THE PAGE [EXISTS]
+
+`NetworkView.svelte` mounts the dialog only while its modem is in the roster, so
+a modem that is unplugged, reset or listed again under a new index unmounts the
+dialog and the operator's draft with it. The dialog cannot speak for itself once
+it is gone, so while it is open it reports what it holds through
+`onEditStateChange` (`main/dialogs/modem-config-edit.ts`): `unsaved` when the
+form differs from the settings the device last stored, or a band choice differs
+from where an OFFERED band card started; `saving` while a save or band apply has
+no outcome, an unconfirmed save included, because it may have landed; `none`
+otherwise and whenever the dialog is closed. When the modem leaves an open
+dialog, the page closes it for good (a modem returning under the same index
+does not reopen it on a fresh form), writes NOTHING, and for `unsaved` or
+`saving` raises one `toast.warning` (id `modem-config-gone`, 10 s) from
+`network.modem.goneEditNotSaved` or `network.modem.goneSaveUnconfirmed`. An
+untouched form closes silently. A refused save is an edit again; a stored save
+moves the seed forward, so the form is `none` even though it left its first
+seed.
+
+Coverage: `main/dialogs/modem-config-edit.test.ts` (the pure helpers),
+`main/dialogs/ModemConfigDialog.editState.test.ts` (the rendered report through
+switch, APN, band card, refusal, stored save and close) and
+`main/NetworkView.modemGone.test.ts` (the page side, with the dialog stubbed by
+`tests/fixtures/ModemConfigEditStub.svelte`). Rule-E proof: dropping the toast
+reddens 5 tests, leaving the dialog open 1, a dialog that always reports `none`
+8, and skipping the reseed after a stored save 1.

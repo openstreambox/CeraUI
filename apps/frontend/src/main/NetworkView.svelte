@@ -3,6 +3,7 @@ import { m } from '@ceraui/i18n/svelte';
 import type { Modem, NetifEntry, NetifMessage, WifiInterface, WifiStatus } from '@ceraui/rpc/schemas';
 import { ChevronRight, Network as NetworkIcon, Usb } from '@lucide/svelte';
 import { untrack } from 'svelte';
+import { toast } from 'svelte-sonner';
 import { LazyDialog, lazyDialog } from '$lib/components/dialogs';
 import { Skeleton } from '$lib/components/ui/skeleton';
 import { hotspotIsActive } from '$lib/rpc/os-toggle-predicates';
@@ -26,7 +27,7 @@ import {
 import { getHudState } from '$lib/stores/hud.svelte';
 import { getLinkNames } from '$lib/stores/link-names.svelte';
 import type { LinkSignal } from '$lib/types/hud';
-
+import type { ModemConfigEditState } from './dialogs/modem-config-edit';
 import BluetoothSection from './network/BluetoothSection.svelte';
 import BondedLinksSection from './network/BondedLinksSection.svelte';
 import CaptivePortal from './network/CaptivePortal.svelte';
@@ -36,7 +37,6 @@ import { activeSimLock, isBlockingSimLock } from './network/cellular-row';
 import { deviceCountSentence } from './network/device-counts';
 import { devicesSummary } from './network/devices-model';
 import { openDevicesFrom } from './network/devices-open.svelte';
-
 import EthernetSection from './network/EthernetSection.svelte';
 import HotspotSection from './network/HotspotSection.svelte';
 import {
@@ -207,6 +207,30 @@ let modemDialogOpen = $state(false);
 let configModemId = $state<string | null>(null);
 const configModem = $derived(modemEntries.find(([id]) => id === configModemId)?.[1]);
 
+// The dialog is mounted only while its modem is in the roster, so a modem that
+// leaves (unplugged, reset, or listed again under a new index) takes the dialog
+// and the operator's edit with it. The dialog reports what it holds while it is
+// open, and when the modem is gone this says what became of it. Nothing is
+// written: the settings were meant for a modem that is no longer there. The
+// dialog is closed for good, so a modem that comes back under the same index
+// does not reopen it on a fresh form as if nothing had happened.
+let configModemEdit: ModemConfigEditState = 'none';
+const MODEM_GONE_TOAST_MS = 10_000;
+$effect(() => {
+	if (!modemDialogOpen || configModemId === null || configModem !== undefined) return;
+	const edit = configModemEdit;
+	configModemEdit = 'none';
+	modemDialogOpen = false;
+	configModemId = null;
+	if (edit === 'none') return;
+	toast.warning(
+		edit === 'unsaved'
+			? m['network.modem.goneEditNotSaved']()
+			: m['network.modem.goneSaveUnconfirmed'](),
+		{ id: 'modem-config-gone', duration: MODEM_GONE_TOAST_MS },
+	);
+});
+
 // Router-dongle settings — one instance, keyed like the others.
 let dongleDialogOpen = $state(false);
 let dongleModemId = $state<string | null>(null);
@@ -278,6 +302,7 @@ function openModemConfig(id: string) {
 		dongleDialogOpen = true;
 		return;
 	}
+	configModemEdit = 'none';
 	configModemId = id;
 	modemDialogOpen = true;
 }
@@ -436,6 +461,7 @@ function openModemConfig(id: string) {
 		bind:open={modemDialogOpen}
 		deviceId={configModemId}
 		modem={configModem}
+		onEditStateChange={(edit: ModemConfigEditState) => (configModemEdit = edit)}
 	/>
 {/if}
 

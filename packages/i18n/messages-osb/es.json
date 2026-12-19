@@ -295,6 +295,8 @@
 	"network.modem.networkTypeRestart": "Cambiar el tipo de red reinicia este módem. Queda sin conexión unos 2 minutos.",
 	"network.modem.networkTypeRestarting": "El módem se está reiniciando para aplicar el tipo de red. Volverá en unos 2 minutos.",
 	"network.modem.refusal.restartUnavailable": "Este módem se reinicia para cambiar su tipo de red y ese reinicio no es posible ahora, así que no se cambió nada.",
+	"network.modem.goneEditNotSaved": "Ese módem ya no está, así que tus cambios no se guardaron. Abre su configuración de nuevo cuando vuelva.",
+	"network.modem.goneSaveUnconfirmed": "Ese módem dejó de estar disponible antes de que se confirmaran tus cambios. Revisa su configuración cuando vuelva.",
 	"network.hotspot.steeringPending": "Enrutamiento pendiente",
 	"network.view.noStreamData": "Sin datos de la transmisión en este enlace",
 	"network.view.share": "Cuota",

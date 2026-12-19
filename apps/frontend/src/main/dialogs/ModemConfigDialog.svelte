@@ -245,6 +245,11 @@ import {
 	toggleBand,
 } from './modem-bands';
 import {
+	type ModemConfigEditState,
+	modemConfigEditState,
+	modemConfigFormEdited,
+} from './modem-config-edit';
+import {
 	carrierConfig,
 	cellMetricRows,
 	cellObservedAtMs,
@@ -293,9 +298,16 @@ interface Props {
 	open?: boolean;
 	modem: Modem;
 	deviceId: string | number;
+	/**
+	 * Told while the dialog is open whether it holds an edit nobody saved or a
+	 * save still waiting for its outcome (`modem-config-edit.ts`). The page that
+	 * mounts the dialog unmounts it when the modem leaves the roster, and it is
+	 * the only one left to tell the operator what was lost.
+	 */
+	onEditStateChange?: (state: ModemConfigEditState) => void;
 }
 
-let { open = $bindable(false), modem, deviceId }: Props = $props();
+let { open = $bindable(false), modem, deviceId, onEditStateChange }: Props = $props();
 
 // Keyed async-operation domains. Scan and configure are tracked SEPARATELY so an
 // in-flight scan never gates a save and vice-versa. The `osCommand` re-entry
@@ -379,6 +391,10 @@ let formData = $state(readModemConfig());
 // dialog is seeded once on the open edge, so an empty field routinely means "the
 // policy block had not arrived yet", not "no limit".
 let usagePolicySeed = $state<UsagePolicyForm>(usagePolicyOf(readModemConfig()));
+// The whole form as the device last stored it: seeded with `formData` on the
+// open edge and moved forward when a save lands. A form that differs from it
+// holds an edit the device does not have.
+let formSeed = $state.raw(readModemConfig());
 // The config we dispatched, captured at save time; drives the echo confirm and
 // is cleared once the op settles. Absent ⇒ no save in flight.
 let saveExpected = $state<ModemConfigSent | undefined>(undefined);
@@ -421,6 +437,7 @@ $effect(() => {
 	prevOpen = open;
 	const generation = ++dialogLoadGeneration;
 	formData = readModemConfig();
+	formSeed = readModemConfig();
 	usagePolicySeed = usagePolicyOf(formData);
 	saveExpected = undefined;
 	scanGenerationBaseline = modem.network_scan?.generation ?? 0;
@@ -854,6 +871,8 @@ async function handleSave() {
 		// edit as if the operator had just made it.
 		usagePolicySeed = usagePolicyOf(formData);
 	}
+	// The device stored the settings, so the form now matches it.
+	formSeed = $state.snapshot(formData);
 	// The settings landed and the modem did not come up on them. The save is
 	// over (no echo is waited for), and the dialog stays open on the band.
 	if (result.disconnected || result.attachApn === 'failed') {
@@ -1028,6 +1047,26 @@ let bandReconciliation = $state<string | undefined>(undefined);
 
 const bandOffer = $derived(deriveBandOffer(bandResult));
 const bandDirty = $derived(bandSelectionChanged(bandOffer.current, bandSelection));
+
+// ── Edit state ──────────────────────────────────────────────────────────────
+// What this dialog holds that the device does not, for the page that mounted
+// it. A save that was accepted but never confirmed counts as one in flight: it
+// may have landed, and a refused one is just an edit again. A band choice
+// counts only while the band card is offered, measured from the selection the
+// card starts from: without a catalog there is no band control to edit.
+const bandEdited = $derived(
+	bandOffer.phase === 'offered' &&
+		bandSelectionChanged(initialBandSelection(bandOffer), bandSelection),
+);
+const editState = $derived(
+	modemConfigEditState({
+		saveInFlight: savePending || saveCallOpen || showSaveUnconfirmed || bandApplying,
+		edited: modemConfigFormEdited(formSeed, formData) || bandEdited,
+	}),
+);
+$effect(() => {
+	onEditStateChange?.(open ? editState : 'none');
+});
 
 // THE FOUR-STATE VERDICT, and the fix for the defect this card carried: a read
 // that threw left `bandResult` undefined, which the retired two-state helper

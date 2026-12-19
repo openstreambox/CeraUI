@@ -295,6 +295,8 @@
 	"network.modem.networkTypeRestart": "ネットワークの種類を変更すると、このモデムは再起動します。約2分間オフラインになります。",
 	"network.modem.networkTypeRestarting": "ネットワークの種類を適用するため、モデムを再起動しています。約2分で戻ります。",
 	"network.modem.refusal.restartUnavailable": "このモデムはネットワークの種類を変更するときに再起動しますが、今は再起動できないため、何も変更されていません。",
+	"network.modem.goneEditNotSaved": "このモデムが見つからなくなったため、変更は保存されませんでした。モデムが戻ったら、もう一度設定を開いてください。",
+	"network.modem.goneSaveUnconfirmed": "変更が確認される前に、このモデムが見つからなくなりました。モデムが戻ったら設定を確認してください。",
 	"network.hotspot.steeringPending": "ルーティング準備中",
 	"network.view.noStreamData": "このリンクでは配信データが流れていません",
 	"network.view.share": "割合",

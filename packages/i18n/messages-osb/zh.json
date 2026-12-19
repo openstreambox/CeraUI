@@ -295,6 +295,8 @@
 	"network.modem.networkTypeRestart": "更改网络类型会重启此调制解调器，它将离线约 2 分钟。",
 	"network.modem.networkTypeRestarting": "调制解调器正在重启以应用网络类型，大约 2 分钟后恢复。",
 	"network.modem.refusal.restartUnavailable": "此调制解调器更改网络类型时需要重启，但现在无法重启，因此未做任何更改。",
+	"network.modem.goneEditNotSaved": "该调制解调器已不在，因此您的更改未保存。待它恢复后，请重新打开其设置。",
+	"network.modem.goneSaveUnconfirmed": "在您的更改得到确认之前，该调制解调器已不在。待它恢复后，请检查其设置。",
 	"network.hotspot.steeringPending": "路由准备中",
 	"network.view.noStreamData": "此链路没有推流数据",
 	"network.view.share": "占比",

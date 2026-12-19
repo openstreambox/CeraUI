@@ -12,4 +12,6 @@ Si eliges **Guardar** otra vez, envías otra escritura. Las respuestas tardías 
 
 Cuando termine el estado pendiente, cerrar y volver a abrir el diálogo carga el formulario con los últimos ajustes informados. Esto puede reemplazar cambios sin guardar. Una respuesta tardía del guardado anterior no puede sobrescribir el borrador reabierto. Volver a abrir el diálogo no cancela ni confirma la escritura anterior.
 
+Si el módem desaparece mientras el diálogo está abierto, por ejemplo porque se desconectó, se reinició o volvió a aparecer con otro índice, el diálogo se cierra y no envía ninguna escritura. Luego, un aviso indica que tus cambios no se guardaron o, si un guardado todavía esperaba su resultado, que el módem dejó de estar disponible antes de que se confirmaran los cambios. Esa escritura anterior pudo haber llegado al módem o no. Cuando el módem vuelva, abre su configuración y revísala. Un formulario sin cambios se cierra sin aviso.
+
 Estas reglas tienen cobertura de orden de eventos a nivel de componente. La recuperación ante caídas en un navegador real y la conexión con el operador requieren validación por separado.
