@@ -6,14 +6,25 @@ import { hasCapability } from "../../system/board-capabilities.ts";
 import { applyTrafficControl } from "../uplink-sharing.ts";
 import { readDesiredSteeringState } from "../uplink-steering/state-builder.ts";
 import { type RootQdisc, UplinkShaperApplier } from "./applier.ts";
-import { SHAPER_OWNERSHIP_PATH } from "./contracts.ts";
+import {
+	SHAPER_OWNERSHIP_PATH,
+	type ShaperAlgorithm,
+	type ShaperUpdate,
+} from "./contracts.ts";
 import { UplinkShaperCoordinator } from "./coordinator.ts";
+import { UplinkShaperFailureReporter } from "./failure-report.ts";
 import { readShaperOwnership } from "./ownership-authority.ts";
 import { publishShaperAvailable, publishShaperUnavailable } from "./status.ts";
-import { readClientBacklog, readRootQdisc } from "./tc-runtime.ts";
+import {
+	readClientBacklog,
+	readQdiscTree,
+	readShaperFilters,
+} from "./tc-runtime.ts";
+import { runShaperTick } from "./tick.ts";
 
 const applier = new UplinkShaperApplier({
-	readRoot: readRootQdisc,
+	readQdiscs: readQdiscTree,
+	readFilters: readShaperFilters,
 	runTc: async (argv) => {
 		await applyTrafficControl(argv);
 	},
@@ -22,14 +33,20 @@ const applier = new UplinkShaperApplier({
 	writeRecordedRoots,
 });
 
+const failures = new UplinkShaperFailureReporter({
+	now: () => performance.now(),
+	logger,
+});
+
 let enabled = false;
 let mode: "idle" | "streaming" = "idle";
+let algorithm: ShaperAlgorithm = "cake";
 
 const coordinator = new UplinkShaperCoordinator({
 	apply: async (request) => {
-		const algorithm = await applier.apply(request);
+		algorithm = await applier.apply(request);
 		mode = request.mode;
-		publishShaperAvailable(request.mode, algorithm);
+		publishShaperAvailable(mode, algorithm);
 	},
 	readBacklog: (ifname) => applier.clientBacklog(ifname),
 });
@@ -41,30 +58,33 @@ export async function initUplinkShaper(): Promise<void> {
 
 export async function tickUplinkShaper(): Promise<void> {
 	if (!enabled) return;
-	try {
-		const steering = await readDesiredSteeringState();
-		if ("pending" in steering) return;
-		const telemetry = buildLinkTelemetry()?.links ?? [];
-		await coordinator.update({
-			streaming: getStreamLifecycleState() === "streaming",
-			sharedUplinks: steering.uplinks.map((uplink) => ({
-				identity: uplink.identity,
-				ifname: uplink.ifname,
-				mark: uplink.mark,
-			})),
-			telemetry: telemetry.map((sample) => ({
-				iface: sample.iface,
-				rttMs: sample.rtt_ms,
-				nakCount: sample.nak_count,
-				stale: sample.stale,
-			})),
-		});
-	} catch (error) {
-		publishShaperUnavailable(error);
-		logger.warn("uplink shaper unavailable; client sharing remains unshaped", {
-			err: error,
-		});
-	}
+	await runShaperTick({
+		readUpdate: readShaperUpdate,
+		update: (update) => coordinator.update(update),
+		failures,
+		publishAvailable: () => publishShaperAvailable(mode, algorithm),
+		publishUnavailable: publishShaperUnavailable,
+	});
+}
+
+async function readShaperUpdate(): Promise<ShaperUpdate | undefined> {
+	const steering = await readDesiredSteeringState();
+	if ("pending" in steering) return undefined;
+	const telemetry = buildLinkTelemetry()?.links ?? [];
+	return {
+		streaming: getStreamLifecycleState() === "streaming",
+		sharedUplinks: steering.uplinks.map((uplink) => ({
+			identity: uplink.identity,
+			ifname: uplink.ifname,
+			mark: uplink.mark,
+		})),
+		telemetry: telemetry.map((sample) => ({
+			iface: sample.iface,
+			rttMs: sample.rtt_ms,
+			nakCount: sample.nak_count,
+			stale: sample.stale,
+		})),
+	};
 }
 
 export async function stopUplinkShaper(): Promise<void> {
