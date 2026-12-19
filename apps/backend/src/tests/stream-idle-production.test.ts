@@ -286,12 +286,22 @@ test("S4 dispatched cancellation carries operator cause into affirmative final S
 	h.engine.holdStart(startReply.promise);
 	const start = h.start();
 	await h.engine.started;
-	expect(await h.session.stop("operator")).toEqual({ result: "stopped" });
+	let stopped = false;
+	const stop = h.session.stop("operator").finally(() => {
+		stopped = true;
+	});
+	await flushEvidence();
+	// The engine's idle is no proof while it still owes the Start an answer.
+	expect(stopped).toBe(false);
+	expect(h.session.snapshot().state).toBe("stopping");
+	expect(h.calls()).not.toContain("stop");
 	startReply.resolve();
 	await h.expireProbe();
+	expect(await stop).toEqual({ result: "stopped" });
 	expect(await start).toMatchObject({ result: "cancelled" });
 	expect(streamLiveness()).toBe("idle");
-	expect(h.calls().filter((call) => call === "stop")).toHaveLength(2);
+	// The one Stop went out after the answer, so it covers whatever that opened.
+	expect(h.calls().filter((call) => call === "stop")).toHaveLength(1);
 	expect(existsSync(marker)).toBe(false);
 });
 
