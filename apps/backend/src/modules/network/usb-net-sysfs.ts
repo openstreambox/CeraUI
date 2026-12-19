@@ -47,7 +47,9 @@
  */
 
 import { readdir, readlink, realpath } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
+
+import { readUsbSerialAttribute } from "../modems/physical-identity.ts";
 import type {
 	UsbInterfaceDescriptor,
 	UsbNetDevice,
@@ -58,7 +60,7 @@ export type LinkRead =
 	| { readonly ok: false; readonly code: string };
 export type NetdevBus =
 	| { readonly kind: "bus"; readonly bus: string }
-	| { readonly kind: "no-device" | "vanished" }
+	| { readonly kind: "no-device" | "vanished" | "virtual" }
 	| { readonly kind: "unreadable"; readonly code: string };
 
 export type UsbNetSysfsDeps = {
@@ -82,6 +84,7 @@ export async function defaultListDir(path: string): Promise<string[]> {
 export async function defaultReadAttr(
 	path: string,
 ): Promise<string | undefined> {
+	if (path.endsWith("/serial")) return readUsbSerialAttribute(path);
 	try {
 		return (await Bun.file(path).text()).trim();
 	} catch {
@@ -205,7 +208,7 @@ function decimal(raw: string | undefined): number | undefined {
  * posture on the 5 s netif cadence: the entry is a small line-oriented text file
  * whose property lines are prefixed `E:`.
  */
-async function readUdevDeviceProperties(
+export async function readUdevDeviceProperties(
 	deviceDir: string,
 	deps: UsbNetSysfsDeps,
 ): Promise<{
@@ -336,7 +339,14 @@ export async function readNetdevBus(
 		return { kind: "unreadable", code: result.code };
 	let device = await read(path);
 	if (!device.ok && device.code !== "ENOENT") device = await read(path);
-	if (device.ok) return { kind: "no-device" };
+	if (device.ok) {
+		const target = resolve(dirname(path), device.target);
+		// A hardware parent can lose its subsystem link during unplug. Only
+		// the kernel's virtual netdev path proves this name has no such parent.
+		return target === resolve(deps.sysfsRoot, "sys/devices/virtual/net", ifname)
+			? { kind: "virtual" }
+			: { kind: "no-device" };
+	}
 	return device.code === "ENOENT"
 		? { kind: "vanished" }
 		: { kind: "unreadable", code: device.code };
