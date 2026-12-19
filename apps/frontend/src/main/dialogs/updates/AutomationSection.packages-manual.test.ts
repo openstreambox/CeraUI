@@ -37,7 +37,8 @@ it.each([
 	"names the package switch for mode $packagesMode",
 	({ packagesMode, label, hint }) => {
 		const { toggle } = renderSection(packagesMode);
-		// Then exactly one name shows, and only check adds the hint.
+		// Then exactly one name shows, and only check adds the manual hint. The
+		// other modes keep the shared idle hint every automatic switch names.
 		expect(toggle.getAttribute("aria-label")).toBe(LABEL[label]());
 		expect(screen.getByText(LABEL[label]())).toBeTruthy();
 		for (const other of Object.keys(LABEL) as (keyof typeof LABEL)[])
@@ -51,7 +52,7 @@ it.each([
 			expect(toggle.getAttribute("aria-describedby")).toBe(note?.id);
 		} else {
 			expect(note).toBeNull();
-			expect(toggle.hasAttribute("aria-describedby")).toBe(false);
+			expect(toggle.getAttribute("aria-describedby")).toBe("update-idle-hint");
 		}
 	},
 );
