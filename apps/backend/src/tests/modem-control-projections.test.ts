@@ -71,6 +71,9 @@ const TRANSPORT_KEEP_ALLOWLIST = new Set([
 	"modules/modems/modem-identity.ts",
 	"modules/modems/modem-network-scan.ts",
 	"modules/modems/modem-registration.ts",
+	// This adapter owns Restart's independent ModemManager connection. It
+	// checks the verified owner on that connection and addresses Reset to it.
+	"modules/modems/modem-restart-device.ts",
 	"modules/modems/modem-status.ts",
 	"modules/modems/modem-update-loop.ts",
 	"modules/modems/modem-wire-adapters.ts",
@@ -173,7 +176,7 @@ describe("modem-control compatibility projections", () => {
 		}
 	});
 
-	test("direct modem transports remain confined to the frozen KEEP boundary", async () => {
+	test("direct modem transports remain confined to the listed owners", async () => {
 		const files = (
 			await Promise.all(
 				["modems", "cellular", "network"].map((area) =>

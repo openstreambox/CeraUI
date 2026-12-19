@@ -97,7 +97,9 @@ import NoSimBadge from '$lib/components/custom/NoSimBadge.svelte';
 import * as AlertDialog from '$lib/components/ui/alert-dialog';
 import { Button } from '$lib/components/ui/button';
 import { isolatedDongleLabel } from '$lib/helpers/link-names';
+import { ModemRestartFlow, restartTargetFor } from '$lib/modem/modem-restart.svelte';
 import { DiagnosticsBlock, deriveSim } from '$lib/modem/sections';
+import { rpc } from '$lib/rpc/client';
 import { takeMutationBlockReveal } from '$lib/stores/mutation-block-reveal';
 import { cn } from '$lib/utils';
 import {
@@ -133,6 +135,8 @@ import {
 	stateTone,
 } from './cellular-row';
 import LookingNotice from './LookingNotice.svelte';
+import ModemRestartButton from './ModemRestartButton.svelte';
+import ModemRestartControl from './ModemRestartControl.svelte';
 import MutationBlockNotice from './MutationBlockNotice.svelte';
 import {
 	changeLabelKey,
@@ -145,6 +149,7 @@ import {
 } from './mutation-recovery.svelte';
 import NetworkRow from './NetworkRow.svelte';
 import RadioHealthPanel from './RadioHealthPanel.svelte';
+import { radioStatus } from './radio-health-view';
 import { openRouterAdminUi, routerAdminOpenReasonKey } from './router-admin-open';
 import type { RouterSignalReadout } from './router-signal';
 import {
@@ -204,6 +209,10 @@ const {
 }: Props = $props();
 
 const t = resolveMessageKey;
+
+// One Restart modem flow for the section, keyed by stable key: the restarted
+// modem's row unmounts and remounts under a new index, the flow does not.
+const restartFlow = new ModemRestartFlow((input) => rpc.modems.restart(input));
 
 // Every state carries its own WORD and its own GLYPH; colour only reinforces
 // them (the `EthernetSection` dongle-row rule). All static — no animation — so
@@ -581,6 +590,7 @@ async function openAdminUi(rowId: string): Promise<void> {
 	{#each placed?.unlisted as notice (notice.stableKey)}
 		<div class="border-b px-4 py-2">{@render blockNotice(notice, undefined)}</div>
 	{/each}
+	<ModemRestartControl flow={restartFlow} />
 	<div class="divide-y">
 		{#if modemEntries.length === 0}
 			<!-- One status region stays mounted for as long as the list is empty, so
@@ -668,6 +678,14 @@ async function openAdminUi(rowId: string): Promise<void> {
 				{const adminDetails = $derived(detailFields(admin))}
 				{const adminDiagnostics = $derived(diagnosticFields(admin))}
 				{const adminTraffic = $derived(trafficFields(admin))}
+				{const restartTarget = $derived(restartTargetFor(id, modem, primary))}
+				{const radioNoData = $derived(
+					modem.radio_health !== undefined &&
+						radioStatus(modem.radio_health, {
+							noSim: radioNoSim,
+							connected: state === 'connected',
+						}) === 'data-path',
+				)}
 				{const detailsOpen = $derived(openDetails[id] === true)}
 				{const detailsId = $derived(`modem-details-${id}`)}
 				<NetworkRow
@@ -952,7 +970,22 @@ async function openAdminUi(rowId: string): Promise<void> {
 										noSim={radioNoSim}
 										connected={state === 'connected'}
 										modemName={radioModemName}
+										restartSeconds={restartTarget?.expectedSeconds}
+										restartAction={restartTarget ? restartInPanel : undefined}
 									/>
+								{/if}
+								{#snippet restartInPanel()}
+									{#if restartTarget}
+										<ModemRestartButton flow={restartFlow} target={restartTarget} />
+									{/if}
+								{/snippet}
+								{#if restartTarget && !radioNoData}
+									<div class="space-y-1" data-testid="modem-restart-row">
+										<ModemRestartButton flow={restartFlow} target={restartTarget} />
+										<p class="text-muted-foreground text-xs">
+											{m["network.restart.hint"]({ seconds: String(restartTarget.expectedSeconds) })}
+										</p>
+									</div>
 								{/if}
 								<!-- ── ORDERED BY §2, NOT BY THE ORDER THE TODOS LANDED ─────────
 								     Signal (tier 2) → the row's one ACTION (tier 3) → identity and
