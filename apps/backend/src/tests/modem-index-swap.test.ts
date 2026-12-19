@@ -52,6 +52,7 @@ import {
 	resetModemWireProducer,
 	setModemIdPathReader,
 } from "../modules/modems/modem-wire-producer.ts";
+import * as modemsModule from "../modules/modems/modems.ts";
 import {
 	applyModemConfig,
 	type ModemApplyDeps,
@@ -63,10 +64,16 @@ import {
 	removeModem,
 	setModem,
 } from "../modules/modems/modems-state.ts";
+import * as mutationLease from "../modules/modems/mutation-lease.ts";
 import {
 	onModemsChange,
 	setModemsState,
 } from "../modules/modems/state/modems-state-cache.ts";
+import {
+	getCachedUsagePolicy,
+	resetUsagePolicyState,
+	usagePolicySlotKey,
+} from "../modules/modems/usage-policy.ts";
 import * as deviceLock from "../modules/network/state/device-lock.ts";
 import { resetLifecycleInterlock } from "../modules/streaming/lifecycle-admission.ts";
 import { resetRecoveryBarrier } from "../modules/streaming/recovery-barrier.ts";
@@ -601,6 +608,56 @@ describe("a save queued behind the poll that renumbered its index", () => {
 
 		expect(result).toEqual({ success: false, error: "modem_replaced" });
 		expect(modifies()).toEqual([]);
+	});
+
+	test("Given a save whose radio write landed, When another modem registers before its usage policy is filed, Then the policy stays with the modem it was admitted for", async () => {
+		const originalPolicyPath = process.env.CERALIVE_MODEM_USAGE_POLICY_PATH;
+		process.env.CERALIVE_MODEM_USAGE_POLICY_PATH = join(scratch, "policy.json");
+		resetUsagePolicyState();
+		try {
+			const opened = openedFor(1);
+			// The radio write lands: this test is about what comes after it.
+			spyOn(modemsModule, "applyModemConfig").mockResolvedValue({
+				ok: true,
+				reconnected: false,
+			});
+			const withJournal = mutationLease.withJournaledModemMutation;
+			// The radio write has run and released the modem lock; the journal
+			// completion is still settling on disk when a poll registers the
+			// other modem at the index.
+			spyOn(mutationLease, "withJournaledModemMutation").mockImplementation(
+				async (...args: Parameters<typeof withJournal>) => {
+					const settled = await withJournal(...args);
+					numbering = AFTER_RESTART;
+					removeModem(1);
+					await fakeRegister(1);
+					await refreshModemIdPaths();
+					return settled;
+				},
+			);
+
+			const result = await call(
+				configureModemProcedure,
+				{ ...SAVE, ...opened, data_usage_cycle_day: 7 },
+				{ context: makeRpcContext() },
+			);
+
+			const replacement = openedFor(1).stable_key;
+			expect(replacement).toEqual(expect.any(String));
+			expect(replacement).not.toBe(opened.stable_key);
+			expect(result).toMatchObject({ success: true });
+			expect(
+				getCachedUsagePolicy(usagePolicySlotKey("1", replacement)),
+			).toBeUndefined();
+			expect(
+				getCachedUsagePolicy(usagePolicySlotKey("1", opened.stable_key)),
+			).toMatchObject({ cycleDay: 7 });
+		} finally {
+			resetUsagePolicyState();
+			if (originalPolicyPath === undefined)
+				delete process.env.CERALIVE_MODEM_USAGE_POLICY_PATH;
+			else process.env.CERALIVE_MODEM_USAGE_POLICY_PATH = originalPolicyPath;
+		}
 	});
 
 	test("Given the modem the dialog opened for, When its save arrives, Then identity does not refuse it", async () => {

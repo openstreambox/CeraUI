@@ -61,9 +61,11 @@ export async function configureModem(
 	const state: {
 		outcome: ModemConfigOutcome;
 		applied: ModemConfigOutput["applied"];
+		policyOwner: UsagePolicyOwner | undefined;
 	} = {
 		outcome: { ok: false, reason: "device_busy" },
 		applied: undefined,
+		policyOwner: undefined,
 	};
 
 	// This save's own run, once it has run. The answer waits for it, not for
@@ -120,6 +122,10 @@ export async function configureModem(
 			};
 			return;
 		}
+		// Read while the lock still holds the admitted modem at this index: once
+		// it is released a poll can register another modem here before the
+		// policy below is filed.
+		state.policyOwner = usagePolicyOwner(input.device);
 		state.outcome = await applyModemConfig(
 			{
 				device: modemId,
@@ -219,14 +225,16 @@ export async function configureModem(
 	if (!state.outcome.ok) {
 		return { success: false, error: state.outcome.reason };
 	}
-	if (state.applied === undefined) {
+	if (state.applied === undefined || state.policyOwner === undefined) {
 		return { success: false, error: "write_failed" };
 	}
 
 	// The usage policy is LOCAL durable state, not a modem write, so it is
 	// applied outside the modem lock and only after the radio config landed —
 	// a save that failed at the radio must not leave a meter bound half-changed.
-	const policy = await applyUsagePolicyChange(input);
+	// It goes to the modem the radio write was for, read under the lock, not to
+	// whatever is registered at the index by now.
+	const policy = await applyUsagePolicyChange(input, state.policyOwner);
 	if (!policy.ok) {
 		return { success: false, error: policy.reason };
 	}
@@ -272,6 +280,23 @@ function namesAnotherModem(input: ModemConfigInput, modemId: number): boolean {
 	return current !== undefined && current !== input.stable_key;
 }
 
+type UsagePolicyOwner = {
+	legacyId: string;
+	stableKey: string | undefined;
+	deviceKey: string | undefined;
+};
+
+/** Whose usage policy a save at this index files, read from the row now there. */
+function usagePolicyOwner(device: string): UsagePolicyOwner {
+	const ifname = getModem(Number(device))?.ifname;
+	const idPath = ifname !== undefined ? getModemIdPath(ifname) : undefined;
+	return {
+		legacyId: device,
+		stableKey: deriveModemStableKey(idPath),
+		deviceKey: ifname !== undefined ? modemDeviceLinkId(ifname) : undefined,
+	};
+}
+
 /**
  * Persist the request's usage-policy fields, if it carries any.
  *
@@ -280,21 +305,16 @@ function namesAnotherModem(input: ModemConfigInput, modemId: number): boolean {
  * meter bound it has no opinion about, and must not be refused on a device whose
  * pinned `@ceralive/modem-control` cannot write one.
  */
-async function applyUsagePolicyChange(input: {
-	device: string;
-	data_usage_cycle_day?: number | null | undefined;
-	data_usage_threshold_bytes?: number | null | undefined;
-}): Promise<
+async function applyUsagePolicyChange(
+	input: {
+		data_usage_cycle_day?: number | null | undefined;
+		data_usage_threshold_bytes?: number | null | undefined;
+	},
+	owner: UsagePolicyOwner,
+): Promise<
 	| { ok: true; policy: ModemUsagePolicy }
 	| { ok: false; reason: ModemConfigRefusal }
 > {
-	const ifname = getModem(Number(input.device))?.ifname;
-	const idPath = ifname !== undefined ? getModemIdPath(ifname) : undefined;
-	const owner = {
-		legacyId: input.device,
-		stableKey: deriveModemStableKey(idPath),
-		deviceKey: ifname !== undefined ? modemDeviceLinkId(ifname) : undefined,
-	};
 	const touchesPolicy =
 		input.data_usage_cycle_day !== undefined ||
 		input.data_usage_threshold_bytes !== undefined;
