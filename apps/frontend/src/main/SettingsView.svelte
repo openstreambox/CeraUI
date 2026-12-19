@@ -328,15 +328,17 @@ let networkIngestOpen = $state(false);
 let sshOpen = $state(false);
 let remoteAccessOpen = $state(false);
 let logsOpen = $state(false);
+let updatesOpen = $state(false);
 let logsContext = $state<LogsDialogContext>();
-// The router notifies in the same call that changes the route: leaving Settings closes System Logs
-// at once, so nothing it started applies once the route has left, before Settings unmounts.
+// Close these dialogs when the route changes, before the outgoing Settings view unmounts.
 onDestroy(
 	currentNavigation.subscribe((current) => {
-		if (!('settings' in current)) logsOpen = false;
+		if (!('settings' in current)) {
+			logsOpen = false;
+			updatesOpen = false;
+		}
 	}),
 );
-let updatesOpen = $state(false);
 let powerOpen = $state(false);
 let versionsOpen = $state(false);
 let deviceHealthOpen = $state(false);

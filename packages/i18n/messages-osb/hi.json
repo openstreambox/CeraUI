@@ -474,6 +474,8 @@
 	"carrying.idle": "इस बॉक्स से कोई क्लाइंट ट्रैफ़िक नहीं",
 	"settings.updates.system.boardNotOffered": "इस बोर्ड पर अभी तक अपडेट पेश नहीं किए गए हैं.",
 	"settings.updates.channel.address": "छवि चैनल पता",
+	"settings.updates.channel.showAddress": "अपडेट का पता दिखाएँ",
+	"settings.updates.channel.hideAddress": "अपडेट का पता छिपाएँ",
 	"settings.updates.channel.saveAddress": "पता सहेजें",
 	"live.phone.home": "होम",
 	"live.phone.active": "बॉक्स के ज़रिए अपलोड दिखा",

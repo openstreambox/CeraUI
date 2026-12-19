@@ -474,6 +474,8 @@
 	"carrying.idle": "Sin tráfico de clientes a través de este equipo",
 	"settings.updates.system.boardNotOffered": "Las actualizaciones aún no se ofrecen para esta placa.",
 	"settings.updates.channel.address": "Dirección del canal de imágenes",
+	"settings.updates.channel.showAddress": "Mostrar dirección de actualización",
+	"settings.updates.channel.hideAddress": "Ocultar dirección de actualización",
 	"settings.updates.channel.saveAddress": "Guardar dirección",
 	"live.phone.home": "Inicio",
 	"live.phone.active": "Subida detectada a través de la caja",
