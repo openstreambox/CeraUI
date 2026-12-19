@@ -180,6 +180,7 @@ import {
 } from "./modules/streaming/audio.ts";
 import { initAudioMeterBridge } from "./modules/streaming/audio-meter-bridge.ts";
 import { checkCamlinkUsb2 } from "./modules/streaming/camlink.ts";
+import { startCaptureReturnRefresh } from "./modules/streaming/capture-return-refresh.ts";
 import { checkEngineCompatibilityOnStartup } from "./modules/streaming/cerastream-backend.ts";
 import { runInflightConfigChangeReconciliation } from "./modules/streaming/config-change-reconcile-wiring.ts";
 import { reconcilePersistedPipeline } from "./modules/streaming/config-migration.ts";
@@ -938,6 +939,14 @@ onHeartbeatTick(() => {
 // it the stream behaves as it did before, so a failed start is only logged.
 startNetworkInputRecovery().catch((error: unknown) => {
 	logger.warn("network input recovery did not start", {
+		error: error instanceof Error ? error.message : String(error),
+	});
+});
+
+// An HDMI source that comes back under a running stream gets its audio back
+// without an operator Stop (capture-return-refresh.ts). Fire-and-forget.
+startCaptureReturnRefresh().catch((error: unknown) => {
+	logger.warn("capture return refresh did not start", {
 		error: error instanceof Error ? error.message : String(error),
 	});
 });

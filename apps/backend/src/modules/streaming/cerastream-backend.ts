@@ -380,6 +380,9 @@ export interface CerastreamBackendDeps {
 		event: Extract<EventParams, { type: "status" }>,
 		current: () => boolean,
 	) => void;
+	// Every capture error of the current session, with the cause the engine
+	// names (a loss, a return, a refused renegotiation).
+	onCaptureError?: (cause: string | undefined) => void;
 }
 
 function defaultBridge(): CerastreamBridge {
@@ -793,6 +796,17 @@ export function defaultCerastreamBackendDeps(
 				})
 				.catch((error) =>
 					defaultLogger.error("cerastream: could not route status", { error }),
+				);
+		},
+		onCaptureError: (cause) => {
+			void import("./capture-return-refresh.ts")
+				.then(({ noteCaptureErrorForRefresh }) =>
+					noteCaptureErrorForRefresh(cause),
+				)
+				.catch((error) =>
+					defaultLogger.error("cerastream: could not route capture error", {
+						error,
+					}),
 				);
 		},
 	};
@@ -2918,7 +2932,7 @@ export class CerastreamBackend implements StreamingBackend {
 	handleEvent(event: EventParams, current: () => boolean = () => true): void {
 		switch (event.type) {
 			case "error":
-				this.handleErrorEvent(event);
+				this.handleErrorEvent(event, current);
 				break;
 			case "srt-stats":
 				this.telemetry = {
@@ -3090,7 +3104,12 @@ export class CerastreamBackend implements StreamingBackend {
 		}
 	}
 
-	private handleErrorEvent(event: RuntimeErrorEvent): void {
+	private handleErrorEvent(
+		event: RuntimeErrorEvent,
+		current: () => boolean = () => true,
+	): void {
+		if (event.code === PROCESS_ERROR_CODES.CAPTURE_VIDEO_ERROR && current())
+			this.deps.onCaptureError?.(event.capture_cause);
 		const structuredCaptureError =
 			event.code === PROCESS_ERROR_CODES.CAPTURE_VIDEO_ERROR &&
 			engineAdvertises("capture-standby");
