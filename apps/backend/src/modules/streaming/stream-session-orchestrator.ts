@@ -82,7 +82,10 @@ import {
 	type StartRequestEnd,
 	withStreamLaunchOwnership,
 } from "./stream-launch-ownership.ts";
-import { bindStreamLiveness } from "./stream-liveness.ts";
+import {
+	bindStreamLaunchPending,
+	bindStreamLiveness,
+} from "./stream-liveness.ts";
 import type { StreamProfile } from "./stream-profile.ts";
 import {
 	type CleanupDeadline,
@@ -643,6 +646,8 @@ export type ProfileRestart = {
 
 export type StreamSessionOrchestrator = {
 	readonly streamLiveness: () => "streaming" | "idle" | "unknown";
+	/** True while a Start's launch has not settled. */
+	readonly launchPending: () => boolean;
 	readonly start: (request: StreamStartRequest) => Promise<SessionStartResult>;
 	readonly stop: (cause: StreamStopCause) => Promise<StopResult>;
 	/** A press, and whether the Stop it joined was admitted on an authority peer. */
@@ -3755,6 +3760,7 @@ export function createStreamSessionOrchestrator(
 
 	return {
 		streamLiveness: ownership.streamLiveness,
+		launchPending: () => ownership.launchPending,
 		start,
 		stop,
 		stopForCaller: (cause) => press(cause),
@@ -3786,6 +3792,7 @@ const productionOrchestrator = createStreamSessionOrchestrator(
 	streamSessionProductionDeps,
 );
 bindStreamLiveness(productionOrchestrator.streamLiveness);
+bindStreamLaunchPending(productionOrchestrator.launchPending);
 
 export function startStreamSession(
 	request: StreamStartRequest,

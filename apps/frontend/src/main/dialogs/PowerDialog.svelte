@@ -82,6 +82,9 @@ let shutdownInhibited = $state(false);
 // The backend could not tell whether a stream is running (hung engine) and
 // refused the reboot; the operator may send it once more with confirmUnknown.
 let rebootUnknownAsk = $state(false);
+// Counts closes, so a reply that lands after the dialog closed (and perhaps
+// reopened) cannot bring back the ask from the earlier opening.
+let closes = 0;
 let pending = $state<PendingAction | null>(null);
 // Re-entry protection + in-flight state: reboot/poweroff each run through the
 // keyed async-operation machine (osCommand), so `busy` is derived from whichever
@@ -119,6 +122,7 @@ async function confirmAction(confirmUnknown = false) {
 	const action = pending;
 	if (!action || (action === 'poweroff' ? powerBlocked : blocked)) return;
 	rebootUnknownAsk = false;
+	const opening = closes;
 	const result = await osCommand({
 		key: action,
 		target: action,
@@ -141,6 +145,8 @@ async function confirmAction(confirmUnknown = false) {
 	});
 	shutdownInhibited = result?.failureReason === 'shutdown_inhibited';
 	rebootUnknownAsk =
+		opening === closes &&
+		open &&
 		action === 'reboot' &&
 		!confirmUnknown &&
 		result?.success === false &&
@@ -224,6 +230,7 @@ $effect(() => {
 // Closing the dialog (esc / overlay / X) mid-countdown must stop the timer.
 $effect(() => {
 	if (!open) {
+		closes += 1;
 		shutdownInhibited = false;
 		rebootUnknownAsk = false;
 		if (rebootPhase !== 'idle') resetReboot();

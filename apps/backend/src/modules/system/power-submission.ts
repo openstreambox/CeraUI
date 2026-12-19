@@ -26,7 +26,9 @@ export function submitPowerCommand(
 		getDisruptiveActionDecision({
 			powerAction: command,
 			powerEvidence,
-			confirmUnknown,
+			// Power off has no confirmation: a box that cannot be reached again
+			// is no way out of a hung engine.
+			confirmUnknown: command === "reboot" && confirmUnknown,
 		}),
 		command,
 	);

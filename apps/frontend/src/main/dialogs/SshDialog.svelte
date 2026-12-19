@@ -92,6 +92,9 @@ let toggleTarget = $state<boolean | null>(null);
 // Start was refused because the device cannot tell whether a stream is running
 // (hung engine); the operator may send it once more with confirmUnknown.
 let startUnknownAsk = $state(false);
+// Counts closes, so a reply that lands after the dialog closed (and perhaps
+// reopened) cannot bring back the ask from the earlier opening.
+let closes = 0;
 
 // Boot persistence runs the SAME G4 machinery under its OWN key, so a pending
 // Start/Stop can never refuse it (or move its switch) and vice versa.
@@ -126,6 +129,7 @@ async function toggle(confirmUnknown = false) {
 	const target = !active;
 	toggleTarget = target;
 	startUnknownAsk = false;
+	const opening = closes;
 	const result = await osCommand({
 		key: 'ssh',
 		target,
@@ -141,6 +145,8 @@ async function toggle(confirmUnknown = false) {
 		busyMessage: () => m["network.os.deviceBusy"](),
 	});
 	startUnknownAsk =
+		opening === closes &&
+		open &&
 		target &&
 		!confirmUnknown &&
 		result?.success === false &&
@@ -151,6 +157,10 @@ function startAnyway() {
 	if (active) return;
 	void toggle(true);
 }
+
+$effect(() => {
+	if (!open) closes += 1;
+});
 
 $effect(() => {
 	if (!open || active) startUnknownAsk = false;

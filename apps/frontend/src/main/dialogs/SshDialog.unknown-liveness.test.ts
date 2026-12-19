@@ -186,4 +186,26 @@ describe("SshDialog — unknown stream state", () => {
 		await view.rerender({ open: true });
 		expect(screen.queryByTestId("ssh-unknown-ask")).toBeNull();
 	});
+
+	it("ignores a refusal that arrives after the dialog was closed and reopened", async () => {
+		let refuse: (value: typeof UNKNOWN) => void = () => {};
+		sshStart.mockReturnValueOnce(
+			new Promise<typeof UNKNOWN>((resolve) => {
+				refuse = resolve;
+			}),
+		);
+		const view = render(SshDialog, { props: { open: true } });
+		await fireEvent.click(startButton());
+		await waitFor(() => expect(sshStart).toHaveBeenCalledOnce());
+
+		await view.rerender({ open: false });
+		await view.rerender({ open: true });
+		refuse(UNKNOWN);
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		await view.rerender({ open: true });
+
+		expect(screen.queryByTestId("ssh-unknown-ask")).toBeNull();
+		expect(screen.queryByTestId("ssh-start-anyway")).toBeNull();
+		expect(sshStart).toHaveBeenCalledOnce();
+	});
 });

@@ -1,4 +1,7 @@
+import type { LifecycleState } from "@ceraui/rpc/schemas";
 import { setup } from "../setup.ts";
+import { getStreamLifecycleState } from "../streaming/stream-lifecycle-status.ts";
+import { isStreamLaunchPending } from "../streaming/stream-liveness.ts";
 import { carryingTracker, getCarryingLiveness } from "./carrying.ts";
 import {
 	type DisruptiveActionDecision,
@@ -93,8 +96,31 @@ export function getDisruptiveActionDecision(options?: {
 		},
 		{
 			confirmUnknown:
-				options?.confirmUnknown === true && getCarryingLiveness() === "idle",
+				options?.confirmUnknown === true && isUnknownOperatorConfirmable(),
 		},
+	);
+}
+
+// Lifecycles in which nothing is bringing a stream up or keeping one on air:
+// the session is settled, stuck reconciling, or ending one. A Start awaiting
+// its engine reads unknown too, but that stream is wanted.
+const CONFIRMABLE_LIFECYCLES: ReadonlySet<LifecycleState> = new Set([
+	"idle",
+	"reconciling",
+	"stopping",
+	"stop_failed",
+]);
+
+/**
+ * Whether the operator may go on past an unknown stream answer: only the box's
+ * own engine is unaccounted for. Client traffic still being checked and a
+ * Start still in flight keep refusing.
+ */
+function isUnknownOperatorConfirmable(): boolean {
+	return (
+		getCarryingLiveness() === "idle" &&
+		CONFIRMABLE_LIFECYCLES.has(getStreamLifecycleState()) &&
+		!isStreamLaunchPending()
 	);
 }
 

@@ -18,6 +18,25 @@ export function streamLiveness(): SessionLiveness {
 	return owner.read();
 }
 
+// Until the session binds its reader a launch may be in flight, as far as
+// anyone here can tell.
+let launches = { read: (): boolean => true };
+
+/** Bind whether a Start's launch is still in flight; returns the cleanup. */
+export function bindStreamLaunchPending(reader: () => boolean): () => void {
+	const previous = launches;
+	const binding = { read: reader };
+	launches = binding;
+	return () => {
+		if (launches === binding) launches = previous;
+	};
+}
+
+/** True while a Start's launch has not settled, whatever liveness reads. */
+export function isStreamLaunchPending(): boolean {
+	return launches.read();
+}
+
 // Interlocks that predate session liveness read `is_streaming`, which stays false
 // while a session is unconfirmed. Session ownership publishes that state here so
 // disruptive network actions stay closed without projecting a live stream.

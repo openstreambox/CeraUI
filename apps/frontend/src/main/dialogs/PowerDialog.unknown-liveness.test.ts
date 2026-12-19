@@ -178,4 +178,26 @@ describe("PowerDialog — unknown stream state", () => {
 		await view.rerender({ open: true });
 		expect(screen.queryByTestId("reboot-unknown-ask")).toBeNull();
 	});
+
+	it("ignores a refusal that arrives after the dialog was closed and reopened", async () => {
+		let refuse: (value: typeof UNKNOWN) => void = () => {};
+		rebootRpc.mockReturnValueOnce(
+			new Promise<typeof UNKNOWN>((resolve) => {
+				refuse = resolve;
+			}),
+		);
+		const view = render(PowerDialog, { props: { open: true } });
+		await confirmReboot();
+		await waitFor(() => expect(rebootRpc).toHaveBeenCalledOnce());
+
+		await view.rerender({ open: false });
+		await view.rerender({ open: true });
+		refuse(UNKNOWN);
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		await view.rerender({ open: true });
+
+		expect(screen.queryByTestId("reboot-unknown-ask")).toBeNull();
+		expect(screen.queryByTestId("reboot-anyway")).toBeNull();
+		expect(rebootRpc).toHaveBeenCalledOnce();
+	});
 });
