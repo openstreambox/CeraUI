@@ -71,6 +71,7 @@ import type { ActiveSummary } from '$lib/streaming/sourceSummary';
 import type { LinkSignal } from '$lib/types/hud';
 
 import AudioMixer from './AudioMixer.svelte';
+import { trackBondOutage } from './bond-outage.svelte';
 import CompositionCard from './CompositionCard.svelte';
 import LiveBar from './LiveBar.svelte';
 import LiveDetails from './LiveDetails.svelte';
@@ -308,13 +309,12 @@ const onStandby = $derived(
 const showSourceLost = $derived(activeSourceLost && !onStandby);
 
 // Fresh sender connection state can establish an outage; stale rates cannot.
-const allLinksDown = $derived(
-	isStreaming &&
-		!summaryMode &&
-		feed === 'fresh' &&
-		(telemetry?.links.length ?? 0) > 0 &&
-		telemetry?.active_links === 0,
+const bondOutage = trackBondOutage(
+	() => isStreaming,
+	() => optimismState === 'starting',
+	() => feed === 'fresh' && telemetry?.links.length ? telemetry.active_links : undefined,
 );
+const allLinksDown = $derived(!summaryMode && bondOutage());
 const observationLost = $derived(isStreaming && !summaryMode && feed === 'stale');
 
 const showAudioLost = $derived(isStreaming && !summaryMode && audioSourceLost);
