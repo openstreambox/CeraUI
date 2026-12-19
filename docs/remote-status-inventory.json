@@ -20613,7 +20613,7 @@
 		"packages/rpc/src/schemas/fan.schema.ts": "8f4ab6b8b302d408994350eb66089f8d0fb195e0bccfc498e2d1b333a3fde841",
 		"packages/rpc/src/schemas/logs.schema.ts": "d56584362e084a92eeb4c5d91d753a317b9f29140b4909ebc3f714e05a723038",
 		"packages/rpc/src/schemas/media-load.schema.ts": "4720073507e38b00c908a915f17560b7920e448c58dc6f6cce5a255499cdc434",
-		"packages/rpc/src/schemas/modems.schema.ts": "d8203d8cf489f603866adbe99b113c67a95006308c944784fc860fe2e6004cd7",
+		"packages/rpc/src/schemas/modems.schema.ts": "020983e19062d71f4c7425b664a318148acecb1d3bf851d1307afebe1178cb7a",
 		"packages/rpc/src/schemas/network.schema.ts": "fd3ccb0b89bd33488e52125e541f4a68ad9a6d9eaa2119769972d58bf961220e",
 		"packages/rpc/src/schemas/notifications.schema.ts": "8a44473481e1a0b9112c575b1474f1e955e5d26b3d698ea987ddab15070cced4",
 		"packages/rpc/src/schemas/radio-health.schema.ts": "6c3d104d9f42caa7bb0af332471bab940a2935e9ab297508e0474c8b5a399580",
