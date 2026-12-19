@@ -27,7 +27,7 @@ describe("buildInitialStatus — network_ingest snapshot completeness", () => {
 		// Fully-explicit deps so the cached snapshot is deterministic regardless of
 		// any global MOCK_MODE / mock-state a sibling test file left behind.
 		await refreshNetworkIngestInfo({
-			isRealDevice: async () => true,
+			canManageIngest: async () => true,
 			shouldUseMocks: () => false,
 			resolveMockSignals: () => ({
 				rtmpUnitActive: true,
@@ -53,5 +53,20 @@ describe("buildInitialStatus — network_ingest snapshot completeness", () => {
 				gateway: "srt-live-transmit",
 			},
 		});
+	});
+	test("the initial snapshot distinguishes a phone-only image without losing unknown carrying", () => {
+		const engine = setup.engine;
+		try {
+			setup.engine = "none";
+			const status = buildInitialStatus().status;
+			expect(status.phone_box).toBe(true);
+			expect(["streaming", "idle", "unknown"]).toContain(status.carrying.state);
+			expect(status.box_health).toBeArray();
+			expect(status.phone_links.sending).toBeNull();
+			setup.engine = "cerastream";
+			expect(buildInitialStatus().status.phone_box).toBe(false);
+		} finally {
+			setup.engine = engine;
+		}
 	});
 });
