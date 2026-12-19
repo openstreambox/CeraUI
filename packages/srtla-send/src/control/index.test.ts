@@ -665,17 +665,19 @@ describe("subscribeStats", () => {
 			timeoutMs: 2000,
 		});
 		const seen: Array<unknown> = [];
-		const stop = client?.subscribeStats((_snapshot, _activeLinks, _timedOutLinks, stats) => {
-			seen.push(
-				stats?.links.map((link) => ({
-					iface: link.iface,
-					ip: link.ip,
-					connected: link.connected,
-					timed_out: link.timed_out,
-					stall_gated: link.stall_gated,
-				})),
-			);
-		});
+		const stop = client?.subscribeStats(
+			(_snapshot, _activeLinks, _timedOutLinks, stats) => {
+				seen.push(
+					stats?.links.map((link) => ({
+						iface: link.iface,
+						ip: link.ip,
+						connected: link.connected,
+						timed_out: link.timed_out,
+						stall_gated: link.stall_gated,
+					})),
+				);
+			},
+		);
 		await Bun.sleep(30);
 		const stats = statsResult() as { links: Record<string, unknown>[] };
 		// The first link is registered and in rotation, the second still registering.
