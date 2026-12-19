@@ -333,8 +333,10 @@ function toggleDetails(ssid: string) {
 								<span class={cn('font-mono tabular-nums', signalTextClass(network.signal))}>
 									{network.signal}%
 								</span>
-								<span aria-hidden="true">·</span>
-								<span>{frequencyBand(network.freq)}</span>
+								{#if frequencyBand(network.freq)}
+									<span aria-hidden="true">·</span>
+									<span>{frequencyBand(network.freq)}</span>
+								{/if}
 								{#if network.active}
 									<span aria-hidden="true">·</span>
 									<span class="text-primary font-medium">{m["wifiSelector.status.connected"]()}</span>

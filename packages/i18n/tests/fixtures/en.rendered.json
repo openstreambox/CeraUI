@@ -1550,7 +1550,7 @@
 	"wifiSelector.error.authFailed": "Incorrect Password",
 	"wifiSelector.error.authFailedDescription": "The password you entered is incorrect. Please check and try again.",
 	"wifiSelector.error.connectionFailed": "Wi-Fi Connection Failed",
-	"wifiSelector.error.connectionFailedDescription": "Unable to connect to the Wi-Fi network. Please check the password and try again.",
+	"wifiSelector.error.connectionFailedDescription": "Unable to connect to the Wi-Fi network. Try again, or choose another network.",
 	"wifiSelector.hotspot.placeholderPassword": "********",
 	"wifiSelector.networks.found": "networks found",
 	"wifiSelector.scanError.description": "Couldn't refresh nearby Wi-Fi networks. Retrying automatically.",
