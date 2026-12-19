@@ -40,6 +40,8 @@ import * as orchestrator from "../modules/streaming/stream-session-orchestrator.
 import * as streaming from "../modules/streaming/streaming.ts";
 import type { EngineRuntimeState } from "../modules/streaming/streaming-backend.ts";
 import { autoStartStream } from "../modules/streaming/streamloop/autostart.ts";
+import * as streamloop from "../modules/streaming/streamloop/session.ts";
+import * as preparation from "../modules/streaming/streamloop/srtla-ip-preparation.ts";
 import * as launcher from "../modules/streaming/streamloop/start-stream.ts";
 
 const BOOT_ID = "11111111-1111-4111-8111-111111111111";
@@ -122,6 +124,14 @@ function bootingBox() {
 		spyOn(streaming, "getIsStreaming").mockImplementation(() => live),
 		spyOn(srtla, "genSrtlaIpList").mockReturnValue(["192.0.2.1"]),
 		spyOn(srtla, "resolveSrtla").mockResolvedValue("192.0.2.2"),
+		// The launch's own list of links and its watch on the networks.
+		spyOn(preparation, "prepareSrtlaIpAddresses").mockResolvedValue({
+			ok: true,
+			generation: 1,
+			changed: true,
+			sidecarPath: "/run/test/map.json",
+		}),
+		spyOn(streamloop, "followNetworkChanges").mockImplementation(() => {}),
 		spyOn(streaming, "validateConfig").mockResolvedValue({
 			pipeline: {
 				source: "test",

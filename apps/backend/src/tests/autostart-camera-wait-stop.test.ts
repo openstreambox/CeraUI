@@ -14,6 +14,8 @@ import * as wiring from "../modules/streaming/stream-reconnect-wiring.ts";
 import * as orchestrator from "../modules/streaming/stream-session-orchestrator.ts";
 import * as streaming from "../modules/streaming/streaming.ts";
 import { autoStartStream } from "../modules/streaming/streamloop/autostart.ts";
+import * as streamloop from "../modules/streaming/streamloop/session.ts";
+import * as preparation from "../modules/streaming/streamloop/srtla-ip-preparation.ts";
 import * as launcher from "../modules/streaming/streamloop/start-stream.ts";
 
 type Session = ReturnType<typeof orchestrator.createStreamSessionOrchestrator>;
@@ -37,6 +39,14 @@ function bootedBeforeTheCamera(
 	const spies = [
 		spyOn(srtla, "genSrtlaIpList").mockReturnValue(["192.0.2.1"]),
 		spyOn(srtla, "resolveSrtla").mockResolvedValue("192.0.2.2"),
+		// The launch's own list of links and its watch on the networks.
+		spyOn(preparation, "prepareSrtlaIpAddresses").mockResolvedValue({
+			ok: true,
+			generation: 1,
+			changed: true,
+			sidecarPath: "/run/test/map.json",
+		}),
+		spyOn(streamloop, "followNetworkChanges").mockImplementation(() => {}),
 		spyOn(streaming, "validateConfig").mockImplementation(async () => {
 			validating.resolve();
 			await validated.promise;
