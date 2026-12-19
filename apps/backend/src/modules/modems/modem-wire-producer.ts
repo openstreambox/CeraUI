@@ -585,7 +585,7 @@ function collectAuthoritativeSources(): ProjectedModemSource[] {
 	return sources;
 }
 
-/** When ModemManager last answered a full roster read (the lost rows' clock). */
+/** When ModemManager last answered a full roster read (monotonic milliseconds). */
 let lastAuthoritativeCycleAt: number | undefined;
 /** ModemManager is answering when a full roster read succeeded this recently. */
 const SERVICE_ANSWERING_MS = 90_000;
@@ -609,7 +609,7 @@ let rosterReadInFlight = false;
 export function noteAuthoritativeModemCycle(complete: boolean): void {
 	rosterReadInFlight = false;
 	const wasAnswering = lostModemServiceAnswering();
-	if (complete) lastAuthoritativeCycleAt = Date.now();
+	if (complete) lastAuthoritativeCycleAt = performance.now();
 	else lastAuthoritativeCycleAt = undefined;
 	// A modem whose restart wrote a network type is checked on every cycle,
 	// since a mode-only refresh produces no roster diff.
@@ -681,7 +681,7 @@ export function lostModemClaims(sources: readonly ProjectedModemSource[]): {
 function lostModemServiceAnswering(): boolean {
 	return (
 		lastAuthoritativeCycleAt !== undefined &&
-		Date.now() - lastAuthoritativeCycleAt < SERVICE_ANSWERING_MS
+		performance.now() - lastAuthoritativeCycleAt < SERVICE_ANSWERING_MS
 	);
 }
 
@@ -763,7 +763,6 @@ const lostModemRows = new LostModemRows({
 		);
 		return outcome.ok ? outcome.value : { kind: "refused", why: "guard" };
 	},
-	now: () => Date.now(),
 	schedule: (run, ms) => {
 		setTimeout(run, ms).unref?.();
 	},

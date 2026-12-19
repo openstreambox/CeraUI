@@ -60,6 +60,7 @@ import {
 	USB_RESTART_QUALIFIED_IDS,
 	type UsbRestartResult,
 	type UsbRestartTarget,
+	usbRestartClock,
 } from "./usb-modem-restart.ts";
 
 export const NOT_RESPONDING_AVAILABILITY_REASON = "modem_not_responding";
@@ -328,11 +329,15 @@ export class LostModemRows {
 /** Real restart wiring, kept apart so tests inject their own. */
 export const realLostModemRestartDeps: Pick<
 	LostModemDeps,
-	"resolveTarget" | "lastRestartAt" | "restartingSince" | "qualified"
+	"resolveTarget" | "lastRestartAt" | "restartingSince" | "qualified" | "now"
 > = {
 	resolveTarget: (ifname, stableKey) =>
 		resolveUsbRestartTarget(ifname, stableKey),
 	lastRestartAt: lastModemRestartAt,
 	restartingSince: modemRestartingSince,
 	qualified: (vidPid) => USB_RESTART_QUALIFIED_IDS.has(vidPid),
+	// The grace and the cooldowns are compared with the restart times above, so
+	// they share that clock; it is monotonic, so a wall-clock step at boot does
+	// not end the grace of a modem that is still being probed.
+	now: usbRestartClock,
 };

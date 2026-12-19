@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 
 import { PROVISIONAL_AVAILABILITY_REASON } from "../cellular/udev-provisional-cache.ts";
 import {
@@ -9,8 +9,12 @@ import {
 	LostModemRows,
 	NOT_RESPONDING_AVAILABILITY_REASON,
 	RESTARTING_AVAILABILITY_REASON,
+	realLostModemRestartDeps,
 } from "./lost-modem-rows.ts";
-import type { UsbRestartTarget } from "./usb-modem-restart.ts";
+import {
+	defaultUsbRestartDeps,
+	type UsbRestartTarget,
+} from "./usb-modem-restart.ts";
 
 const FM350 = { vendor: "Fibocom", model: "FM350-GL", vid_pid: "0e8d:7127" };
 const DELL = { vendor: "Dell", model: "DW5821e", vid_pid: "413c:81d7" };
@@ -334,5 +338,30 @@ describe("an interface with no ID_PATH at all", () => {
 		rows.read(new Set());
 		await flush();
 		expect(lookups).toEqual([]);
+	});
+});
+
+describe("a forward wall-clock step while a modem is still being probed", () => {
+	afterEach(() => setSystemTime());
+
+	test("keeps the grace on the real clock, so nothing is restarted early", async () => {
+		const { rows, lookups, restarts } = harness({
+			now: realLostModemRestartDeps.now,
+		});
+		expect(reasonOf(rows.read(claimedDell))).toBe(
+			PROVISIONAL_AVAILABILITY_REASON,
+		);
+		// The first NTP sync after a cold boot without a kept RTC.
+		setSystemTime(new Date(Date.now() + 30 * 24 * 60 * 60_000));
+		expect(reasonOf(rows.read(claimedDell))).toBe(
+			PROVISIONAL_AVAILABILITY_REASON,
+		);
+		await flush();
+		expect(lookups).toEqual([]);
+		expect(restarts).toEqual([]);
+	});
+
+	test("compares restart times on the clock they were taken on", () => {
+		expect(realLostModemRestartDeps.now).toBe(defaultUsbRestartDeps.now);
 	});
 });
