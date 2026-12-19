@@ -23,6 +23,7 @@ import {
 } from "./engine-unit-state.ts";
 import {
 	WEDGE_RELEASED_LATE,
+	WEDGE_RELEASED_SENDER_REMAINS,
 	type WedgedStop,
 	type WedgeProbe,
 } from "./stream-session-orchestrator.ts";
@@ -105,6 +106,8 @@ export type WedgeRecoveryIo = WedgeProbeIo & {
 		engine: RunningEngine,
 		current: () => boolean,
 	) => Promise<void>;
+	/** True when no sender of this device is left, owned or not. */
+	readonly senderCleared: () => boolean;
 };
 
 /** The probe and the one restart it may lead to, for the same wedged Stop. */
@@ -126,12 +129,22 @@ export function createWedgeRecovery(io: WedgeRecoveryIo): {
 			);
 			if (engine !== undefined && released !== undefined)
 				found.set(stop, { engine, released });
-			return verdict;
+			// An idle engine does not end a sender that is left over.
+			return verdict === "released" && !io.senderCleared()
+				? "sender_remains"
+				: verdict;
 		},
 		restart: async (stop) => {
 			const wedge = found.get(stop);
 			found.delete(stop);
 			if (wedge === undefined) throw new Error("engine_restart_unconfirmed");
+			// A sender left over would outlive the engine and hold the relay session.
+			// Asked again afterwards, and for a late release: only a cleared sender
+			// makes the Stop stopped.
+			const requireSenderCleared = () => {
+				if (!io.senderCleared()) throw new Error("sender_ownership_unproven");
+			};
+			requireSenderCleared();
 			// Set when an answer that proved the engine idle after all called the
 			// restart off. The restart reads it only before it ends the engine.
 			let calledOff = false;
@@ -141,9 +154,14 @@ export function createWedgeRecovery(io: WedgeRecoveryIo): {
 					return !calledOff && stop.current();
 				});
 			} catch (error) {
-				if (calledOff) throw new Error(WEDGE_RELEASED_LATE);
-				throw error;
+				if (!calledOff) throw error;
+				throw new Error(
+					io.senderCleared()
+						? WEDGE_RELEASED_LATE
+						: WEDGE_RELEASED_SENDER_REMAINS,
+				);
 			}
+			requireSenderCleared();
 		},
 	};
 }
