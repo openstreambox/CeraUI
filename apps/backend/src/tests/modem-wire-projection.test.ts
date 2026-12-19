@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-
 import { modemSchema } from "@ceraui/rpc/schemas";
 import { resolveGsmAutoconfigSupport } from "../modules/modems/gsm-autoconfig.ts";
 import { buildModemsMessage } from "../modules/modems/modem-status.ts";
@@ -27,10 +26,11 @@ import {
 } from "../modules/modems/modems-state.ts";
 import type { DongleMetadata } from "../modules/network/dongle-metadata.ts";
 import { setup } from "../modules/setup.ts";
+import { carrierSupportRows } from "../modules/system/support-export.ts";
 
 /**
- * The ten additive fields that must NOT appear on an mmcli-derived row.
- * `stable_key` is the deliberate eleventh — it IS emitted there.
+ * The additive fields that must NOT appear on an mmcli-derived row.
+ * `stable_key` is the deliberate exception — it IS emitted there.
  */
 const ADDITIVE_DETAIL_KEYS = [
 	"device_class",
@@ -41,6 +41,7 @@ const ADDITIVE_DETAIL_KEYS = [
 	"recommended_usb_mode",
 	"data_usage",
 	"firmware_revision",
+	"carrier_config",
 	"esim",
 	"cell_info",
 ] as const;
@@ -162,6 +163,41 @@ describe("modem wire projection — legacy byte-compat (mmcli path)", () => {
 		// `toEqual` proves nothing was LOST; the stringify proves nothing was
 		// ADDED and no key MOVED — a `toEqual` alone passes on a reordered object.
 		expect(entry).toEqual(legacy["7"] as WireModemEntry);
+		expect(JSON.stringify(entry)).toBe(JSON.stringify(legacy["7"]));
+	});
+
+	test("a config carrying an APN hint stays byte-identical, apn_source included", () => {
+		setup.has_gsm_autoconfig = true;
+		const base = buildModemFixture();
+		if (base.config === undefined) throw new Error("fixture has no config");
+		const modem = buildModemFixture({
+			config: {
+				...base.config,
+				autoconfig: false,
+				apn: "web",
+				username: "",
+				password: "",
+				apn_hint: {
+					source: "provider-database",
+					homeNetwork: "23217",
+					apn: "web",
+					username: "",
+					password: "",
+				},
+			},
+		});
+		setModem(7, modem);
+
+		const legacy = buildModemsMessage();
+		const projected = projectModemWire(
+			[fromMmcliModem(7, modem, { idPath: MM_NET_INTERFACE_PATH })],
+			{ hasGsmAutoconfig: true },
+		);
+
+		const entry: WireModemEntry = { ...projected.message["7"] };
+		delete entry.stable_key;
+		delete entry.port_label;
+		expect(entry.config?.apn_source).toBe("provider-database");
 		expect(JSON.stringify(entry)).toBe(JSON.stringify(legacy["7"]));
 	});
 
@@ -547,6 +583,10 @@ describe("modem wire projection — D-Bus rows", () => {
 		expect(entry.usb_mode).toBe("qmi");
 		expect(entry.recommended_usb_mode).toBe("mbim");
 		expect(entry.firmware_revision).toBe("RM520NGLAAR03A03M4G");
+		expect(entry.carrier_config).toEqual({
+			name: "ROW_Commercial",
+			revision: "0501081F",
+		});
 		expect(entry.esim).toEqual({
 			sim_type: "physical",
 			esim_status: "unknown",
@@ -654,6 +694,7 @@ describe("modem wire projection — D-Bus rows", () => {
 			"recommended_usb_mode",
 			"data_usage",
 			"firmware_revision",
+			"carrier_config",
 			"esim",
 			"cell_info",
 			"stable_key",
@@ -723,7 +764,28 @@ function buildDbusViewFixture() {
 		recommendedUsbMode: "mbim" as const,
 		dataUsage: { session_bytes: 1024, cycle_bytes: 8192 },
 		firmwareRevision: "RM520NGLAAR03A03M4G",
+		carrierConfig: { name: "ROW_Commercial", revision: "0501081F" },
 		esim: { sim_type: "physical" as const, esim_status: "unknown" as const },
 		cellInfo: { tech: "nr" as const, sinr: 12.5 },
 	};
 }
+
+describe("carrier support export adapters", () => {
+	test("mmcli and D-Bus retain masked APN presence and TAC without copying full identities", () => {
+		const mm = fromMmcliModem(7, buildModemFixture({ tac: "35175605" }));
+		const dbus = fromDbusView({
+			...buildDbusViewFixture(),
+			equipmentId: "351756051523999",
+		});
+		const rows = carrierSupportRows([mm, dbus]);
+		expect(rows[0]).toEqual({ modem: 1, apn: "[custom APN]", tac: "35175605" });
+		expect(rows[1]?.tac).toBe("35175605");
+		expect(JSON.stringify(rows)).not.toContain("351756051523999");
+		expect(JSON.stringify(rows)).not.toContain('"password"');
+		expect(
+			JSON.stringify(
+				projectModemWire([mm, dbus], { hasGsmAutoconfig: false }).message,
+			),
+		).not.toContain('"tac"');
+	});
+});
