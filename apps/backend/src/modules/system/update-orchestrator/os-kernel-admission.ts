@@ -2,7 +2,9 @@ import { chown, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
+import { readBoardUpdates } from "../board-updates.ts";
 import { readUpdateCapabilityFile } from "../update-capabilities.ts";
+import { updateChannelUrl } from "../update-channel-url.ts";
 import { selectUpdateTransport } from "../update-transport/executor.ts";
 import { updatePinController } from "../update-transport/pin.ts";
 import { kernelVersionGreater, readBootedKernel } from "./kernel-packages.ts";
@@ -14,6 +16,7 @@ import {
 } from "./kernel-state.ts";
 import { cmsSigner, fetchAsOta } from "./os-agent.ts";
 import type { OsChannelManifest } from "./os-manifest.ts";
+import { manifestSignerRefusal } from "./os-manifest-signer.ts";
 import { readRootSlots } from "./slot-status.ts";
 import {
 	decodeAuthorityUtf8,
@@ -38,20 +41,18 @@ export async function verifyKernelSidecar(
 	const signer = await verify(data, signature).catch((cause: unknown) => {
 		throw new KernelUpdateError("os_kernel_identity_unknown", { cause });
 	});
-	if (
-		signer.cn !== "CeraLive OTA Manifest Signer" ||
-		!signer.eku.includes("codeSigning") ||
-		signer.eku.includes("emailProtection") ||
-		![
-			"CN=CeraLive RAUC Intermediate CA,O=CeraLive",
-			"CN=CeraLive RAUC Bench Intermediate CA,O=CeraLive",
-		].includes(signer.issuer)
-	)
+	if (manifestSignerRefusal(signer))
 		throw new KernelUpdateError("os_kernel_identity_unknown");
 	const parsed = osKernelSidecarSchema.parse(
 		parseAuthorityJson(decodeAuthorityUtf8(data)),
 	);
 	if (parsed.board !== manifest.board || parsed.os_version !== manifest.version)
+		throw new KernelUpdateError("os_kernel_identity_unknown");
+	const policy = await readBoardUpdates();
+	if (
+		policy === null ||
+		!parsed.kernel.package.endsWith(`-ceralive-${policy?.family ?? "rk3588"}`)
+	)
 		throw new KernelUpdateError("os_kernel_identity_unknown");
 	return parsed.kernel;
 }
@@ -104,7 +105,7 @@ export async function checkPinnedOsKernelAdmission(
 		await chown(directory, file.ota_uid, -1);
 		const json = join(directory, "kernel.json");
 		const sig = join(directory, "kernel.json.sig");
-		const url = `https://images.ceralive.tv/releases/${manifest.board}/${manifest.version}/kernel.json`;
+		const url = `${await updateChannelUrl()}/releases/${manifest.board}/${manifest.version}/kernel.json`;
 		if (
 			(await deps.fetch(url, json, file.ota_uid)) &&
 			(await deps.fetch(`${url}.sig`, sig, file.ota_uid))

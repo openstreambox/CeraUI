@@ -11,7 +11,7 @@
 -->
 <script lang="ts">
 import { getLocale, m, resolveMessageKey } from '@ceraui/i18n/svelte';
-import type { UpdateCredentials, UpdateTransportSummary } from '@ceraui/rpc/schemas';
+import type { AptReachability, UpdateCredentials, UpdateTransportSummary } from '@ceraui/rpc/schemas';
 import Badge from '$lib/components/custom/Badge.svelte';
 import WifiInterfaceDetails from '$lib/components/custom/WifiInterfaceDetails.svelte';
 import { wifiObservationLabel } from '$lib/helpers/link-names';
@@ -29,10 +29,20 @@ interface Props {
 	transport: UpdateTransportSummary | null | undefined;
 	/** Absent on older backends, which renders no credentials row. */
 	credentials?: UpdateCredentials;
+	/** The last package check's address-family answer, when the device reported one. */
+	reachability?: AptReachability;
 	wifiRadioLabel?: ((ifname: string) => string | undefined) | undefined;
 }
 
-let { transport, credentials, wifiRadioLabel }: Props = $props();
+let { transport, credentials, reachability, wifiRadioLabel }: Props = $props();
+
+// Only a single-family answer is worth a line; both families answering is the
+// ordinary case. Informational, never a warning: the check still reached them.
+const reachedOver = $derived.by(() => {
+	if (reachability?.used === 'ipv4') return m['settings.updates.connection.reachedIpv4']();
+	if (reachability?.used === 'ipv6') return m['settings.updates.connection.reachedIpv6']();
+	return undefined;
+});
 
 const locale = $derived(getLocale());
 const checked = $derived(formatUpdateTime(transport?.checkedAt, locale));
@@ -42,6 +52,10 @@ const checked = $derived(formatUpdateTime(transport?.checkedAt, locale));
 	<h3 class="text-sm font-semibold" id="updates-connection-heading">{m['settings.updates.connection.title']()}</h3>
 
 	<UpdateCredentialsRow {credentials} />
+
+	{#if reachedOver}
+		<p class="text-muted-foreground px-1 text-xs" data-testid="update-connection-reached-over">{reachedOver}</p>
+	{/if}
 
 	{#if !transport}
 		<p class="text-muted-foreground px-1 text-sm" data-testid="update-connection-none">

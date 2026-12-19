@@ -15,7 +15,9 @@ import type { SlotSyncEvidence } from "./slot-sync-gate.ts";
 import {
 	isRecordedSyncFailure,
 	isRecordedSyncRefusal,
+	isTransientSyncFailure,
 	laterSyncProven,
+	slotSyncRetryDelayMs,
 	syncUnitClean,
 } from "./sync-failure-recovery.ts";
 import type { OrchestratorState } from "./types.ts";
@@ -53,6 +55,8 @@ export async function recoverFailedUpdate(
 		return false;
 	const packages = before.failureReason === "commit_unit_absent_on_resume";
 	const refusal = isRecordedSyncRefusal(before.failureReason);
+	const transient = isTransientSyncFailure(before.failureReason);
+	let retry = false;
 	if (!packages && !isRecordedSyncFailure(before.failureReason)) return false;
 	if (packages && !before.packageAttempt) return false;
 	await using lease = await port.acquireControl();
@@ -76,19 +80,19 @@ export async function recoverFailedUpdate(
 			return false;
 		if (!syncUnitClean(await port.inspectSync())) return false;
 		if (!refusal) {
-			const evidence = await port.readSyncEvidence();
-			const slots = await port.readSlots();
-			const version = await port.readVersion();
-			if (
-				!laterSyncProven({
-					evidence,
-					slots,
-					version,
+			const proof = (async () =>
+				laterSyncProven({
+					evidence: await port.readSyncEvidence(),
+					slots: await port.readSlots(),
+					version: await port.readVersion(),
 					failureAt: before.enteredAt,
 					now: port.now(),
-				})
-			)
-				return false;
+				}))();
+			// Without a later mirror a transient failure is retried, never kept:
+			// an unreadable proof must not hold it either.
+			const proven = transient ? await proof.catch(() => false) : await proof;
+			if (!proven && !transient) return false;
+			retry = !proven;
 		}
 		if (!syncUnitClean(await port.inspectSync())) return false;
 	}
@@ -109,14 +113,26 @@ export async function recoverFailedUpdate(
 		port.snapshot() !== before
 	)
 		return false;
-	const next = reduceOrchestrator(before, {
-		type: packages
-			? "COMMIT_RESUME_SETTLED_CONSISTENT"
-			: refusal
-				? "SYNC_REFUSAL_RELEASED"
-				: "SYNC_FAILURE_SUPERSEDED",
-		now: port.now(),
-	});
+	const now = port.now();
+	const next = reduceOrchestrator(
+		before,
+		retry
+			? {
+					type: "SYNC_FAILURE_RETRY_SCHEDULED",
+					now,
+					retryAt:
+						now +
+						slotSyncRetryDelayMs(before.slotSync?.consecutiveRefusals ?? 0),
+				}
+			: {
+					type: packages
+						? "COMMIT_RESUME_SETTLED_CONSISTENT"
+						: refusal
+							? "SYNC_REFUSAL_RELEASED"
+							: "SYNC_FAILURE_SUPERSEDED",
+					now,
+				},
+	);
 	port.persist(next);
 	port.adopt(next);
 	if (next.recoveredNotice) notifyUpdate(next.recoveredNotice);

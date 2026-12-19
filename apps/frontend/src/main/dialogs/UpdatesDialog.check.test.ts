@@ -241,6 +241,25 @@ describe("UpdatesDialog — a refused check names itself", () => {
 		expect(checkButton().getAttribute("aria-busy")).toBe("false");
 	});
 
+	it("says the box just restarted when only the restart hold refused it", async () => {
+		reactiveUpdateState.value = { kind: "idle" };
+		checkForUpdates.mockResolvedValueOnce({
+			success: false,
+			error: "restart_hold",
+		});
+		render(UpdatesDialog, { open: true });
+
+		await fireEvent.click(checkButton());
+
+		await waitFor(() => {
+			const reason = document.querySelector(
+				'[data-testid="update-check-refused-reason"]',
+			)?.textContent;
+			expect(reason).toContain("just restarted");
+			expect(reason).not.toContain("busy streaming or installing");
+		});
+	});
+
 	it("falls back to a generic reason when the device names none", async () => {
 		reactiveUpdateState.value = { kind: "idle" };
 		checkForUpdates.mockResolvedValueOnce({ success: false });
@@ -684,35 +703,47 @@ describe("UpdatesDialog — package failure evidence survives the OS check", () 
 });
 
 describe("UpdatesDialog — reachability is ONE muted line", () => {
-	it("names an IPv4-only answer", async () => {
-		reactiveUpdateState.value = {
-			kind: "idle",
-			checked_at: 1000,
-			reachability: { ipv4: "ok", ipv6: "no_route", used: "ipv4" },
-		};
-		const { getByTestId } = render(UpdatesDialog, { open: true });
+	// Which family answered is a connection detail: the Update connection
+	// section states it (ConnectionSection.reachedOver.test.ts), the result does not.
+	it.each([
+		["IPv4", { ipv4: "ok", ipv6: "no_route", used: "ipv4" }],
+		["IPv6", { ipv4: "blocked", ipv6: "ok", used: "ipv6" }],
+	] as const)(
+		"keeps an %s-only answer out of the result and states it under Update connection",
+		async (family, reachability) => {
+			reactiveUpdateState.value = {
+				kind: "idle",
+				checked_at: 1000,
+				reachability,
+			};
+			vi.mocked(rpc.system.getUpdateDetails).mockResolvedValueOnce({
+				slots: null,
+				os: { bootedVersion: null, staged: null, candidate: null },
+				checks: {
+					packages: {
+						lastAttemptAt: null,
+						lastSuccessAt: null,
+						nextAttemptAt: null,
+					},
+					os: { lastAttemptAt: null, lastSuccessAt: null, nextAttemptAt: null },
+				},
+				pendingCellular: null,
+				transport: null,
+			});
+			const { getByTestId, queryByTestId } = render(UpdatesDialog, {
+				open: true,
+			});
 
-		await waitFor(() => {
-			expect(getByTestId("update-reachability").textContent).toContain(
-				"IPv4 only",
-			);
-		});
-	});
-
-	it("names an IPv6-only answer", async () => {
-		reactiveUpdateState.value = {
-			kind: "idle",
-			checked_at: 1000,
-			reachability: { ipv4: "blocked", ipv6: "ok", used: "ipv6" },
-		};
-		const { getByTestId } = render(UpdatesDialog, { open: true });
-
-		await waitFor(() => {
-			expect(getByTestId("update-reachability").textContent).toContain(
-				"IPv6 only",
-			);
-		});
-	});
+			await waitFor(() => {
+				expect(queryByTestId("updates-connection")).not.toBeNull();
+			});
+			expect(queryByTestId("update-last-checked")).not.toBeNull();
+			expect(queryByTestId("update-reachability")).toBeNull();
+			const reached = getByTestId("update-connection-reached-over");
+			expect(getByTestId("updates-connection").contains(reached)).toBe(true);
+			expect(reached.textContent).toContain(`reached over ${family}`);
+		},
+	);
 
 	it("names a captive portal whichever family saw it", async () => {
 		reactiveUpdateState.value = {
@@ -753,5 +784,41 @@ describe("UpdatesDialog — reachability is ONE muted line", () => {
 			expect(queryByTestId("update-last-checked")).not.toBeNull();
 		});
 		expect(queryByTestId("update-reachability")).toBeNull();
+	});
+});
+
+// The System section's check runs the package check before the image check, so
+// beside it the package-only button says so; alone it keeps the plain label.
+describe("UpdatesDialog: the two checks say what each covers", () => {
+	it("keeps the plain label on an image with no system section", async () => {
+		reactiveUpdateState.value = { kind: "idle", checked_at: 1000 };
+		const { getByTestId, queryByTestId } = render(UpdatesDialog, {
+			open: true,
+		});
+		await waitFor(() =>
+			expect(queryByTestId("update-details-loading")).toBeNull(),
+		);
+		expect(queryByTestId("update-system-check")).toBeNull();
+		expect(getByTestId("update-packages-check").textContent?.trim()).toBe(
+			"Check for updates",
+		);
+	});
+
+	it("labels the package-only check beside the system check", async () => {
+		reactiveUpdateState.value = { kind: "idle", checked_at: 1000 };
+		vi.mocked(rpc.system.getUpdateCapabilities).mockResolvedValueOnce({
+			mode: "capable",
+			features: ["apt-all-packages", "rauc-verity-streaming"],
+		} as never);
+		const { getByTestId } = render(UpdatesDialog, { open: true });
+		await waitFor(() =>
+			expect(getByTestId("update-system-check")).not.toBeNull(),
+		);
+		expect(getByTestId("update-system-check").textContent?.trim()).toBe(
+			"Check system and packages",
+		);
+		expect(getByTestId("update-packages-check").textContent?.trim()).toBe(
+			"Check packages only",
+		);
 	});
 });
