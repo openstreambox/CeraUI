@@ -31,12 +31,14 @@
 //
 // `get-capabilities` is the additive method #9 on the published
 // `CerastreamClient` surface. A `schema_version` skew is informational only
-// (additive within `cerastream-ipc/1`, mirroring `probeEngine`): it warns and
-// flags the response, never throws.
+// (additive within `cerastream-ipc/1`, mirroring `probeEngine`): it is logged,
+// flags the response only when the engine is newer, and never throws.
 
 import {
 	type CaptureCap,
 	type CerastreamClient,
+	CerastreamConnectionError,
+	CerastreamTimeoutError,
 	type ConnectOptions,
 	connect,
 	type GetCapabilitiesResult,
@@ -56,14 +58,21 @@ import {
 	isEngineControlLoss,
 	reportEngineControlLoss,
 } from "./engine-control-loss.ts";
+import {
+	classifyEngineSchemaSkew,
+	forgetEngineSchemaSkew,
+	observeEngineSchema,
+	skewMayHideCapabilities,
+} from "./engine-schema-skew.ts";
 
 /**
  * The capability snapshot the UI consumes. It is the engine's
  * {@link GetCapabilitiesResult} plus the freshness flags the UI renders:
  *  - `engineUnavailable` — the snapshot is NOT live (cached or minimal).
  *  - `engineStarting` — there has been no live snapshot this run (minimal only).
- *  - `schemaVersionMismatch` — the engine reported a different `schema_version`
- *    than the bindings; additive-only, the data is still served.
+ *  - `schemaVersionMismatch` — the engine reported a `schema_version` newer
+ *    than the bindings (or one that does not parse), so some engine fields may
+ *    be stripped; the data is still served. An older engine is not flagged.
  */
 export type CapabilitiesResult = Omit<
 	GetCapabilitiesResult,
@@ -147,6 +156,7 @@ export function beginCapabilitiesEpoch(): void {
 /** Retain display data while revoking evidence from a retired engine connection. */
 export function invalidateCapabilities(): void {
 	beginCapabilitiesEpoch();
+	forgetEngineSchemaSkew();
 	if (lastCapabilities !== undefined)
 		lastCapabilities = { ...lastCapabilities, engineUnavailable: true };
 }
@@ -373,12 +383,19 @@ function foldDeviceModes(
  * Best-effort `device_modes` resolution: a failed/throwing `list-devices` NEVER
  * blocks the capability broadcast — it is logged and `device_modes` is omitted.
  */
+/** `fetchEngineDevices` was not queried: the last scan still stands. */
+const DEVICES_NOT_QUERIED = Symbol("devices-not-queried");
+
 async function resolveDeviceModes(
 	deps: CapabilitiesServiceDeps,
-): Promise<Record<string, DeviceModeGroup> | undefined> {
+): Promise<
+	Record<string, DeviceModeGroup> | undefined | typeof DEVICES_NOT_QUERIED
+> {
 	try {
 		const devices = await deps.fetchEngineDevices();
-		return devices === undefined ? undefined : foldDeviceModes(devices);
+		return devices === undefined
+			? DEVICES_NOT_QUERIED
+			: foldDeviceModes(devices);
 	} catch (err) {
 		if (isEngineControlLoss(err)) throw err;
 		deps.logger.warn(
@@ -396,6 +413,7 @@ let lastKnownGood: GetCapabilitiesResult | undefined;
 /** Drop the cached snapshot. Test seam + a hook for an engine-incompatible boot. */
 export function clearCapabilitiesCache(): void {
 	capabilityEpoch += 1;
+	forgetEngineSchemaSkew();
 	acceptedCapabilityEpoch = undefined;
 	lastKnownGood = undefined;
 	lastTransports = [...BASE_TRANSPORTS];
@@ -417,6 +435,17 @@ function retainedCapabilities(): CapabilitiesResult {
 			transports: [...BASE_TRANSPORTS],
 		}
 	);
+}
+
+/**
+ * The acquired client's own capability answer, kept local: nothing is published
+ * to the shared snapshot, so a caller authorizing a request to this client acts
+ * on this client's word only. Throws like the underlying read.
+ */
+export async function readSessionCapabilities(
+	client: CerastreamClient,
+): Promise<GetCapabilitiesResult> {
+	return (await defaultFetchEngineCapabilities(client)).caps;
 }
 
 /** Read the acquired client's capabilities without closing it or scanning devices. */
@@ -457,15 +486,14 @@ export async function getCapabilities(
 			transports,
 			network_embedded_audio: networkEmbeddedAudio,
 		} = await deps.fetchEngineCapabilities();
-		const mismatch = schemaVersion !== deps.bindingsSchemaVersion;
-		if (mismatch) {
-			// Additive-only within the protocol major (ADR-0002): warn + flag, but
-			// still serve — degrading, never crashing, on version skew.
-			deps.logger.warn(
-				"capabilities: engine schema_version differs from bindings; degrading (additive-only, informational)",
-				{ engine: schemaVersion, bindings: deps.bindingsSchemaVersion },
-			);
-		}
+		// Additive-only within the protocol major (ADR-0002): log, but still
+		// serve — degrading, never crashing, on version skew. Only a skew that
+		// can hide engine capabilities (a newer, different-major or unparsable
+		// engine schema) is flagged to the UI. An older engine's newer features
+		// are gated on its own `features` tokens.
+		const mismatch = skewMayHideCapabilities(
+			classifyEngineSchemaSkew(schemaVersion, deps.bindingsSchemaVersion),
+		);
 		// Speak kbps everywhere downstream: the engine may report the bitrate range
 		// in bps, so normalize it once here — the single unit-conversion seam.
 		const caps: GetCapabilitiesResult = {
@@ -478,8 +506,19 @@ export async function getCapabilities(
 				),
 			},
 		};
-		const deviceModes = await resolveDeviceModes(deps);
+		const resolvedModes = await resolveDeviceModes(deps);
 		if (!current() || epoch !== capabilityEpoch) return retainedCapabilities();
+		// A read that skips list-devices (a session client's refresh) keeps the
+		// modes the last scan found instead of erasing them.
+		const deviceModes =
+			resolvedModes === DEVICES_NOT_QUERIED
+				? lastCapabilities?.device_modes
+				: resolvedModes;
+		// Only a read from the current connection may speak for its schema.
+		observeEngineSchema(deps.logger, {
+			engine: schemaVersion,
+			bindings: deps.bindingsSchemaVersion,
+		});
 		lastKnownGood = caps;
 		lastTransports = deriveTransports(transports);
 		lastNetworkEmbeddedAudio = networkEmbeddedAudio;
@@ -497,6 +536,12 @@ export async function getCapabilities(
 		return lastCapabilities;
 	} catch (err) {
 		if (!current() || epoch !== capabilityEpoch) return retainedCapabilities();
+		// No engine connection now; the next one reports its skew afresh.
+		if (
+			err instanceof CerastreamConnectionError ||
+			err instanceof CerastreamTimeoutError
+		)
+			forgetEngineSchemaSkew();
 		if (lastKnownGood) {
 			deps.logger.warn(
 				"capabilities: engine unavailable; serving last-known-good snapshot",

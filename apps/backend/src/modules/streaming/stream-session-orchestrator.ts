@@ -18,7 +18,10 @@ import {
 
 import { logger } from "../../helpers/logger.ts";
 import type { StreamStartUpdateAdmission } from "../system/update-orchestrator/runtime.ts";
-import type { StreamStopCause } from "./armed-stream-marker.ts";
+import {
+	RESTORATION_UNKNOWN_DEADLINE_MS,
+	type StreamStopCause,
+} from "./armed-stream-marker.ts";
 import {
 	AUTHORITY_STOP_BACKSTOP_MS,
 	answerStopWithin,
@@ -119,6 +122,19 @@ export type StreamStartRequest = {
 	/** Fence for intent accepted before the request reaches this owner. */
 	readonly admissionCurrent?: () => boolean;
 	readonly onAdmitted?: () => void;
+	/**
+	 * The caller says what a failed start means (the connection restart and
+	 * the reconnect window): its retries and terminal failure are logged and
+	 * recorded, but raise no start notice.
+	 */
+	readonly quietTerminalFailure?: boolean;
+	/**
+	 * Asked once more at the admission point, after any wait for a link
+	 * teardown: false refuses the start as cancelled. For a caller whose start
+	 * stops being wanted for its own reasons (restoration, when a reconnect
+	 * window took over meanwhile).
+	 */
+	readonly stillWanted?: () => boolean;
 };
 
 export type StreamSessionSnapshot = {
@@ -190,6 +206,22 @@ export type StreamSessionOrchestratorDeps = {
 	readonly queryRuntime: () => Promise<EngineRuntimeState>;
 	readonly onRuntimeObserved?: () => void;
 	readonly hasRuntimeObservation?: () => boolean;
+	/** Reconciliation may retain only a session whose sender we still own. */
+	readonly canReconcileStreaming?: (generation: number | undefined) => boolean;
+	/** False while a sender this backend does not own is, or may be, present. */
+	readonly senderAdmissionSafe?: () => boolean;
+	readonly canReconcileIdle?: () => boolean;
+	/**
+	 * True while a child of this backend's stream session is still running. An
+	 * authoritative engine idle then retires it through the session cleanup
+	 * before the lifecycle may read idle, so no owned sender is orphaned and no
+	 * later Start runs beside it.
+	 */
+	readonly ownedSessionRemains?: () => boolean;
+	/** Mirrors `streamLiveness() === "unknown"` for interlocks outside the session. */
+	readonly setLivenessUnconfirmed?: (unconfirmed: boolean) => void;
+	/** Engine-session evidence protects the marker, without claiming media adoption. */
+	readonly protectUnownedEngineSession?: () => void;
 	readonly seedLifecycleState?: (state: LifecycleState) => void;
 	readonly setLifecycleState?: (
 		state: LifecycleState,
@@ -226,9 +258,21 @@ export type StreamSessionOrchestratorDeps = {
 	readonly pendingGateRemainingMs?: () => number;
 	readonly retryPolicy?: RetryPolicy;
 	readonly now?: () => number;
+	/**
+	 * How long after a control-connection loss the lost generation's own
+	 * session may still be Stopped automatically; defaults to the one-shot
+	 * restoration window.
+	 */
+	readonly lossStopWindowMs?: number;
 	readonly suppressionContext?: () => SuppressionContext;
-	readonly reportRetry?: (diagnostic: StartRetryDiagnostic) => void;
-	readonly reportTerminalFailure?: (diagnostic: StartRetryDiagnostic) => void;
+	readonly reportRetry?: (
+		diagnostic: StartRetryDiagnostic,
+		options?: { readonly notify?: boolean },
+	) => void;
+	readonly reportTerminalFailure?: (
+		diagnostic: StartRetryDiagnostic,
+		options?: { readonly notify?: boolean },
+	) => void;
 	/** A launch could not reach the engine (see `runStartWithRetry`). */
 	readonly onEngineUnavailable?: () => void;
 	/**
@@ -272,6 +316,29 @@ export type StreamSessionOrchestratorDeps = {
 	 */
 	readonly admitLifecycle?: () => LifecycleAdmission;
 	/**
+	 * A dead-bearer reconnect's link teardown (`lifecycle-admission.ts`). Every
+	 * origin waits it out rather than failing, because no start origin retries
+	 * a refusal; the hold is bounded and no new one begins while a Start waits.
+	 * After `budgetMs` the Start goes on to admission, which refuses it with
+	 * `modem_transition_active` if the interlock is somehow still held.
+	 */
+	readonly linkTeardown?: {
+		/** Resolves when the current teardown releases; undefined when none holds. */
+		readonly settled: () => Promise<void> | undefined;
+		/** Blocks new teardowns until the returned function runs. */
+		readonly beginWait: () => () => void;
+		readonly budgetMs: number;
+	};
+	/** Confirm the shutdown block before any media launch effect. */
+	/** Last admission step, in the same tick as the launch. False when the OTA
+	 * marker would still read carrying-only beside it; the Start is then
+	 * refused like unavailable shutdown protection and gives that owner back. */
+	readonly claimLaunchMarker?: () => boolean;
+	readonly ensureShutdownProtection?: (
+		current: () => boolean,
+		signal?: AbortSignal,
+	) => boolean | Promise<boolean>;
+	/**
 	 * The modem-mutation replay barrier, wired at the production singleton for
 	 * the same process-wide-state reason as `admitLifecycle`.
 	 *
@@ -307,7 +374,51 @@ export type StreamSessionOrchestratorDeps = {
 	 */
 	readonly markStreamingForOta?: (() => boolean) | (() => void);
 	readonly unmarkStreamingForOta?: (() => boolean) | (() => void);
+	/**
+	 * Every commit to streaming, launched or adopted: the sentinel becomes the
+	 * stream's whatever it said before. `markStreamingForOta` alone runs once
+	 * per protection and may already have run for an unknown answer.
+	 */
+	readonly confirmStreamingForOta?: (() => boolean) | (() => void);
+	/**
+	 * True while the sentinel holds a carrying line an earlier backend process
+	 * left and nothing here has confirmed it. Engine silence is not idle on its
+	 * own; with that line it is, once heard on {@link SILENT_WITNESS_QUERIES}
+	 * separate queries, because a running engine session reports its status.
+	 */
+	readonly awaitsIdleWitness?: () => boolean;
+	/**
+	 * True when a session left unconfirmed (`reconciling` or `stop_failed`,
+	 * after a lost engine connection, a Stop the engine did not confirm, or a
+	 * boot that found the stream's marker) ran on an engine process that is
+	 * gone: production reads that the engine running now started after the
+	 * stream's marker was last dated (every Start dispatch and every commit to
+	 * streaming touch it). A restarted cerastream sends no status while idle,
+	 * so without this every query stays `unknown` and the device shows a dead
+	 * stream as live until an operator Stop. With it, a stricter form of the
+	 * carrying-line witness applies: asked again for each of the two queries,
+	 * each query silent and followed by the engine's valid answer naming no
+	 * session (an answer that reports nothing, or a stopped unit, does not
+	 * count); the idle commit still needs no unsupervised `srtla_send` and
+	 * none of this process's encoder-session processes left.
+	 */
+	readonly silenceSettlesUnconfirmed?: () => Promise<boolean>;
+	/**
+	 * True only when the engine provably has no process (its unit is stopped,
+	 * failed or waiting to restart, with no main process). Asked only while an
+	 * inherited line waits and the engine could not be heard, so an engine
+	 * that stays down does not hold the line, and every update, until reboot.
+	 */
+	readonly engineStopped?: () => Promise<boolean>;
 };
+
+/**
+ * Separate engine queries, each silent or finding no engine process, that
+ * confirm an inherited carrying line. One query waits 2.5 s and a running
+ * session reports status about every 2 s, so two give more than two of its
+ * periods.
+ */
+export const SILENT_WITNESS_QUERIES = 2;
 
 type ActiveAttempt = {
 	readonly attemptId: string;
@@ -316,6 +427,7 @@ type ActiveAttempt = {
 	launchAdmitted: boolean;
 	/** The facts of the Stop that cancelled this Start. */
 	cancelFacts?: StopFacts;
+	shutdownAdmission?: AbortController | undefined;
 	cancelStop?: Promise<boolean>;
 	cancelRetryWait?: () => void;
 	/** The cancelling Stop's restart claim, granted at this Start's Idle. */
@@ -384,6 +496,15 @@ export type StreamSessionOrchestrator = {
 		event: Extract<EventParams, { type: "status" }>,
 	) => void;
 };
+
+/** `promise`, or `ms` elapsing, whichever comes first; the timer never outlives it. */
+function settledWithin(promise: Promise<void>, ms: number): Promise<void> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const elapsed = new Promise<void>((resolve) => {
+		timer = setTimeout(resolve, Math.max(0, ms));
+	});
+	return Promise.race([promise, elapsed]).finally(() => clearTimeout(timer));
+}
 
 export function createStreamSessionOrchestrator(
 	deps: StreamSessionOrchestratorDeps,
@@ -459,6 +580,20 @@ export function createStreamSessionOrchestrator(
 		confirmation: "restart_required",
 	} as const satisfies StopResult;
 	const lossRetirement = () => stream.loss?.retirement;
+	// The generation this process launched and then retired locally after its
+	// control connection was lost. Its engine session is this process's own,
+	// even though the retirement ended the sender that carried it.
+	let lossRetiredGeneration: number | undefined;
+	// When that loss was retired. The Stop it authorizes is bounded by the
+	// one-shot restoration window: later evidence of a streaming session no
+	// longer shows the same session, so it stays protected.
+	// Set once the local retirement has settled: the Stop it guards can only run
+	// after it, so a slow sender exit must not use up the window. Monotonic, so a
+	// clock step at boot neither extends nor ends it.
+	let lossRetiredAt: number | undefined;
+	const now = deps.now ?? (() => performance.now());
+	const lossStopWindowMs =
+		deps.lossStopWindowMs ?? RESTORATION_UNKNOWN_DEADLINE_MS;
 	const stopDeadlineMs = deps.stopDeadlineMs ?? STOP_DEADLINE_MS;
 	const reconfigureDeadlineMs =
 		deps.reconfigureDeadlineMs ?? RECONFIGURE_DEADLINE_MS;
@@ -757,12 +892,35 @@ export function createStreamSessionOrchestrator(
 				return { result: "busy", attemptId, reason: "change_settling" };
 		}
 
+		// A link teardown is waited out within its budget. Asked again after
+		// every wake; the loop's last ask, the end of the wait and the admission
+		// below run with no await between them, so a new teardown cannot slip in.
+		// No teardown: no await at all.
+		const teardown = deps.linkTeardown;
+		if (teardown?.settled() !== undefined) {
+			const endWait = teardown.beginWait();
+			// Monotonic: an NTP step at boot must not end the wait early.
+			const deadline = performance.now() + teardown.budgetMs;
+			try {
+				for (
+					let pending = teardown.settled();
+					pending !== undefined && performance.now() < deadline;
+					pending = teardown.settled()
+				)
+					await settledWithin(pending, deadline - performance.now());
+			} finally {
+				endWait();
+			}
+		}
+
 		if (!currentIntent())
 			return { result: "cancelled", attemptId, stopCause: "operator" };
 		if (inputSwitchPending())
 			return { result: "busy", attemptId, reason: "change_settling" };
 		// The caller's own fence is not necessarily a Stop.
 		if (request.admissionCurrent?.() === false)
+			return { result: "cancelled", attemptId };
+		if (request.stillWanted?.() === false)
 			return { result: "cancelled", attemptId };
 		if (
 			ownership.state !== "idle" ||
@@ -784,10 +942,11 @@ export function createStreamSessionOrchestrator(
 		// A cut Start retires once its lease is free; a profile restart waits for that.
 		const retirement = Promise.withResolvers<void>();
 		const ticket = { attemptId, retired: retirement.promise };
+		const admittedOrRefused = async (): Promise<SessionStartResult> =>
+			refuseUnownedSender(attemptId) ??
+			(await admittedStart(ticket, request, currentIntent));
 		if (admitLifecycle === undefined)
-			return await admittedStart(ticket, request, currentIntent).finally(
-				retirement.resolve,
-			);
+			return await admittedOrRefused().finally(retirement.resolve);
 
 		const admission = admitLifecycle();
 		if (!admission.admitted) {
@@ -808,10 +967,21 @@ export function createStreamSessionOrchestrator(
 				),
 			};
 		}
-		return await releasingLease(admission.lease, () =>
-			admittedStart(ticket, request, currentIntent),
-		).finally(retirement.resolve);
+		return await releasingLease(admission.lease, admittedOrRefused).finally(
+			retirement.resolve,
+		);
 	};
+
+	/**
+	 * The census is an admission check, consulted after the lifecycle interlock so
+	 * forwarding and modem transitions keep their own answers. It refuses only this
+	 * Start: the lifecycle and shutdown protection are left as they are, because a
+	 * name match is not evidence about this backend's session.
+	 */
+	const refuseUnownedSender = (attemptId: string): StartResult | undefined =>
+		deps.senderAdmissionSafe?.() === false
+			? refuseStart(attemptId, "start_invalid", "sender_ownership_unproven")
+			: undefined;
 
 	/**
 	 * The lease is released on EVERY exit of the admission — including a throw —
@@ -841,6 +1011,9 @@ export function createStreamSessionOrchestrator(
 		stopRecord = undefined;
 		newStream();
 		deps.clearStopOutcome?.();
+		// Only an admitted Start replaces the lost session; a refused or busy one
+		// leaves its recovery record alone.
+		lossRetiredGeneration = undefined;
 		const attempt: ActiveAttempt = {
 			attemptId,
 			generation: owner.generation,
@@ -872,7 +1045,33 @@ export function createStreamSessionOrchestrator(
 				if (failure !== undefined)
 					return { result: "failed", attemptId, failure };
 			}
+			attempt.shutdownAdmission = new AbortController();
+			const protectionResult = deps.ensureShutdownProtection?.(
+				() => !attempt.cancelled && active === attempt && ownership.owns(owner),
+				attempt.shutdownAdmission.signal,
+			);
+			const shutdownProtected =
+				typeof protectionResult === "object"
+					? await protectionResult
+					: protectionResult;
+			if (attempt.cancelled || active !== attempt || !ownership.owns(owner))
+				return cancelledStart(attempt);
+			if (shutdownProtected === false || deps.claimLaunchMarker?.() === false) {
+				// A refused marker claim gives back the owner this Start introduced.
+				if (shutdownProtected !== false) attempt.shutdownAdmission.abort();
+				return {
+					result: "failed",
+					attemptId,
+					failure: typedStartFailure(
+						attemptId,
+						"params",
+						"start_invalid",
+						"Shutdown protection is unavailable. Please try again.",
+					),
+				};
+			}
 			attempt.launchAdmitted = true;
+			attempt.shutdownAdmission = undefined;
 		} finally {
 			if (
 				!attempt.launchAdmitted &&
@@ -931,9 +1130,12 @@ export function createStreamSessionOrchestrator(
 				if (active !== attempt) return;
 				try {
 					switch (rollback?.kind) {
-						case "legacy-dispatched":
-							await stopWithinDeadline(attempt.generation);
+						case "legacy-dispatched": {
+							const stopping = stopWithinDeadline(attempt.generation);
+							rollback.timeoutStop?.(stopping);
+							await stopping;
 							break;
+						}
 						case "transaction":
 							await rollback.run();
 							break;
@@ -970,10 +1172,22 @@ export function createStreamSessionOrchestrator(
 				? { suppressionContext: deps.suppressionContext }
 				: {}),
 			...(deps.reportRetry !== undefined
-				? { reportRetry: deps.reportRetry }
+				? {
+						reportRetry:
+							request.quietTerminalFailure === true
+								? (diagnostic: StartRetryDiagnostic) =>
+										deps.reportRetry?.(diagnostic, { notify: false })
+								: deps.reportRetry,
+					}
 				: {}),
 			...(deps.reportTerminalFailure !== undefined
-				? { reportTerminalFailure: deps.reportTerminalFailure }
+				? {
+						reportTerminalFailure:
+							request.quietTerminalFailure === true
+								? (diagnostic: StartRetryDiagnostic) =>
+										deps.reportTerminalFailure?.(diagnostic, { notify: false })
+								: deps.reportTerminalFailure,
+					}
 				: {}),
 			...(deps.onEngineUnavailable !== undefined
 				? { onEngineUnavailable: deps.onEngineUnavailable }
@@ -1104,13 +1318,57 @@ export function createStreamSessionOrchestrator(
 		if (capture.parked !== undefined) releaseParked(capture.parked);
 	};
 
+	/**
+	 * The engine ended the session itself while our own session children still
+	 * run. Retire them through the single cleanup owner (their handles, never a
+	 * name), then settle idle. A failed retirement stays unknown and protected so
+	 * an operator Stop remains the recovery.
+	 */
+	const retireOwnedSession = async (
+		owner: SessionOwner,
+	): Promise<LifecycleState> => {
+		reconciliationEpoch += 1;
+		try {
+			await stopWithinDeadline(active?.generation ?? ownership.generation);
+		} catch (error) {
+			logger.warn("owned stream processes outlived an idle engine", {
+				reason: error instanceof Error ? error.message : "stop_failed",
+			});
+			return ownership.state;
+		}
+		if (
+			!ownership.launchPending &&
+			ownership.owns(owner) &&
+			ownership.commit(owner, "idle", "idle")
+		) {
+			active = undefined;
+			newStream();
+		}
+		return ownership.state;
+	};
+
 	const noteEngineStatus = (
 		event: Extract<EventParams, { type: "status" }>,
 	): void => {
 		applyEnds.retry();
 		if (event.state === "idle" && event.streaming === false) {
+			// On an authority peer an Idle frame is not Idle evidence unless vacant.
+			const authority = deps.streamAuthority?.() === true;
+			// A confirmed idle engine has no lost session left to Stop.
+			if (!authority || event.vacant === true) lossRetiredGeneration = undefined;
+			if (deps.canReconcileIdle?.() === false) {
+				ownership.protect();
+				if (
+					["idle", "streaming", "reconciling", "stop_failed"].includes(
+						ownership.state,
+					)
+				)
+					ownership.commit(ownership.capture(), "reconciling", "unknown");
+				clearEngineTransition();
+				return;
+			}
 			// On an authority peer an Idle frame starts release observation, not Idle.
-			if (hold() !== undefined || deps.streamAuthority?.() === true) {
+			if (hold() !== undefined || authority) {
 				if (hold() !== undefined) void reconcileStopHold(() => true);
 				else observeRelease();
 				clearEngineTransition();
@@ -1125,7 +1383,10 @@ export function createStreamSessionOrchestrator(
 				!ownership.launchPending
 			) {
 				const owner = ownership.invalidate();
-				if (
+				if (deps.ownedSessionRemains?.() === true) {
+					if (ownership.commit(owner, "reconciling", "unknown"))
+						void retireOwnedSession(owner);
+				} else if (
 					transition("reconciling") &&
 					ownership.commit(owner, "idle", "idle")
 				) {
@@ -1205,6 +1466,13 @@ export function createStreamSessionOrchestrator(
 		lost.loss = loss;
 		finishLegacyApply(lost);
 		deps.onStreamStopped?.("engine_loss");
+		// Only a session this process launched is its own to Stop later; a lost
+		// observation-only socket proves no local session.
+		lossRetiredGeneration =
+			active?.launchAdmitted === true && active.generation === owner.generation
+				? owner.generation
+				: undefined;
+		lossRetiredAt = undefined;
 		const retirement = deps.retireRuntime?.(owner.generation);
 		if (retirement !== undefined) loss.retirement = retirement;
 		try {
@@ -1212,6 +1480,7 @@ export function createStreamSessionOrchestrator(
 			loss.cleaned = true;
 		} finally {
 			delete loss.retirement;
+			lossRetiredAt = now();
 			if (stream === lost) {
 				// A parked explicit Stop still belongs to the operator, not to recovery.
 				clearEngineTransition();
@@ -1222,6 +1491,7 @@ export function createStreamSessionOrchestrator(
 
 	/** A press's effects, before any await: every Stop already admitted becomes the person's. */
 	const noteStop = (cause: StreamStopCause): void => {
+		lossRetiredGeneration = undefined;
 		if (cause === "operator") {
 			noteOperatorStopIntent();
 			for (const facts of [
@@ -1467,6 +1737,7 @@ export function createStreamSessionOrchestrator(
 			active.claimRestart = claimRestart;
 			active.cancelRetryWait?.();
 			if (!active.launchAdmitted) {
+				active.shutdownAdmission?.abort();
 				const idle = ownership.invalidate();
 				if (transition("idle")) {
 					active = undefined;
@@ -1563,6 +1834,10 @@ export function createStreamSessionOrchestrator(
 			ownership.state !== "stop_failed"
 		)
 			return ownership.state;
+		// Read before this reconcile commits `reconciling` itself: from a
+		// confirmed `idle` or `streaming`, silence keeps proving nothing.
+		const unconfirmed =
+			ownership.state === "reconciling" || ownership.state === "stop_failed";
 		const owner = ownership.invalidate();
 		if (
 			!preserveProjectedIdle &&
@@ -1575,45 +1850,77 @@ export function createStreamSessionOrchestrator(
 		const ownsObservation = () =>
 			current() && currentIntent() && ownership.owns(owner);
 		currentObservation = ownsObservation;
+		const superseded = () =>
+			epoch !== reconciliationEpoch ||
+			!ownsObservation() ||
+			cleanup.pending ||
+			lossRetirement() !== undefined ||
+			flight() !== undefined;
 		runtimeObservations++;
-		let runtimeState: EngineRuntimeState;
+		let runtimeState: EngineRuntimeState = "unknown";
+		// Asked again for every query: each one must come from an engine that
+		// started after the stream's marker was last dated.
+		const engineReplaced = async (): Promise<boolean> =>
+			unconfirmed &&
+			deps.silenceSettlesUnconfirmed !== undefined &&
+			(await deps.silenceSettlesUnconfirmed().catch(() => false)) &&
+			!superseded();
 		try {
-			runtimeState = await withRuntimeObservationOwner(
-				{
-					current: ownsObservation,
-					uncertainStatus: ownership.protect,
-					quarantine: (target) =>
-						retainQuarantine({ cause: undefined, authority: true, target }),
-					adopt: (binding) => {
-						if (
-							binding !== undefined &&
-							stream.live?.binding?.instance === binding.instance &&
-							stream.live.binding.id === binding.id &&
-							stream.loss === undefined
-						)
-							return;
-						// Retire before delivering the new binding's first capture/Apply frame.
-						active = undefined;
-						newStream();
-						stream.live = { binding };
-						adopted = true;
+			for (let silentQueries = 0; ; ) {
+				let silent = false;
+				let emptySnapshot = false;
+				runtimeState = await withRuntimeObservationOwner(
+					{
+						current: ownsObservation,
+						uncertainStatus: ownership.protect,
+						quarantine: (target) =>
+							retainQuarantine({ cause: undefined, authority: true, target }),
+						adopt: (binding) => {
+							if (
+								binding !== undefined &&
+								stream.live?.binding?.instance === binding.instance &&
+								stream.live.binding.id === binding.id &&
+								stream.loss === undefined
+							)
+								return;
+							// Retire before delivering the new binding's first capture/Apply frame.
+							active = undefined;
+							newStream();
+							stream.live = { binding };
+							adopted = true;
+						},
+						silent: (proof) => {
+							silent = true;
+							emptySnapshot = proof === "empty_snapshot";
+						},
 					},
-				},
-				deps.queryRuntime,
-			).catch(() => "unknown" as const);
+					deps.queryRuntime,
+				).catch(() => "unknown" as const);
+				if (runtimeState !== "unknown" || superseded()) break;
+				if (deps.awaitsIdleWitness?.() === true) {
+					const noSession =
+						silent ||
+						((await deps.engineStopped?.().catch(() => false)) === true &&
+							!superseded());
+					if (!noSession) break;
+				} else if (!emptySnapshot || !(await engineReplaced())) {
+					// Beside the stream's own marker only a replaced engine's valid
+					// answer naming no session counts: no stopped-unit shortcut and
+					// no answer that reports nothing.
+					break;
+				}
+				if (++silentQueries < SILENT_WITNESS_QUERIES) continue;
+				runtimeState = "idle";
+				break;
+			}
 		} finally {
 			runtimeObservations--;
 			if (currentObservation === ownsObservation)
 				currentObservation = undefined;
 		}
-		if (
-			epoch !== reconciliationEpoch ||
-			!ownsObservation() ||
-			cleanup.pending ||
-			lossRetirement() !== undefined ||
-			flight() !== undefined
-		)
-			return ownership.state;
+		if (superseded()) return ownership.state;
+		// A confirmed idle engine has no lost session left to Stop.
+		if (runtimeState === "idle") lossRetiredGeneration = undefined;
 		// A passive boot probe yields to Go Live, but a current engine answer
 		// (including a frame that required protection) still settles normally.
 		if (
@@ -1623,6 +1930,42 @@ export function createStreamSessionOrchestrator(
 		)
 			return ownership.state;
 		if (runtimeState !== "unknown") deps.onRuntimeObserved?.();
+		if (
+			runtimeState === "streaming" &&
+			deps.canReconcileStreaming?.(active?.generation) === false
+		) {
+			// A session this same process launched and retired after losing its
+			// control connection is ours to Stop: the retirement ended its sender,
+			// so it carries nothing. Stopping it (the cause stays engine_loss, so
+			// an armed marker survives) lets restoration relaunch it, as before
+			// the retirement existed. A restarted process has no such record and
+			// still keeps the session protected below.
+			if (
+				lossRetiredAt !== undefined &&
+				now() - lossRetiredAt > lossStopWindowMs
+			)
+				lossRetiredGeneration = undefined;
+			if (
+				lossRetiredGeneration !== undefined &&
+				lossRetiredGeneration === owner.generation &&
+				deps.canReconcileIdle?.() !== false
+			) {
+				lossRetiredGeneration = undefined;
+				return await retireOwnedSession(owner);
+			}
+			// The engine can retain a session after its sender dies. Keep the
+			// inhibitor and require an explicit Stop; never launch a replacement.
+			ownership.protect();
+			deps.protectUnownedEngineSession?.();
+			deps.setStreamingStatus(false);
+			return ownership.state;
+		}
+		if (runtimeState === "idle" && deps.canReconcileIdle?.() === false) {
+			ownership.protect();
+			return ownership.state;
+		}
+		if (runtimeState === "idle" && deps.ownedSessionRemains?.() === true)
+			return await retireOwnedSession(owner);
 		if (
 			runtimeState !== "unknown" &&
 			ownership.commit(owner, runtimeState, runtimeState)
@@ -1919,7 +2262,16 @@ export function createStreamSessionOrchestrator(
 		// Every other rollback_failed is the engine telling us it gave up and went
 		// Idle (the `teardown_timeout` escalation is the canonical case). This is
 		// a genuine stream-end that never routes through stop() — clear the OTA
-		// sentinel here too.
+		// sentinel here too. Our own surviving children, or a sender we cannot
+		// account for, keep it unconfirmed: the reconcile that follows retires
+		// the former or keeps protection for the latter.
+		if (
+			deps.ownedSessionRemains?.() === true ||
+			deps.canReconcileIdle?.() === false
+		) {
+			ownership.commit(ownership.capture(), "reconciling", "unknown");
+			return ownership.state;
+		}
 		if (ownership.commit(ownership.capture(), "idle", "idle"))
 			active = undefined;
 		return ownership.state;

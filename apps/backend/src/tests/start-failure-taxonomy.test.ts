@@ -246,6 +246,72 @@ describe("classifyStartFailure — table over every known failure site", () => {
 		expect(warnings.length).toBe(1);
 	});
 
+	test("an SRT handshake timeout is the receiver not answering, not an engine fault", () => {
+		const message =
+			"internal engine error: transport connect: SRT connect failed (reason 16)";
+		expect(
+			classifyStartFailure(
+				"start-rpc",
+				new CerastreamRpcError(-32603, message, "cerastream.internal"),
+				"att_srt",
+			),
+		).toMatchObject({
+			class: "receiver_unreachable",
+			code: -32603,
+			message,
+			retriable: false,
+		});
+	});
+
+	test("the same text in another phase or under another code keeps its own class", () => {
+		const message =
+			"internal engine error: transport connect: SRT connect failed (reason 16)";
+		expect(
+			classifyStartFailure(
+				"params",
+				new CerastreamRpcError(-32602, message, "cerastream.params.invalid"),
+				"att_params",
+			).class,
+		).toBe("start_invalid");
+		expect(
+			classifyStartFailure(
+				"connect",
+				new CerastreamRpcError(-32603, message, "cerastream.internal"),
+				"att_connect",
+			).class,
+		).toBe("engine_internal");
+		expect(
+			classifyStartFailure(
+				"start-rpc",
+				new CerastreamRpcError(
+					-32602,
+					`invalid params: ${message}`,
+					"cerastream.params.invalid",
+				),
+				"att_quoted",
+			).class,
+		).toBe("start_invalid");
+	});
+
+	test.each([
+		"SRT connect failed (reason 1000)",
+		"SRT connect failed (reason 1)",
+		"SRT connect failed (reason 160)",
+		"SRT connect failed (reason 16) after retry",
+	])("another SRT connect failure (%s) stays engine_internal", (detail) => {
+		expect(
+			classifyStartFailure(
+				"start-rpc",
+				new CerastreamRpcError(
+					-32603,
+					`internal engine error: transport connect: ${detail}`,
+					"cerastream.internal",
+				),
+				"att_srt_other",
+			).class,
+		).toBe("engine_internal");
+	});
+
 	test("an engine RPC code outside the known table falls to engine_internal", () => {
 		const failure = classifyStartFailure(
 			"start-rpc",
