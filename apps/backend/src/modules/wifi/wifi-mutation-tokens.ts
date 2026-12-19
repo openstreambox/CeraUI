@@ -31,7 +31,8 @@
   A token is released when the work it covers has settled, not when the RPC
   handler returns: a join that the handler answered early holds its token until
   the join's NetworkManager work has ended. Switching Wi-Fi roaming off holds
-  one until its locks are off the radios.
+  one until its locks are off the radios, those an earlier start left included,
+  or until it has given up on them.
 
   Nothing here changes what a command does, and nothing refuses or delays one.
   The tokens are read by code that must not act on a radio while a person or

@@ -24,8 +24,9 @@ still does that.
   work ends; `beginOperatorChange` in `wifi.ts` until the operator's choice is
   recorded, which happens after the lock is released; hotspot reconfiguration
   until its transaction ends; a hotspot start's profile prune; switching
-  Wi-Fi roaming off (`roaming-off`) until its locks are off the radios. The
-  roaming code leaves that source out of its own snapshot
+  Wi-Fi roaming off (`roaming-off`) until its locks are off the radios, or it
+  has given up on them. That includes a sweep of what an earlier start left,
+  also one that the start itself began. The roaming code leaves that source out of its own snapshot
   (`wifiMutationSnapshot("roaming-off")`), or its sweep would wait for itself.
 - **A hotspot activation awaiting confirmation** (`registerPendingConfirmation`)
   holds `hotspot-activation` until it is confirmed, given up (including a

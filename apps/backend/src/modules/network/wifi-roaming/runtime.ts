@@ -536,6 +536,8 @@ let current: ObserverRuntime | null = null;
 /** Where the running observer keeps its files. */
 let currentDir = WIFI_ROAMING_RUN_DIR;
 let sweep: ReturnType<typeof createLeftoverSweep> | null = null;
+/** A sweep being started: the file is still being read. */
+let sweepStart: Promise<void> | null = null;
 let session: () => StreamSession | undefined = () => undefined;
 
 /** The stall watch arms only on a stream that runs. */
@@ -558,10 +560,21 @@ export function wifiRoamingRunning(): boolean {
 /**
  * Locks of ours that an earlier backend left here are taken off. Which radios
  * and access points is written to the journal in /run only, which is 0600.
+ * Returns once the sweep is started, not once it is over.
  */
-export async function sweepLeftovers(
+export function sweepLeftovers(
 	dir = WIFI_ROAMING_RUN_DIR,
 	steerIo: (dir: string) => SteerIo = defaultSteerIo,
+): Promise<void> {
+	sweepStart ??= startSweep(dir, steerIo).finally(() => {
+		sweepStart = null;
+	});
+	return sweepStart;
+}
+
+async function startSweep(
+	dir: string,
+	steerIo: (dir: string) => SteerIo,
 ): Promise<void> {
 	if (sweep !== null || !(await leftoversOnFile(dir))) return;
 	logger.info("wifi-roaming: taking off locks an earlier start left");
@@ -585,6 +598,9 @@ export async function sweepLeftovers(
 	});
 }
 
+/** How often roaming was switched off. A start that waited reads it again. */
+let switchOffs = 0;
+
 /** Start the observer when the runtime config asks for it. */
 export async function initWifiRoaming(
 	config: WifiRoamingConfig | undefined,
@@ -593,8 +609,11 @@ export async function initWifiRoaming(
 ): Promise<void> {
 	if (current) return;
 	const blocker = roamingBlocker(config, twoRadioEnabled);
+	const before = switchOffs;
 	const moving = config?.level === "steer" || config?.level === "rescue";
 	if (blocker !== null || !moving) await sweepLeftovers(dir);
+	// Switched off meanwhile: the switch-off found nothing running to end.
+	if (switchOffs !== before) return;
 	if (blocker === "off") return;
 	if (blocker !== null) {
 		logger.warn(`wifi-roaming: observer not started: ${blocker}`);
@@ -660,21 +679,28 @@ export async function initWifiRoaming(
 
 /**
  * The level was set to off in a running backend. A lock of ours comes off once
- * its radio is not in an attempt, for up to 40 s; nothing else is touched. A
- * no-op when nothing runs, and when it is on its way already.
+ * its radio is not in an attempt, for up to 40 s; nothing else is touched.
+ * With nothing running there is nothing to end.
  *
  * Before boot has asked the engine what the stream is, steering has not run a
  * round and its end reaches no radio. What an earlier start left is then swept
  * as at a start with level off, once boot has asked.
+ *
+ * Settles once no sweep runs any more either, this one or one that the start
+ * began and did not wait for: until then our locks may still be on a radio.
  */
 export async function turnOffWifiRoaming(): Promise<void> {
+	switchOffs++;
 	const runtime = current;
-	if (runtime === null) return;
-	logger.info("wifi-roaming: switched off");
-	const early = !isStreamReconcileHoldReleased();
-	await runtime.flagOff();
-	if (current === runtime) current = null;
-	if (early && current === null) await sweepLeftovers(currentDir);
+	if (runtime !== null) {
+		logger.info("wifi-roaming: switched off");
+		const early = !isStreamReconcileHoldReleased();
+		await runtime.flagOff();
+		if (current === runtime) current = null;
+		if (early && current === null) await sweepLeftovers(currentDir);
+	}
+	await sweepStart;
+	await sweep?.done;
 }
 
 /** Stop the observer and drain its round in flight; a no-op when off. */
