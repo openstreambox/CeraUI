@@ -527,13 +527,20 @@ test.each([
 
 		expect(await launch).toMatchObject({ result: "failed" });
 		expect(engineCalls(h, "stop")).toHaveLength(1);
-		// After a timeout the engine may still answer: its own state settles this.
-		if (error instanceof CerastreamTimeoutError) {
-			expect(h.view().state).toBe("reconciling");
-			await h.settledIdle;
+		if (error instanceof CerastreamRpcError) {
+			expect(h.view()).toMatchObject({ engine: "idle", state: "idle" });
+			return;
 		}
+		// An answer that is not the engine's own leaves the Start's answer owed:
+		// the engine may still open its session, so its idle settles nothing.
+		await Bun.sleep(20);
 		expect(engineCalls(h, "stop")).toHaveLength(1);
-		expect(h.view()).toMatchObject({ engine: "idle", state: "idle" });
+		expect(h.view()).toMatchObject({
+			engine: "idle",
+			state: "reconciling",
+			marked: true,
+		});
+		expect(h.session.streamLiveness()).toBe("unknown");
 	},
 );
 

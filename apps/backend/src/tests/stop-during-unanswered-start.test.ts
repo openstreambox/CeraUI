@@ -400,13 +400,19 @@ for (const deadline of [true, false])
 		// The engine is stopped all the same, but its "idle" proves nothing.
 		expect(s.peer.stops().length).toBeGreaterThan(0);
 		expect(s.session.snapshot().state).toBe("reconciling");
-		// Once that launch is over, the next press ends whatever did open.
+		// The answer stays owed after that launch is over: the next press still
+		// writes its Stop, but the engine's "idle" proves nothing either.
 		await Bun.sleep(30);
-		expect(await s.session.stop("operator")).toEqual({ result: "stopped" });
-		expect(s.session.snapshot().state).toBe("idle");
+		const stops = s.peer.stops().length;
+		expect(await s.session.stop("operator")).toMatchObject({
+			result: "stop_failed",
+		});
+		expect(s.peer.stops().length).toBeGreaterThan(stops);
+		expect(s.session.snapshot().state).not.toBe("idle");
+		expect(s.session.streamLiveness()).toBe("unknown");
 	});
 
-test("a Stop whose Start lost its answer reports a failure, and the next press works", async () => {
+test("a Stop whose Start lost its answer reports a failure, and so does the next press", async () => {
 	const s = await heldStart("legacy-success");
 	await s.dispatched;
 	const stopping = s.session.stop("operator");
@@ -420,8 +426,13 @@ test("a Stop whose Start lost its answer reports a failure, and the next press w
 	await s.starting;
 	expect(s.peer.stops()).toHaveLength(1);
 	expect(s.session.snapshot().state).not.toBe("idle");
-	expect(await s.session.stop("operator")).toEqual({ result: "stopped" });
-	expect(s.session.snapshot().state).toBe("idle");
+	expect(await s.session.stop("operator")).toEqual({
+		result: "stop_failed",
+		reason: "release_unproven",
+		confirmation: "unconfirmed",
+	});
+	expect(s.peer.stops()).toHaveLength(2);
+	expect(s.session.snapshot().state).not.toBe("idle");
 });
 
 for (const cause of [
@@ -493,7 +504,7 @@ test("a failed deadline cleanup sends no Stop once it has answered", async () =>
 });
 
 for (const deadline of [true, false])
-	test(`the engine is observed once a launch whose answer was lost ${deadline ? "at the launch deadline" : "on its own timeout"} is over`, async () => {
+	test(`the engine is observed once a launch whose answer was lost ${deadline ? "at the launch deadline" : "on its own timeout"} is over, and its idle proves nothing`, async () => {
 		let reads = 0;
 		const s = await heldStart("legacy-success", {
 			deps: {
@@ -512,7 +523,8 @@ for (const deadline of [true, false])
 		await Bun.sleep(20);
 
 		expect(reads).toBe(1);
-		expect(s.session.snapshot().state).toBe("idle");
+		expect(s.session.snapshot().state).toBe("reconciling");
+		expect(s.session.streamLiveness()).toBe("unknown");
 	});
 
 for (const bound of ["launch deadline", "Start's own phase deadline"] as const)
@@ -579,6 +591,9 @@ test("recovery never takes a Stop whose Start lost its answer for a release", as
 	expect(s.session.snapshot().state).not.toBe("idle");
 	// The engine answered that Stop, so it is not wedged either.
 	expect([probes, restarts]).toEqual([0, 0]);
-	expect(await s.session.stop("operator")).toEqual({ result: "stopped" });
-	expect(s.session.snapshot().state).toBe("idle");
+	expect(await s.session.stop("operator")).toMatchObject({
+		result: "stop_failed",
+		reason: "release_unproven",
+	});
+	expect(s.session.snapshot().state).not.toBe("idle");
 });

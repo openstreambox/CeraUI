@@ -173,14 +173,14 @@ for (const rollbackAcknowledged of [true, false]) {
 			expect(h.view().engine).toBe(rollbackAcknowledged ? "idle" : "streaming");
 			expect(h.view().state).toBe("reconciling");
 			expect(h.view().marked).toBe(true);
-			// The observation that follows settles it from the engine's own status.
+			// The engine's own idle status settles nothing either: the Start's
+			// answer is still owed, so it may yet open its session.
 			await flushEvidence();
 			if (rollbackAcknowledged) h.status(h.clients.length - 1, false);
 			await flushEvidence();
-			expect(h.view().state).toBe(
-				rollbackAcknowledged ? "idle" : "reconciling",
-			);
-			expect(h.view().marked).toBe(!rollbackAcknowledged);
+			expect(h.view().state).toBe("reconciling");
+			expect(h.view().marked).toBe(true);
+			expect(h.session.streamLiveness()).toBe("unknown");
 		} finally {
 			h.dispose();
 		}

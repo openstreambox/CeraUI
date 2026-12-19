@@ -1,0 +1,374 @@
+/*
+  A legacy Start whose answer the box no longer has.
+
+  A legacy engine (no lifecycle authority) can answer a Stop or a runtime query
+  "idle" and still open the session of a Start it was sent earlier. While that
+  Start's answer is owed, no idle from the engine that took it settles the box:
+  not after the launch is retired, not after a Stop, not on the reconnect path.
+  Only the Start's own answer, the engine reporting a session, or a different
+  engine process (a new instance id) ends the debt.
+*/
+
+import { describe, expect, test } from "bun:test";
+import {
+	CerastreamConnectionError,
+	CerastreamRpcError,
+	CerastreamTimeoutError,
+	STATUS_SNAPSHOT_FEATURE,
+} from "@ceralive/cerastream";
+import type { StopFacts } from "../modules/streaming/authority-stop.ts";
+import { CerastreamBackend } from "../modules/streaming/cerastream-backend.ts";
+import { createLaunchTransaction } from "../modules/streaming/launch-transaction.ts";
+import { createStreamSessionOrchestrator } from "../modules/streaming/stream-session-orchestrator.ts";
+import type { EngineRuntimeState } from "../modules/streaming/streaming-backend.ts";
+import { confirmUnownedEngineStop } from "../modules/streaming/streamloop/stop-evidence.ts";
+
+const config = {
+	max_br: 8000,
+	srt_latency: 2000,
+	balancer: "adaptive",
+	pipeline: "test",
+};
+const target = {
+	pipeline: "test",
+	host: "127.0.0.1",
+	port: 9000,
+	streamid: "test",
+};
+
+const dropped = () =>
+	new CerastreamConnectionError("control connection lost", undefined, "lost");
+const timedOut = () => new CerastreamTimeoutError("start", 10_000);
+const refused = () =>
+	new CerastreamRpcError(-32000, "start refused", undefined, 1);
+/** The pinned SDK's guard before the write: no Start byte left the box. */
+const notWritten = () =>
+	new CerastreamConnectionError(
+		"control connection is not open",
+		undefined,
+		"closed",
+	);
+
+/**
+ * A legacy engine behind the real backend and orchestrator. Its first Start is
+ * dispatched and answered only by `failStart`; the first `stopDrops` Stops
+ * lose their connection; the runtime query reads `observed`. `restart` gives
+ * it a new process, with that id on every later hello.
+ */
+const legacyEngine = (
+	instance: string | undefined,
+	options: { readonly stopDrops?: number } = {},
+) => {
+	let current = instance;
+	let streaming = false;
+	let stops = 0;
+	let observed: EngineRuntimeState = "idle";
+	let facts: StopFacts | undefined;
+	let expire: (() => void) | undefined;
+	let firstStart = true;
+	const dispatched = Promise.withResolvers<void>();
+	const answer = Promise.withResolvers<never>();
+	const backend = new CerastreamBackend({
+		getConfig: () => config,
+		touchStreamMarker: () => {},
+		onEngineUnreachable: () => {},
+		connect: async () => {
+			const id = current;
+			return {
+				hello: {
+					schema_version: "0.1.0",
+					...(id !== undefined && { instance_id: id }),
+				},
+				getCapabilities: async () => ({
+					features: id !== undefined ? [STATUS_SNAPSHOT_FEATURE] : [],
+				}),
+				listSwitchTargets: async () => ({ switch_targets: [] }),
+				subscribeEvents: async (
+					params: { snapshot?: boolean },
+					onEvent: (event: unknown) => void,
+				) => {
+					if (params.snapshot)
+						onEvent({
+							type: "status",
+							state: observed === "streaming" ? "streaming" : "idle",
+							streaming: observed === "streaming",
+							seq: 1,
+							snapshot: true,
+						});
+					return { close() {} };
+				},
+				start: async () => {
+					if (!firstStart) return { session_id: "s2", state: "streaming" };
+					firstStart = false;
+					dispatched.resolve();
+					return answer.promise;
+				},
+				stop: async () => {
+					if (++stops <= (options.stopDrops ?? 0)) throw dropped();
+					return { state: "idle" };
+				},
+				close: async () => {},
+			};
+		},
+	} as never);
+	const session = createStreamSessionOrchestrator({
+		createAttemptId: () => crypto.randomUUID(),
+		setStreamingStatus: (value) => {
+			streaming = value;
+		},
+		getStreamingStatus: () => streaming,
+		queryRuntime: async () => observed,
+		latestEngineInstance: () => backend.latestEngineInstance(),
+		retryPolicy: {
+			maxAttempts: 1,
+			attemptTimeoutMs: 10_000,
+			totalBudgetMs: 10_000,
+			baseDelayMs: 1,
+			maxDelayMs: 1,
+		},
+		scheduleLaunchDeadline: (callback) => {
+			expire ??= callback;
+			return 0;
+		},
+		cancelLaunchDeadline: () => {},
+		stopRuntime: async (_generation, confirmUnknown, request) => {
+			if (request?.recoverAdmission)
+				return backend.settleStop(request, async () => {});
+			facts = request?.facts;
+			return new Promise<void>((resolve, reject) => {
+				const finish = async (
+					outcome: { ok: true } | { ok: false; error: unknown },
+				) => {
+					if (facts !== undefined) facts.swept = true;
+					if (outcome.ok) resolve();
+					else reject(outcome.error);
+				};
+				if (
+					!backend.stop(
+						() => finish({ ok: true }),
+						(error) => finish({ ok: false, error }),
+						undefined,
+						facts,
+					)
+				)
+					confirmUnownedEngineStop(
+						finish,
+						{
+							query: async () => observed,
+							stop: backend.stop.bind(backend),
+							confirmStop: backend.confirmStop.bind(backend),
+						},
+						() => confirmUnknown,
+						request ?? {},
+					);
+			});
+		},
+	});
+	const starting = () =>
+		session.start({
+			origin: "ui",
+			launch: ({ attemptId }) =>
+				backend.start(
+					config as never,
+					target,
+					createLaunchTransaction(attemptId),
+				),
+		});
+	return {
+		session,
+		backend,
+		starting,
+		dispatched: dispatched.promise,
+		failStart: (error: unknown) => answer.reject(error),
+		expire: () => expire?.(),
+		/** A new engine process; the box reads its hello on the next connect. */
+		restart: async (next: string | undefined) => {
+			current = next;
+			await backend.reconcileRuntimeState().catch(() => {});
+		},
+		observe: (state: EngineRuntimeState) => {
+			observed = state;
+		},
+		stops: () => stops,
+	};
+};
+
+type Engine = ReturnType<typeof legacyEngine>;
+
+const startAgain = (engine: Engine) =>
+	engine.session.start({ origin: "ui", launch: async () => {} });
+
+/** How the Start's answer goes missing after it was dispatched. */
+const VARIANTS = {
+	"dropped after the write": async (engine: Engine) => {
+		engine.failStart(dropped());
+	},
+	"timed out": async (engine: Engine) => {
+		engine.failStart(timedOut());
+	},
+	"cut by the launch deadline": async (engine: Engine) => {
+		// The launch is retired while the request is still out; the client's
+		// own timeout ends it later.
+		engine.expire();
+		await Bun.sleep(10);
+		engine.failStart(timedOut());
+	},
+} as const;
+type Variant = keyof typeof VARIANTS;
+
+/** The paths on which base forgot the owed answer. */
+const PATHS = {
+	/** The launch fails on its own; its rollback Stop loses its socket too. */
+	"automatic rollback": async (engine: Engine, variant: Variant) => {
+		const first = engine.starting();
+		await engine.dispatched;
+		await VARIANTS[variant](engine);
+		expect((await first).result).toBe("failed");
+	},
+	/** An operator presses Stop while the Start is out. */
+	"operator Stop during dispatch": async (engine: Engine, variant: Variant) => {
+		const first = engine.starting();
+		await engine.dispatched;
+		const stopping = engine.session.stop("operator");
+		await Bun.sleep(2);
+		await VARIANTS[variant](engine);
+		expect((await stopping).result).toBe("stop_failed");
+		await first;
+	},
+} as const;
+type Path = keyof typeof PATHS;
+
+const pathOptions = (path: Path) =>
+	path === "automatic rollback" ? { stopDrops: 1 } : {};
+
+/** Every way the box could take the engine's idle for a release. */
+const expectHeld = async (engine: Engine) => {
+	expect(await engine.session.reconcile()).not.toBe("idle");
+	await engine.session.reconcileLostSession(() => true);
+	expect(engine.session.snapshot().state).not.toBe("idle");
+	expect(engine.session.streamLiveness()).toBe("unknown");
+	expect((await startAgain(engine)).result).toBe("busy");
+	expect(await engine.session.stop("operator")).toMatchObject({
+		result: "stop_failed",
+	});
+	expect(engine.session.snapshot().state).not.toBe("idle");
+	expect((await startAgain(engine)).result).toBe("busy");
+};
+
+describe("a legacy Start whose answer is lost", () => {
+	for (const path of Object.keys(PATHS) as Path[])
+		for (const variant of Object.keys(VARIANTS) as Variant[])
+			for (const instance of ["engine-1", undefined])
+				test(`${path}, ${variant}: the same engine's idle never settles it (${instance ?? "unnamed"})`, async () => {
+					const engine = legacyEngine(instance, pathOptions(path));
+					await PATHS[path](engine, variant);
+					await Bun.sleep(10);
+					await expectHeld(engine);
+				});
+
+	test("a Stop that cut the Start and lost its own socket leaves it owed", async () => {
+		const engine = legacyEngine("engine-1", { stopDrops: 1 });
+		const first = engine.starting();
+		await engine.dispatched;
+		const stopping = engine.session.stop("operator");
+		engine.failStart(dropped());
+		expect((await stopping).result).toBe("stop_failed");
+		await first;
+		await expectHeld(engine);
+	});
+});
+
+describe("who answered last decides", () => {
+	/** `[Start peer, hellos after it]`, and whether the debt ends. */
+	const CASES = [
+		["engine-1", ["engine-1"], false],
+		[undefined, [undefined], false],
+		["engine-1", [undefined], false],
+		[undefined, ["engine-2"], true],
+		["engine-1", ["engine-2"], true],
+		// An unnamed Stop peer does not block a named replacement after it.
+		["engine-1", [undefined, "engine-2"], true],
+	] as const;
+	for (const [start, hellos, clears] of CASES)
+		test(`Start on ${start ?? "unnamed"}, then ${hellos.map((h) => h ?? "unnamed").join(" then ")}: ${clears ? "released" : "still owed"}`, async () => {
+			const engine = legacyEngine(start, { stopDrops: 1 });
+			await PATHS["operator Stop during dispatch"](
+				engine,
+				"dropped after the write",
+			);
+			for (const hello of hellos) {
+				await engine.restart(hello);
+				// Each reconnect reads the engine's hello.
+				await engine.session.reconcileLostSession(() => true);
+				await engine.session.reconcile();
+			}
+			if (!clears) {
+				await expectHeld(engine);
+				return;
+			}
+			expect(await engine.session.stop("operator")).toEqual({
+				result: "stopped",
+			});
+			expect(engine.session.snapshot().state).toBe("idle");
+			expect((await startAgain(engine)).result).toBe("started");
+		});
+
+	test("a replacement after the automatic rollback releases the held reconcile", async () => {
+		const engine = legacyEngine("engine-1", { stopDrops: 1 });
+		await PATHS["automatic rollback"](engine, "dropped after the write");
+		expect(await engine.session.reconcile()).not.toBe("idle");
+		await engine.restart("engine-2");
+		await engine.session.reconcileLostSession(() => true);
+		await engine.session.reconcile();
+		expect(engine.session.snapshot().state).toBe("idle");
+		expect((await startAgain(engine)).result).toBe("started");
+	});
+});
+
+describe("an answered Start owes nothing", () => {
+	for (const [how, error] of [
+		["refused by the engine", refused],
+		["proved never written", notWritten],
+	] as const)
+		test(`${how}: the engine's idle settles as before`, async () => {
+			const engine = legacyEngine(undefined);
+			const first = engine.starting();
+			await engine.dispatched;
+			engine.failStart(error());
+			expect((await first).result).toBe("failed");
+			await engine.session.reconcile();
+			expect(engine.session.snapshot().state).toBe("idle");
+			expect((await startAgain(engine)).result).toBe("started");
+		});
+
+	test("an operator Stop that waited for a refused Start answers stopped", async () => {
+		const engine = legacyEngine("engine-1");
+		const first = engine.starting();
+		await engine.dispatched;
+		const stopping = engine.session.stop("operator");
+		await Bun.sleep(2);
+		engine.failStart(refused());
+		expect(await stopping).toEqual({ result: "stopped" });
+		await first;
+		expect(engine.session.snapshot().state).toBe("idle");
+		expect((await startAgain(engine)).result).toBe("started");
+	});
+
+	for (const path of Object.keys(PATHS) as Path[])
+		test(`${path}: a session the engine reports settles the debt and is protected`, async () => {
+			const engine = legacyEngine(undefined, pathOptions(path));
+			await PATHS[path](engine, "timed out");
+			expect(await engine.session.reconcile()).not.toBe("idle");
+			// The owed Start opened after all.
+			engine.observe("streaming");
+			expect(await engine.session.reconcile()).not.toBe("idle");
+			expect(engine.session.streamLiveness()).toBe("streaming");
+			// Now an explicit Stop ends it, and its idle is a real one.
+			engine.observe("idle");
+			expect(await engine.session.stop("operator")).toEqual({
+				result: "stopped",
+			});
+			expect(engine.session.snapshot().state).toBe("idle");
+			expect((await startAgain(engine)).result).toBe("started");
+		});
+});

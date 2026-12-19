@@ -96,6 +96,8 @@ interface FakeClientOptions {
 	readonly subscribeGate?: Promise<void>;
 	/** The engine schema the fake reports in `hello`. */
 	readonly schemaVersion?: string;
+	/** The engine process id the fake reports in `hello`, if any. */
+	readonly instanceId?: string;
 	/** What `listSwitchTargets` does; an empty answer by default. */
 	readonly roundTrip?: () => Promise<ListSwitchTargetsResult>;
 }
@@ -130,6 +132,9 @@ function makeFakeClient(options: FakeClientOptions = {}): FakeClientHarness {
 			protocol: "cerastream-ipc/1",
 			schema_version: options.schemaVersion ?? "test",
 			engine_version: "test",
+			...(options.instanceId === undefined
+				? {}
+				: { instance_id: options.instanceId }),
 		},
 		start: async (params) => {
 			calls.push({ op: "start", params });
@@ -475,7 +480,8 @@ describe("CerastreamBackend behavioural contract", () => {
 			startGate: deadStart.promise,
 			stopGate: deadStop.promise,
 		});
-		const recovered = makeFakeClient();
+		// The engine that comes back is a new process and says so.
+		const recovered = makeFakeClient({ instanceId: "restarted" });
 		const bridgeH = makeBridge();
 		const config: RuntimeConfig = { ...STREAM_CONFIG };
 		let connections = 0;
@@ -484,7 +490,8 @@ describe("CerastreamBackend behavioural contract", () => {
 				connections += 1;
 				if (connections === 1) return dead.client;
 				if (connections === 2) throw new Error("engine_restart_window");
-				if (connections === 3) return makeFakeClient().client;
+				if (connections === 3)
+					return makeFakeClient({ instanceId: "restarted" }).client;
 				return recovered.client;
 			},
 			connectOptions: {},
@@ -508,6 +515,7 @@ describe("CerastreamBackend behavioural contract", () => {
 				streaming = next;
 			},
 			getStreamingStatus: () => streaming,
+			latestEngineInstance: () => backend.latestEngineInstance(),
 			stopRuntime: (generation) =>
 				new Promise<void>((resolve, reject) => {
 					if (!backend.stop(resolve, reject)) resolve();

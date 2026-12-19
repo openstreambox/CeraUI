@@ -81,6 +81,7 @@ import { retirementState, retirementStep } from "./stop-retirement-state.ts";
 import {
 	type ConfirmedLaunchSource,
 	type LaunchRollback,
+	type StartPeer,
 	type StartRequestEnd,
 	withStreamLaunchOwnership,
 } from "./stream-launch-ownership.ts";
@@ -130,6 +131,7 @@ export type StreamLaunchContext = {
 	readonly noteStartSent?: (
 		ended: Promise<StartRequestEnd>,
 		stopPreceded: () => boolean,
+		peer: StartPeer,
 	) => void;
 	readonly confirmSource?: (source: ConfirmedLaunchSource) => void;
 	readonly acceptProfile?: (profile: StreamProfile) => void;
@@ -254,6 +256,12 @@ export type StreamSessionOrchestratorDeps = {
 	) => Promise<void>;
 	/** True while the backend holds a stream negotiated with `lifecycle-authority`. */
 	readonly streamAuthority?: () => boolean;
+	/**
+	 * The instance id of the engine the box last connected to, undefined when
+	 * that hello named none. A different named instance proves the engine a
+	 * legacy Start was written to is gone.
+	 */
+	readonly latestEngineInstance?: () => string | undefined;
 	/** The stream a Stop admitted now may write to. */
 	readonly stopTarget?: () => BoundStream | undefined;
 	/** A person's press joined the running Stop: its flight writes `operator`. */
@@ -708,10 +716,56 @@ function waitForModemHoldChange(
 	});
 }
 
+/** A legacy Start on the wire, keyed to the engine it was written to. */
+type OwedStart = {
+	readonly instance: string | undefined;
+	readonly ended: Promise<StartRequestEnd>;
+};
+
 export function createStreamSessionOrchestrator(
 	deps: StreamSessionOrchestratorDeps,
 ): StreamSessionOrchestrator {
-	const ownership = createSessionOwnership(deps);
+	/**
+	 * Legacy Starts whose answer the box does not have. The engine each was
+	 * written to may still open its session, so no Idle that engine reports
+	 * proves the device free. Each is set when the Start is written and outlives
+	 * its launch and every Stop; only its answer, a session the engine reports,
+	 * or a named engine other than the Start's peer ends it.
+	 */
+	const owedStarts = new Set<OwedStart>();
+	/** An idle commit was held back by an owed Start since the last one ended. */
+	let idleHeldByOwedStart = false;
+	/** Whether an owed Start still holds idle; prunes the ones a replacement ended. */
+	const startOwed = (): boolean => {
+		const latest = deps.latestEngineInstance?.();
+		for (const owed of owedStarts)
+			if (latest !== undefined && latest !== owed.instance)
+				owedStarts.delete(owed);
+		if (owedStarts.size === 0) idleHeldByOwedStart = false;
+		return owedStarts.size > 0;
+	};
+	const ownership = createSessionOwnership(deps, startOwed, () => {
+		idleHeldByOwedStart = true;
+	});
+	/** The answer came: an idle it held may be read from the engine again. */
+	const answerOwedStart = (owed: OwedStart): void => {
+		if (!owedStarts.delete(owed)) return;
+		const held = idleHeldByOwedStart;
+		if (startOwed() || !held || ownership.state !== "reconciling") return;
+		void Promise.resolve().then(() => reconcile());
+	};
+	/** The engine reports a session: no owed Start can open one beside it. */
+	const sessionAnswersOwedStarts = (): void => {
+		owedStarts.clear();
+		idleHeldByOwedStart = false;
+	};
+	/** How the owed answers ended, once all have; undefined when none is owed. */
+	const owedStartAnswers = (): Promise<StartRequestEnd> | undefined =>
+		startOwed()
+			? Promise.all([...owedStarts].map((owed) => owed.ended)).then((ends) =>
+					ends.includes("lost") ? "lost" : "refused",
+				)
+			: undefined;
 	let active: ActiveAttempt | undefined;
 	let reconciliationEpoch = 0;
 	let runtimeObservations = 0;
@@ -1323,7 +1377,8 @@ export function createStreamSessionOrchestrator(
 			hold() !== undefined ||
 			cleanup.pending ||
 			flight() !== undefined ||
-			ownership.launchPending
+			ownership.launchPending ||
+			startOwed()
 		)
 			return { result: "busy", attemptId };
 
@@ -1564,10 +1619,19 @@ export function createStreamSessionOrchestrator(
 						if (rollback.kind === "legacy-dispatched")
 							attempt.unansweredStart = settled.promise;
 					},
-					noteStartSent: (ended, stopPreceded) => {
+					noteStartSent: (ended, stopPreceded, peer) => {
 						attempt.unansweredStart = settled.promise;
 						startRequest = ended;
 						stopPrecededAnswer = stopPreceded;
+						// An authority peer's Stop names the attempt; a legacy Start stays
+						// owed past this launch until its answer or a replacement.
+						if (!peer.authority) {
+							const owed: OwedStart = { instance: peer.instance, ended };
+							owedStarts.add(owed);
+							void ended.then((end) => {
+								if (end !== "lost") answerOwedStart(owed);
+							});
+						}
 						void ended.then((end) => {
 							requestEnd = end;
 							if (startRequest === ended) startEnd = end;
@@ -2193,7 +2257,7 @@ export function createStreamSessionOrchestrator(
 				);
 	};
 
-	const press = (
+	const pressUnchecked = (
 		cause: StreamStopCause,
 		claimRestart?: ClaimRestart,
 	): {
@@ -2276,6 +2340,33 @@ export function createStreamSessionOrchestrator(
 			authority: facts.authority,
 			admitted: facts,
 		};
+	};
+	/**
+	 * No press answers `stopped` while a legacy Start's answer is owed. Presses
+	 * that join one flight share one answer, so the guarded flight is kept per
+	 * flight.
+	 */
+	const guardedFlights = new WeakMap<
+		Promise<StopResult>,
+		Promise<StopResult>
+	>();
+	const press: typeof pressUnchecked = (cause, claimRestart) => {
+		const pressed = pressUnchecked(cause, claimRestart);
+		let guarded = guardedFlights.get(pressed.flight);
+		if (guarded === undefined) {
+			guarded = pressed.flight.then(
+				(result): StopResult =>
+					result.result === "stopped" && startOwed()
+						? {
+								result: "stop_failed",
+								reason: "release_unproven",
+								confirmation: "unconfirmed",
+							}
+						: result,
+			);
+			guardedFlights.set(pressed.flight, guarded);
+		}
+		return { ...pressed, flight: guarded };
 	};
 	const stop = (
 		cause: StreamStopCause,
@@ -2445,12 +2536,16 @@ export function createStreamSessionOrchestrator(
 		 */
 		delete facts.startAnswerLost;
 		const assertStartAnswered = () => {
-			if (facts.startAnswerLost === true) throw new Error("stop_timeout");
+			if (facts.startAnswerLost === true || startOwed())
+				throw new Error("stop_timeout");
 		};
 		const unansweredStartSettled = (): Promise<CleanupDeadline> | undefined => {
-			const launch = facts.authority ? undefined : active?.unansweredStart;
-			if (active === undefined || launch === undefined) return undefined;
-			active.stopSettlesLaunch = true;
+			// A retired launch leaves its owed answer behind: the Stop waits for it too.
+			const launch = facts.authority
+				? undefined
+				: (active?.unansweredStart ?? owedStartAnswers());
+			if (launch === undefined) return undefined;
+			if (active !== undefined) active.stopSettlesLaunch = true;
 			const admittedAt = now();
 			const ended = launch.then((end) => {
 				if (end === "lost") facts.startAnswerLost = true;
@@ -2561,7 +2656,7 @@ export function createStreamSessionOrchestrator(
 			);
 			if (cancellingStart && active !== undefined)
 				active.cancelStop = stopping.then(
-					() => !handback && facts.startAnswerLost !== true,
+					() => !handback && facts.startAnswerLost !== true && !startOwed(),
 					() => false,
 				);
 			await stopping;
@@ -2748,6 +2843,7 @@ export function createStreamSessionOrchestrator(
 			wakeReadWaiters();
 		}
 		if (superseded()) return ownership.state;
+		if (runtimeState === "streaming") sessionAnswersOwedStarts();
 		// A confirmed idle engine has no lost session left to Stop.
 		if (runtimeState === "idle") lossRetiredGeneration = undefined;
 		// A passive boot probe yields to Go Live, but a current engine answer
@@ -3035,6 +3131,7 @@ export function createStreamSessionOrchestrator(
 			heldBesideCleanup() &&
 			!cleanup.pending &&
 			record.facts.startAnswerLost !== true &&
+			!startOwed() &&
 			cleanup.releasedUnder(record.facts);
 		// A late release ends the Stop idle, so a connection restart goes on to its Start.
 		const settleReleased = (verdict: string): SessionOwner | undefined => {

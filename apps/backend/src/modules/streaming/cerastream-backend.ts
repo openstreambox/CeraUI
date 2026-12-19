@@ -1089,10 +1089,12 @@ export class CerastreamBackend implements StreamingBackend {
 	private boundFlight: BoundFlight | undefined;
 	/** What the last negotiation learned: the peer speaks lifecycle authority. */
 	private peerAuthority: boolean | undefined;
+	/** The instance id of the engine's most recent hello on any connection. */
+	private helloInstance: string | undefined;
 	private lastPolicyReloadRequested: string | undefined;
 
 	constructor(deps: Partial<CerastreamBackendDeps> = {}) {
-		this.deps = {
+		const merged: CerastreamBackendDeps = {
 			...defaultCerastreamBackendDeps((site) => {
 				const lostEpoch = this.clientEpoch;
 				defaultOnSessionConnectionLost(
@@ -1102,6 +1104,24 @@ export class CerastreamBackend implements StreamingBackend {
 			}),
 			...deps,
 		};
+		const connect = merged.connect;
+		this.deps = {
+			...merged,
+			connect: async (options) => {
+				const client = await connect(options);
+				// Test doubles may omit the hello; it names nothing then.
+				this.helloInstance = client?.hello?.instance_id;
+				return client;
+			},
+		};
+	}
+
+	/**
+	 * The engine process the box last connected to, when its hello named it.
+	 * An engine cannot gain an id or change it without a new process.
+	 */
+	latestEngineInstance(): string | undefined {
+		return this.helloInstance;
 	}
 
 	get execPath(): string {
@@ -1484,10 +1504,15 @@ export class CerastreamBackend implements StreamingBackend {
 								);
 						}
 						const sent = (request: Promise<unknown>) => {
+							// Only the engine's own error or proof that nothing was written
+							// answers the request; a dropped connection after the write
+							// leaves the answer as unknown as a timeout does.
 							startRequest = request.then(
 								() => "opened" as const,
 								(error: unknown) =>
-									error instanceof CerastreamTimeoutError ? "lost" : "refused",
+									error instanceof CerastreamRpcError || startNotWritten(error)
+										? "refused"
+										: "lost",
 							);
 							const inFlight: NonNullable<CerastreamBackend["startInFlight"]> =
 								{
@@ -1501,7 +1526,10 @@ export class CerastreamBackend implements StreamingBackend {
 								if (this.startInFlight === inFlight)
 									this.startInFlight = undefined;
 							});
-							noteStartSent(startRequest, stoppedByBox);
+							noteStartSent(startRequest, stoppedByBox, {
+								instance: client.hello.instance_id,
+								authority,
+							});
 							return request;
 						};
 						if (attempt !== undefined) {

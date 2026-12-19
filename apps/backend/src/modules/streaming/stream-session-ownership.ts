@@ -11,8 +11,18 @@ export type SessionOwner = {
 };
 export type SessionLiveness = "idle" | "streaming" | "unknown";
 
-/** Session writes are atomic with the transition guard, never its aftermath. */
-export function createSessionOwnership(deps: StreamSessionOrchestratorDeps) {
+/**
+ * Session writes are atomic with the transition guard, never its aftermath.
+ * `startOwed` holds every idle commit while a legacy engine may still open the
+ * session of a Start whose answer the box does not have: that commit becomes
+ * `reconciling` with unknown liveness and keeps the OTA protection, and
+ * `heldIdle` is told so the owner can settle it once the answer is known.
+ */
+export function createSessionOwnership(
+	deps: StreamSessionOrchestratorDeps,
+	startOwed: () => boolean = () => false,
+	heldIdle?: () => void,
+) {
 	const initialLiveness =
 		typeof deps.initialLiveness === "function"
 			? deps.initialLiveness()
@@ -32,7 +42,7 @@ export function createSessionOwnership(deps: StreamSessionOrchestratorDeps) {
 		typeof deps.initialLiveness !== "function" ||
 		deps.initialLiveness() === "idle";
 	const unprotectedBaseline = () =>
-		!protectionRequired && launches === 0 && sentinelAbsent();
+		!protectionRequired && launches === 0 && sentinelAbsent() && !startOwed();
 	const capture = (): SessionOwner => ({ generation, epoch });
 	const owns = (owner: SessionOwner) =>
 		owner.generation === generation && owner.epoch === epoch;
@@ -87,6 +97,16 @@ export function createSessionOwnership(deps: StreamSessionOrchestratorDeps) {
 		profile?: StreamProfile,
 	): boolean => {
 		if (!owns(owner) || !canTransition(next)) return false;
+		const owed = liveness === "idle" && startOwed();
+		if (owed) {
+			heldIdle?.();
+			protect();
+			if (!transition("reconciling", profile)) return false;
+			confirmedLiveness = "unknown";
+			deps.setStreamingStatus(false);
+			publishUnconfirmed();
+			return true;
+		}
 		if (liveness === "idle") {
 			try {
 				protectionRequired = deps.unmarkStreamingForOta?.() === false;

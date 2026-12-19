@@ -32,11 +32,19 @@ export function stopSettlesCurrentLaunch(): () => boolean {
 
 /**
  * How a Start request on the wire ended. `opened`: the engine accepted it.
- * `refused`: the engine failed it, or its connection is gone, so nothing opens
- * any more. `lost`: the box gave up on the answer, and the engine may still
+ * `refused`: the engine answered with an error, or nothing of the request was
+ * written, so nothing opens any more. `lost`: the answer never came (the box
+ * gave up, or the connection dropped after the write), and the engine may still
  * open the session.
  */
 export type StartRequestEnd = "opened" | "refused" | "lost";
+
+/** The engine a Start request was written to, as its hello named it. */
+export type StartPeer = {
+	readonly instance: string | undefined;
+	/** The Start went to a lifecycle-authority peer, whose Stop names it. */
+	readonly authority: boolean;
+};
 
 /**
  * A Start request is on the wire. Whatever this launch's rollback looks like, a
@@ -47,8 +55,9 @@ export type StartRequestEnd = "opened" | "refused" | "lost";
 export function noteStartSent(
 	ended: Promise<StartRequestEnd>,
 	stopPreceded: () => boolean,
+	peer: StartPeer,
 ): void {
-	launches.getStore()?.noteStartSent?.(ended, stopPreceded);
+	launches.getStore()?.noteStartSent?.(ended, stopPreceded, peer);
 }
 
 export type LaunchRollback =
