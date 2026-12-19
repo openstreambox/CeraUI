@@ -40,6 +40,7 @@ import {
 import * as returns from "../modules/modems/mutation-blocks.ts";
 import * as radio from "../modules/modems/radio-health-runtime.ts";
 import { setModemsState } from "../modules/modems/state/modems-state-cache.ts";
+import * as usagePolicy from "../modules/modems/usage-policy.ts";
 import * as usbSpeed from "../modules/modems/usb-speed-preparation.ts";
 import { withModemUpdateLock } from "../modules/network/state/device-lock.ts";
 import type {
@@ -345,6 +346,12 @@ describe("one modem's mmcli reads time out next to two working modems", () => {
 			spyOn(radio, "refreshRadioHealth").mockResolvedValue(),
 			spyOn(status, "broadcastRadioHealth").mockImplementation(() => {}),
 			spyOn(returns, "reconcileReturnedMutationBlocks").mockResolvedValue(),
+			// What is filed for a modem is not part of this scenario, and the
+			// policy file is read from disk: fake time does not wait for that.
+			spyOn(usagePolicy, "dropUsagePolicyPointersAtNothing").mockResolvedValue(
+				false,
+			),
+			spyOn(usagePolicy, "carryUsagePolicyToModem").mockResolvedValue(false),
 			spyOn(websocket, "broadcastMsg").mockImplementation((type, data) => {
 				const modems = (data as { modems?: Record<string, WireRow> }).modems;
 				if (type === "status" && modems !== undefined) frames.push(modems);
