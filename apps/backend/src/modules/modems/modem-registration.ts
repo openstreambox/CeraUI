@@ -104,6 +104,8 @@ import {
 	getModem,
 	type Modem,
 	type ModemConfig,
+	modemDeviceIdForId,
+	rememberModemDeviceId,
 	type SimLock,
 	setModem,
 } from "./modems-state.ts";
@@ -1431,15 +1433,7 @@ async function registerModem(id: number) {
 		}
 	}
 
-	// Find the network interface name
-	let ifname: string | undefined;
-	for (const port of modemInfo["modem.generic.ports"]) {
-		const pattern = / \(net\)$/;
-		if (port.match(pattern)) {
-			ifname = port.replace(pattern, "");
-			break;
-		}
-	}
+	const ifname = modemNetIfname(modemInfo);
 	if (!ifname) {
 		logger.error(`Failed to find the network interface for modem ${id}`);
 		return;
@@ -1514,9 +1508,73 @@ async function registerModem(id: number) {
 		capturedAt: registrationCapturedAt,
 	});
 	setModem(id, modem);
+	rememberModemDeviceId(id, modemInfo["modem.generic.device-identifier"]);
 	// The saved mode choice follows the modem, not its USB port. Only a keyed
 	// tag of the equipment identifier is kept; the identifier itself is not.
 	rememberModemIdentity(id, modemInfo["modem.generic.equipment-identifier"]);
+}
+
+/** The fields of a modem read that say which modem answered. */
+export interface ModemIdentityRead {
+	readonly "modem.generic.device-identifier"?: string | undefined;
+	readonly "modem.generic.ports"?: ReadonlyArray<string> | undefined;
+}
+
+/** The modem's network interface, from the ports a read listed. */
+export function modemNetIfname(
+	modemInfo: ModemIdentityRead,
+): string | undefined {
+	const pattern = / \(net\)$/;
+	for (const port of modemInfo["modem.generic.ports"] ?? []) {
+		if (pattern.test(port)) return port.replace(pattern, "");
+	}
+	return undefined;
+}
+
+/**
+ * Whether a read of index `id` describes another modem than the row held
+ * under that index.
+ *
+ * ModemManager numbers its modems again when it restarts, and the new numbers
+ * need not follow the old ones: on the bench a restart made the modem that
+ * had been index 1 index 0, and the other one index 1. A row only refreshed
+ * from such a read keeps the other modem's NetworkManager profile, and a save
+ * on it writes that profile.
+ *
+ * Either name says so: a device identifier other than the one the row
+ * registered with (it keys the modem's profiles), or a network interface other
+ * than the row's (two modems of one build can share an identifier). A read
+ * that names neither says nothing.
+ */
+export function modemReadNamesAnotherModem(
+	id: ModemId,
+	row: Pick<Modem, "ifname">,
+	modemInfo: ModemIdentityRead,
+): boolean {
+	const registered = modemDeviceIdForId(id);
+	const read = modemInfo["modem.generic.device-identifier"]?.trim();
+	if (registered !== undefined && read && read !== registered) return true;
+	const ifname = modemNetIfname(modemInfo);
+	return ifname !== undefined && row.ifname !== "" && ifname !== row.ifname;
+}
+
+/**
+ * Whether a read PROVES the index still names the modem the row was registered
+ * for: the device identifier it was registered with, or, for a row registered
+ * without one, its net interface. A write to the row's profile needs this; a
+ * read that names neither proves nothing.
+ */
+export function modemReadConfirmsModem(
+	id: ModemId,
+	row: Pick<Modem, "ifname">,
+	modemInfo: ModemIdentityRead,
+): boolean {
+	if (modemReadNamesAnotherModem(id, row, modemInfo)) return false;
+	const registered = modemDeviceIdForId(id);
+	if (registered !== undefined) {
+		return modemInfo["modem.generic.device-identifier"]?.trim() === registered;
+	}
+	return row.ifname !== "" && modemNetIfname(modemInfo) === row.ifname;
 }
 
 /** Register a modem, swallowing failures so a single bad modem can't break the batch. */
@@ -1544,6 +1602,10 @@ export async function registerModemSafe(id: ModemId): Promise<void> {
  * Such a read can say `failureCounts: false`: cut shorter than a poll's, its
  * failure is weaker evidence and is left out of the count towards "not
  * responding". A read that answers clears that count either way.
+ *
+ * `"replaced"`: the index now names another modem
+ * (`modemReadNamesAnotherModem`). The row is left as it was, for the caller
+ * to drop and register again; nothing of the read is merged into it.
  */
 export async function refreshModemStatus(
 	id: ModemId,
@@ -1551,7 +1613,7 @@ export async function refreshModemStatus(
 		readonly timeoutMs?: number;
 		readonly failureCounts?: boolean;
 	} = {},
-): Promise<void> {
+): Promise<"replaced" | undefined> {
 	if (!getModem(id)) {
 		return;
 	}
@@ -1579,6 +1641,12 @@ export async function refreshModemStatus(
 		return;
 	}
 	failedStatusReads.delete(id);
+	if (modemReadNamesAnotherModem(id, modem, modemInfo)) {
+		logger.warn(
+			`Modem ${id} now names another modem (ModemManager numbered its modems again); registering it again`,
+		);
+		return "replaced";
+	}
 	// A modem that registered while no tag could be made (the device key did not
 	// exist yet, or could not be read) gets its tag with the first read that can
 	// give it one, instead of staying without for as long as it is listed.
@@ -1596,6 +1664,7 @@ export async function refreshModemStatus(
 		capturedAt: registrationCapturedAt,
 	});
 	setModem(id, updated);
+	return undefined;
 }
 
 export { readRadioNas } from "./mmcli.ts";

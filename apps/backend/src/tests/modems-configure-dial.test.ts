@@ -41,6 +41,7 @@ import { resetRecoveryBarrier } from "../modules/streaming/recovery-barrier.ts";
 import * as websocket from "../modules/ui/websocket-server.ts";
 import { configureModemProcedure } from "../rpc/procedures/modems.procedure.ts";
 import { makeRpcContext } from "./helpers/bond-toggle-fixture.ts";
+import { confirmModemIdentityReads } from "./helpers/modem-identity-read.ts";
 
 const UUID = "00000000-0000-4000-8000-000000000a01";
 const originalJournal = process.env.CERALIVE_MODEM_MUTATION_DIR;
@@ -100,6 +101,7 @@ beforeEach(async () => {
 	setModemIdPathReader(async () => new Map([["wwan0", "synthetic-port"]]));
 	await refreshModemIdPaths();
 	spyOn(mockService, "shouldUseMocks").mockReturnValue(false);
+	confirmModemIdentityReads();
 	spyOn(runner, "run").mockImplementation(async (binary, args) => {
 		commands.push(`${binary} ${args.join(" ")}`);
 		if (args.join(" ") === "-K -m 0") {

@@ -608,3 +608,72 @@ describe("a save that left the modem disconnected", () => {
 		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 	});
 });
+
+describe("a save whose APN the FM350 could not take into its attach profile", () => {
+	const ATTACH_FAILED = {
+		success: true,
+		applied: APPLIED,
+		reconnected: false,
+		attachApn: "failed",
+	};
+
+	it("shows the not-connected band with a line that says why", async () => {
+		configure.mockResolvedValueOnce(ATTACH_FAILED);
+		const { rerender } = mount(modem("registered", STORED));
+		await saveNewApn();
+		const echoed = modem("registered", SAVED);
+		publishModems({ [DEVICE_ID]: echoed });
+		await rerender({ modem: echoed });
+
+		await waitFor(() => expect(band()).not.toBeNull());
+		expect(
+			screen.getByTestId("modem-save-attach-failed").textContent,
+		).toContain(m["network.modem.saveAttachApnFailed"]());
+		expect(screen.queryByRole("dialog")).not.toBeNull();
+		expect(saveButton().disabled).toBe(false);
+	});
+
+	it("shows no such line when the attach profile was written", async () => {
+		configure.mockResolvedValueOnce({
+			success: true,
+			applied: APPLIED,
+			reconnected: false,
+			disconnected: true,
+			attachApn: "applied",
+		});
+		const { rerender } = mount(modem("registered", STORED));
+		await saveNewApn();
+		const echoed = modem("registered", SAVED);
+		publishModems({ [DEVICE_ID]: echoed });
+		await rerender({ modem: echoed });
+
+		await waitFor(() => expect(band()).not.toBeNull());
+		expect(screen.queryByTestId("modem-save-attach-failed")).toBeNull();
+	});
+
+	it("takes the line away when the person saves again", async () => {
+		configure.mockResolvedValueOnce(ATTACH_FAILED);
+		const retry = Promise.withResolvers<unknown>();
+		configure.mockReturnValueOnce(retry.promise);
+		const { rerender } = mount(modem("registered", STORED));
+		await saveNewApn();
+		const echoed = modem("registered", SAVED);
+		publishModems({ [DEVICE_ID]: echoed });
+		await rerender({ modem: echoed });
+		await waitFor(() =>
+			expect(screen.queryByTestId("modem-save-attach-failed")).not.toBeNull(),
+		);
+
+		await fireEvent.click(saveButton());
+
+		await waitFor(() => expect(configure).toHaveBeenCalledTimes(2));
+		expect(screen.queryByTestId("modem-save-attach-failed")).toBeNull();
+		retry.resolve({
+			success: true,
+			applied: APPLIED,
+			reconnected: true,
+			attachApn: "applied",
+		});
+		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+	});
+});

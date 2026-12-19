@@ -36,7 +36,13 @@ import {
 } from "@ceraui/rpc/schemas";
 import type WebSocket from "ws";
 import { logger } from "../../helpers/logger.ts";
-import { run } from "../../helpers/run.ts";
+import {
+	argMatch,
+	ID_RE,
+	RunAbortError,
+	RunTimeoutError,
+	run,
+} from "../../helpers/run.ts";
 import { extractMessage } from "../../helpers/types.ts";
 import {
 	exchangeUsbSerial,
@@ -70,17 +76,33 @@ import { selectCarrierProfile } from "./carrier-profile-scope.ts";
 import { automaticProfileConnectionFlags } from "./cellular-preparation.ts";
 import { requestDataPathCheck } from "./data-path-check.ts";
 import { readFiveGPreference } from "./five-g-preference.ts";
+import {
+	ATTACH_DEADLINE_MS,
+	ATTACH_STEP_MS,
+	type AttachApnDeps,
+	type AttachApnResult,
+	type AttachPlan,
+	type AttachSetResult,
+	attachRestartStillIdle,
+	FM350_MODEL,
+	prepareAttachApn,
+	RESTART_STEPS,
+	releaseAttachHold,
+	repairAttachApn,
+} from "./fm350-attach-apn.ts";
 import { fm350InternalCallEnabled } from "./fm350-internal-call-gate.ts";
 import { resolveGsmAutoconfigSupport } from "./gsm-autoconfig.ts";
 import { getGsmConnections, resetGsmConnections } from "./gsm-connections.ts";
 import { reconcileDuplicateGsmProfiles } from "./gsm-duplicate-reconcile.ts";
 import { setGsmOperatorName } from "./gsm-operators-cache.ts";
 import {
+	type ModemInfo,
 	mmcliBinary,
 	mmcliParseSep,
 	mmGetModem,
 	mmList,
 	mmReadModem,
+	mmReadModemFields,
 	mmSetNetworkTypes,
 	type NetworkType,
 } from "./mmcli.ts";
@@ -93,11 +115,18 @@ import {
 } from "./modem-ready-activation.ts";
 import {
 	isModemPairAtStableKey,
+	type ModemIdentityRead,
+	modemReadConfirmsModem,
 	type ReadyModemSim,
 	readReadyModemSim,
 } from "./modem-registration.ts";
 import { broadcastModems } from "./modem-status.ts";
-import { getModem, type Modem, type ModemConfig } from "./modems-state.ts";
+import {
+	getModem,
+	type Modem,
+	type ModemConfig,
+	modemDeviceIdForId,
+} from "./modems-state.ts";
 import { modemStableKeyForId } from "./mutation-identity.ts";
 import { tryClaimNetworkModeWrite } from "./network-mode-slot.ts";
 import { expectNetworkTypeAfterRestart } from "./network-type-restart-check.ts";
@@ -243,6 +272,11 @@ async function updateModemConnection(
 	connectionUuid: ConnectionUUID,
 	config: ModemConfig,
 	carrier?: CarrierApn,
+	/**
+	 * Awaited right before the profile write is dispatched, after everything
+	 * this write reads and records first. Not called when nothing is written.
+	 */
+	beforeWrite?: () => Promise<void>,
 ) {
 	// The profile write already runs under the caller's lifecycle lease/journal.
 	const connections = await getGsmConnections();
@@ -292,11 +326,13 @@ async function updateModemConnection(
 				password: selected.password,
 			},
 		} satisfies Partial<ModemConfig>);
-		const kept = await nmConnSetFields(connectionUuid, {
+		const keptFields = {
 			...fields,
 			"gsm.auto-config": "no",
 			...(await automaticProfileConnectionFlags(identity, true)),
-		});
+		};
+		await beforeWrite?.();
+		const kept = await nmConnSetFields(connectionUuid, keptFields);
 		if (kept) resetGsmConnections();
 		return kept;
 	}
@@ -359,6 +395,7 @@ async function updateModemConnection(
 			);
 		};
 		try {
+			await beforeWrite?.();
 			const written = await nmConnSetFields(connectionUuid, nmConfig);
 			if (!written) {
 				// Committed after all: the save did what it was asked.
@@ -396,6 +433,7 @@ async function updateModemConnection(
 				: newCarrierIntent(identity, "manual"),
 		);
 	try {
+		await beforeWrite?.();
 		const written = await nmConnSetFields(connectionUuid, nmConfig);
 		if (!written && identity) await writeCarrierIntent(identity, before);
 		// The new intent no longer carries the recorded APN, so neither may its
@@ -475,6 +513,7 @@ export type ModemApplyDeps = {
 		connectionUuid: ConnectionUUID,
 		config: ModemConfig,
 		carrier?: CarrierApn,
+		beforeWrite?: () => Promise<void>,
 	) => Promise<boolean>;
 	readonly readConnectionHold: (
 		connectionUuid: ConnectionUUID,
@@ -515,6 +554,13 @@ export type ModemApplyDeps = {
 	 * profile that read idle.
 	 */
 	readonly readRegistered?: (device: number) => Promise<boolean | undefined>;
+	/**
+	 * A fresh ModemManager read of the modem at this index, taken before the
+	 * save writes anything, to prove the index still names the modem whose
+	 * profile the registry holds. `undefined`: it could not be read, and the
+	 * save is refused. Optional: absent, the check is skipped.
+	 */
+	readonly readModemInfo?: (device: number) => Promise<ModemInfo | undefined>;
 	readonly setNetworkTypes: (
 		id: number,
 		allowed: string,
@@ -529,6 +575,11 @@ export type ModemApplyDeps = {
 	 * that never touches such a modem need not name it.
 	 */
 	readonly networkTypeRestart?: NetworkTypeRestartDeps;
+	/**
+	 * The FM350-GL's attach APN, written by a save (`fm350-attach-apn.ts`).
+	 * Optional: absent, no save reads the modem for it.
+	 */
+	readonly attachApn?: AttachApnDeps;
 };
 
 export interface NetworkTypeRestartDeps {
@@ -620,6 +671,182 @@ export function setNetworkTypeRestartDepsForTest(
  */
 const DIAL_DECISION_READ_MS = 3000;
 
+/** How an mmcli call failed, in words that carry nothing from its command line. */
+export function mmcliFailureKind(err: unknown): string {
+	if (err instanceof RunTimeoutError) return "timed out";
+	if (err instanceof RunAbortError) return "aborted";
+	const code = (err as { code?: unknown } | null)?.code;
+	if (typeof code === "number") return `exit status ${code}`;
+	return "did not run";
+}
+
+/** `promise`'s answer, or `undefined` when it has none within `ms`. */
+async function withinMs<T>(
+	promise: Promise<T>,
+	ms: number,
+): Promise<T | undefined> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const late = new Promise<undefined>((resolve) => {
+		timer = setTimeout(() => resolve(undefined), ms);
+	});
+	try {
+		return await Promise.race([promise, late]);
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
+/** The APN a gsm profile holds: `""` when NetworkManager picks it at the dial. */
+async function readProfileApn(
+	connection: ConnectionUUID,
+): Promise<string | undefined> {
+	const auto = resolveGsmAutoconfigSupport();
+	const fields = await nmConnGetFields(
+		connection,
+		auto ? (["gsm.apn", "gsm.auto-config"] as const) : (["gsm.apn"] as const),
+	);
+	if (!fields) return undefined;
+	if (auto && (fields[1] ?? "").trim() === "yes") return "";
+	return (fields[0] ?? "").trim();
+}
+
+/**
+ * How a profile write mmcli reported as failed ended. The patched plugin
+ * starts its error with a tag (`fm350gl attach check: …`); mmcli's own
+ * D-Bus timeout says "Timeout was reached". Read here only, never logged:
+ * the error text can carry the APN.
+ */
+export function classifyAttachSetFailure(
+	err: unknown,
+): Exclude<AttachSetResult, "ok"> {
+	if (err instanceof RunTimeoutError) return "silent";
+	const stderr = (err as { stderr?: unknown } | null)?.stderr;
+	const text = typeof stderr === "string" ? stderr : "";
+	if (text.includes("fm350gl attach check: no answer")) return "silent";
+	if (text.includes("fm350gl attach check: detached")) return "detached";
+	// Not checked (a bearer started, a radio cycle already pending, the modem
+	// went away): refused, so nothing restarts.
+	if (text.includes("fm350gl attach check: not checked")) return "refused";
+	if (text.includes("Timeout was reached")) return "silent";
+	return "refused";
+}
+
+/** One `nmcli device` call on a modem's device; false when it failed. */
+async function nmcliDeviceStep(
+	args: ReadonlyArray<string>,
+): Promise<string | undefined> {
+	try {
+		return await run("nmcli", [...args], {
+			timeout: ATTACH_STEP_MS.hold,
+			maxBuffer: 4096,
+		});
+	} catch (err) {
+		logger.warn(
+			`NetworkManager device ${args[0] === "-g" ? "read" : "write"} failed: ${mmcliFailureKind(err)}`,
+		);
+		return undefined;
+	}
+}
+
+/** A device's autoconnect as NetworkManager reads it back. */
+async function readDeviceAutoconnect(
+	device: string,
+): Promise<string | undefined> {
+	const read = await nmcliDeviceStep([
+		"-g",
+		"GENERAL.AUTOCONNECT",
+		"device",
+		"show",
+		device,
+	]);
+	return read?.trim();
+}
+
+const MODEL = "modem.generic.model";
+const STATE = "modem.generic.state";
+const PRIMARY_PORT = "modem.generic.primary-port";
+const EPS_FAMILY = "modem.3gpp.eps.initial-bearer.settings.ip-type";
+const DEVICE_ID = "modem.generic.device-identifier";
+const PORTS = "modem.generic.ports";
+
+const realAttachApnDeps: AttachApnDeps = {
+	read: async (device) => {
+		const read = await mmReadModemFields(
+			device,
+			[MODEL, STATE, PRIMARY_PORT, EPS_FAMILY, DEVICE_ID],
+			ATTACH_STEP_MS.read,
+			[PORTS],
+		);
+		if (read === undefined) return undefined;
+		const { fields, lists } = read;
+		const model = fields[MODEL];
+		const state = fields[STATE];
+		if (model === undefined || state === undefined) return undefined;
+		return {
+			model,
+			state,
+			family: fields[EPS_FAMILY],
+			primaryPort: fields[PRIMARY_PORT],
+			identity: {
+				[DEVICE_ID]: fields[DEVICE_ID],
+				[PORTS]: lists[PORTS],
+			},
+		};
+	},
+	profileApn: (connection) =>
+		withinMs(
+			readProfileApn(connection as ConnectionUUID).catch(() => undefined),
+			ATTACH_STEP_MS.profile,
+		),
+	// Once the set is asked for, the hold counts as taken whatever its answer
+	// said, so the release always runs: a set whose reply was lost may have
+	// turned autoconnect off.
+	holdAutoconnect: async (port) => {
+		const device = argMatch(ID_RE, port);
+		if ((await readDeviceAutoconnect(device)) !== "yes") return "none";
+		await nmcliDeviceStep(["device", "set", device, "autoconnect", "no"]);
+		const now = await readDeviceAutoconnect(device);
+		if (now === "no") return "held";
+		logger.warn(
+			`Autoconnect on modem device ${device} could not be confirmed off`,
+		);
+		return "unconfirmed";
+	},
+	releaseAutoconnect: async (port) => {
+		const device = argMatch(ID_RE, port);
+		for (let attempt = 0; attempt < 2; attempt++) {
+			await nmcliDeviceStep(["device", "set", device, "autoconnect", "yes"]);
+			if ((await readDeviceAutoconnect(device)) === "yes") return true;
+		}
+		return false;
+	},
+	// mmcli's own D-Bus timeout ends the call 2 s before the process limit, so
+	// a write that runs long is reported by mmcli, not killed mid-answer.
+	setAttachProfile: async (device, apn, family, timeoutMs) => {
+		try {
+			await run(
+				mmcliBinary,
+				[
+					"-m",
+					String(device),
+					`--timeout=${Math.max(5, Math.floor((timeoutMs - 2000) / 1000))}`,
+					`--3gpp-profile-manager-set=profile-id=0,apn=${apn},ip-type=${family}`,
+				],
+				{ timeout: timeoutMs, maxBuffer: 16384 },
+			);
+			return "ok";
+		} catch (err) {
+			const result = classifyAttachSetFailure(err);
+			logger.warn(
+				`ModemManager step attach profile on modem ${device} failed: ${mmcliFailureKind(err)} (${result})`,
+			);
+			return result;
+		}
+	},
+	sleep: (ms) => Bun.sleep(ms),
+	now: () => performance.now(),
+};
+
 export const defaultModemApplyDeps: ModemApplyDeps = {
 	writeConnection: updateModemConnection,
 	readConnectionHold: readModemConnectionHold,
@@ -649,9 +876,16 @@ export const defaultModemApplyDeps: ModemApplyDeps = {
 			? read.info["modem.generic.state"] === "registered"
 			: undefined;
 	},
+	readModemInfo: async (device) => {
+		const read = await mmReadModem(device, {
+			timeoutMs: DIAL_DECISION_READ_MS,
+		});
+		return read.ok ? read.info : undefined;
+	},
 	setNetworkTypes: mmSetNetworkTypes,
 	autoconfigSupported: resolveGsmAutoconfigSupport,
 	carrierApn: readCarrierApn,
+	attachApn: realAttachApnDeps,
 };
 
 /**
@@ -677,6 +911,11 @@ export type ModemConfigOutcome =
 			restarting?: true;
 			/** The save dialled the modem and it is not up: the save landed, the link did not. */
 			disconnected?: true;
+			/**
+			 * The save wrote the FM350's attach APN (`applied`), or tried and a
+			 * step failed (`failed`). Absent when it was not needed.
+			 */
+			attachApn?: "applied" | "failed";
 	  }
 	| { ok: false; reason: ModemConfigRefusal };
 
@@ -692,6 +931,12 @@ export type ModemConfigOutcome =
 export async function applyModemConfig(
 	msg: ModemConfigMessage["config"],
 	deps: ModemApplyDeps = defaultModemApplyDeps,
+	/**
+	 * When the call for this save arrived, on the attach clock
+	 * (`performance.now()`). A save that waited for the modem lock behind
+	 * another one has that much less time for its attach part.
+	 */
+	receivedAt?: number,
 ): Promise<ModemConfigOutcome> {
 	// `!msg.device` would also reject mmcli id 0, which is a perfectly ordinary
 	// modem index — the check is about a MISSING id, not a falsy one.
@@ -700,6 +945,12 @@ export async function applyModemConfig(
 		return { ok: false, reason: "unknown_modem" };
 	}
 
+	// The attach part of the save ends a fixed time after the call arrived, so
+	// the dialog's call budget covers the whole save (`fm350-attach-apn.ts`).
+	const saveStartedAt =
+		deps.attachApn === undefined
+			? undefined
+			: (receivedAt ?? deps.attachApn.now());
 	const modem = getModem(msg.device);
 	if (!modem) {
 		logger.info(`Ignoring modem config for unknown modem ${msg.device}`);
@@ -749,6 +1000,27 @@ export async function applyModemConfig(
 		);
 		return { ok: false, reason: "unavailable_network" };
 	}
+
+	// ModemManager numbers its modems again when it restarts, and the registry
+	// row at this index may still hold the profile of the modem that had the
+	// index before. Writing it would change the other modem's profile, so the
+	// save is refused until the status poll has registered the index again.
+	// The read must name the row's own modem: one that fails, times out or
+	// names neither identifier is refused too, because the next poll may be
+	// about to find the index renumbered.
+	// `unconfigured_modem`: the row is not yet set up for the modem now there,
+	// and the dialog says to wait for the modem to finish starting up.
+	if (deps.readModemInfo) {
+		const liveInfo = await deps.readModemInfo(msg.device);
+		if (!liveInfo || !modemReadConfirmsModem(msg.device, modem, liveInfo)) {
+			logger.warn(
+				`Refusing modem config for modem ${msg.device}: a read could not confirm the index still names this modem`,
+			);
+			return { ok: false, reason: "unconfigured_modem" };
+		}
+	}
+
+	const admittedDeviceId = modemDeviceIdForId(msg.device);
 
 	// A radio-mode write shares ONE slot with the 5G/LTE choice, taken before
 	// anything is written, so two mode writes never race and a busy slot is an
@@ -802,7 +1074,33 @@ export async function applyModemConfig(
 		restartPlan?.claim.release();
 		return { ok: false, reason: "device_busy" };
 	}
+	// An FM350-GL gets the saved APN into its attach profile after the write
+	// (`fm350-attach-apn.ts`). It is read, and NetworkManager's autoconnect on
+	// it held, BEFORE the profile write, so the write starts no dial whose
+	// network search would hold the modem's AT port. Asked only of a modem whose
+	// row names the FM350-GL or no model yet, so a save on any other modem costs
+	// no extra read, and never on a save that restarts the module anyway.
+	const attachDeps =
+		restartPlan === undefined &&
+		saveStartedAt !== undefined &&
+		(modem.model === undefined || modem.model.trim() === FM350_MODEL)
+			? deps.attachApn
+			: undefined;
+	const attachDeadlineAt =
+		saveStartedAt === undefined
+			? undefined
+			: saveStartedAt + ATTACH_DEADLINE_MS;
+	let attachPlan: AttachPlan | undefined;
 	try {
+		attachPlan =
+			attachDeps === undefined || attachDeadlineAt === undefined
+				? undefined
+				: await prepareAttachApn(
+						msg.device,
+						modem.model?.trim() === FM350_MODEL,
+						attachDeadlineAt,
+						attachDeps,
+					);
 		return await applyModemConfigClaimed(
 			{
 				device: msg.device,
@@ -820,11 +1118,35 @@ export async function applyModemConfig(
 			networkType,
 			deps,
 			restartPlan,
+			attachPlan === undefined ||
+				attachDeps === undefined ||
+				attachDeadlineAt === undefined
+				? undefined
+				: {
+						plan: attachPlan,
+						deadlineAt: attachDeadlineAt,
+						deps: attachDeps,
+						// The identifier is taken now, so a row registered again
+						// for another modem meanwhile confirms nothing.
+						confirmsModem: (identity) =>
+							modemDeviceIdForId(msg.device) === admittedDeviceId &&
+							modemReadConfirmsModem(msg.device, modem, identity),
+					},
 		);
 	} finally {
 		releaseModeSlot?.();
 		// A save that never reached its write leaves the slot unused.
 		restartPlan?.claim.release();
+		// After the save's own dial, so NetworkManager starts none of its own
+		// in between.
+		if (
+			attachDeps !== undefined &&
+			!(await releaseAttachHold(attachPlan, attachDeps))
+		) {
+			logger.error(
+				`NetworkManager autoconnect on modem ${msg.device} could not be turned back on`,
+			);
+		}
 	}
 }
 
@@ -832,6 +1154,67 @@ type RestartPlan = {
 	readonly target: UsbRestartTarget;
 	readonly claim: UsbRestartClaim;
 };
+
+/** The FM350 attach write a save runs after its profile write. */
+type AttachRun = {
+	readonly plan: AttachPlan;
+	readonly deadlineAt: number;
+	readonly deps: AttachApnDeps;
+	/** Whether a read proves the index still names the modem being saved. */
+	readonly confirmsModem: (identity: ModemIdentityRead) => boolean;
+};
+
+/**
+ * Restart a module whose attach write failed or did not get it registered,
+ * where a restart is qualified for its USB device. True when it was started.
+ * The index is checked against the USB device first, as for a network-type
+ * restart, with a bounded read: ModemManager can be slow to answer for a
+ * module whose AT port is silent. ModemManager is read once more right before
+ * the sysfs write, and the restart is dropped unless it shows the modem idle.
+ */
+async function restartAfterAttach(
+	device: number,
+	modem: Modem,
+	deps: ModemApplyDeps,
+	attachDeps: Pick<AttachApnDeps, "read">,
+): Promise<boolean> {
+	const restart = deps.networkTypeRestart ?? defaultNetworkTypeRestartDeps;
+	const target = await restart
+		.resolve(modem.ifname, restart.stableKeyFor(device))
+		.catch(() => undefined);
+	if (target === undefined) {
+		logger.warn(`Modem ${device} has no qualified restart for its USB device`);
+		return false;
+	}
+	const bound = await withinMs(
+		restart.bound(device, target).catch(() => false),
+		ATTACH_RESTART_BOUND_READ_MS,
+	);
+	if (bound !== true) {
+		logger.warn(
+			`Not restarting modem ${device}: it could not be confirmed as the USB device behind ${modem.ifname}`,
+		);
+		return false;
+	}
+	const taken = restart.claim(target);
+	if (!taken.ok) {
+		logger.warn(`Modem ${device} cannot be restarted now (${taken.why})`);
+		return false;
+	}
+	const outcome = await taken.claim.run("attach-apn", () =>
+		attachRestartStillIdle(device, attachDeps),
+	);
+	if (outcome.kind !== "dispatched") {
+		logger.error(
+			`Modem ${device} could not be restarted after its attach APN write (${outcome.kind})`,
+		);
+		return false;
+	}
+	return true;
+}
+
+/** The bound of the identity read before an attach restart. */
+const ATTACH_RESTART_BOUND_READ_MS = 5000;
 
 type ValidatedModemConfig = {
 	readonly device: number;
@@ -852,6 +1235,7 @@ async function applyModemConfigClaimed(
 	networkType: NetworkType,
 	deps: ModemApplyDeps,
 	restartPlan?: RestartPlan,
+	attachRun?: AttachRun,
 ): Promise<ModemConfigOutcome> {
 	// If a new network is selected, write it to the GSM operators cache
 	const newNetwork =
@@ -895,7 +1279,33 @@ async function applyModemConfigClaimed(
 		nextFields.autoconfig && deps.carrierApn
 			? await deps.carrierApn(msg.device).catch(() => undefined)
 			: undefined;
-	const written = await deps.writeConnection(connUuid, updatedConfig, carrier);
+	// Whether NetworkManager holds the profile is read BEFORE the write.
+	// NetworkManager checks autoconnect again on every profile update, so a
+	// profile that is idle and free to autoconnect is dialled from the new
+	// values the moment they are written. Read after the write, that dial looks
+	// like a held profile, and the save would take down the very activation
+	// that applies its change. It is read only for a save that changes a
+	// connect-time value, so an untouched save still costs no nmcli spawn.
+	// The writer reads it right before it dispatches the write, after its own
+	// lookups and records, so a dial that starts while those run is still seen
+	// as held. A writer that never gets that far leaves it to the read below.
+	//
+	// A save that also changes the network type keeps the read after the
+	// write: the mode command must not land in the middle of a dial, so a dial
+	// NetworkManager started from the write is taken down first there.
+	const fieldsChange =
+		diffModemConnectionFields(previousFields, nextFields).length > 0;
+	let holdBeforeWrite: ModemConnectionHold | undefined;
+	const written = await deps.writeConnection(
+		connUuid,
+		updatedConfig,
+		carrier,
+		fieldsChange && msg.network_type === modem.network_type.active
+			? async () => {
+					holdBeforeWrite = await deps.readConnectionHold(connUuid);
+				}
+			: undefined,
+	);
 	if (written) {
 		// This preserves the 'conn' UUID value
 		Object.assign(modemConfig, updatedConfig);
@@ -914,14 +1324,12 @@ async function applyModemConfigClaimed(
 	// UNCONDITIONALLY, so re-saving an untouched dialog, or toggling roaming and
 	// putting it back, tore the bearer down for nothing. A write that failed is
 	// likewise nothing to reactivate for.
-	// The hold is read only once a change is established.
-	const changed =
-		written && diffModemConnectionFields(previousFields, nextFields).length > 0;
+	const changed = written && fieldsChange;
 	const decision = changed
 		? decideModemReactivation({
 				previous: previousFields,
 				next: nextFields,
-				hold: await deps.readConnectionHold(connUuid),
+				hold: holdBeforeWrite ?? (await deps.readConnectionHold(connUuid)),
 			})
 		: ({ reactivate: false, reason: "unchanged" } as const);
 
@@ -1048,15 +1456,104 @@ async function applyModemConfigClaimed(
 	// process start.
 	//
 	// An unchanged save on a connected modem costs one `nmcli` read for this.
+	//
+	// An FM350-GL gets the saved APN into its attach profile before any dial
+	// (`fm350-attach-apn.ts`) when the save changed the APN or the modem is
+	// off the network, also after the save took the profile down: the module
+	// may be searching with a wrong one, and a dial can neither start nor
+	// repair that. The write succeeds only on a confirmed attach, and the save
+	// then waits for ModemManager to show the registration. A write that got no
+	// answer, or that left the module detached after its radio cycle, restarts
+	// the module where a restart is qualified; it is dialled when it is back. A
+	// repair that did not end with the modem shown registered dials nothing,
+	// also after the save took the profile down, unless ModemManager shows the
+	// modem registered by the time the profile is read.
+	let attach: AttachApnResult | undefined;
+	if (!restarting && written && attachRun !== undefined) {
+		attach = await repairAttachApn(
+			attachRun.plan,
+			connUuid,
+			{
+				takenDown: decision.reactivate,
+				apnChanged:
+					previousFields.apn !== nextFields.apn ||
+					previousFields.autoconfig !== nextFields.autoconfig,
+				deadlineAt: attachRun.deadlineAt,
+				confirmsModem: attachRun.confirmsModem,
+			},
+			attachRun.deps,
+		);
+		if (attach?.ok === false) {
+			logger.error(
+				`Writing the attach APN of modem ${msg.device} failed at ${attach.step}`,
+			);
+			if (RESTART_STEPS.has(attach.step)) {
+				logger.info(
+					`Restarting modem ${msg.device} after its attach APN write (${attach.step})`,
+				);
+				restarting = await restartAfterAttach(
+					msg.device,
+					modem,
+					deps,
+					attachRun.deps,
+				);
+			}
+		} else if (attach?.ok) {
+			logger.info(
+				`Wrote the attach APN of modem ${msg.device}${attach.registered ? "" : "; it does not show as registered yet"}`,
+			);
+		}
+	}
+	// A repair that did not end with the modem shown registered: nothing is
+	// dialled unless ModemManager shows it registered by now.
+	const attachHalted =
+		attach !== undefined && (!attach.ok || !attach.registered);
 	let afterSave: "dial" | "watch" | undefined;
-	if (restarting) {
+	// Already up when first read: NetworkManager dialled it by itself after
+	// the write. It counts as connected, without another dial.
+	let upAlready = false;
+	// The index no longer names this modem for certain, so no state read by it
+	// says whether to dial. Its own dial comes when it is registered again.
+	const modemUnconfirmed = attach?.ok === false && attach.step === "identity";
+	if (restarting || modemUnconfirmed) {
 		afterSave = undefined;
-	} else if (decision.reactivate) {
+	} else if (decision.reactivate && attach === undefined) {
 		afterSave = "dial";
+	} else if (attachHalted && !decision.reactivate) {
+		afterSave = undefined;
 	} else if (written) {
+		// After an attach write the profile is read before any Up, also when
+		// this save took it down: the take-down may have done nothing, and
+		// NetworkManager may have started its own activation meanwhile.
 		const state = (await deps.readActivation?.(connUuid)) ?? "unknown";
-		if (state === "changing") {
+		if (state === "up") {
+			// Only after a confirmed attach: up without one can be the old
+			// connection the take-down did not end.
+			upAlready = attach?.ok === true;
+		} else if (state === "changing") {
 			afterSave = "watch";
+		} else if (
+			decision.reactivate &&
+			attachHalted &&
+			(await deps.readRegistered?.(msg.device)) !== true
+		) {
+			// Taken down, and not shown registered after a repair that did not
+			// end so: not dialled. The redial brings it up once it registers.
+			afterSave = undefined;
+		} else if (decision.reactivate) {
+			// Only a profile read as idle is dialled after an attach write: an Up
+			// on one NetworkManager is dialling by itself restarts that dial. A
+			// state that could not be read is read once more, and is watched,
+			// not dialled, when it still cannot be.
+			const now =
+				state === "idle"
+					? state
+					: ((await deps.readActivation?.(connUuid)) ?? "unknown");
+			if (now === "idle") afterSave = "dial";
+			// Up without a confirmed attach can be the old connection the
+			// take-down did not end: not counted as connected.
+			else if (now === "up") upAlready = attach?.ok === true;
+			else afterSave = "watch";
 		} else if (
 			state === "idle" &&
 			(await deps.readRegistered?.(msg.device)) === true
@@ -1068,7 +1565,7 @@ async function applyModemConfigClaimed(
 			else if (now !== "unknown") afterSave = "watch";
 		}
 	}
-	let up: boolean | undefined;
+	let up: boolean | undefined = upAlready ? true : undefined;
 	if (afterSave === "dial") up = await deps.connect(connUuid, msg.device);
 	else if (afterSave === "watch") up = await deps.watch?.(connUuid);
 	if (up === false) {
@@ -1088,6 +1585,26 @@ async function applyModemConfigClaimed(
 		// Not connected again yet: the module is off for about two minutes and is
 		// dialled when it is back.
 		return { ok: true, reconnected: false, restarting: true };
+	}
+	if (attach !== undefined) {
+		// Connected by this save's own dial after a repair that did not finish:
+		// the modem registered, and the dial wrote the saved APN into the
+		// module's attach profile, which is what the write was for. There is
+		// nothing left to report. A profile found up, or brought up by
+		// NetworkManager's own dial, is no such evidence: it can be the old
+		// connection that the take-down did not end, so the failure stays.
+		if (!attach.ok)
+			return up === true && afterSave === "dial"
+				? { ok: true, reconnected: true }
+				: { ok: true, reconnected: up === true, attachApn: "failed" };
+		if (up !== true)
+			return {
+				ok: true,
+				reconnected: false,
+				attachApn: "applied",
+				disconnected: true,
+			};
+		return { ok: true, reconnected: true, attachApn: "applied" };
 	}
 	if (up === false) {
 		return { ok: true, reconnected: false, disconnected: true };

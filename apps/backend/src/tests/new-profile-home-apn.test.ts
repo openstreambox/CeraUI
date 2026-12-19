@@ -278,6 +278,35 @@ async function records(uuid: string, deviceId = DEVICE_ID, simId = "sim-new") {
 
 const RM520 = { model: "RM520N-GL", firmware: "RM520NGLAAR01A08M4G" };
 
+/**
+ * Runs a profile write with a `beforeWrite` callback. The save reads the
+ * profile's hold in that callback, so it has to run after every command the
+ * writer runs first and right before the profile is modified.
+ */
+async function writeWithCallback(
+	write: (beforeWrite: () => Promise<void>) => Promise<boolean>,
+) {
+	const log = () => spyOn(runner, "run").mock.calls;
+	const isModify = (call: unknown[]) =>
+		call[0] === "nmcli" &&
+		Array.isArray(call[1]) &&
+		call[1][0] === "con" &&
+		call[1][1] === "modify";
+	let atCallback = -1;
+	let callbacks = 0;
+	const written = await write(async () => {
+		callbacks += 1;
+		atCallback = log().length;
+	});
+	const calls = log();
+	return {
+		written,
+		callbacks,
+		modifiedBefore: calls.slice(0, atCallback).some(isModify),
+		nextIsModify: isModify(calls[atCallback] ?? []),
+	};
+}
+
 test("a roaming SIM's new profile gets its home APN, recorded as the database's", async () => {
 	const added = scriptBoard({ simHome: "23217", serving: "26202" });
 
@@ -855,6 +884,53 @@ describe("saving the dialog", () => {
 		).toEqual({ origin: "user" });
 		expect(after.provenance).toBeUndefined();
 	});
+
+	test("the callback runs right before the write, after the lookups and records", async () => {
+		scriptBoard({ simHome: "23217", serving: "26202" });
+		await registerModemSafe(0);
+		const uuid = getModem(0)?.config?.conn ?? "";
+		resetGsmConnections();
+		const base = {
+			username: "",
+			password: "",
+			roaming: false,
+			network: "",
+		};
+
+		// The database's APN kept on Automatic APN.
+		expect(
+			await writeWithCallback((beforeWrite) =>
+				defaultModemApplyDeps.writeConnection(
+					uuid,
+					{ ...base, autoconfig: true, apn: "" },
+					undefined,
+					beforeWrite,
+				),
+			),
+		).toEqual({
+			written: true,
+			callbacks: 1,
+			modifiedBefore: false,
+			nextIsModify: true,
+		});
+
+		// The operator's own APN, whose intent is recorded before the write.
+		let intentAtCallback: unknown;
+		expect(
+			await writeWithCallback((beforeWrite) =>
+				defaultModemApplyDeps.writeConnection(
+					uuid,
+					{ ...base, autoconfig: false, apn: "web" },
+					undefined,
+					async () => {
+						intentAtCallback = (await records(uuid)).intent;
+						await beforeWrite();
+					},
+				),
+			),
+		).toMatchObject({ written: true, callbacks: 1, nextIsModify: true });
+		expect(intentAtCallback).toMatchObject({ mode: "manual" });
+	});
 });
 
 test("a profile nmcli files under another uuid keeps its record", async () => {
@@ -958,6 +1034,10 @@ describe("turning Automatic APN on", () => {
 			},
 			{
 				...defaultModemApplyDeps,
+				// The FM350's attach APN write has tests of its own
+				// (fm350-attach-apn-save.test.ts); these are about the APN the
+				// profile gets.
+				attachApn: undefined,
 				readConnectionHold: async () => "held",
 				enforceAcrossProfiles: async () => 0,
 				disconnect: async () => true,
@@ -1447,5 +1527,45 @@ describe("saving Automatic APN on a profile the carrier table set", () => {
 		).toBe(false);
 		expect(await readCarrierIntent(identity)).toEqual(before);
 		expect(saved[TEMPLATE_UUID]?.["gsm.apn"]).toBe("internet");
+	});
+
+	test("the callback runs right before the write of the table's APN", async () => {
+		await writeCarrierIntent(identity, newCarrierIntent(identity, "manual"));
+		scriptBoard({
+			...board,
+			profiles: {
+				[TEMPLATE_UUID]: { ...applied(), "gsm.apn": "internet" },
+			},
+		});
+		await registerModemSafe(0);
+		let intentAtCallback: unknown;
+		expect(
+			await writeWithCallback((beforeWrite) =>
+				defaultModemApplyDeps.writeConnection(
+					TEMPLATE_UUID,
+					{
+						autoconfig: true,
+						apn: "",
+						username: "",
+						password: "",
+						roaming: true,
+						network: "",
+					},
+					{ apn: "vzwinternet", simId: "sim-vzw" },
+					async () => {
+						intentAtCallback = await readCarrierIntent(identity);
+						await beforeWrite();
+					},
+				),
+			),
+		).toEqual({
+			written: true,
+			callbacks: 1,
+			modifiedBefore: false,
+			nextIsModify: true,
+		});
+		expect(intentAtCallback).toEqual(
+			newCarrierIntent(identity, "automatic", "vzwinternet"),
+		);
 	});
 });

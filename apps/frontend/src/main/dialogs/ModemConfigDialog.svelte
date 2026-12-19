@@ -428,6 +428,7 @@ $effect(() => {
 	saveRefusal = undefined;
 	saveUnconfirmed = false;
 	saveDisconnected = false;
+	saveAttachFailed = false;
 	unconfirmedExpectation = undefined;
 	reconcileUnresolved = false;
 	advancedOpen = false;
@@ -569,6 +570,9 @@ const showSaveUnconfirmed = $derived(saveUnconfirmed && saveRefusal === undefine
 // nothing is unknown. The dialog stays open on it, because the settings just
 // saved are the first thing to check, and saving again is the retry.
 let saveDisconnected = $state(false);
+// The FM350 could not take the saved APN into its attach profile: the band
+// above says so in a line of its own, since saving again is the retry.
+let saveAttachFailed = $state(false);
 const showSaveDisconnected = $derived(saveDisconnected && saveRefusal === undefined);
 // The band is the device's answer about this save, and the row is a reading
 // that can be half a minute old. So the row does not hide the band: a row that
@@ -713,6 +717,7 @@ async function handleSave() {
 	saveRefusal = undefined;
 	saveUnconfirmed = false;
 	saveDisconnected = false;
+	saveAttachFailed = false;
 	saveReplied = false;
 	saveCallOpen = true;
 	let callFailed = false;
@@ -851,13 +856,14 @@ async function handleSave() {
 	}
 	// The settings landed and the modem did not come up on them. The save is
 	// over (no echo is waited for), and the dialog stays open on the band.
-	if (result.disconnected) {
+	if (result.disconnected || result.attachApn === 'failed') {
 		saveExpected = undefined;
 		saveUnconfirmed = false;
 		unconfirmedExpectation = undefined;
 		confirmOperation(configKey);
 		saveDisconnectedSawDown = false;
 		saveDisconnected = true;
+		saveAttachFailed = result.attachApn === 'failed';
 		return;
 	}
 	saveReplied = true;
@@ -1652,6 +1658,14 @@ const powerReading = $derived(radioPowerReading(modem.radio_power));
 					<p class="text-muted-foreground mt-0.5 text-xs leading-relaxed">
 						{m["network.modem.saveDisconnectedBody"]()}
 					</p>
+					{#if saveAttachFailed}
+						<p
+							class="text-muted-foreground mt-1 text-xs leading-relaxed"
+							data-testid="modem-save-attach-failed"
+						>
+							{m["network.modem.saveAttachApnFailed"]()}
+						</p>
+					{/if}
 				</div>
 			</div>
 		{/if}

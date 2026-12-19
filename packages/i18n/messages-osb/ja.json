@@ -272,6 +272,7 @@
 	"network.hotspot.newPasswordKeep": "このままにする",
 	"network.hotspot.newPasswordPending": "パスワードを変更しています…",
 	"network.hotspot.newPasswordDone": "新しいパスワードを設定しました。新しいコードで接続し直してください。",
+	"network.modem.saveAttachApnFailed": "モデムはネットワークへの接続に使うプロファイルにこのAPNを書き込めなかったため、ネットワークに接続できないままになる可能性があります。事業者のAPNであることを確認し、保存を押してもう一度お試しください。",
 	"network.modem.apnFromProviderDatabase": "これはモバイル事業者データベースがこのSIMのネットワーク向けに記載しているAPNです。モバイルデータが接続できない場合は、事業者のAPNを入力してください。",
 	"network.modem.apnNotListed": "モバイル事業者データベースには、このSIMのネットワーク向けのインターネットAPNがありません。モバイルデータが接続できない場合は、自動APNをオフにして事業者のAPNを入力してください。",
 	"network.modem.apnAutomaticFromProviderDatabase": "自動APNは、モバイル事業者データベースがこのSIMのネットワーク向けに示すAPN {apn} を使用します。モバイルデータが接続できない場合は、自動APNをオフにして事業者のAPNを入力してください。",

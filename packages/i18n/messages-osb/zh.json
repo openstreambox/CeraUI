@@ -272,6 +272,7 @@
 	"network.hotspot.newPasswordKeep": "保留当前密码",
 	"network.hotspot.newPasswordPending": "正在更改密码…",
 	"network.hotspot.newPasswordDone": "新密码已设置。请用新代码重新加入。",
+	"network.modem.saveAttachApnFailed": "调制解调器无法将此 APN 写入其入网所用的配置，因此可能一直无法连接网络。请确认这是运营商提供的 APN，然后按保存重试。",
 	"network.modem.apnFromProviderDatabase": "这是移动运营商数据库为此 SIM 卡网络列出的 APN。如果移动数据无法连接，请输入运营商提供的 APN。",
 	"network.modem.apnNotListed": "移动运营商数据库中没有此 SIM 卡网络的互联网 APN。如果移动数据无法连接，请关闭自动 APN 并输入运营商提供的 APN。",
 	"network.modem.apnAutomaticFromProviderDatabase": "自动 APN 使用 {apn}，即移动运营商数据库为此 SIM 卡网络列出的 APN。如果移动数据无法连接，请关闭自动 APN 并输入运营商提供的 APN。",
