@@ -3,9 +3,8 @@
  *
  * These tests used to import the legacy TypeScript dictionaries
  * (`packages/i18n/src/<locale>/index.ts`) purely to read exact strings. Those
- * files are deleted (plan todo 24), so the imports read
- * `packages/i18n/messages/<locale>.json` — the catalogs the app compiles and
- * serves, and the hand-edited source of truth.
+ * files are deleted (plan todo 24), so these assertions use the same
+ * merged catalogs as the compiler.
  *
  * The catalogs are FLAT (keyed by the verbatim dotted key) while every existing
  * assertion reads a NESTED path (`en.live.startStream`). Re-nesting here keeps
@@ -17,49 +16,13 @@
  * legacy `{{a|b}}` template it used to see.
  */
 
-import arCatalog from "../../../../../packages/i18n/messages/ar.json" with {
-	type: "json",
-};
-import deCatalog from "../../../../../packages/i18n/messages/de.json" with {
-	type: "json",
-};
-import enCatalog from "../../../../../packages/i18n/messages/en.json" with {
-	type: "json",
-};
-import esCatalog from "../../../../../packages/i18n/messages/es.json" with {
-	type: "json",
-};
-import frCatalog from "../../../../../packages/i18n/messages/fr.json" with {
-	type: "json",
-};
-import hiCatalog from "../../../../../packages/i18n/messages/hi.json" with {
-	type: "json",
-};
-import jaCatalog from "../../../../../packages/i18n/messages/ja.json" with {
-	type: "json",
-};
-import koCatalog from "../../../../../packages/i18n/messages/ko.json" with {
-	type: "json",
-};
-import ptBRCatalog from "../../../../../packages/i18n/messages/pt-BR.json" with {
-	type: "json",
-};
-import zhCatalog from "../../../../../packages/i18n/messages/zh.json" with {
-	type: "json",
-};
-
-type CatalogEntry =
-	| string
-	| Array<{
-			declarations: string[];
-			selectors: string[];
-			match: Record<string, string>;
-	  }>;
+import type { CatalogValue } from "../../../../../packages/i18n/scripts/catalog-overlay.js";
+import { readMergedCatalog } from "../../../../../packages/i18n/scripts/catalog-overlay.js";
 
 // biome-ignore lint/suspicious/noExplicitAny: the re-nested tree is read by path in tests, exactly as the legacy dictionaries were.
 type NestedCatalog = any;
 
-function entryToNode(entry: CatalogEntry): unknown {
+function entryToNode(entry: CatalogValue): unknown {
 	if (typeof entry === "string") return entry;
 	const variants = entry[0];
 	if (variants === undefined) return "";
@@ -83,21 +46,21 @@ function nest(catalog: Record<string, unknown>): NestedCatalog {
 			cursor = cursor[segment] as Record<string, unknown>;
 		}
 		const leaf = segments.at(-1);
-		if (leaf !== undefined) cursor[leaf] = entryToNode(entry as CatalogEntry);
+		if (leaf !== undefined) cursor[leaf] = entryToNode(entry as CatalogValue);
 	}
 	return root;
 }
 
-export const ar: NestedCatalog = nest(arCatalog);
-export const de: NestedCatalog = nest(deCatalog);
-export const en: NestedCatalog = nest(enCatalog);
-export const es: NestedCatalog = nest(esCatalog);
-export const fr: NestedCatalog = nest(frCatalog);
-export const hi: NestedCatalog = nest(hiCatalog);
-export const ja: NestedCatalog = nest(jaCatalog);
-export const ko: NestedCatalog = nest(koCatalog);
-export const ptBR: NestedCatalog = nest(ptBRCatalog);
-export const zh: NestedCatalog = nest(zhCatalog);
+export const ar: NestedCatalog = nest(readMergedCatalog("ar"));
+export const de: NestedCatalog = nest(readMergedCatalog("de"));
+export const en: NestedCatalog = nest(readMergedCatalog("en"));
+export const es: NestedCatalog = nest(readMergedCatalog("es"));
+export const fr: NestedCatalog = nest(readMergedCatalog("fr"));
+export const hi: NestedCatalog = nest(readMergedCatalog("hi"));
+export const ja: NestedCatalog = nest(readMergedCatalog("ja"));
+export const ko: NestedCatalog = nest(readMergedCatalog("ko"));
+export const ptBR: NestedCatalog = nest(readMergedCatalog("pt-BR"));
+export const zh: NestedCatalog = nest(readMergedCatalog("zh"));
 
 /** Every shipped locale, keyed by its locale code. */
 export const CATALOGS: Record<string, NestedCatalog> = {
