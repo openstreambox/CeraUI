@@ -49,7 +49,16 @@
  *    device with no `ID_PATH` is one whose provisional row could never be proven
  *    to merge. Publishing it would create exactly the ghost class this todo is
  *    required not to introduce, so it is dropped instead.
+ *
+ * One other node is read, and only to say NO: a Wi-Fi interface
+ * (`SUBSYSTEM=net`, `DEVTYPE=wlan`). Many USB Wi-Fi adapters expose nothing but
+ * vendor-specific interfaces (`:ffffff:`), the same shape a QMI modem has, so
+ * their `usb_device` passes the interface-class test. The wlan child is what
+ * tells them apart: the kernel's wireless stack registers one for every Wi-Fi
+ * radio, and a cellular modem never has one. See {@link wirelessLanIdPathFromUdev}.
  */
+
+import { deriveModemStableKey } from "@ceraui/rpc/schemas";
 
 import { CELLULAR_USB_VENDOR_IDS } from "../network/usb-net-classifier.ts";
 
@@ -117,23 +126,47 @@ export function parseUdevPropertyBlock(
 	return action === undefined ? undefined : { action, properties };
 }
 
+/**
+ * The provisional attaches in a complete `udevadm info --export-db` snapshot.
+ *
+ * A `usb_device` whose port also carries a Wi-Fi interface is left out: the
+ * snapshot already holds the child that proves it is not a modem, so admitting
+ * it first and retiring it on the next event would only flash a wrong row.
+ */
 export function cellularAttachesFromUdevDatabase(
 	exportDb: string,
 ): readonly UdevCellularAttach[] {
 	const attaches: UdevCellularAttach[] = [];
+	const wirelessKeys = new Set<string>();
 	for (const block of exportDb.split(/\n\s*\n/)) {
 		const event = parseUdevPropertyBlock(block.split("\n"), "add");
 		if (event === undefined) continue;
 		const attach = cellularAttachFromUdev(event);
-		if (attach !== undefined) attaches.push(attach);
+		if (attach !== undefined) {
+			attaches.push(attach);
+			continue;
+		}
+		const wirelessKey = deriveModemStableKey(wirelessLanIdPathFromUdev(event));
+		if (wirelessKey !== undefined) wirelessKeys.add(wirelessKey);
 	}
-	return attaches;
+	if (wirelessKeys.size === 0) return attaches;
+	return attaches.filter((attach) => {
+		const stableKey = deriveModemStableKey(attach.idPath);
+		return stableKey === undefined || !wirelessKeys.has(stableKey);
+	});
 }
 
 function isUsbDevice(event: UdevPropertyEvent): boolean {
 	return (
 		event.properties.get("SUBSYSTEM") === "usb" &&
 		event.properties.get("DEVTYPE") === "usb_device"
+	);
+}
+
+function isWirelessLan(event: UdevPropertyEvent): boolean {
+	return (
+		event.properties.get("SUBSYSTEM") === "net" &&
+		event.properties.get("DEVTYPE") === "wlan"
 	);
 }
 
@@ -266,6 +299,24 @@ export function detachIdPathFromUdev(
 	event: UdevPropertyEvent,
 ): string | undefined {
 	if (event.action !== "remove" || !isUsbDevice(event)) {
+		return undefined;
+	}
+	return trimmed(event, "ID_PATH");
+}
+
+/**
+ * The `ID_PATH` of a Wi-Fi interface add, or `undefined`.
+ *
+ * The path is the interface's own (`…-usb-0:1.2:1.0`), which reduces to the same
+ * `stable_key` as its `usb_device` (`…-usb-0:1.2`), so the cache can match the
+ * two without knowing anything else about the adapter. Eligibility tags are
+ * deliberately NOT consulted: ModemManager's rules mark every network interface
+ * `ID_MM_CANDIDATE=1`, Wi-Fi included, so that tag says nothing here.
+ */
+export function wirelessLanIdPathFromUdev(
+	event: UdevPropertyEvent,
+): string | undefined {
+	if (event.action !== "add" || !isWirelessLan(event)) {
 		return undefined;
 	}
 	return trimmed(event, "ID_PATH");

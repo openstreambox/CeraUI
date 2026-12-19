@@ -45,8 +45,10 @@
  * `ID_SERIAL_SHORT`, no `ID_USB_INTERFACES` — so a monitor without it would see
  * every attach and be able to say nothing about any of them.
  *
- * `--subsystem-match=usb/usb_device` narrows the feed to exactly the node this
- * module reads. Without it the monitor is a whole-system firehose (every input,
+ * `--subsystem-match=usb/usb_device` and `--subsystem-match=net/wlan` narrow
+ * the feed to exactly the two nodes this module reads: the device add that
+ * creates a row, and the Wi-Fi interface add that proves the device is not a
+ * modem. Without them the monitor is a whole-system firehose (every input,
  * block, sound and net event on the board), and a composite modem alone fans out
  * to a `usb_device` plus one `usb_interface` per function plus each tty/net
  * child. The filter is a cost decision, not a correctness one — the parser
@@ -65,6 +67,7 @@ import {
 	cellularAttachFromUdev,
 	detachIdPathFromUdev,
 	parseUdevPropertyBlock,
+	wirelessLanIdPathFromUdev,
 } from "./udev-cellular-events.ts";
 import {
 	getUdevProvisionalCache,
@@ -72,11 +75,12 @@ import {
 } from "./udev-provisional-cache.ts";
 
 const UDEVADM = "udevadm";
-const UDEVADM_MONITOR_ARGS = [
+export const UDEVADM_MONITOR_ARGS = [
 	"monitor",
 	"--property",
 	"--udev",
 	"--subsystem-match=usb/usb_device",
+	"--subsystem-match=net/wlan",
 ] as const;
 
 /**
@@ -256,6 +260,12 @@ export class UdevMonitorSupervisor {
 			const detached = detachIdPathFromUdev(event);
 			if (detached !== undefined) {
 				this.cache.noteDetach(detached);
+				return;
+			}
+			const wireless = wirelessLanIdPathFromUdev(event);
+			if (wireless !== undefined) {
+				logger.debug(`udev: Wi-Fi interface at ${wireless}; not a modem`);
+				this.cache.noteWirelessLan(wireless);
 			}
 		} catch (error) {
 			logger.debug(`udev monitor block parse failed: ${String(error)}`);

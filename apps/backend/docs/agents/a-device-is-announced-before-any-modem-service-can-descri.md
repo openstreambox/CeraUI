@@ -88,13 +88,28 @@ process teardown clears them. Evidence strength and tombstones never reach the
 wire. These rules are covered by `tests/udev-provisional-rows.test.ts`, including
 the Rock `13d3:3572` capture and the unchanged strong `05c6` lifecycle.
 
+**A device with a Wi-Fi interface is never a modem.** Many USB Wi-Fi adapters
+expose only vendor-specific interfaces (`:ffffff:`, the shape a QMI modem has),
+so their `usb_device` passes the class test. A TP-Link Archer T3U (`2357:012d`)
+showed as a provisional row for about 20 s after every backend start until the
+weak retirement caught up. The wlan interface (`SUBSYSTEM=net`, `DEVTYPE=wlan`,
+registered by the kernel's wireless stack for every Wi-Fi radio) is the proof:
+its `ID_PATH` reduces to the same `stable_key` as its `usb_device`. Inventory
+decoding drops a `usb_device` whose port carries one, and the monitor also
+subscribes to `net/wlan` adds, so a hot-plugged adapter is retired when its wlan
+interface appears (under a second on the capture) and refused like a weak
+tombstone until detach. This veto ignores evidence strength and ignores
+`ID_MM_CANDIDATE`, which ModemManager sets on every network interface. Wired USB
+NICs are not vetoed here; their weak rows still age out on the second miss.
+
 **The source is a SUPERVISED `udevadm monitor --property --udev` CHILD, never the
 npm `udev` binding.** That binding is an unmaintained native addon compiled
 against the running ABI, which a `bun build --compile` single binary shipped to a
 toolchain-less device cannot use; `udevadm` ships with systemd. `--udev` is
 load-bearing — the `--kernel` events that precede rule processing carry no `ID_*`
 properties at all, so a monitor without it would see every attach and be able to
-say nothing about any of them. The supervisor is the direct twin of
+say nothing about any of them. The feed is filtered to `usb/usb_device` and
+`net/wlan`, the two nodes the parser reads. The supervisor is the direct twin of
 `NmcliMonitorManager` (same backoff, same `watcher` spawn class,
 `monitor.udevMonitor` in `SPAWN_POLICY`). On startup and every child respawn, the
 supervisor reads `udevadm info --export-db` through the same property parser and
@@ -108,12 +123,14 @@ a parallel mechanism rather than the scenario roster.
 
 Coverage: `tests/udev-provisional-rows.test.ts` — the decode/refusal table, the
 precedence and retirement rules, the `9024`⇄`9091` flip folding onto one row,
-detach, the two-cycle transition, repeat-attach retention, the supervised
+detach, the two-cycle transition, repeat-attach retention, the Wi-Fi veto (the
+T3U capture through decode, cache, monitor and wire), the supervised
 child (split chunks, EOF flush, malformed block, respawn inventory, stop), and the
 row reaching the REAL `buildModemsWireMessage()` payload plus its replacement
 there by an mmcli row for the same port. Rule-E proof: deleting the claimed-key
 check reddens 3 tests; dropping inventory reconstruction or lifecycle retention
-across restart reddens the supervisor cases.
+across restart reddens the supervisor cases; dropping the inventory Wi-Fi filter
+reddens 3 tests and dropping the Wi-Fi refusal reddens 2.
 
 **Board-measured, no longer modelled.** On `ceralive2` (RK3588, SIMCom
 SIM7600G-H, 9 plug cycles) the optimistic row reaches an authenticated WebSocket

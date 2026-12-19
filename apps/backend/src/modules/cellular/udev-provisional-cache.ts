@@ -121,7 +121,12 @@ function provisionalDisplayName(attach: UdevCellularAttach): string {
 export class UdevProvisionalCache {
 	readonly #listeners = new Set<ProvisionalCacheListener>();
 	readonly #entries = new Map<string, ProvisionalEntry>();
-	readonly #retiredWeakKeys = new Set<string>();
+	/**
+	 * Keys refused until the device detaches or leaves the inventory: a weak
+	 * entry that outlived its authoritative cycles, or a device that registered
+	 * a Wi-Fi interface. A repeat `usb_device` add must not bring either back.
+	 */
+	readonly #refusedKeys = new Set<string>();
 
 	/**
 	 * Record a cellular-class attach.
@@ -148,7 +153,7 @@ export class UdevProvisionalCache {
 				entry.strength === "weak" &&
 				entry.missingAuthoritativeCycles >= UNDRIVEABLE_AUTHORITATIVE_CYCLES
 			) {
-				this.#retiredWeakKeys.add(entry.stableKey);
+				this.#refusedKeys.add(entry.stableKey);
 				changed = this.#drop(entry.stableKey) || changed;
 				continue;
 			}
@@ -177,8 +182,8 @@ export class UdevProvisionalCache {
 				changed = this.#drop(stableKey) || changed;
 			}
 		}
-		for (const stableKey of this.#retiredWeakKeys) {
-			if (!attachedKeys.has(stableKey)) this.#retiredWeakKeys.delete(stableKey);
+		for (const stableKey of this.#refusedKeys) {
+			if (!attachedKeys.has(stableKey)) this.#refusedKeys.delete(stableKey);
 		}
 		if (changed) this.#notify();
 	}
@@ -192,7 +197,26 @@ export class UdevProvisionalCache {
 		if (this.#drop(stableKey)) {
 			this.#notify();
 		}
-		this.#retiredWeakKeys.delete(stableKey);
+		this.#refusedKeys.delete(stableKey);
+	}
+
+	/**
+	 * Retire and refuse the device behind a Wi-Fi interface.
+	 *
+	 * `idPath` is the wlan interface's own path; it reduces to its `usb_device`'s
+	 * key. Strength does not matter: a Wi-Fi radio is not a modem whatever its
+	 * vendor id says, and an authoritative row never depends on this cache, so
+	 * retiring a wrong optimistic row costs nothing a real modem shows.
+	 */
+	noteWirelessLan(idPath: string): void {
+		const stableKey = deriveModemStableKey(idPath);
+		if (stableKey === undefined) {
+			return;
+		}
+		this.#refusedKeys.add(stableKey);
+		if (this.#drop(stableKey)) {
+			this.#notify();
+		}
 	}
 
 	/**
@@ -203,7 +227,7 @@ export class UdevProvisionalCache {
 	 * retires only devices absent from the complete inventory.
 	 */
 	clear(): void {
-		this.#retiredWeakKeys.clear();
+		this.#refusedKeys.clear();
 		if (this.#entries.size === 0) {
 			return;
 		}
@@ -266,7 +290,7 @@ export class UdevProvisionalCache {
 
 	/** Drop every entry and listener (test isolation / teardown). */
 	reset(): void {
-		this.#retiredWeakKeys.clear();
+		this.#refusedKeys.clear();
 		for (const key of [...this.#entries.keys()]) {
 			this.#drop(key);
 		}
@@ -287,7 +311,7 @@ export class UdevProvisionalCache {
 		if (
 			stableKey === undefined ||
 			this.#entries.has(stableKey) ||
-			this.#retiredWeakKeys.has(stableKey)
+			this.#refusedKeys.has(stableKey)
 		)
 			return false;
 		this.#entries.set(stableKey, {

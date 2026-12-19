@@ -33,8 +33,10 @@ import {
 	detachIdPathFromUdev,
 	parseUdevPropertyBlock,
 	type UdevCellularAttach,
+	wirelessLanIdPathFromUdev,
 } from "../modules/cellular/udev-cellular-events.ts";
 import {
+	UDEVADM_MONITOR_ARGS,
 	type UdevMonitorProcess,
 	UdevMonitorSupervisor,
 } from "../modules/cellular/udev-monitor.ts";
@@ -142,6 +144,81 @@ const WEAK_BLOCK = [
 	"ID_USB_INTERFACES=:ffffff:",
 ] as const;
 
+// A TP-Link Archer T3U (2357:012d, RTL8812BU) as udev announced it on a Rock
+// 5B+ hub port (captured 2026-11-10; serial and MAC replaced). Its one interface
+// is vendor-specific, the same `:ffffff:` a QMI modem shows, so the usb_device
+// alone is a weak modem candidate. The wlan interface udev announced 0.8 s later
+// is what proves it is a Wi-Fi radio.
+const T3U_PATH = "platform-xhci-hcd.11.auto-usb-0:1.2";
+const T3U_DEVPATH =
+	"/devices/platform/usbdrd3_1/fc400000.usb/xhci-hcd.11.auto/usb7/7-1/7-1.2";
+
+const T3U_DEVICE_BLOCK = block([
+	"ACTION=add",
+	`DEVPATH=${T3U_DEVPATH}`,
+	"SUBSYSTEM=usb",
+	"DEVTYPE=usb_device",
+	"PRODUCT=2357/12d/210",
+	"TYPE=0/0/0",
+	"ID_VENDOR=Realtek",
+	"ID_VENDOR_ID=2357",
+	"ID_MODEL=802.11ac_NIC",
+	"ID_MODEL_ID=012d",
+	"ID_SERIAL=Realtek_802.11ac_NIC_000000000001",
+	"ID_SERIAL_SHORT=000000000001",
+	"ID_BUS=usb",
+	"ID_USB_INTERFACES=:ffffff:",
+	"ID_VENDOR_FROM_DATABASE=TP-Link",
+	"ID_MODEL_FROM_DATABASE=Archer T3U [Realtek RTL8812BU]",
+	`ID_PATH=${T3U_PATH}`,
+	"ID_PATH_TAG=platform-xhci-hcd_11_auto-usb-0_1_2",
+	"TAGS=:seat:",
+]);
+
+const T3U_WLAN_BLOCK = block([
+	"ACTION=add",
+	`DEVPATH=${T3U_DEVPATH}/7-1.2:1.0/net/wlan2`,
+	"SUBSYSTEM=net",
+	"DEVTYPE=wlan",
+	"INTERFACE=wlan2",
+	"IFINDEX=16",
+	"ID_VENDOR_ID=2357",
+	"ID_MODEL_ID=012d",
+	"ID_SERIAL_SHORT=000000000001",
+	"ID_BUS=usb",
+	"ID_USB_INTERFACES=:ffffff:",
+	"ID_USB_INTERFACE_NUM=00",
+	"ID_USB_DRIVER=rtl88x2bu",
+	"ID_VENDOR_FROM_DATABASE=TP-Link",
+	"ID_MODEL_FROM_DATABASE=Archer T3U [Realtek RTL8812BU]",
+	"ID_NET_NAME_MAC=wlx020000000001",
+	"ID_MM_CANDIDATE=1",
+	`ID_PATH=${T3U_PATH}:1.0`,
+	"ID_PATH_TAG=platform-xhci-hcd_11_auto-usb-0_1_2_1_0",
+	"ID_NET_DRIVER=rtl88x2bu",
+	"ID_NET_NAME=wlan2",
+]);
+
+/** `udevadm info --export-db` records for the given monitor blocks. */
+function exportDbOf(...blocks: readonly (readonly string[])[]): string {
+	return blocks
+		.map((lines) =>
+			lines
+				.filter((line) => line.includes("=") && !line.startsWith("ACTION="))
+				.map((line) => `E: ${line}`)
+				.join("\n"),
+		)
+		.join("\n\n");
+}
+
+function wirelessPathOf(lines: readonly string[]): string {
+	const event = parseUdevPropertyBlock(lines);
+	if (event === undefined) throw new Error("fixture carries no ACTION");
+	const idPath = wirelessLanIdPathFromUdev(event);
+	if (idPath === undefined) throw new Error("fixture is not a Wi-Fi interface");
+	return idPath;
+}
+
 // The todo-24 pairing, verbatim from the `ceralive2` drill (2026-08-18): ONE
 // socket, described by udev as an `ID_PATH` and by ModemManager (`Modem.Physdev`)
 // as a raw sysfs DEVPATH. Todo 18's own fixtures pair ID_PATH against ID_PATH on
@@ -245,6 +322,58 @@ describe("udev property blocks — what is, and is NOT, an attach", () => {
 			.map((line) => `E: ${line}`)
 			.join("\n");
 		expect(cellularAttachesFromUdevDatabase(inventory)).toEqual([]);
+	});
+
+	test("Given the T3U Wi-Fi adapter's usb_device add alone, When classified, Then it looks like a weak modem candidate", () => {
+		const attach = attachOf(T3U_DEVICE_BLOCK);
+		expect(attach.idPath).toBe(T3U_PATH);
+		expect(attach.strength).toBe("weak");
+	});
+
+	test("Given the T3U's wlan interface add, When read, Then it names the adapter's port and is never an attach", () => {
+		const event = parseUdevPropertyBlock(T3U_WLAN_BLOCK);
+		if (event === undefined) throw new Error("fixture carries no ACTION");
+		expect(cellularAttachFromUdev(event)).toBeUndefined();
+		expect(detachIdPathFromUdev(event)).toBeUndefined();
+		const idPath = wirelessLanIdPathFromUdev(event);
+		expect(idPath).toBe(`${T3U_PATH}:1.0`);
+		expect(deriveModemStableKey(idPath)).toBe(deriveModemStableKey(T3U_PATH));
+	});
+
+	test.each([
+		["a modem's wwan interface", ["DEVTYPE=wwan"]],
+		["a wired USB interface", []],
+		["a wlan remove", ["DEVTYPE=wlan", "ACTION=remove"]],
+		["a wlan with no ID_PATH", ["DEVTYPE=wlan", "ID_PATH="]],
+	] as const)(
+		"Given %s, When read as Wi-Fi, Then nothing is named",
+		(_label, overrides) => {
+			const lines = [
+				...overrides,
+				...T3U_WLAN_BLOCK.filter(
+					(line) =>
+						!line.startsWith("DEVTYPE=") &&
+						!overrides.some((o) => line.startsWith(`${o.split("=")[0]}=`)),
+				),
+			];
+			const event = parseUdevPropertyBlock(lines);
+			if (event === undefined) throw new Error("fixture carries no ACTION");
+			expect(wirelessLanIdPathFromUdev(event)).toBeUndefined();
+		},
+	);
+
+	test("Given the T3U and its wlan interface in export-db, When boot inventory is decoded, Then only the modem on another port is admitted", () => {
+		const attaches = cellularAttachesFromUdevDatabase(
+			exportDbOf(T3U_DEVICE_BLOCK, RNDIS_BLOCK, T3U_WLAN_BLOCK),
+		);
+		expect(attaches.map((attach) => attach.idPath)).toEqual([PORT_PATH]);
+	});
+
+	test("Given the T3U in export-db before its wlan interface exists, When boot inventory is decoded, Then it is still a candidate", () => {
+		const attaches = cellularAttachesFromUdevDatabase(
+			exportDbOf(T3U_DEVICE_BLOCK),
+		);
+		expect(attaches.map((attach) => attach.idPath)).toEqual([T3U_PATH]);
 	});
 
 	test.each(["ID_MM_DEVICE_PROCESS=1", "ID_MM_CANDIDATE=1"])(
@@ -475,6 +604,63 @@ describe("provisional rows — precedence is one-directional", () => {
 		},
 	);
 
+	test("Given the T3U's provisional row, When its wlan interface lands, Then the row is retired and listeners are told", () => {
+		const seen: number[] = [];
+		cache.noteAttach(attachOf(T3U_DEVICE_BLOCK));
+		cache.subscribe(() =>
+			seen.push(cache.readProvisionalSources(new Set()).length),
+		);
+		cache.noteWirelessLan(wirelessPathOf(T3U_WLAN_BLOCK));
+		expect(cache.readProvisionalSources(new Set())).toEqual([]);
+		expect(seen).toEqual([0]);
+	});
+
+	test("Given a strong-evidence row, When a wlan interface lands on its port, Then it is retired too", () => {
+		const attach = attachOf(RNDIS_BLOCK);
+		expect(attach.strength).toBe("strong");
+		cache.noteAttach(attach);
+		cache.noteWirelessLan(`${PORT_PATH}:1.0`);
+		expect(cache.readProvisionalSources(new Set())).toEqual([]);
+	});
+
+	test("Given a Wi-Fi port, When inventory and add repeat, Then it stays absent", () => {
+		const attach = attachOf(T3U_DEVICE_BLOCK);
+		cache.noteWirelessLan(wirelessPathOf(T3U_WLAN_BLOCK));
+		cache.noteAttach(attach);
+		cache.replaceInventory([attach]);
+		cache.noteAttach(attach);
+		expect(cache.readProvisionalSources(new Set())).toEqual([]);
+	});
+
+	test("Given a wlan interface on another port, When it lands, Then the modem row stays", () => {
+		cache.noteAttach(attachOf(RNDIS_BLOCK));
+		cache.noteWirelessLan(wirelessPathOf(T3U_WLAN_BLOCK));
+		expect(
+			cache.readProvisionalSources(new Set()).map((row) => row.stableKey),
+		).toEqual([PORT_KEY]);
+	});
+
+	test.each([
+		["detach", (store: UdevProvisionalCache) => store.noteDetach(T3U_PATH)],
+		[
+			"empty inventory",
+			(store: UdevProvisionalCache) => store.replaceInventory([]),
+		],
+		["clear", (store: UdevProvisionalCache) => store.clear()],
+		["reset", (store: UdevProvisionalCache) => store.reset()],
+	] as const)(
+		"Given a Wi-Fi port, When %s precedes a modem on that port, Then the port is eligible again",
+		(_label, release) => {
+			cache.noteWirelessLan(wirelessPathOf(T3U_WLAN_BLOCK));
+			release(cache);
+			cache.noteAttach({ ...attachOf(WEAK_BLOCK), idPath: T3U_PATH });
+			expect(
+				cache.readProvisionalSources(new Set())[0]?.additive
+					?.availability_reason,
+			).toBe(PROVISIONAL_AVAILABILITY_REASON);
+		},
+	);
+
 	test("Given a cellular-class attach, When the rows are read, Then ONE provisional row stands and it claims nothing it has not observed", () => {
 		cache.noteAttach(attachOf(HILINK_BLOCK));
 
@@ -673,6 +859,42 @@ describe("the supervised udevadm monitor child", () => {
 		expect(rowCount()).toBe(0);
 	});
 
+	test("Given the monitor's arguments, When the child is spawned, Then device adds and Wi-Fi interface adds are both subscribed", () => {
+		expect(UDEVADM_MONITOR_ARGS).toContain("--subsystem-match=usb/usb_device");
+		expect(UDEVADM_MONITOR_ARGS).toContain("--subsystem-match=net/wlan");
+		expect(UDEVADM_MONITOR_ARGS).toContain("--udev");
+	});
+
+	test("Given the T3U hot-plug streamed, When its wlan interface follows the device add, Then the row goes and a repeat add stays refused", async () => {
+		supervisor.start();
+		await until(() => spawned.length === 1);
+		const proc = spawned[0] as FakeUdevProcess;
+		proc.write(`${T3U_DEVICE_BLOCK.join("\n")}\n\n`);
+		await until(() => rowCount() === 1);
+
+		proc.write(`${T3U_WLAN_BLOCK.join("\n")}\n\n`);
+		await until(() => rowCount() === 0);
+
+		proc.write(
+			`${T3U_DEVICE_BLOCK.join("\n")}\n\n${RNDIS_BLOCK.join("\n")}\n\n`,
+		);
+		await until(() => rowCount() === 1);
+		expect(
+			cache.readProvisionalSources(new Set()).map((row) => row.stableKey),
+		).toEqual([PORT_KEY]);
+	});
+
+	test("Given the T3U and a modem in the boot inventory, When the monitor starts, Then only the modem row is reconstructed", async () => {
+		inventory = exportDbOf(T3U_DEVICE_BLOCK, T3U_WLAN_BLOCK, RNDIS_BLOCK);
+
+		supervisor.start();
+
+		await until(() => spawned.length === 1 && rowCount() === 1);
+		expect(
+			cache.readProvisionalSources(new Set()).map((row) => row.stableKey),
+		).toEqual([PORT_KEY]);
+	});
+
 	test("Given a block split ACROSS chunk boundaries, When it is streamed, Then the attach still lands", async () => {
 		supervisor.start();
 		await until(() => spawned.length === 1);
@@ -823,6 +1045,23 @@ describe("the optimistic row on the REAL modems payload", () => {
 		const rows = wireRows();
 		expect(rows.map((row) => row.name)).not.toContain("IMC 3572");
 		expect(rows).toEqual([]);
+	});
+
+	test("Given the verbatim T3U hot-plug, When the real modem payload is built, Then the Wi-Fi adapter is gone once its wlan interface lands", () => {
+		const cache = getUdevProvisionalCache();
+		cache.noteAttach(attachOf(T3U_DEVICE_BLOCK));
+		expect(provisionalRows(wireRows())).toHaveLength(1);
+		cache.noteWirelessLan(wirelessPathOf(T3U_WLAN_BLOCK));
+		expect(wireRows()).toEqual([]);
+	});
+
+	test("Given the verbatim T3U in the boot inventory, When the real modem payload is built, Then no row appears", () => {
+		getUdevProvisionalCache().replaceInventory(
+			cellularAttachesFromUdevDatabase(
+				exportDbOf(T3U_DEVICE_BLOCK, T3U_WLAN_BLOCK),
+			),
+		);
+		expect(wireRows()).toEqual([]);
 	});
 
 	test("Given a weak attach, When two authoritative misses settle, Then the real wire roster is empty", () => {
