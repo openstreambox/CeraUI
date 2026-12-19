@@ -6,6 +6,7 @@ import {
 	netdevPresence,
 	retireNetdev,
 } from "../modules/network/netdev-lifetime.ts";
+import * as netifAdmission from "../modules/network/netif-admission.ts";
 import { getNetworkInterfaces } from "../modules/network/network-interfaces.ts";
 import type { BondEntry } from "../modules/streaming/bind-map.ts";
 import {
@@ -41,6 +42,11 @@ let files: Map<string, string>;
 let writer: BindMapWriterDeps;
 const netif = getNetworkInterfaces();
 let restoreIfindex: () => void;
+let restoreRefresh: () => void;
+
+function admit({ iface, ip }: (typeof rows)[number]) {
+	netif[iface] = { ip, enabled: true, error: 0, tp: 0, txb: 0, rxb: 0 };
+}
 
 beforeEach(() => {
 	resetBindMapWriter();
@@ -50,13 +56,18 @@ beforeEach(() => {
 	now = 0;
 	spareIndex = 100;
 	setBondRowClockForTest(() => now);
-	for (const { iface, ip } of rows) {
-		netif[iface] = { ip, enabled: true, error: 0, tp: 0, txb: 0, rxb: 0 };
-	}
+	for (const row of rows) admit(row);
 	const indices = spyOn(netdevPresence, "ifindex").mockImplementation((name) =>
 		name === spare.iface ? spareIndex : undefined,
 	);
 	restoreIfindex = () => indices.mockRestore();
+	// A refusal rereads the interfaces; keep the host's out of this fixture but
+	// let the reread install the retirement listener as it does on a device.
+	const refresh = spyOn(
+		netifAdmission,
+		"refreshNetifFromOs",
+	).mockImplementation(async (ports) => ports.installScanSettlement());
+	restoreRefresh = () => refresh.mockRestore();
 	files = new Map();
 	writer = {
 		ipsFile: ips,
@@ -81,6 +92,7 @@ beforeEach(() => {
 afterEach(() => {
 	for (const { iface } of rows) delete netif[iface];
 	restoreIfindex();
+	restoreRefresh();
 	resetBindMapWriter();
 	resetPublishedBond();
 	resetBondRowAgesForTest();
@@ -419,6 +431,9 @@ test("a replacement that reuses the ifindex needs a socket admitted under its ne
 	await publish(rows);
 	const first = readList();
 	retireNetdev(spare.iface, false, true);
+	// Retirement withdraws the old netdev's row once the netif owner listens;
+	// the poll then admits the successor under the same name and address.
+	admit(spare);
 	now = 5_000;
 	expect(await publish(rows)).toMatchObject({ ok: true, changed: true });
 	const replacement = readList();
