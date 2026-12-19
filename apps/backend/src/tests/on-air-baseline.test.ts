@@ -155,7 +155,7 @@ describe("saved format settings stay pinned in the start request", () => {
 					} else {
 						expect(params.codec).toBe(video_codec);
 					}
-					expect(bitrate.balancer).toBe(balancer ?? "adaptive");
+					expect(bitrate.balancer).toBe(balancer ?? "aimd");
 				});
 			}
 		}
