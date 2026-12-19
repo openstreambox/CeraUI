@@ -35,7 +35,10 @@
  *    permanently strand the remaining bonded links.
  */
 
-import type { ModemMutationState } from "@ceraui/rpc/schemas";
+import type {
+	ModemMutationEntry,
+	ModemMutationState,
+} from "@ceraui/rpc/schemas";
 
 /** What startup replay must DO with an entry found in a given state. */
 export type ReplayAction =
@@ -158,4 +161,57 @@ export function presenceRecheckTarget(
 /** States whose entry is removed from the journal rather than kept. */
 export function isArchivable(state: ModemMutationState): boolean {
 	return state === "completed" || state === "acknowledged";
+}
+
+/** The detail replay journals when the modem it must roll back is not there. */
+export const REPLAY_ABSENT_DETAIL =
+	"device absent when replay tried to roll it back";
+
+/** Details of a `failed` record that only says the device came back. */
+export const RETURN_DETAILS: ReadonlySet<string> = new Set([
+	"device present after recovery",
+	"device presence re-checked at replay",
+	"device returned before acknowledgement",
+	"device returned before decommission",
+]);
+
+/**
+ * Whether a held row still owes the rollback a startup replay could not run.
+ *
+ * True only when the history shows the in-flight change, then replay finding
+ * the device absent, then nothing but the device leaving and coming back. Any
+ * rollback attempt, decommission or other verdict after that ends the debt, and
+ * a history too short to show the in-flight record owes nothing. Derived from
+ * the history so a power cut at any point leaves the same answer on disk.
+ */
+export function owesReplayRollback(
+	entry: Pick<ModemMutationEntry, "state" | "history">,
+): boolean {
+	if (entry.state !== "failed" && entry.state !== "device-absent-quarantine")
+		return false;
+	const { history } = entry;
+	if (history.at(-1)?.state !== entry.state) return false;
+	let start = history.length - 1;
+	while (
+		start >= 0 &&
+		history[start]?.state !== "armed" &&
+		history[start]?.state !== "executing"
+	)
+		start--;
+	if (start < 0) return false;
+	const absent = history[start + 1];
+	if (
+		absent?.state !== "device-absent-quarantine" ||
+		absent.detail !== REPLAY_ABSENT_DETAIL
+	)
+		return false;
+	return history
+		.slice(start + 2)
+		.every(
+			(record) =>
+				record.state === "device-absent-quarantine" ||
+				(record.state === "failed" &&
+					record.detail !== undefined &&
+					RETURN_DETAILS.has(record.detail)),
+		);
 }

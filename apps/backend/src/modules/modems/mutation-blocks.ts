@@ -31,6 +31,7 @@
 import { createUsbEnumerator } from "@ceralive/modem-control";
 import {
 	deriveModemStableKey,
+	type ModemMutationAckOutput,
 	type ModemMutationBlock,
 	type ModemMutationEntry,
 	type ModemMutationRefusal,
@@ -49,6 +50,7 @@ import {
 } from "../streaming/recovery-barrier.ts";
 import { syncHeldOutModemNotices } from "./held-out-modem-notice.ts";
 import { readMutationUdevExportDb } from "./modem-id-path-source.ts";
+import { retireReturnedReplayRow } from "./mutation-acknowledge.ts";
 import {
 	commitMutationEntry,
 	journalNow,
@@ -65,6 +67,7 @@ import {
 import {
 	blocksMutations,
 	blocksStreaming,
+	owesReplayRollback,
 	presenceRecheckTarget,
 } from "./mutation-journal-state.ts";
 import { captureModemUnitLinkId } from "./mutation-rollback.ts";
@@ -123,6 +126,8 @@ async function enumeratePresentKeys(
 interface ReturnBlockDeps extends MutationBlockDeps {
 	confirmPresent(key: string, sysfsPath: string | undefined): Promise<boolean>;
 	readUnitLinkId(key: string): Promise<string | undefined>;
+	/** Runs with the key's journal key held; see `retireReturnedReplayRow`. */
+	retireReturned(key: string): Promise<ModemMutationAckOutput>;
 }
 
 export const defaultMutationBlockDeps: ReturnBlockDeps = {
@@ -137,6 +142,8 @@ export const defaultMutationBlockDeps: ReturnBlockDeps = {
 		listMutationEntries(undefined, false, onUnreadable),
 	presentStableKeys: enumeratePresentKeys,
 	readUnitLinkId: captureModemUnitLinkId,
+	// Late-bound: the acknowledgement module imports this one.
+	retireReturned: (key) => retireReturnedReplayRow(key),
 };
 
 let activeDeps: ReturnBlockDeps = defaultMutationBlockDeps;
@@ -147,11 +154,14 @@ export function setMutationBlockDeps(deps: Partial<ReturnBlockDeps>): void {
 
 export function resetMutationBlockDeps(): void {
 	activeDeps = defaultMutationBlockDeps;
+	refusedReturns.clear();
 }
 
 interface MutationBlockPublication {
 	readonly blocks: readonly ModemMutationBlock[];
 	readonly readableKeys: ReadonlySet<string>;
+	/** Rows that still owe the rollback replay could not run (`owesReplayRollback`). */
+	readonly returnOwed: ReadonlySet<string>;
 	readonly revision: bigint;
 }
 
@@ -160,6 +170,7 @@ let lastInterlock: readonly MutationBlock[] = [];
 let publication: MutationBlockPublication = {
 	blocks: [],
 	readableKeys: new Set(),
+	returnOwed: new Set(),
 	revision: mutationJournalRevision(),
 };
 
@@ -277,6 +288,9 @@ export async function reconcileMutationBlocks(
 	publication = {
 		blocks,
 		readableKeys: new Set(blocking.map((entry) => entry.stableKey)),
+		returnOwed: new Set(
+			blocking.filter(owesReplayRollback).map((entry) => entry.stableKey),
+		),
 		revision,
 	};
 	syncHeldOutModemNotices(blocks);
@@ -285,8 +299,21 @@ export async function reconcileMutationBlocks(
 
 /** A return after replay needs the same terminal disposition as a return at boot.
  * Take the journal-only key, re-read the slot and require positive USB identity.
- * This poll never submits a rollback or clears the block. */
+ * This poll never submits a rollback. A returned row that still owes the
+ * replay's rollback gets the operator's verified-rollback proof once per
+ * journal write; only that proof clears its block. */
 let returnPass: Promise<void> | undefined;
+
+/** Rows the proof refused, by the `updatedAt` it refused. */
+const refusedReturns = new Map<string, number>();
+
+const RETRY_RETURN: ReadonlySet<ModemMutationAckOutput["error"]> = new Set([
+	"device_absent",
+	"read_failed",
+	"journal_write_failed",
+	// A journal write elsewhere moved the revision during the proof.
+	"not_blocked",
+]);
 
 export function reconcileReturnedMutationBlocks(): Promise<void> {
 	returnPass ??= reconcileReturns(activeDeps).finally(() => {
@@ -295,9 +322,38 @@ export function reconcileReturnedMutationBlocks(): Promise<void> {
 	return returnPass;
 }
 
+async function retireReturned(
+	deps: ReturnBlockDeps,
+	entry: ModemMutationEntry,
+): Promise<void> {
+	if (isRecoveryPending()) return;
+	let result: ModemMutationAckOutput;
+	try {
+		result = await deps.retireReturned(entry.stableKey);
+	} catch (err) {
+		logger.warn("could not verify a returned modem", {
+			module: "modems",
+			stableKey: entry.stableKey,
+			err,
+		});
+		return;
+	}
+	if (result.success) {
+		refusedReturns.delete(entry.stableKey);
+		logger.info(
+			"returned modem verified against its pre-state; its block is retired",
+			{ module: "modems", stableKey: entry.stableKey, kind: entry.kind },
+		);
+	} else if (!RETRY_RETURN.has(result.error)) {
+		refusedReturns.set(entry.stableKey, entry.updatedAt);
+	}
+}
+
 async function reconcileReturns(deps: ReturnBlockDeps): Promise<void> {
 	const candidates = publication.blocks.filter(
-		(block) => presenceRecheckTarget(block.state, true) !== undefined,
+		(block) =>
+			presenceRecheckTarget(block.state, true) !== undefined ||
+			(block.state === "failed" && publication.returnOwed.has(block.stableKey)),
 	);
 	if (!candidates.length || isRecoveryPending()) return;
 	let changed = false;
@@ -305,12 +361,19 @@ async function reconcileReturns(deps: ReturnBlockDeps): Promise<void> {
 		const paths = new Map<string, string>();
 		const present = new Set(await deps.presentStableKeys(paths));
 		for (const block of candidates) {
+			// A refusal holds while the device stays; one that leaves is asked again.
+			if (!present.has(block.stableKey)) refusedReturns.delete(block.stableKey);
 			if (!present.has(block.stableKey) || isRecoveryPending()) continue;
+			if (refusedReturns.get(block.stableKey) === block.updatedAt) continue;
 			const lease = tryAcquireModemJournalKey(block.stableKey);
 			if (!lease) continue;
 			try {
 				const entry = await readMutationEntry(block.stableKey);
 				if (!entry || entry.state !== block.state) continue;
+				if (entry.state === "failed") {
+					if (owesReplayRollback(entry)) await retireReturned(deps, entry);
+					continue;
+				}
 				const current = await deps.confirmPresent(
 					entry.stableKey,
 					paths.get(entry.stableKey),
@@ -327,15 +390,15 @@ async function reconcileReturns(deps: ReturnBlockDeps): Promise<void> {
 					continue;
 				const target = presenceRecheckTarget(entry.state, current);
 				if (!target || isRecoveryPending()) continue;
-				await commitMutationEntry(
-					nextEntry(
-						entry,
-						target,
-						journalNow(),
-						"device present after recovery",
-					),
+				const returned = nextEntry(
+					entry,
+					target,
+					journalNow(),
+					"device present after recovery",
 				);
+				await commitMutationEntry(returned);
 				changed = true;
+				if (owesReplayRollback(returned)) await retireReturned(deps, returned);
 			} finally {
 				lease.release();
 			}

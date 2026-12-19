@@ -66,6 +66,7 @@ import {
 } from "./mutation-journal-revision.ts";
 import {
 	presenceRecheckTarget,
+	REPLAY_ABSENT_DETAIL,
 	replayActionFor,
 } from "./mutation-journal-state.ts";
 import {
@@ -194,11 +195,7 @@ async function replayEntry(
 			throw new ReplayPresenceUnknownError();
 		}
 		await fenced(entry, revision, () =>
-			advance(
-				entry,
-				"device-absent-quarantine",
-				"device absent when replay tried to roll it back",
-			),
+			advance(entry, "device-absent-quarantine", REPLAY_ABSENT_DETAIL),
 		);
 		tally.quarantined += 1;
 		return;
