@@ -1,6 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { setupConfigSchema } from "../helpers/config-schemas.ts";
+import { logger } from "../helpers/logger.ts";
 import { superviseForwardListener } from "../modules/ingest/srt-forward.ts";
 import { forwardUrls } from "../modules/ingest/srt-forward-core.ts";
 
@@ -27,6 +28,54 @@ test("listener failures retry with bounded backoff, prove idle after cleanup, an
 	const stopped = attempts;
 	await Bun.sleep(5);
 	expect(attempts).toBe(stopped);
+});
+
+test("listener restarts log a fixed reason token and the delay, never raw error text", async () => {
+	const info = spyOn(logger, "info").mockImplementation(() => logger);
+	const warn = spyOn(logger, "warn").mockImplementation(() => logger);
+	let attempts = 0;
+	const outcomes: Array<() => Promise<string | undefined>> = [
+		async () => "input_disconnected",
+		async () => {
+			throw Error("getaddrinfo ENOTFOUND relay.example.net");
+		},
+		async () => {
+			// Token-shaped, but not a code this module owns: a host or stream ID.
+			throw Error("StudioRelay7");
+		},
+		async () => {
+			throw Error("receiver_changed");
+		},
+		async () => undefined,
+	];
+	try {
+		const supervisor = superviseForwardListener({
+			report: () => {},
+			attempt: () =>
+				outcomes[Math.min(attempts++, 4)]?.() ?? Promise.resolve(undefined),
+			schedule: (fn) => setTimeout(fn, 0),
+		});
+		while (attempts < 6) await Bun.sleep(1);
+		await supervisor.stop();
+		expect(info.mock.calls.map((c) => c[0]).slice(0, 1)).toEqual([
+			"SRT forwarding listener restarting in 250 ms: input_disconnected",
+		]);
+		expect(warn.mock.calls.map((c) => c[0]).slice(0, 3)).toEqual([
+			"SRT forwarding listener restarting in 500 ms: attempt_failed",
+			"SRT forwarding listener restarting in 1000 ms: attempt_failed",
+			"SRT forwarding listener restarting in 2000 ms: receiver_changed",
+		]);
+		expect(info.mock.calls.map((c) => c[0])).toContain(
+			"SRT forwarding listener restarting in 4000 ms: attempt_ended",
+		);
+		const all = [...info.mock.calls, ...warn.mock.calls].map((c) =>
+			String(c[0]),
+		);
+		expect(all.some((m) => /example|StudioRelay7/.test(m))).toBe(false);
+	} finally {
+		info.mockRestore();
+		warn.mockRestore();
+	}
 });
 
 test("invalid forwarding config cannot fail backend setup; defaults generate a strong secret", () => {
@@ -85,6 +134,9 @@ test.each([
 	"owed reload",
 	"writer repair",
 	"ips unreadable",
+	"token-shaped error",
+	"no uplink",
+	"stop during readiness",
 ])("production wiring recovers: %s", async (scenario) => {
 	const tracker = new CarryingTracker();
 	const session = spyOn(carryingTracker, "session").mockImplementation(
@@ -93,6 +145,21 @@ test.each([
 	const read = spyOn(carryingTracker, "read").mockImplementation(
 		tracker.read.bind(tracker),
 	);
+	const info = spyOn(logger, "info");
+	const logged = () => info.mock.calls.map((c) => String(c[0]));
+	// The attempt hands the supervisor a fixed token; raw errors never reach it.
+	const reasons: Record<string, string> = {
+		refused: "start_failed:stream_or_update_busy",
+		"listener exit": "listener_exited",
+		"stderr end": "status_ended",
+		overflow: "status_overflow",
+		"selection change": "start_failed:receiver_changed",
+		"ips unreadable": "start_failed",
+		"token-shaped error": "start_failed",
+		"no uplink": "start_failed:no_available_network_connections",
+		"legacy empty refresh": "bond_refresh_failed",
+		accepted: "sender_exited",
+	};
 	const previous = setup.srt_forward;
 	setup.srt_forward = {
 		host: "127.0.0.1",
@@ -112,7 +179,7 @@ test.each([
 	const signals: string[] = [];
 	let refresh: (() => void | Promise<void>) | undefined;
 	let republished: ((changed: boolean) => void) | undefined;
-	let empty = false;
+	let empty = scenario === "no uplink";
 	let changedNext: boolean | undefined;
 	let writeFails = false;
 	const fakeProc = {
@@ -135,6 +202,10 @@ test.each([
 	};
 	let sender: { exitListeners: Array<() => void> } | undefined;
 	let spawned = 0;
+	let ready!: () => void;
+	const readiness = new Promise<void>((r) => {
+		ready = r;
+	});
 	let telemetryOptions: unknown;
 	// A start that fails after publication releases the adapters it held.
 	const released = spyOn(leases, "closeAdapterLeases");
@@ -145,7 +216,11 @@ test.each([
 			srt_streamid: "test",
 		}),
 		getRelays: () => ({}),
-		resolveSrtla: async () => "127.0.0.1",
+		resolveSrtla: async () => {
+			// A dependency error shaped like a token can still be a private name.
+			if (scenario === "token-shaped error") throw Error("StudioRelay7");
+			return "127.0.0.1";
+		},
 		prepareSrtlaIpAddresses: async (_address, _deps, purpose = "launch") => {
 			if (empty && purpose === "launch")
 				throw Error("no_available_network_connections");
@@ -184,7 +259,9 @@ test.each([
 				ready:
 					scenario === "spawn failure"
 						? Promise.reject(Error("startup"))
-						: Promise.resolve(),
+						: scenario === "stop during readiness"
+							? readiness
+							: Promise.resolve(),
 				shutdown: async () => {
 					stopped++;
 					if (scenario === "shutdown failure") throw Error("shutdown");
@@ -207,6 +284,27 @@ test.each([
 	// Sender cleanup uses the owned proc handle, never a name-based sweep.
 	const running = runForwardAttempt(abort.signal, deps);
 	try {
+		if (scenario === "stop during readiness") {
+			// Shutdown starts while the listener is still proving readiness, and the
+			// phone drops before readiness resolves: the stop stays the reason.
+			emit("Accepted SRT source connection");
+			while (!logged().includes("SRT forwarding input accepted"))
+				await Bun.sleep(1);
+			abort.abort();
+			emit("SRT source disconnected");
+			await Bun.sleep(5);
+			ready();
+			expect(await running).toBeUndefined();
+			expect(
+				logged().filter((m) => m.startsWith("SRT forwarding session ended")),
+			).toEqual([
+				expect.stringMatching(
+					/^SRT forwarding session ended after \d+\.\d s: stopped$/,
+				),
+			]);
+			expect(stopped).toBe(1);
+			return;
+		}
 		if (scenario === "listener exit") exit(1);
 		else if (scenario === "stderr end") stderr.close();
 		else if (scenario === "overflow")
@@ -291,7 +389,7 @@ test.each([
 			await refresh();
 			if (scenario === "legacy empty refresh") {
 				expect(signals).not.toContain("SIGHUP");
-				await running;
+				expect(await running).toBe(reasons[scenario]);
 				expect(signals).toEqual(["SIGTERM"]);
 				expect(stopped).toBe(1);
 			} else {
@@ -303,11 +401,33 @@ test.each([
 		if (scenario !== "accepted" && scenario !== "shutdown failure") {
 			if (scenario === "spawn failure")
 				await expect(running).rejects.toThrow("startup");
-			else await running;
+			else expect(await running).toBe(reasons[scenario]);
+			// A session is only logged once a phone was accepted.
+			const phone =
+				scenario === "refused" ||
+				scenario === "selection change" ||
+				scenario === "ips unreadable" ||
+				scenario === "token-shaped error" ||
+				scenario === "no uplink";
+			expect(logged().includes("SRT forwarding input accepted")).toBe(phone);
+			expect(
+				logged().filter((m) => m.startsWith("SRT forwarding session ended")),
+			).toEqual(
+				phone
+					? [
+							expect.stringMatching(
+								new RegExp(
+									`^SRT forwarding session ended after \\d+\\.\\d s: ${reasons[scenario]}$`,
+								),
+							),
+						]
+					: [],
+			);
 			expect(spawned).toBe(0);
 			expect(stopped).toBe(1);
 			expect(currentLifecycleHolder()).toBeUndefined();
-			if (scenario === "ips unreadable") expect(released).toHaveBeenCalled();
+			if (scenario === "ips unreadable" || scenario === "no uplink")
+				expect(released).toHaveBeenCalled();
 			return;
 		}
 		while (!spawned) await Bun.sleep(1);
@@ -319,8 +439,12 @@ test.each([
 		expect(released).not.toHaveBeenCalled();
 		expect(getCarryingLiveness()).not.toBe("streaming");
 		expect(currentLifecycleHolder()).toBe("streaming");
+		expect(logged()).toContain("SRT forwarding input accepted");
 		emit("SRT target connected");
 		await Bun.sleep(5);
+		expect(logged()).toContainEqual(
+			expect.stringMatching(/^SRT forwarding output connected after \d+ ms$/),
+		);
 		expect(getCarryingLiveness()).toBe("streaming");
 		expect(currentLifecycleHolder()).toBeUndefined();
 		expect(tryAcquireLifecycle("streaming").admitted).toBe(false);
@@ -334,7 +458,14 @@ test.each([
 		exit(1);
 		if (scenario === "shutdown failure")
 			await expect(running).rejects.toThrow("shutdown");
-		else await running;
+		else expect(await running).toBe(reasons[scenario]);
+		expect(logged()).toContainEqual(
+			expect.stringMatching(
+				/^SRT forwarding session ended after \d+\.\d s: sender_exited$/,
+			),
+		);
+		// Log lines carry tokens and timings only: no endpoint or credential.
+		expect(logged().join("\n")).not.toMatch(/127\.0\.0\.1|test-only-secret/);
 		const mutation = tryAcquireModemMutation("after-cleanup");
 		expect(mutation.admitted).toBe(true);
 		if (mutation.admitted) mutation.lease.release();
@@ -350,6 +481,7 @@ test.each([
 		session.mockRestore();
 		released.mockRestore();
 		read.mockRestore();
+		info.mockRestore();
 	}
 });
 
@@ -464,6 +596,7 @@ test("a good forwarding session resets listener retry backoff", async () => {
 		report: () => {},
 		attempt: async (_signal, accepted) => {
 			if (++attempts === 3) accepted();
+			return undefined;
 		},
 		schedule: (fn, delay) => {
 			delays.push(delay);
