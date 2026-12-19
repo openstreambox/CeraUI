@@ -54,6 +54,7 @@ import {
 	clearSshBootAdoptionFence,
 } from "./ssh-persistence-adoption.ts";
 import { sshSystemctlProbes } from "./ssh-status-probes.ts";
+import { parseOsStageSystemdProperties } from "./update-orchestrator/os-stage-systemd.ts";
 
 type SshStatus = {
 	user: string;
@@ -520,6 +521,25 @@ function broadcastMockSshStatus(ssh_user: string): void {
 	broadcastMsg("status", { ssh: status });
 }
 
+/**
+ * True only when this boot's SSH hardening is known to have succeeded.
+ *
+ * ssh.service requires that oneshot, which stays active once it has succeeded.
+ * In any other state a start runs it first, and it writes sshd's config, the
+ * host keys and account files.
+ */
+async function sshHardeningDone(): Promise<boolean> {
+	try {
+		const { stdout } = await sshSystemctlProbes().systemctlShowHardening();
+		const unit = parseOsStageSystemdProperties(stdout);
+		return (
+			unit?.get("ActiveState") === "active" && unit.get("SubState") === "exited"
+		);
+	} catch {
+		return false;
+	}
+}
+
 export async function startStopSsh(
 	conn: MessageSocket,
 	cmd: "start_ssh" | "stop_ssh",
@@ -537,19 +557,44 @@ export async function startStopSsh(
 		return true;
 	}
 
-	if (action === "start" && getConfig().ssh_pass === undefined) {
-		const password = await resetSshPassword(conn);
-		if (password === undefined) return false;
-	}
-
 	const { getDisruptiveActionDecision } = await import(
 		"./disruptive-action-runtime.ts"
 	);
+	const needsPassword =
+		action === "start" && getConfig().ssh_pass === undefined;
+	// Only an action that leaves the files a slot mirror copies alone may run
+	// beside one. Setting the first password writes /etc/shadow, and a start
+	// without confirmed hardening runs the hardening again.
+	const besideSlotMirror =
+		action === "stop" || (!needsPassword && (await sshHardeningDone()));
+	const owner = Symbol("ssh-service");
+
 	try {
-		await withServiceReservation(() => sshServiceRunner(action), {
-			unit: "ssh.service",
-			decision: getDisruptiveActionDecision,
-		});
+		const submitted = await withServiceReservation(
+			async () => {
+				if (needsPassword) {
+					// Held from here to the end of the start, so no mirror begins in
+					// between. A stream still can, so ask again before the start.
+					if ((await resetSshPassword(conn)) === undefined) return false;
+					const decision = getDisruptiveActionDecision({ heldBy: owner });
+					if (!decision.allowed)
+						throw new DisruptiveActionRefusal(decision.reason);
+				}
+				await sshServiceRunner(action);
+				return true;
+			},
+			{
+				unit: "ssh.service",
+				owner,
+				decision: () =>
+					getDisruptiveActionDecision(
+						besideSlotMirror ? { scope: "ssh-service" } : undefined,
+					),
+				// The refusal above precedes the start, so nothing is left running.
+				positiveFailure: (err) => err instanceof DisruptiveActionRefusal,
+			},
+		);
+		if (!submitted) return false;
 	} catch (err) {
 		if (err instanceof DisruptiveActionRefusal) throw err;
 		logger.error(

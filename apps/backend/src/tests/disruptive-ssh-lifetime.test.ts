@@ -9,6 +9,7 @@ import { buildControlContext } from "../modules/remote-control/control-context.t
 import { updateStreamLifecycleState } from "../modules/streaming/stream-lifecycle-status.ts";
 import { updateStatus } from "../modules/streaming/streaming.ts";
 import { carryingTracker } from "../modules/system/carrying.ts";
+import { isDisruptiveActionPending } from "../modules/system/disruptive-action-reservation.ts";
 import {
 	resetSshAccountListReader,
 	resetSshServiceRunner,
@@ -176,6 +177,8 @@ test("SSH start rechecks after password provisioning before service submission",
 		// Then no service command follows stale admission.
 		expect(effects).toEqual([]);
 		expect(result).toEqual({ success: false, error: "streaming" });
+		// And the refusal leaves nothing held for a command that never ran.
+		expect(isDisruptiveActionPending()).toBe(false);
 	} finally {
 		passwordCommand.mockRestore();
 		read.mockRestore();

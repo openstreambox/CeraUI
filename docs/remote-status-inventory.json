@@ -20430,7 +20430,7 @@
 		"apps/backend/src/modules/system/readiness.ts": "6c2725aae677f8a4a22d0dcce028b4e0d42a83916d3b4f7ba6b94e67cfe03e22",
 		"apps/backend/src/modules/system/sensors.ts": "321c4fd3072cef066fd34b300b20c52fd1b9ba930bb23a0d5fb363cfbd9b9d2c",
 		"apps/backend/src/modules/system/software-updates.ts": "56299d73832143e8cf5e38f41078f0a61300c592113cc02069374c24b3ffd67d",
-		"apps/backend/src/modules/system/ssh.ts": "f83e6b2f116f3ec88db86d667dd2e0eaee471777c08d9bb33a49de9bf336c399",
+		"apps/backend/src/modules/system/ssh.ts": "0baad777936f71b9f7b3338f76c28b65cdbb31c5b560f838ce01bad0cc06607e",
 		"apps/backend/src/modules/system/tailscale.ts": "b2731b7eed6258db2efef8de0187b03dbf66cdeed37cee035f4c5788dc7f2fdf",
 		"apps/backend/src/modules/system/update-orchestrator/runtime.ts": "b390cd79d9cf3cd95ea72a7477bb39cd44f6e05b82612570b3ea5d8a18134f9e",
 		"apps/backend/src/modules/ui/notifications.ts": "27391dfacad50ec26b4ee77357d35bdd85fb067d39de88b6a5d4f0b4dd9a52b5",

@@ -383,7 +383,9 @@ export const checkForUpdatesProcedure = authedProcedure
 export const sshStartProcedure = authedProcedure
 	.output(successResponseSchema)
 	.handler(async ({ context }) => {
-		return sshDisruptiveResponse(() => startStopSsh(context.ws, "start_ssh"));
+		return sshDisruptiveResponse(() => startStopSsh(context.ws, "start_ssh"), {
+			scope: "ssh-service",
+		});
 	});
 
 /**
@@ -392,7 +394,9 @@ export const sshStartProcedure = authedProcedure
 export const sshStopProcedure = authedProcedure
 	.output(successResponseSchema)
 	.handler(async ({ context }) => {
-		return sshDisruptiveResponse(() => startStopSsh(context.ws, "stop_ssh"));
+		return sshDisruptiveResponse(() => startStopSsh(context.ws, "stop_ssh"), {
+			scope: "ssh-service",
+		});
 	});
 
 /**
