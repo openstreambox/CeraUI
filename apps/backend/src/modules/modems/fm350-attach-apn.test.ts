@@ -434,7 +434,7 @@ describe("the attach write after the profile write", () => {
 		const { deps } = fake();
 		const throwing = {
 			read: async () => {
-				throw new Error("mmcli failed");
+				throw new Error("read failed");
 			},
 		};
 		expect(await attachRestartStillIdle(2, { ...deps, ...throwing })).toBe(
