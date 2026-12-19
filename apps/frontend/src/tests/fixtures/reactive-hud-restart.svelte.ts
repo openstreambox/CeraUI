@@ -7,6 +7,7 @@ import type { StreamReconnectStatus } from "@ceraui/rpc/schemas";
 
 let streaming = $state(false);
 let restarting = $state(false);
+let offline = $state(false);
 let reconnect = $state<StreamReconnectStatus | null>(null);
 let carrying = $state<"idle" | "streaming" | "unknown" | undefined>(undefined);
 
@@ -22,6 +23,12 @@ export const hudRestart = {
 	},
 	set restarting(next: boolean) {
 		restarting = next;
+	},
+	get offline(): boolean {
+		return offline;
+	},
+	set offline(next: boolean) {
+		offline = next;
 	},
 	get reconnect(): StreamReconnectStatus | null {
 		return reconnect;
@@ -39,6 +46,7 @@ export const hudRestart = {
 		carrying = undefined;
 		streaming = false;
 		restarting = false;
+		offline = false;
 		reconnect = null;
 	},
 };
