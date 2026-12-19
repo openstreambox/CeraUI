@@ -26,6 +26,8 @@ export const INSTANCE_B = "6fa459ea-ee8a-4ca4-894e-db77e160355e";
 export const INSTANCE_C = "6fa459ea-ee8a-4ca4-894e-db77e160355f";
 export const STREAM_X = "40cc1000-7013-42ca-8994-6808596684eb";
 export const STREAM_Y = "9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f";
+/** The engine session id: Start names it and a running engine reports it. */
+const SESSION_ID = "cs-1";
 
 const capabilities = {
 	platform: {
@@ -113,6 +115,11 @@ export async function authorityEnginePeer(
 		readonly features?: readonly string[];
 		/** Absent on a pre-authority (0.26) engine's hello. */
 		readonly instance?: string | undefined;
+		/**
+		 * False models an engine before `status-snapshot`: it does not
+		 * advertise the feature and sends status only on a state change.
+		 */
+		readonly statusSnapshot?: boolean;
 	} = {},
 ) {
 	const dir = await mkdtemp(join(tmpdir(), "authority-"));
@@ -277,7 +284,9 @@ export async function authorityEnginePeer(
 								...capabilities,
 								features: [
 									ATTEMPT_SCOPED_START_FEATURE,
-									STATUS_SNAPSHOT_FEATURE,
+									...(options.statusSnapshot === false
+										? []
+										: [STATUS_SNAPSHOT_FEATURE]),
 									...(authority ? [LIFECYCLE_AUTHORITY_FEATURE] : []),
 									...(options.receipts && instance !== undefined
 										? [CHANGE_RECEIPT_FEATURE]
@@ -295,7 +304,10 @@ export async function authorityEnginePeer(
 							if (!topics.includes("status")) break;
 							socket.data.status =
 								params?.authority === true ? "authority" : "ordinary";
-							if (params?.snapshot === true) {
+							if (
+								params?.snapshot === true &&
+								options.statusSnapshot !== false
+							) {
 								const send = () => event(socket, frame(socket, true));
 								if (params.authority !== true && heldSnapshots !== undefined)
 									heldSnapshots.push(send);
@@ -324,7 +336,7 @@ export async function authorityEnginePeer(
 									settled: true,
 								});
 								reply({
-									session_id: "cs-1",
+									session_id: SESSION_ID,
 									state: "streaming",
 									attempt_id: nextStream,
 								});
@@ -446,6 +458,8 @@ export async function authorityEnginePeer(
 							break;
 						case "list-switch-targets":
 							reply({
+								// A running session names itself; an idle engine has none.
+								...(facts.state !== "idle" && { session_id: SESSION_ID }),
 								switch_targets: (options.captureTargets ?? []).map(
 									(input_id) => ({ input_id, kind: "capture" }),
 								),
