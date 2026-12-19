@@ -192,16 +192,39 @@ service running) and takes it out as soon as it doesn't. The modem's own bond
 switch also covers its translated link. CeraUI does not run or configure the
 translator itself.
 
-### Modem carrier configuration (read-only)
+### Modem carrier configuration
 
 Separate from the APN profile above, a Qualcomm-based modem keeps its own
 carrier configuration in firmware (PDC or MBN, for example `GCF`, `ATT` or a
 `ROW_Commercial` default). ModemManager publishes the active one as
 `CarrierConfiguration` and `CarrierConfigurationRevision`, and the modem details
-show both when the modem reports them. CeraUI does not change it; automatic
-profiles never touch it.
+show both when the modem reports them.
+
+In **Advanced**, **Change carrier configuration** lists the installed packages
+on supported DW5821e and RM520N-GL firmware. The modem restarts after confirmation.
+An active or starting stream blocks the change. On the RM520N-GL, a manual choice
+disables automatic selection and **Automatic (by SIM)** hands selection back to
+the modem. ModemManager may apply its SIM mapping on the DW5821e. CeraUI reports
+that result and stops. Automatic APN profiles leave the firmware package alone.
+
+The modem mutation journal records the previous package and the RM520N-GL
+automatic selection flag before any write. CeraUI tracks the modem by its
+ModemManager device path or USB serial and checks for a connected bearer on the
+chosen package within 120 seconds. Cancellation or an expired watch restores the
+recorded package and selection flag with explicit device commands. An
+unconfirmed restore retains the journal entry for recovery.
 
 ## Español (Latinoamérica)
+
+En **Avanzado**, **Cambiar configuración del operador** muestra los paquetes
+instalados en los modelos DW5821e y RM520N-GL con firmware compatible. El módem
+se reinicia después de confirmar. Una transmisión activa o iniciándose impide
+el cambio. En el RM520N-GL, una selección manual desactiva la selección
+automática. **Automática (según la SIM)** devuelve la selección al módem. Si
+ModemManager aplica su propia selección en el DW5821e, CeraUI muestra el
+resultado. Si cancelas o el módem no se conecta con la configuración elegida en
+120 segundos, CeraUI restaura la configuración anterior guardada. El perfil APN
+es independiente de este ajuste.
 
 Un perfil automático existente puede recibir un APN cuando la suscripción se
 reconoce y el transporte del módem y su firmware están admitidos. La familia IP
