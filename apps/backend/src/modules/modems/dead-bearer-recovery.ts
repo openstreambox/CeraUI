@@ -16,12 +16,13 @@
     Cellular preparation owns it (autoconnect `no` and a live preparation
     grant), or NetworkManager autoconnects it and it is either an automatic
     profile or one that has passed a probe with the settings it has now
-    since the backend started (`answered`). NetworkManager redials a bearer
-    the network drops, but one that stays connected and empty looks fine to
-    it, so such a modem was lost until somebody stepped in. A hand-entered APN that has never passed a probe
-    may lead into a network that answers none, and is left alone. If the
-    reconnect's `up` fails or never goes out, the redial in
-    `modem-ready-activation.ts` or NetworkManager brings the profile back;
+    since the backend started (`settingsSeen`). NetworkManager redials a
+    bearer the network drops, but one that stays connected and empty looks
+    fine to it, so such a modem was lost until somebody stepped in. A
+    hand-entered APN that has never passed a probe may lead into a network
+    that answers none, and is left alone. If the reconnect's `up` fails or
+    never goes out, the redial in `modem-ready-activation.ts` or
+    NetworkManager brings the profile back;
   - the modem's health record is `down`, its latest evidence is a failed
     probe, and at least DEAD_BEARER_MIN_FAILURES probes in a row have failed
     since the last success. While the image's CLAT service translates for an
@@ -158,6 +159,7 @@
   a modem on that port reads the port's last answer (`dataPathLostOnPort`).
 */
 
+import { createHash } from "node:crypto";
 import { logger } from "../../helpers/logger.ts";
 import { run } from "../../helpers/run.ts";
 import {
@@ -1013,12 +1015,17 @@ const lostSeen = dataPathLostSeen;
 const lostIdentity = new Map<string, string>();
 /** When a session without an address was first seen, monotonic. */
 const noAddressSeen = new Map<string, number>();
-/** The profile and its settings a probe last got through on, by stable key. */
-const answered = new Map<string, string>();
-/** Since when each modem has had the profile settings it has now, monotonic. */
+/**
+ * The profile settings each modem was last seen with (a digest), since when,
+ * monotonic, and whether a probe got through on them.
+ */
 const settingsSeen = new Map<
 	string,
-	{ readonly settings: string; readonly since: number }
+	{
+		readonly settings: string;
+		readonly since: number;
+		readonly answered: boolean;
+	}
 >();
 /** Since when no stream has run, as far as the polls saw, monotonic. */
 let idleSince: { readonly at: number; readonly cycle: number } | undefined;
@@ -1040,7 +1047,6 @@ export function setDeadBearerDepsForTest(
 	lostSeen.clear();
 	lostIdentity.clear();
 	noAddressSeen.clear();
-	answered.clear();
 	settingsSeen.clear();
 	idleSince = undefined;
 	pendingSeeded = false;
@@ -1156,8 +1162,7 @@ async function readInput(
 			owned,
 			recoverable:
 				autoconnect === "yes" &&
-				(modem.config?.autoconfig === true ||
-					answered.get(key) === profileSettings(modem)),
+				(modem.config?.autoconfig === true || answeredOnSettings(key, modem)),
 			keptUp: owned || autoconnect === "yes",
 			...(reason !== undefined
 				? { downOnRequest: reason === NM_REASON_USER_REQUESTED }
@@ -1193,17 +1198,30 @@ function sampleStreamForAnswers(): void {
 		idleSince = { at: now, cycle: streamCycle };
 }
 
-/** The profile with everything a Save can change about its bearer. */
+/**
+ * A digest of the profile with everything a Save can change about its bearer,
+ * so that no login stays behind here once it was replaced.
+ */
 function profileSettings(modem: Modem | undefined): string | undefined {
 	const config = modem?.config;
 	return config
-		? JSON.stringify([
-				config.conn,
-				config.apn,
-				config.username,
-				config.password,
-			])
+		? createHash("sha256")
+				.update(
+					JSON.stringify([
+						config.conn,
+						config.apn,
+						config.username,
+						config.password,
+					]),
+				)
+				.digest("hex")
 		: undefined;
+}
+
+/** Did a probe get through on the settings the profile has now? */
+function answeredOnSettings(key: string, modem: Modem): boolean {
+	const seen = settingsSeen.get(key);
+	return seen?.answered === true && seen.settings === profileSettings(modem);
 }
 
 /**
@@ -1215,18 +1233,20 @@ function noteAnswered(id: ModemId, key: string, input: DeadBearerInput): void {
 	const settings = profileSettings(getModem(id));
 	if (settings === undefined) return;
 	const seen = settingsSeen.get(key);
-	if (seen?.settings !== settings)
-		settingsSeen.set(key, { settings, since: input.now });
-	const since = settingsSeen.get(key)?.since ?? input.now;
+	if (seen?.settings !== settings) {
+		settingsSeen.set(key, { settings, since: input.now, answered: false });
+		return;
+	}
 	if (
-		input.now - since >= DATA_CHECK_SETTLE_MS &&
+		!seen.answered &&
+		input.now - seen.since >= DATA_CHECK_SETTLE_MS &&
 		input.stream === "idle" &&
 		idleSince !== undefined &&
 		input.streamCycle === idleSince.cycle &&
 		input.now - idleSince.at >= DATA_CHECK_SETTLE_MS &&
 		pathAnswers(input)
 	)
-		answered.set(key, settings);
+		settingsSeen.set(key, { ...seen, answered: true });
 }
 
 function armCheck(key: string, cause: DataPathCheckCause): void {

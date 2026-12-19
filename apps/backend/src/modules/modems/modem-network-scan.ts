@@ -20,7 +20,10 @@ import { nmConnGetFields, nmDisconnect } from "../network/network-manager.ts";
 import { broadcastMsg } from "../ui/websocket-server.ts";
 
 import { mmNetworkScan } from "./mmcli.ts";
-import { oweModemDial } from "./modem-ready-activation.ts";
+import {
+	endModemFirstActivation,
+	oweModemDial,
+} from "./modem-ready-activation.ts";
 import {
 	type AvailableNetwork,
 	getAvailableNetworksForModem,
@@ -108,12 +111,11 @@ function clearScanningMarker(id: number): void {
 
 /**
  * Is this profile up, or on its way? NetworkManager answers an empty state for
- * one it does not hold. ModemManager can keep calling a modem connected after
- * NetworkManager let it go, so its word counts only where that read failed.
+ * one it does not hold; undefined means that the read failed.
  */
-async function profileHeld(uuid: string, modem: Modem): Promise<boolean> {
+async function profileHeld(uuid: string): Promise<boolean | undefined> {
 	const fields = await nmConnGetFields(uuid, ["GENERAL.STATE"] as const);
-	if (fields === undefined) return modem.status?.connection === "connected";
+	if (fields === undefined) return undefined;
 	const state = (fields[0] ?? "").trim();
 	return state !== "" && state !== "deactivating" && state !== "deactivated";
 }
@@ -141,13 +143,24 @@ async function runModemNetworkScan(
 		const uuid = modem.config?.conn;
 		if (uuid) {
 			const key = modemStableKeyForId(id);
-			const held = await profileHeld(uuid, modem);
+			const held = await profileHeld(uuid);
 			const down = await nmDisconnect(uuid);
 			// NetworkManager leaves a profile somebody took down alone until it is
 			// activated again, so the status poll dials it once the scan is over.
 			// One that was already down is left as it was. A failed or timed-out
 			// command may still have taken effect.
-			if (key !== undefined && (down || held)) oweModemDial(key, uuid);
+			if (key !== undefined && (down || held)) {
+				oweModemDial(key, uuid);
+				endModemFirstActivation(id);
+			} else if (
+				key !== undefined &&
+				held === undefined &&
+				modem.status?.connection === "connected"
+			) {
+				// ModemManager can keep calling a modem connected after NetworkManager
+				// let it go: a hint, not proof that the profile was up.
+				oweModemDial(key, uuid, false);
+			}
 		}
 		outcome = await mmNetworkScan(id);
 	} catch {

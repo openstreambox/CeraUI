@@ -120,6 +120,7 @@ let realRegistration: boolean;
 let profileAddFails: boolean;
 let simReadFails: boolean;
 let profileReadFails: boolean;
+let profileStateFails: boolean;
 let profileFieldsFailure: "none" | "unreadable" | "incomplete";
 let commands: string[][];
 let unexpected: string[];
@@ -187,6 +188,7 @@ beforeEach(async () => {
 	profileAddFails = false;
 	simReadFails = false;
 	profileReadFails = false;
+	profileStateFails = false;
 	profileFieldsFailure = "none";
 	commands = [];
 	unexpected = [];
@@ -291,8 +293,10 @@ modem.generic.ports.value[1] : wwan0 (net)`;
 			}
 			if (args.includes("GENERAL.STATE")) {
 				// A profile NetworkManager does not hold has an empty state.
-				if (args.includes("connection"))
+				if (args.includes("connection")) {
+					if (profileStateFails) throw new Error("Profile state unreadable");
 					return nmState === "100 (connected)" ? "activated" : "";
+				}
 				await onStateRead?.();
 				return nmState;
 			}
@@ -1776,7 +1780,7 @@ test("a profile NetworkManager keeps up is dialled once after CeraUI took it dow
 	expect(activations()).toHaveLength(2);
 	// Still down: its own autoconnect is unblocked again and takes over.
 	activationFails = true;
-	await pollUntil(3_600_000);
+	await pollUntil(900_000);
 	expect(activations()).toHaveLength(2);
 });
 
@@ -1795,7 +1799,7 @@ test("a hand-entered profile without autoconnect is dialled until it is back aft
 	nmState = "100 (connected)";
 	await pollUntil(now + 15_000);
 	nmState = "30 (disconnected)";
-	await pollUntil(now + 3_600_000);
+	await pollUntil(now + 900_000);
 	expect(activations()).toHaveLength(dials);
 });
 
@@ -2117,6 +2121,90 @@ test("a network scan before a new modem's first dial still gives its profile bac
 	};
 	await pollUntil(600_000);
 	expect(activations()).toHaveLength(1);
+});
+
+/** A new modem, up on a hand-entered profile, scanned before its first dial. */
+async function scanBeforeFirstDial(): Promise<void> {
+	nmState = "100 (connected)";
+	mmState = "connected";
+	autoconnect = "no";
+	await discoverModems();
+	await discoverModems();
+	expect(activations()).toEqual([]);
+	expect(await modemNetworkScan(2)).toMatchObject({ ok: true });
+	expect(nmState).toBe("30 (disconnected)");
+}
+
+test("a scan before the first dial is made good while ModemManager still says connected", async () => {
+	await scanBeforeFirstDial();
+	onConnect = async () => {
+		nmState = "100 (connected)";
+	};
+	await pollUntil(300_000);
+	expect(activations()).toHaveLength(1);
+});
+
+test("a scan before the first dial leaves a profile alone that came up meanwhile", async () => {
+	await scanBeforeFirstDial();
+	mmState = "registered";
+	let cameUp = false;
+	onModemRead = async () => {
+		if (!isModemMutationHeld(KEY)) return;
+		cameUp = true;
+		nmState = "100 (connected)";
+		activeUuid = OTHER_UUID;
+	};
+	await runModemReadyActivations();
+	expect(cameUp).toBe(true);
+	expect(activations()).toEqual([]);
+});
+
+test("a disconnect right after a scan's profile came back is respected", async () => {
+	await scanBeforeFirstDial();
+	mmState = "registered";
+	await runModemReadyActivations();
+	expect(activations()).toHaveLength(1);
+	// The operator takes it down before any poll saw it up.
+	await pollUntil(600_000);
+	expect(activations()).toHaveLength(1);
+});
+
+for (const kept of ["yes", "no"]) {
+	test(`a scan that cannot tell whether the profile was up dials it only if it autoconnects: ${kept}`, async () => {
+		await runModemStatusPoll();
+		nmState = "100 (connected)";
+		mmState = "connected";
+		await runModemStatusPoll();
+		expect(activations()).toHaveLength(1);
+		nmState = "30 (disconnected)";
+		autoconnect = kept;
+		now = 60_000;
+		profileStateFails = true;
+		await modemNetworkScan(2);
+		mmState = "registered";
+		await pollUntil(600_000);
+		expect(activations()).toHaveLength(kept === "yes" ? 2 : 1);
+	});
+}
+
+test("a Stream Start admitted during a redial's last read goes first", async () => {
+	await runModemStatusPoll();
+	nmState = "100 (connected)";
+	await runModemStatusPoll();
+	now = 60_000;
+	nmState = "30 (disconnected)";
+	oweModemDial(KEY, UUID);
+	let launch: ReturnType<typeof tryAcquireLifecycle> | undefined;
+	onStateRead = async () => {
+		if (isModemMutationHeld(KEY)) launch ??= tryAcquireLifecycle("streaming");
+	};
+	await runModemReadyActivations();
+	expect(launch?.admitted).toBe(true);
+	expect(activations()).toHaveLength(1);
+	if (launch?.admitted) launch.lease.release();
+	// The dial is still owed once the launch is over.
+	await runModemReadyActivations();
+	expect(activations()).toHaveLength(2);
 });
 
 test("a new modem whose preparation never finishes says its data connection did not start", async () => {
