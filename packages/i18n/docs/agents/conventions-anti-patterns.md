@@ -5,6 +5,8 @@
 - Start new keys in the English catalog and add the same keys to each locale.
   See the [catalog overlay](../../README.md#openstreambox-catalog-overlay) for
   fork-only additions and tests. The parity gate checks the merged key set.
+- Reword an upstream text only through
+  [`messages-osb/replacements.json`](../../README.md#replacing-an-upstream-text).
 - The count governs the **whole localized phrase**, including modifiers, verbs
   and accessible names. Pass the numeric count to one message; do not join it to
   a fixed noun or pick English singular/Many keys in the UI. Cover every CLDR
