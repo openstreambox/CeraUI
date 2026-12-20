@@ -257,11 +257,36 @@ describe("the camera is back under a stalled stream", () => {
 		const f = fixture();
 		await f.healthy();
 		await shortDrop(f);
-		await f.run(Math.max(STALL_CONFIRM_MS, RETURN_GRACE_MS) - 1_000);
+		await f.run(Math.max(STALL_CONFIRM_MS, RETURN_GRACE_MS.rtmp) - 1_000);
 		expect(f.calls).toEqual([]);
 		await f.run(1_000);
 		expect(f.calls).toEqual(["restart:1"]);
 		await f.run(60_000);
+		expect(f.calls).toEqual(["restart:1"]);
+	});
+
+	test("SRT: a stream that is about to show frames again is not restarted", async () => {
+		const f = fixture();
+		f.state.running = "srt";
+		await f.healthy();
+		// The engine reads the camera again by itself. It missed the first
+		// keyframe, and its next status, the one that shows the frames
+		// advancing, comes more than four seconds after the camera.
+		await shortDrop(f);
+		await f.run(4_000);
+		f.state.frames = true;
+		await f.run(60_000);
+		expect(f.calls).toEqual([]);
+	});
+
+	test("SRT: a stream that stays still gets its restart after the longer grace", async () => {
+		const f = fixture();
+		f.state.running = "srt";
+		await f.healthy();
+		await shortDrop(f);
+		await f.run(RETURN_GRACE_MS.srt - 1_000);
+		expect(f.calls).toEqual([]);
+		await f.run(1_000);
 		expect(f.calls).toEqual(["restart:1"]);
 	});
 

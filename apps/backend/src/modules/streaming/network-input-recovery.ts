@@ -2,18 +2,19 @@
   A STREAM WHOSE CAMERA LEFT THE NETWORK INPUT, AND CAME BACK.
 
   A camera or encoder publishing RTMP or SRT to the box can drop off (Wi-Fi,
-  battery, a restart) and come back. The engine does not read a returning
-  publisher on its own: its pipeline stays stalled until the service watchdog
-  ends it, a minute and a half later, and while it is stalled its reader asks
-  the gateway for the missing stream many times a second. This module watches
-  the gateway for the publisher (ingest-publisher.ts) and does three things:
+  battery, a restart) and come back. The engine's RTMP reader does not read a
+  returning publisher on its own: its pipeline stays stalled until the service
+  watchdog ends it, a minute and a half later. Its SRT reader connects again by
+  itself, and while the input is empty it asks the gateway for the missing
+  stream many times a second. This module watches the gateway for the publisher (ingest-publisher.ts) and does three things:
 
   - THE CAMERA IS GONE. The stream runs, the leg on air is the network input,
     its frames have stood still for GONE_CONFIRM_MS and the gateway's log says
     nothing publishes: the stream is stopped into the reconnect window
     (stream-reconnect.ts), which waits for the camera instead of the engine.
   - THE CAMERA IS ALREADY BACK under a stalled stream (a short drop): one
-    supervised connection restart (Stop, then Start) for that return.
+    supervised connection restart (Stop, then Start) for that return, when the
+    frames still stand still RETURN_GRACE_MS after it.
   - THE WINDOW WAITS and the camera comes back: an attempt now, or, after a
     window that ran out for the empty input, a new automatic window.
 
@@ -75,8 +76,17 @@ import { getStreamReconnectStatus } from "./stream-reconnect-wiring.ts";
 export const GONE_CONFIRM_MS = 1_000;
 /** How long the frames must have stood still before a restart. */
 export const STALL_CONFIRM_MS = 3_000;
-/** How long a returning publisher has, before a restart, to be read anyway. */
-export const RETURN_GRACE_MS = 2_000;
+/**
+ * How long a returning publisher has, before a restart, to be read anyway.
+ * The engine's SRT reader connects again by itself. It can miss the first
+ * keyframe and wait for the next (commonly up to 2 s), and the engine status
+ * that shows the frames advancing comes every 2 s: a shorter grace restarts a
+ * stream whose picture is already back. The RTMP reader does not connect again.
+ */
+export const RETURN_GRACE_MS: Readonly<Record<NetworkInputKind, number>> = {
+	rtmp: 2_000,
+	srt: 5_000,
+};
 /** A stream still advancing this long into a publisher session reads it. */
 export const READ_PROOF_MS = 10_000;
 /** The least time between two restarts for a returning publisher. */
@@ -320,7 +330,7 @@ export function createNetworkInputRecovery(deps: NetworkInputRecoveryDeps) {
 		const at = sessionAt(since);
 		if (!isReturn(at, true)) return;
 		if (now - stalledSince < STALL_CONFIRM_MS) return;
-		if (now - at < RETURN_GRACE_MS) return;
+		if (now - at < RETURN_GRACE_MS[input]) return;
 		if (now - lastRestartAt < RESTART_FLOOR_MS) return;
 		if (!relaunchable(input, gen)) return;
 		const result = deps.restart(gen);
