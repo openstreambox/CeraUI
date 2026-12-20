@@ -825,6 +825,10 @@ export function createStreamSessionOrchestrator(
 	let active: ActiveAttempt | undefined;
 	let reconciliationEpoch = 0;
 	let runtimeObservations = 0;
+	/** Reads of the engine's state that it answered. */
+	let runtimeAnswers = 0;
+	/** Changes whenever the engine has answered, whichever check asked it. */
+	const engineAnswers = () => runtimeAnswers + sessionsSeen();
 	/** Retirements of the box's own session that hold it at `reconciling`. */
 	let ownedRetirements = 0;
 	/** Starts at boot waiting for a read of the engine to end. */
@@ -1261,14 +1265,17 @@ export function createStreamSessionOrchestrator(
 	 * The device cannot say whether a stream still runs, and the engine that
 	 * would know does not answer. That is no duplicate Start, so a person hears
 	 * the reason instead of `busy`. A quarantined Stop waits for more than the
-	 * engine's next answer and keeps `busy`.
+	 * engine's next answer and keeps `busy`. `engineUnreachable` is cached and
+	 * can lag behind an engine that came back, so an answer since the Start was
+	 * pressed (`answersBefore`) outweighs it.
 	 */
-	const heldByUnreachableEngine = (): boolean =>
+	const heldByUnreachableEngine = (answersBefore: number): boolean =>
 		unsettled() &&
 		flight() === undefined &&
 		!ownership.launchPending &&
 		!cleanup.pending &&
 		hold()?.quarantined !== true &&
+		engineAnswers() === answersBefore &&
 		deps.engineUnreachable?.() === true;
 
 	// A read that still holds the session at `reconciling`, up to the end of
@@ -1307,6 +1314,7 @@ export function createStreamSessionOrchestrator(
 		request: StreamStartRequest,
 	): Promise<SessionStartResult> => {
 		const currentIntent = captureOperatorStopIntent();
+		const answersBefore = engineAnswers();
 		const attemptId = deps.createAttemptId();
 		const restoration = request.origin === "restoration";
 		const launchDeadlineAt = restoration
@@ -1504,7 +1512,7 @@ export function createStreamSessionOrchestrator(
 			// The device's own Starts act on `busy` and retry by themselves.
 			if (
 				(request.origin === "ui" || request.origin === "remote-control") &&
-				heldByUnreachableEngine()
+				heldByUnreachableEngine(answersBefore)
 			)
 				return refuseStart(
 					attemptId,
@@ -2926,6 +2934,7 @@ export function createStreamSessionOrchestrator(
 					{
 						current: ownsObservation,
 						uncertainStatus: () => {
+							runtimeAnswers++;
 							noteOtherSession();
 							ownership.protect();
 						},
@@ -2952,6 +2961,7 @@ export function createStreamSessionOrchestrator(
 					},
 					deps.queryRuntime,
 				).catch(() => "unknown" as const);
+				if (runtimeState !== "unknown" || emptySnapshot) runtimeAnswers++;
 				if (runtimeState !== "unknown" || superseded()) break;
 				if (deps.awaitsIdleWitness?.() === true) {
 					const noSession =
@@ -3677,18 +3687,25 @@ export function createStreamSessionOrchestrator(
 				);
 			return;
 		}
-		if (!loss.ownsIntent() || runtimeObservations > 0) return;
+		// A Stop pressed since the loss ended the loss's own recovery. When it
+		// found the engine gone too, the engine's next answer settles that Stop.
+		const ownsIntent = loss.ownsIntent()
+			? loss.ownsIntent
+			: session.stopLostEngine === true
+				? captureOperatorStopIntent()
+				: undefined;
+		if (ownsIntent === undefined || runtimeObservations > 0) return;
 		await loss.retirement;
 		if (
 			!current() ||
-			!loss.ownsIntent() ||
+			!ownsIntent() ||
 			stream !== session ||
 			session.loss !== loss ||
 			runtimeObservations > 0
 		)
 			return;
 		if (ownership.state === "reconciling" || ownership.state === "stop_failed")
-			await reconcile(() => current() && loss.ownsIntent());
+			await reconcile(() => current() && ownsIntent());
 	};
 
 	const noteConfigChangePhase = (event: ConfigChangePhaseEvent): void => {
