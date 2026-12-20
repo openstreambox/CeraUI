@@ -184,6 +184,59 @@ describe("the HUD while the stream state is not confirmed", () => {
 		expect(spoken.join(" ")).not.toContain("Streaming stopped");
 		expect(spoken.join(" ")).not.toContain("Idle");
 	});
+
+	// The announcement waits for a burst to end, so it is worded by what the
+	// device says when it is spoken.
+	it.each([
+		["idle", "Streaming stopped", TITLE],
+		["reconciling", TITLE, "Streaming stopped"],
+	])(
+		"speaks the state that stands when it is %s by then",
+		(settled, says, not) => {
+			vi.useFakeTimers();
+			setLiveStatus({ stream_lifecycle: "streaming", is_streaming: true });
+			const { container } = render(HudBar);
+			flushSync();
+			const first = settled === "idle" ? "reconciling" : "idle";
+			setLiveStatus({ stream_lifecycle: first, is_streaming: false });
+			flushSync();
+			vi.advanceTimersByTime(300);
+			setLiveStatus({ stream_lifecycle: settled, is_streaming: false });
+			flushSync();
+			vi.advanceTimersByTime(2000);
+			flushSync();
+
+			const spoken = [...container.querySelectorAll("[aria-live]")]
+				.map((node) => node.textContent?.trim())
+				.join(" | ");
+			expect(spoken).toContain(says);
+			expect(spoken).not.toContain(not);
+		},
+	);
+
+	it("speaks nothing about the stream when the connection went before it was confirmed", () => {
+		vi.useFakeTimers();
+		setLiveStatus({ stream_lifecycle: "streaming", is_streaming: true });
+		const { container } = render(HudBar);
+		flushSync();
+		setLiveStatus({ stream_lifecycle: "reconciling", is_streaming: false });
+		flushSync();
+		vi.advanceTimersByTime(300);
+		setLiveStatus({
+			stream_lifecycle: "reconciling",
+			is_streaming: false,
+			offline: true,
+		});
+		flushSync();
+		vi.advanceTimersByTime(2000);
+		flushSync();
+
+		const spoken = [...container.querySelectorAll("[aria-live]")]
+			.map((node) => node.textContent?.trim())
+			.join(" | ");
+		expect(spoken).not.toContain(TITLE);
+		expect(spoken).not.toContain("Streaming stopped");
+	});
 });
 
 describe("the System Logs header while the stream state is not confirmed", () => {

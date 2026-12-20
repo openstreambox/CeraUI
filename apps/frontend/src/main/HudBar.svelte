@@ -350,13 +350,22 @@ let prevActiveLinks = 0;
 let prevCarrying: string | undefined;
 let primed = false;
 let pendingTransition: ReturnType<typeof setTimeout> | undefined;
+// Worded when it is spoken: the device can confirm the end, or withdraw it,
+// while the announcement waits out its debounce. A connection lost before the
+// end was confirmed leaves nothing to say about the stream.
+function endMessage(confirmed: boolean): string | undefined {
+	if (unconfirmed) return m["live.unconfirmedStream.title"]();
+	if (confirmed) return m["hud.announceStreamStopped"]();
+	if (isOffline) return undefined;
+	return restarting ? m["hud.announceConnectionRestarting"]() : m["hud.announceStreamStopped"]();
+}
 $effect(() => {
 	const live = isLive;
 	const links = activeLinkCount;
 	// Client traffic changes while live: the add-on beside Live changes
 	// silently, so say it. Not live, the lead badge itself is the change.
 	const seen = isOffline ? undefined : carrying;
-	let message: string | undefined;
+	let message: string | (() => string | undefined) | undefined;
 	if (!primed) {
 		primed = true;
 	} else if (live && !prevLive) {
@@ -366,11 +375,10 @@ $effect(() => {
 		// neither can a device that has not confirmed it.
 		if (!isOffline) {
 			// The flag dropping later must not cancel this announcement.
+			const confirmed = untrack(() => !unconfirmed);
 			message = untrack(() => restarting)
 				? m["hud.announceConnectionRestarting"]()
-				: untrack(() => unconfirmed)
-					? m["live.unconfirmedStream.title"]()
-					: m["hud.announceStreamStopped"]();
+				: () => endMessage(confirmed);
 		}
 	} else if (links < prevActiveLinks) {
 		message = m["hud.announceLinkDropped"]();
@@ -387,7 +395,7 @@ $effect(() => {
 	const next = message;
 	clearTimeout(pendingTransition);
 	pendingTransition = setTimeout(() => {
-		announcedTransition = next;
+		announcedTransition = (typeof next === 'function' ? next() : next) ?? announcedTransition;
 	}, TELEMETRY_ANNOUNCE_DEBOUNCE_MS);
 });
 $effect(() => () => clearTimeout(pendingTransition));
