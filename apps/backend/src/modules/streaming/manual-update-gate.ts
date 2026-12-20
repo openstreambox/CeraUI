@@ -43,8 +43,9 @@
  *
  * The argument rests on the marker: a launch whose marker could not be
  * written is invisible to the updater, so no probe here can close the gap.
- * Such a launch is refused wherever the updater is installed; elsewhere (a
- * development host) nothing can race it and it goes ahead as before.
+ * Such a launch is refused wherever the updater is installed. Elsewhere it
+ * still meets the flag and lock check, because a running updater can outlive
+ * its script or run from another path; with neither it goes ahead as before.
  *
  * Empty path overrides fall back to the defaults, as the updater's own
  * `${VAR:-default}` expansions do, so both sides always name the same files.
@@ -151,13 +152,14 @@ export function createManualUpdateProbe(io: {
 		/** True when Start admission must refuse: the updater runs or may run,
 		 * or, with no marker on disk, could start unseen. */
 		blocksLaunch: (marked: boolean): boolean => {
-			if (!marked) {
-				if (!updaterInstalled()) return false;
+			if (!marked && updaterInstalled()) {
 				logger.warn("stream start refused: stream marker missing", {
 					updater: io.updaterPath(),
 				});
 				return true;
 			}
+			// An updater can outlive its script or run from elsewhere, so an
+			// unmarked launch still answers to the flag and the lock.
 			const now = state();
 			if (now === "running" || now === "unknown") {
 				logger.warn("stream start refused: manual OS update", {

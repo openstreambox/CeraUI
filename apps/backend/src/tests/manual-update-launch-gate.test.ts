@@ -326,6 +326,20 @@ test("a launch the updater cannot see is refused where it is installed", async (
 	expect(orchestrator.streamLiveness()).toBe("idle");
 });
 
+test("an unseen launch still yields to an updater running from elsewhere", async () => {
+	// No updater at the configured path, yet one holds the lock and the flag.
+	const unwritable = join(dir, "missing", "streaming");
+	const updater = await updaterInstalling();
+	const owner = markerOwner(() => unwritable);
+	expect(owner.claimForLaunch(manualUpdateBlocksLaunch)).toBe("unmarked");
+	expect(owner.liveness()).toBe("idle");
+	writeFileSync(go, "");
+	expect(await updater.exited).toBe(0);
+	expect(
+		markerOwner(() => unwritable).claimForLaunch(manualUpdateBlocksLaunch),
+	).toBe("claimed");
+});
+
 test("empty path overrides name the updater's own defaults", () => {
 	process.env.CERALIVE_MANUAL_UPDATE_FLAG = "";
 	process.env.CERALIVE_UPDATE_LOCK_PATH = "";
@@ -337,10 +351,28 @@ test("empty path overrides name the updater's own defaults", () => {
 
 test("something other than a file at the lock path refuses without waiting", () => {
 	writeFileSync(flag, "");
-	// A FIFO with no writer would block a plain open forever.
+	// A FIFO with no writer would block a plain open forever, so the probe
+	// runs in a child with a deadline instead of in the test runner.
 	expect(Bun.spawnSync(["mkfifo", lock]).exitCode).toBe(0);
-	expect(manualUpdateState()).toBe("unknown");
+	const gate = join(
+		import.meta.dir,
+		"../modules/streaming/manual-update-gate.ts",
+	);
+	const probe = (): string => {
+		const run = Bun.spawnSync(
+			[
+				process.execPath,
+				"-e",
+				`const { manualUpdateState } = await import(${JSON.stringify(gate)});
+				console.log(manualUpdateState());`,
+			],
+			{ env: { ...process.env }, timeout: 10_000, stderr: "inherit" },
+		);
+		expect(run.exitCode).toBe(0);
+		return run.stdout.toString().trim();
+	};
+	expect(probe()).toBe("unknown");
 	rmSync(lock);
 	mkdirSync(lock);
-	expect(manualUpdateState()).toBe("unknown");
+	expect(probe()).toBe("unknown");
 });
