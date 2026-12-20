@@ -23,8 +23,9 @@ test("a backend restart stays protected and repeated reports do not rewrite the 
 	// The box's own stream is idle here, so only the carrying startup hold applies.
 	const unbindLiveness = bindStreamLiveness(() => "idle");
 	try {
-		// An earlier process ran in this boot: its client evidence is lost.
-		initCarrying(false);
+		// An earlier process ran in this boot and left its marker: its client
+		// evidence is lost.
+		initCarrying(false, true);
 		expect(status.mock.calls).toContainEqual([
 			"status",
 			{ carrying: { state: "unknown", startup: true } },

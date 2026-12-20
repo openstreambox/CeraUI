@@ -42,7 +42,7 @@ test("a claim that cannot be written counts as a restart and keeps the hold", ()
 	expect(claimFirstStartThisBoot(missingParent)).toBe(false);
 });
 
-test("the first start of a boot takes no startup hold; a restart takes the two-minute hold", async () => {
+test("the first start of a boot takes no startup hold; a restart after a marked predecessor takes the two-minute hold", async () => {
 	// initCarrying owns process-lifetime state. Clearing the marker alone leaves
 	// the publisher convinced it is protected when the next file starts.
 	const { code, stderr } = await runBackendTestFixture(

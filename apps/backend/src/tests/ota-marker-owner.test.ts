@@ -208,14 +208,21 @@ function apply(w: World, event: Event): boolean {
 
 /** What a replacement backend concludes from the file and the engine. */
 function replacementReads(w: World): "idle" | "unknown" {
+	return replacement(w).reads;
+}
+function replacement(w: World) {
 	const next = w.boot({ encoder: false, carrying: false });
-	if (next.liveness() === "idle") return "idle";
-	return next.awaitsIdleWitness() && !w.streamLive ? "idle" : "unknown";
+	const reads: "idle" | "unknown" =
+		next.liveness() === "idle" || (next.awaitsIdleWitness() && !w.streamLive)
+			? "idle"
+			: "unknown";
+	return { reads, found: next.foundAtStart() };
 }
 
 function check(w: World, path: readonly Event[]) {
 	const content = w.disk.files.get(PATH);
-	const replacement = replacementReads(w);
+	const next = replacement(w);
+	const replacementView = next.reads;
 	const where = path.join(" > ");
 	// Safety, under every write failure: a stream this backend launched never
 	// has the carrying line beside it, and while there is a file neither this
@@ -230,15 +237,19 @@ function check(w: World, path: readonly Event[]) {
 	if (w.inherited && !w.held.encoder)
 		throw new Error(`unconfirmed line without the encoder inhibitor: ${where}`);
 	if (w.streamLive && w.streamKnown && content !== undefined) {
-		if (replacement !== "unknown")
+		if (replacementView !== "unknown")
 			throw new Error(`replacement backend reads a stream as idle: ${where}`);
 		if (w.owner.liveness() !== "unknown")
 			throw new Error(`this backend reads its stream as idle: ${where}`);
 	}
 	// A line beside any live stream, known or not, is never enough for idle.
-	if (w.streamLive && content !== undefined && replacement !== "unknown")
+	if (w.streamLive && content !== undefined && replacementView !== "unknown")
 		throw new Error(`replacement trusts a file beside a stream: ${where}`);
 	if (w.faulted) return;
+	// A replacement that finds no file takes no restart hold, so absence must
+	// mean nothing was held: no carrying, no inherited line, no known stream.
+	if (next.found === "idle" && (w.carrying || w.inherited || w.streamKnown))
+		throw new Error(`a holder left no file for the next backend: ${where}`);
 	// With a working disk the file is exactly what the holders justify.
 	const holdersWant = w.streamKnown
 		? ""
@@ -251,7 +262,7 @@ function check(w: World, path: readonly Event[]) {
 		);
 	// The symptom this exists to remove: no stream, and yet the next backend
 	// cannot reach idle.
-	if (!w.streamLive && replacement !== "idle")
+	if (!w.streamLive && replacementView !== "idle")
 		throw new Error(`replacement backend stuck without a stream: ${where}`);
 	const own = w.streamKnown || w.inherited ? "unknown" : "idle";
 	if (w.owner.liveness() !== own)
@@ -480,4 +491,31 @@ test("only the stream's own marker is dated by a touch", () => {
 	owner.releaseEncoder();
 	expect(owner.touchStream()).toBe(false);
 	expect(touched).toEqual([PATH]);
+});
+
+test("only a marker absent at startup is found idle, whatever this process writes later", () => {
+	const absent = memoryFs();
+	const fresh = owner(absent.fs);
+	fresh.setCarrying(true);
+	expect(absent.disk.files.get(PATH)).toBe(LINE);
+	expect(fresh.foundAtStart()).toBe("idle");
+
+	for (const left of [LINE, ""]) {
+		const present = memoryFs();
+		present.disk.files.set(PATH, left);
+		const next = owner(present.fs);
+		expect(next.foundAtStart()).toBe("unknown");
+		next.releaseEncoder();
+		next.setCarrying(false);
+		expect(next.foundAtStart()).toBe("unknown");
+	}
+
+	const unreadable = memoryFs();
+	const fs = {
+		...unreadable.fs,
+		lstatSync: () => {
+			throw fault("EACCES");
+		},
+	} as typeof unreadable.fs;
+	expect(owner(fs).foundAtStart()).toBe("unknown");
 });

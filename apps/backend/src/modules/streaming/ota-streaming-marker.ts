@@ -162,6 +162,12 @@ export function createOtaMarkerOwner(io: {
 		() => undefined,
 	);
 
+	// What this process found before it wrote anything. Every holder of the
+	// file keeps it standing (a stream empty, carrying with its line), so
+	// absence means the previous process in this boot, if any, held nothing at
+	// its last write: no stream claim and no carrying hold to inherit.
+	const foundAtStart = presence();
+
 	let carrying = false;
 	// True while the file, if any, is ours and no stream stands behind it:
 	// created from absence or handed back by a confirmed encoder idle.
@@ -211,6 +217,12 @@ export function createOtaMarkerOwner(io: {
 	};
 
 	return {
+		/**
+		 * The marker as this process found it at startup, before its first
+		 * write: "idle" only for ENOENT. A restarted backend that finds no marker
+		 * has no predecessor's hold to stand in for.
+		 */
+		foundAtStart: (): "idle" | "unknown" => foundAtStart,
 		/**
 		 * The stream session's view of the sentinel. Both owners share one file
 		 * for the image-side activation check, so a marker held only for client
@@ -357,6 +369,7 @@ const owner = createOtaMarkerOwner({
 	fs,
 	setShutdownProtection,
 });
+export const otaMarkerFoundAtStart = owner.foundAtStart;
 export const encoderOtaStreamLiveness = owner.liveness;
 export const setCarryingOtaProtection = owner.setCarrying;
 export const setOtaStreamingMarker = owner.takeEncoder;

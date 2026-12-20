@@ -20,6 +20,12 @@ keep-level traffic cannot extend it. A restart therefore cannot lose the
 remaining protection. The first start after a boot takes no such window: no
 earlier process held evidence to lose, anything carried before the reboot was
 already cut, and new client traffic is measured from the first sample interval.
+Nor does a restart whose predecessor left no OTA marker (see below): that
+process kept the marker in every state but confirmed idle, so it had no evidence
+to lose. Holding there kept the marker for two minutes after every restart of
+an idle box, and a shutdown in that window deferred OS slot activation to the
+next boot. A marker that is present or unreadable when the backend starts keeps
+the window.
 The first readable sample is only a baseline: it clears "unreadable", and the
 first rate needs a second sample of the same interfaces, five seconds later.
 A phone already forwarding when the backend starts is therefore reported idle

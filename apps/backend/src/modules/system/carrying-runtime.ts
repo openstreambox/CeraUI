@@ -7,7 +7,10 @@ import {
 	NETIF_ERR_SHAREDLAN,
 } from "../network/network-interfaces.ts";
 import { setup } from "../setup.ts";
-import { setCarryingOtaProtection } from "../streaming/ota-streaming-marker.ts";
+import {
+	otaMarkerFoundAtStart,
+	setCarryingOtaProtection,
+} from "../streaming/ota-streaming-marker.ts";
 import { notificationRemove, notificationSend } from "../ui/notifications.ts";
 import { broadcastMsg } from "../ui/websocket-server.ts";
 import { isConcurrentApIfname } from "../wifi/wifi-concurrent-interface.ts";
@@ -157,13 +160,23 @@ export function claimFirstStartThisBoot(
  * client traffic is measured by the sampler from its first interval. Holding
  * there only refused restarts, power-off and SSH for two minutes after every
  * boot.
+ *
+ * A restart whose predecessor left no OTA marker has nothing to stand in for
+ * either. That process kept the marker for every state but confirmed idle
+ * (its carrying line, its stream's empty file), so absence means it was idle
+ * at its last write. Holding there kept the marker for two minutes after
+ * every restart of an idle box, and a shutdown in that window deferred slot
+ * activation to the next boot. A marker that is present or unreadable keeps
+ * the hold.
  */
 export function initCarrying(
 	firstStartThisBoot: boolean = claimFirstStartThisBoot(),
+	predecessorLeftMarker: boolean = otaMarkerFoundAtStart() !== "idle",
 ): void {
 	enabled = true;
 	carryingTracker.bind(publishCarrying);
-	if (!firstStartThisBoot) carryingTracker.start(performance.now());
+	if (!firstStartThisBoot && predecessorLeftMarker)
+		carryingTracker.start(performance.now());
 	carryingTracker.upload(performance.now(), null);
 	publishCarrying();
 }
