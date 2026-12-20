@@ -22,6 +22,10 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+	CerastreamConnectionError,
+	CerastreamTimeoutError,
+} from "@ceraui/cerastream";
+import {
 	manualUpdateBlocksLaunch,
 	manualUpdateFlagPath,
 	manualUpdateLockPath,
@@ -30,7 +34,10 @@ import {
 } from "../modules/streaming/manual-update-gate.ts";
 import { createOtaMarkerOwner } from "../modules/streaming/ota-streaming-marker.ts";
 import { MANUAL_OS_UPDATE } from "../modules/streaming/start-failure-taxonomy.ts";
-import { createStreamSessionOrchestrator } from "../modules/streaming/stream-session-orchestrator.ts";
+import {
+	createStreamSessionOrchestrator,
+	type StreamStartRequest,
+} from "../modules/streaming/stream-session-orchestrator.ts";
 import { SOFTWARE_UPDATE_LOCK } from "../modules/system/software-update-service-contract.ts";
 
 const UPDATER = `
@@ -375,4 +382,153 @@ test("something other than a file at the lock path refuses without waiting", () 
 	rmSync(lock);
 	mkdirSync(lock);
 	expect(probe()).toBe("unknown");
+});
+
+/**
+ * A legacy engine beside the real marker owner, wired as production wires it:
+ * the stream's protection is the marker file. The engine can be down, and a
+ * read of it can be held open.
+ */
+function sessionWithEngine() {
+	const owner = markerOwner();
+	const engine = {
+		up: true,
+		instance: "engine-1",
+		read: undefined as Promise<void> | undefined,
+	};
+	let streaming = false;
+	let gateAsked = 0;
+	const gone = () =>
+		new CerastreamConnectionError("connect failed", undefined, "closed");
+	const orchestrator = createStreamSessionOrchestrator({
+		createAttemptId: () => crypto.randomUUID(),
+		initialLiveness: owner.liveness,
+		setStreamingStatus: (value) => {
+			streaming = value;
+		},
+		getStreamingStatus: () => streaming,
+		markStreamingForOta: owner.takeEncoder,
+		unmarkStreamingForOta: owner.releaseEncoder,
+		confirmStreamingForOta: owner.adoptStream,
+		latestEngineInstance: () => engine.instance,
+		engineUnreachable: () => !engine.up,
+		stopRuntime: async (_generation, _confirmUnknown, request) => {
+			if (request?.facts !== undefined) request.facts.swept = true;
+			if (!engine.up) throw gone();
+		},
+		queryRuntime: async () => {
+			await engine.read;
+			if (!engine.up) throw gone();
+			return "idle";
+		},
+		retryPolicy: {
+			maxAttempts: 1,
+			attemptTimeoutMs: 10_000,
+			totalBudgetMs: 10_000,
+			baseDelayMs: 1,
+			maxDelayMs: 1,
+		},
+		ensureShutdownProtection: () => true,
+		claimLaunchMarker: () =>
+			owner.claimForLaunch((marked) => {
+				gateAsked++;
+				return manualUpdateBlocksLaunch(marked);
+			}),
+	});
+	return {
+		orchestrator,
+		engine,
+		gateAsked: () => gateAsked,
+		press: (launch: StreamStartRequest["launch"] = async () => {}) =>
+			orchestrator.start({ origin: "ui", launch }),
+	};
+}
+
+/** The updater stopped the engine: Start names the update, not the outage. */
+async function expectUpdateNamed(
+	box: ReturnType<typeof sessionWithEngine>,
+): Promise<void> {
+	expect(existsSync(marker)).toBe(false);
+	const updater = await updaterInstalling();
+	box.engine.up = false;
+
+	// Pressed while a read of the stopped engine is still open.
+	const held = Promise.withResolvers<void>();
+	box.engine.read = held.promise;
+	const reading = box.orchestrator.reconcile();
+	expect(box.orchestrator.snapshot().state).toBe("reconciling");
+	const pressed = box.press();
+	await Bun.sleep(5);
+	held.resolve();
+	await reading;
+	box.engine.read = undefined;
+	const update = {
+		result: "failed",
+		failure: { class: "update_in_progress", code: MANUAL_OS_UPDATE },
+	};
+	expect(await pressed).toMatchObject(update);
+	// And again with no read under way.
+	expect(await box.press()).toMatchObject(update);
+
+	// The refusals wrote no Start: nothing is owed, held or marked.
+	expect(existsSync(marker)).toBe(false);
+	expect(box.orchestrator.snapshot().state).toBe("idle");
+	expect(box.orchestrator.streamLiveness()).toBe("idle");
+
+	writeFileSync(go, "");
+	expect(await updater.exited).toBe(0);
+	box.engine.up = true;
+	expect((await box.press()).result).toBe("started");
+	expect(existsSync(marker)).toBe(true);
+}
+
+test("a Stop that lost the engine is answered before the updater is asked", async () => {
+	const box = sessionWithEngine();
+	expect((await box.press()).result).toBe("started");
+	box.engine.up = false;
+	expect((await box.orchestrator.stop("operator")).result).toBe("stop_failed");
+
+	// The session may still run, so its marker keeps the updater out, and Start
+	// names the engine without touching that marker.
+	expect(updaterNow().code).toBe(1);
+	const asked = box.gateAsked();
+	expect(await box.press()).toMatchObject({
+		result: "failed",
+		failure: { class: "engine_unavailable", code: "engine_unreachable" },
+	});
+	expect(box.gateAsked()).toBe(asked);
+	expect(existsSync(marker)).toBe(true);
+
+	box.engine.up = true;
+	await box.orchestrator.reconcileLostSession(() => true);
+	await expectUpdateNamed(box);
+});
+
+test("an owed Start keeps the updater out until its debt ends", async () => {
+	const box = sessionWithEngine();
+	const lost = await box.press(async (context) => {
+		context.noteStartSent(Promise.resolve("lost"), () => false, {
+			instance: "engine-1",
+			authority: false,
+			scoped: false,
+		});
+		throw new CerastreamTimeoutError("start", 10_000);
+	});
+	expect(lost.result).toBe("failed");
+	await box.orchestrator.reconcile();
+
+	// The engine says idle, but it may still open the Start it was sent.
+	expect(box.orchestrator.snapshot().state).toBe("reconciling");
+	expect(updaterNow().code).toBe(1);
+	const asked = box.gateAsked();
+	expect((await box.press()).result).toBe("busy");
+	expect(box.gateAsked()).toBe(asked);
+	expect(existsSync(marker)).toBe(true);
+
+	// A new engine process cannot: the box is free for the updater.
+	box.engine.instance = "engine-2";
+	await box.orchestrator.reconcileLostSession(() => true);
+	await Bun.sleep(5);
+	expect(box.orchestrator.snapshot().state).toBe("idle");
+	await expectUpdateNamed(box);
 });
