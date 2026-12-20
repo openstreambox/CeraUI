@@ -193,6 +193,7 @@ export const streamSessionProductionDeps: StreamSessionOrchestratorDeps = {
 	hasRuntimeObservation: hasStreamRuntimeObservation,
 	streamAuthority: () => getStreamingBackend().authorityPeer(),
 	latestEngineInstance: () => getStreamingBackend().latestEngineInstance(),
+	engineSessionsSeen: () => getStreamingBackend().engineSessionsSeen(),
 	stopTarget: () => getStreamingBackend().stopTarget(),
 	upgradeStop: (deadline) => getStreamingBackend().upgradeBoundStop(deadline),
 	onEngineUnavailable: () => requestEngineReachabilityCheck("start"),

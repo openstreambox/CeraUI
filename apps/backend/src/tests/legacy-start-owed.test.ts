@@ -105,6 +105,8 @@ const legacyEngine = (
 				},
 				stop: async () => {
 					if (++stops <= (options.stopDrops ?? 0)) throw dropped();
+					// A Stop ends whatever session the engine has.
+					observed = "idle";
 					return { state: "idle" };
 				},
 				close: async () => {},
@@ -119,6 +121,7 @@ const legacyEngine = (
 		getStreamingStatus: () => streaming,
 		queryRuntime: async () => observed,
 		latestEngineInstance: () => backend.latestEngineInstance(),
+		engineSessionsSeen: () => backend.engineSessionsSeen(),
 		retryPolicy: {
 			maxAttempts: 1,
 			attemptTimeoutMs: 10_000,
@@ -154,7 +157,11 @@ const legacyEngine = (
 					confirmUnownedEngineStop(
 						finish,
 						{
-							query: async () => observed,
+							// As in production, a session the query finds is adopted.
+							query: async () =>
+								observed === "streaming"
+									? backend.reconcileRuntimeState()
+									: observed,
 							stop: backend.stop.bind(backend),
 							confirmStop: backend.confirmStop.bind(backend),
 						},
@@ -371,4 +378,71 @@ describe("an answered Start owes nothing", () => {
 			expect(engine.session.snapshot().state).toBe("idle");
 			expect((await startAgain(engine)).result).toBe("started");
 		});
+});
+
+describe("a late session of a lost Start", () => {
+	for (const path of Object.keys(PATHS) as Path[]) {
+		test(`${path}: an operator Stop reaches the live session`, async () => {
+			const engine = legacyEngine("engine-1", pathOptions(path));
+			await PATHS[path](engine, "timed out");
+			expect(await engine.session.reconcile()).not.toBe("idle");
+			// The owed Start opened after all; the box is told before the press.
+			engine.observe("streaming");
+			await engine.session.reconcileLostSession(() => true);
+			await engine.session.reconcile();
+			expect(engine.session.streamLiveness()).toBe("streaming");
+			const before = engine.stops();
+			expect(await engine.session.stop("operator")).toEqual({
+				result: "stopped",
+			});
+			expect(engine.stops()).toBeGreaterThan(before);
+			expect(engine.session.snapshot().state).toBe("idle");
+			expect((await startAgain(engine)).result).toBe("started");
+		});
+
+		test(`${path}: a Stop that found and ended the session does not hold admission`, async () => {
+			const engine = legacyEngine("engine-1", pathOptions(path));
+			await PATHS[path](engine, "timed out");
+			expect(await engine.session.reconcile()).not.toBe("idle");
+			// The session opens just before the press; only the Stop sees it.
+			engine.observe("streaming");
+			await engine.session.stop("operator");
+			expect(engine.session.streamLiveness()).not.toBe("streaming");
+			await engine.session.reconcileLostSession(() => true);
+			await engine.session.reconcile();
+			expect(engine.session.snapshot().state).toBe("idle");
+			expect((await startAgain(engine)).result).toBe("started");
+		});
+	}
+
+	test("a held Stop whose release check finds the late session hands it to a fresh Stop", async () => {
+		// The Stop's unowned query reads unknown and its fallback Stop is lost.
+		const engine = legacyEngine("engine-1", { stopDrops: 1 });
+		engine.observe("unknown");
+		await PATHS["operator Stop during dispatch"](engine, "timed out");
+		engine.observe("streaming");
+		await engine.session.reconcileLostSession(() => true);
+		await engine.session.reconcile();
+		await engine.session.reconcile();
+		const before = engine.stops();
+		expect(await engine.session.stop("operator")).toEqual({
+			result: "stopped",
+		});
+		expect(engine.stops()).toBeGreaterThan(before);
+		expect(engine.session.snapshot().state).toBe("idle");
+		expect((await startAgain(engine)).result).toBe("started");
+	});
+
+	test("a replacement seen by the periodic check alone releases admission", async () => {
+		const engine = legacyEngine("engine-1");
+		await PATHS["operator Stop during dispatch"](
+			engine,
+			"dropped after the write",
+		);
+		await engine.restart("engine-2");
+		// Only the monitor's own read; no reconcile is forced.
+		await engine.session.reconcileLostSession(() => true);
+		await Bun.sleep(5);
+		expect((await startAgain(engine)).result).toBe("started");
+	});
 });

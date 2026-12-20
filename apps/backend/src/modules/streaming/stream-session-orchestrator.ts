@@ -262,6 +262,12 @@ export type StreamSessionOrchestratorDeps = {
 	 * legacy Start was written to is gone.
 	 */
 	readonly latestEngineInstance?: () => string | undefined;
+	/**
+	 * How many status frames so far reported a session, on any connection. A
+	 * count past the one taken when a legacy Start was written means the engine
+	 * reported a session since: no owed Start can open one beside it.
+	 */
+	readonly engineSessionsSeen?: () => number;
 	/** The stream a Stop admitted now may write to. */
 	readonly stopTarget?: () => BoundStream | undefined;
 	/** A person's press joined the running Stop: its flight writes `operator`. */
@@ -720,6 +726,8 @@ function waitForModemHoldChange(
 type OwedStart = {
 	readonly instance: string | undefined;
 	readonly ended: Promise<StartRequestEnd>;
+	/** `engineSessionsSeen` when it was written. */
+	readonly seen: number;
 };
 
 export function createStreamSessionOrchestrator(
@@ -735,14 +743,28 @@ export function createStreamSessionOrchestrator(
 	const owedStarts = new Set<OwedStart>();
 	/** An idle commit was held back by an owed Start since the last one ended. */
 	let idleHeldByOwedStart = false;
-	/** Whether an owed Start still holds idle; prunes the ones a replacement ended. */
+	const sessionsSeen = () => deps.engineSessionsSeen?.() ?? 0;
+	/**
+	 * Whether an owed Start still holds idle. Prunes the ones a replacement or a
+	 * session the engine reported since ended; whichever path read that, the
+	 * engine is read again, so a state the debt held settles.
+	 */
 	const startOwed = (): boolean => {
 		const latest = deps.latestEngineInstance?.();
+		const seen = sessionsSeen();
+		let pruned = false;
 		for (const owed of owedStarts)
-			if (latest !== undefined && latest !== owed.instance)
+			if (
+				(latest !== undefined && latest !== owed.instance) ||
+				seen > owed.seen
+			) {
 				owedStarts.delete(owed);
-		if (owedStarts.size === 0) idleHeldByOwedStart = false;
-		return owedStarts.size > 0;
+				pruned = true;
+			}
+		if (owedStarts.size > 0) return true;
+		idleHeldByOwedStart = false;
+		if (pruned) void Promise.resolve().then(() => reconcile());
+		return false;
 	};
 	const ownership = createSessionOwnership(deps, startOwed, () => {
 		idleHeldByOwedStart = true;
@@ -1626,7 +1648,11 @@ export function createStreamSessionOrchestrator(
 						// An authority peer's Stop names the attempt; a legacy Start stays
 						// owed past this launch until its answer or a replacement.
 						if (!peer.authority) {
-							const owed: OwedStart = { instance: peer.instance, ended };
+							const owed: OwedStart = {
+								instance: peer.instance,
+								ended,
+								seen: sessionsSeen(),
+							};
 							owedStarts.add(owed);
 							void ended.then((end) => {
 								if (end !== "lost") answerOwedStart(owed);
@@ -2978,6 +3004,7 @@ export function createStreamSessionOrchestrator(
 		record.probing = true;
 		const observed = Promise.withResolvers<void>();
 		record.observing = observed.promise;
+		const seenBefore = sessionsSeen();
 		try {
 			await stopWithinDeadline(owner.generation, {
 				request: {
@@ -2991,6 +3018,8 @@ export function createStreamSessionOrchestrator(
 				},
 			});
 		} catch {
+			if (current() && sessionsSeen() > seenBefore)
+				releaseHoldToLateSession(record, owner);
 			return;
 		} finally {
 			delete record.probing;
@@ -3019,6 +3048,34 @@ export function createStreamSessionOrchestrator(
 			}
 		}
 		return undefined;
+	};
+
+	/**
+	 * A legacy Stop that ran beside a Start whose answer was lost, and whose
+	 * release check now finds the engine reporting a session. This Stop never
+	 * addressed that session, the Start's late one, so no reading under it can
+	 * release it. The hold gives way: the engine is read again, the session is
+	 * protected as one the box does not own, and the next press is a fresh Stop.
+	 */
+	const releaseHoldToLateSession = (
+		record: StopRecord,
+		owner: SessionOwner,
+	): void => {
+		const { facts } = record;
+		if (
+			stopRecord !== record ||
+			record.held !== true ||
+			record.stream !== stream ||
+			!ownership.owns(owner) ||
+			facts.legacy === undefined ||
+			facts.authority ||
+			facts.quarantined ||
+			facts.startAnswerLost !== true
+		)
+			return;
+		stopRecord = undefined;
+		active = undefined;
+		void Promise.resolve().then(() => reconcile());
 	};
 
 	/** Idle under a timed-out Stop whose session is gone. False: not ours. */
@@ -3472,6 +3529,9 @@ export function createStreamSessionOrchestrator(
 	const reconcileLostSession = async (
 		current: () => boolean,
 	): Promise<void> => {
+		// The periodic read may have met a replacement or a session that ends an
+		// owed Start; pruning it reads the engine again.
+		startOwed();
 		if (hold() !== undefined) {
 			await reconcileStopHold(current);
 			return;

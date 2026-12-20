@@ -1091,6 +1091,8 @@ export class CerastreamBackend implements StreamingBackend {
 	private peerAuthority: boolean | undefined;
 	/** The instance id of the engine's most recent hello on any connection. */
 	private helloInstance: string | undefined;
+	/** Status frames, on any connection, in which the engine reported a session. */
+	private sessionSightings = 0;
 	private lastPolicyReloadRequested: string | undefined;
 
 	constructor(deps: Partial<CerastreamBackendDeps> = {}) {
@@ -1111,6 +1113,7 @@ export class CerastreamBackend implements StreamingBackend {
 				const client = await connect(options);
 				// Test doubles may omit the hello; it names nothing then.
 				this.helloInstance = client?.hello?.instance_id;
+				this.countSessionSightings(client);
 				return client;
 			},
 		};
@@ -1122,6 +1125,34 @@ export class CerastreamBackend implements StreamingBackend {
 	 */
 	latestEngineInstance(): string | undefined {
 		return this.helloInstance;
+	}
+
+	/**
+	 * How many status frames so far reported a session, whichever connection
+	 * read them: the runtime query, a Stop's own check or the live subscription.
+	 * A later count than the one taken when a Start was written means the engine
+	 * reported a session since then.
+	 */
+	engineSessionsSeen(): number {
+		return this.sessionSightings;
+	}
+
+	private countSessionSightings(client: CerastreamClient | undefined): void {
+		const subscribe = client?.subscribeEvents?.bind(client);
+		if (client === undefined || subscribe === undefined) return;
+		client.subscribeEvents = (params, handler, options) =>
+			subscribe(
+				params,
+				(event) => {
+					if (
+						event.type === "status" &&
+						(event.streaming === true || event.state === "streaming")
+					)
+						this.sessionSightings += 1;
+					handler(event);
+				},
+				options,
+			);
 	}
 
 	get execPath(): string {
