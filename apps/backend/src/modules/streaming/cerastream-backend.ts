@@ -1144,9 +1144,11 @@ export class CerastreamBackend implements StreamingBackend {
 			subscribe(
 				params,
 				(event) => {
+					// Only a frame that reads as a session counts; one that
+					// contradicts itself is unknown, not a sighting.
 					if (
 						event.type === "status" &&
-						(event.streaming === true || event.state === "streaming")
+						classifyRuntimeState(event.state, event.streaming) === "streaming"
 					)
 						this.sessionSightings += 1;
 					handler(event);

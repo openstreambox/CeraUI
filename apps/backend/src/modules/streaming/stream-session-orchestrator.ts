@@ -769,8 +769,7 @@ export function createStreamSessionOrchestrator(
 	 * state the debt held settles whichever path saw the change.
 	 */
 	const startOwed = (): boolean => {
-		if (pruneOwedStarts() && unsettled())
-			void Promise.resolve().then(() => reconcile());
+		if (pruneOwedStarts()) readOnceFree();
 		return owedStarts.size > 0;
 	};
 	// The ownership's commit is the read that settles: it prunes without
@@ -780,18 +779,30 @@ export function createStreamSessionOrchestrator(
 		return owedStarts.size > 0;
 	});
 	/**
-	 * The answer came: the engine can be read again. A box left unsettled reads
-	 * it once the launch that wrote the Start is over, since a cut launch's
-	 * failure did not wait for this answer and nothing else reads the engine.
+	 * The debt just ended: an unsettled box reads the engine once no launch or
+	 * cleanup blocks the read. A read attempted while one does would be spent,
+	 * and nothing else reads the engine for a Start written and then lost.
 	 */
-	const answerOwedStart = (owed: OwedStart, retired: Promise<void>): void => {
+	let readWanted = false;
+	const readOnceFree = (): void => {
+		if (readWanted || !unsettled()) return;
+		readWanted = true;
+		void (async () => {
+			await Promise.resolve();
+			for (;;) {
+				const blocking = cleanup.settled() ?? ownership.launchesSettled();
+				if (blocking === undefined || !unsettled()) break;
+				await blocking.catch(() => undefined);
+			}
+			readWanted = false;
+			if (unsettled()) void reconcile();
+		})();
+	};
+	/** The answer came: the engine can be read again. */
+	const answerOwedStart = (owed: OwedStart): void => {
 		if (!owedStarts.delete(owed)) return;
 		pruneOwedStarts();
-		if (owedStarts.size > 0) return;
-		if (unsettled())
-			void retired.then(() => {
-				if (unsettled()) void reconcile();
-			});
+		if (owedStarts.size === 0) readOnceFree();
 	};
 	/** The engine reports a session: no owed Start can open one beside it. */
 	const sessionAnswersOwedStarts = (): void => {
@@ -1675,7 +1686,7 @@ export function createStreamSessionOrchestrator(
 							};
 							owedStarts.add(owed);
 							void ended.then((end) => {
-								if (end !== "lost") answerOwedStart(owed, launchRetired);
+								if (end !== "lost") answerOwedStart(owed);
 							});
 						}
 						void ended.then((end) => {

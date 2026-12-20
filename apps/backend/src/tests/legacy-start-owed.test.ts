@@ -57,12 +57,18 @@ const notWritten = () =>
  */
 const legacyEngine = (
 	instance: string | undefined,
-	options: { readonly stopDrops?: number; readonly authority?: boolean } = {},
+	options: {
+		readonly stopDrops?: number;
+		readonly authority?: boolean;
+		readonly stopDeadlineMs?: number;
+	} = {},
 ) => {
 	let current = instance;
 	let streaming = false;
 	let stops = 0;
 	let observed: EngineRuntimeState = "idle";
+	// A raw status frame that overrides `observed` on the next snapshot.
+	let frame: { state: string; streaming: boolean } | undefined;
 	let facts: StopFacts | undefined;
 	let expire: (() => void) | undefined;
 	let firstStart = true;
@@ -104,6 +110,7 @@ const legacyEngine = (
 							type: "status",
 							state: observed === "streaming" ? "streaming" : "idle",
 							streaming: observed === "streaming",
+							...frame,
 							seq: 1,
 							snapshot: true,
 						});
@@ -135,6 +142,9 @@ const legacyEngine = (
 		latestEngineInstance: () => backend.latestEngineInstance(),
 		engineSessionsSeen: () => backend.engineSessionsSeen(),
 		streamAuthority: () => backend.authorityPeer(),
+		...(options.stopDeadlineMs !== undefined && {
+			stopDeadlineMs: options.stopDeadlineMs,
+		}),
 		retryPolicy: {
 			maxAttempts: 1,
 			attemptTimeoutMs: 10_000,
@@ -210,6 +220,10 @@ const legacyEngine = (
 		},
 		observe: (state: EngineRuntimeState) => {
 			observed = state;
+		},
+		/** The engine's next status snapshot says exactly this. */
+		frame: (next: { state: string; streaming: boolean } | undefined) => {
+			frame = next;
 		},
 		stops: () => stops,
 	};
@@ -475,6 +489,28 @@ describe("a late session of a lost Start", () => {
 		expect((await startAgain(engine)).result).toBe("started");
 	});
 
+	test("a replacement met while the launch is still out is read once the launch is over", async () => {
+		const engine = legacyEngine("engine-1", { stopDeadlineMs: 20 });
+		const first = engine.starting();
+		await engine.dispatched;
+		// The operator's Stop gives up waiting for the Start's answer.
+		expect(await engine.session.stop("operator")).toMatchObject({
+			result: "stop_failed",
+		});
+		// A new engine process ends the debt while the launch still blocks a read.
+		await engine.restart("engine-2");
+		await engine.session.reconcileLostSession(() => true);
+		await Bun.sleep(2);
+		// The Start's answer is lost; its launch retires.
+		engine.failStart(dropped());
+		await first;
+		await Bun.sleep(5);
+		await engine.session.reconcileLostSession(() => true);
+		await Bun.sleep(5);
+		expect(engine.session.snapshot().state).toBe("idle");
+		expect((await startAgain(engine)).result).toBe("started");
+	});
+
 	test("the Start's own late answer, opened after its launch was cut, is Stopped and settles idle", async () => {
 		const engine = legacyEngine("engine-1", { stopDrops: 1 });
 		const first = engine.starting();
@@ -532,6 +568,25 @@ describe("what is not owed", () => {
 		});
 		expect(second.result).toBe("busy");
 		expect(launched).toBe(false);
+	});
+
+	test("a status frame that contradicts itself is no sighting of the session", async () => {
+		const engine = legacyEngine("engine-1", { stopDrops: 1 });
+		await PATHS["automatic rollback"](engine, "dropped after the write");
+		await engine.session.reconcile();
+		engine.frame({ state: "streaming", streaming: false });
+		await engine.restart("engine-1");
+		engine.frame(undefined);
+		await engine.session.reconcileLostSession(() => true);
+		await Bun.sleep(5);
+		expect(await engine.session.reconcile()).not.toBe("idle");
+		expect((await startAgain(engine)).result).toBe("busy");
+		engine.frame({ state: "idle", streaming: true });
+		await engine.restart("engine-1");
+		engine.frame(undefined);
+		await Bun.sleep(5);
+		expect(await engine.session.reconcile()).not.toBe("idle");
+		expect((await startAgain(engine)).result).toBe("busy");
 	});
 
 	test("an idle status frame while owed does not settle the box", async () => {

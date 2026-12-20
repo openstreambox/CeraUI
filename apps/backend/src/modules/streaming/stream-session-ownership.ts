@@ -33,6 +33,7 @@ export function createSessionOwnership(
 	let epoch = 0;
 	let protectedForOta = false;
 	let launches = 0;
+	let launchesOver: ReturnType<typeof Promise.withResolvers<void>> | undefined;
 	let protectionRequired = initialLiveness === "unknown";
 	let confirmedLiveness: SessionLiveness = initialLiveness;
 	let published = false;
@@ -155,6 +156,12 @@ export function createSessionOwnership(
 		get launchPending() {
 			return launches > 0;
 		},
+		/** Settles once no launch is tracked; undefined when none is. */
+		launchesSettled: (): Promise<void> | undefined => {
+			if (launches === 0) return undefined;
+			launchesOver ??= Promise.withResolvers<void>();
+			return launchesOver.promise;
+		},
 		capture,
 		owns,
 		invalidate,
@@ -173,6 +180,10 @@ export function createSessionOwnership(
 			return launch.finally(() => {
 				launches--;
 				publishUnconfirmed();
+				if (launches === 0) {
+					launchesOver?.resolve();
+					launchesOver = undefined;
+				}
 			});
 		},
 	};
