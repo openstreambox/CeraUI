@@ -15,13 +15,12 @@ export type SessionLiveness = "idle" | "streaming" | "unknown";
  * Session writes are atomic with the transition guard, never its aftermath.
  * `startOwed` holds every idle commit while a legacy engine may still open the
  * session of a Start whose answer the box does not have: that commit becomes
- * `reconciling` with unknown liveness and keeps the OTA protection, and
- * `heldIdle` is told so the owner can settle it once the answer is known.
+ * `reconciling` with unknown liveness and keeps the OTA protection until a
+ * read after the debt ends settles it.
  */
 export function createSessionOwnership(
 	deps: StreamSessionOrchestratorDeps,
 	startOwed: () => boolean = () => false,
-	heldIdle?: () => void,
 ) {
 	const initialLiveness =
 		typeof deps.initialLiveness === "function"
@@ -99,7 +98,6 @@ export function createSessionOwnership(
 		if (!owns(owner) || !canTransition(next)) return false;
 		const owed = liveness === "idle" && startOwed();
 		if (owed) {
-			heldIdle?.();
 			protect();
 			if (!transition("reconciling", profile)) return false;
 			confirmedLiveness = "unknown";

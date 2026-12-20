@@ -741,15 +741,12 @@ export function createStreamSessionOrchestrator(
 	 * or a named engine other than the Start's peer ends it.
 	 */
 	const owedStarts = new Set<OwedStart>();
-	/** An idle commit was held back by an owed Start since the last one ended. */
-	let idleHeldByOwedStart = false;
 	const sessionsSeen = () => deps.engineSessionsSeen?.() ?? 0;
 	/**
-	 * Whether an owed Start still holds idle. Prunes the ones a replacement or a
-	 * session the engine reported since ended; whichever path read that, the
-	 * engine is read again, so a state the debt held settles.
+	 * Drops the owed Starts a replacement, or a session the engine reported
+	 * since, ended. True when one was dropped and none is left.
 	 */
-	const startOwed = (): boolean => {
+	const pruneOwedStarts = (): boolean => {
 		const latest = deps.latestEngineInstance?.();
 		const seen = sessionsSeen();
 		let pruned = false;
@@ -761,25 +758,44 @@ export function createStreamSessionOrchestrator(
 				owedStarts.delete(owed);
 				pruned = true;
 			}
-		if (owedStarts.size > 0) return true;
-		idleHeldByOwedStart = false;
-		if (pruned) void Promise.resolve().then(() => reconcile());
-		return false;
+		return pruned && owedStarts.size === 0;
 	};
-	const ownership = createSessionOwnership(deps, startOwed, () => {
-		idleHeldByOwedStart = true;
+	/** A state only a read of the engine moves on from. */
+	const unsettled = () =>
+		ownership.state === "reconciling" || ownership.state === "stop_failed";
+	/**
+	 * Whether an owed Start still holds idle. When this check is the one that
+	 * ends the debt and the box is unsettled, the engine is read again, so a
+	 * state the debt held settles whichever path saw the change.
+	 */
+	const startOwed = (): boolean => {
+		if (pruneOwedStarts() && unsettled())
+			void Promise.resolve().then(() => reconcile());
+		return owedStarts.size > 0;
+	};
+	// The ownership's commit is the read that settles: it prunes without
+	// scheduling another.
+	const ownership = createSessionOwnership(deps, () => {
+		pruneOwedStarts();
+		return owedStarts.size > 0;
 	});
-	/** The answer came: an idle it held may be read from the engine again. */
-	const answerOwedStart = (owed: OwedStart): void => {
+	/**
+	 * The answer came: the engine can be read again. A box left unsettled reads
+	 * it once the launch that wrote the Start is over, since a cut launch's
+	 * failure did not wait for this answer and nothing else reads the engine.
+	 */
+	const answerOwedStart = (owed: OwedStart, retired: Promise<void>): void => {
 		if (!owedStarts.delete(owed)) return;
-		const held = idleHeldByOwedStart;
-		if (startOwed() || !held || ownership.state !== "reconciling") return;
-		void Promise.resolve().then(() => reconcile());
+		pruneOwedStarts();
+		if (owedStarts.size > 0) return;
+		if (unsettled())
+			void retired.then(() => {
+				if (unsettled()) void reconcile();
+			});
 	};
 	/** The engine reports a session: no owed Start can open one beside it. */
 	const sessionAnswersOwedStarts = (): void => {
 		owedStarts.clear();
-		idleHeldByOwedStart = false;
 	};
 	/** How the owed answers ended, once all have; undefined when none is owed. */
 	const owedStartAnswers = (): Promise<StartRequestEnd> | undefined =>
@@ -1393,6 +1409,10 @@ export function createStreamSessionOrchestrator(
 		}
 		if (launchDeadlineAt !== undefined && now() >= launchDeadlineAt)
 			return admissionTimedOut();
+		// Read the debt first: a press is a read, and a debt it finds paid (a
+		// named replacement, a sighting) kicks the reconcile that frees a box
+		// held for it, even though this press still answers busy.
+		const owed = startOwed();
 		if (
 			ownership.state !== "idle" ||
 			ownership.streamLiveness() !== "idle" ||
@@ -1400,7 +1420,7 @@ export function createStreamSessionOrchestrator(
 			cleanup.pending ||
 			flight() !== undefined ||
 			ownership.launchPending ||
-			startOwed()
+			owed
 		)
 			return { result: "busy", attemptId };
 
@@ -1655,7 +1675,7 @@ export function createStreamSessionOrchestrator(
 							};
 							owedStarts.add(owed);
 							void ended.then((end) => {
-								if (end !== "lost") answerOwedStart(owed);
+								if (end !== "lost") answerOwedStart(owed, launchRetired);
 							});
 						}
 						void ended.then((end) => {

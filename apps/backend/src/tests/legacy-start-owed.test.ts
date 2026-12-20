@@ -57,7 +57,7 @@ const notWritten = () =>
  */
 const legacyEngine = (
 	instance: string | undefined,
-	options: { readonly stopDrops?: number } = {},
+	options: { readonly stopDrops?: number; readonly authority?: boolean } = {},
 ) => {
 	let current = instance;
 	let streaming = false;
@@ -67,7 +67,10 @@ const legacyEngine = (
 	let expire: (() => void) | undefined;
 	let firstStart = true;
 	const dispatched = Promise.withResolvers<void>();
-	const answer = Promise.withResolvers<never>();
+	const answer = Promise.withResolvers<{
+		session_id: string;
+		state: "streaming";
+	}>();
 	const backend = new CerastreamBackend({
 		getConfig: () => config,
 		touchStreamMarker: () => {},
@@ -76,12 +79,21 @@ const legacyEngine = (
 			const id = current;
 			return {
 				hello: {
-					schema_version: "0.1.0",
+					schema_version: options.authority ? "0.25.0" : "0.1.0",
 					...(id !== undefined && { instance_id: id }),
 				},
 				getCapabilities: async () => ({
-					features: id !== undefined ? [STATUS_SNAPSHOT_FEATURE] : [],
+					features: options.authority
+						? [
+								"attempt-scoped-start",
+								"lifecycle-authority",
+								STATUS_SNAPSHOT_FEATURE,
+							]
+						: id !== undefined
+							? [STATUS_SNAPSHOT_FEATURE]
+							: [],
 				}),
+				prepareStart: async () => ({ attempt_id: "att-1" }),
 				listSwitchTargets: async () => ({ switch_targets: [] }),
 				subscribeEvents: async (
 					params: { snapshot?: boolean },
@@ -122,6 +134,7 @@ const legacyEngine = (
 		queryRuntime: async () => observed,
 		latestEngineInstance: () => backend.latestEngineInstance(),
 		engineSessionsSeen: () => backend.engineSessionsSeen(),
+		streamAuthority: () => backend.authorityPeer(),
 		retryPolicy: {
 			maxAttempts: 1,
 			attemptTimeoutMs: 10_000,
@@ -187,6 +200,8 @@ const legacyEngine = (
 		starting,
 		dispatched: dispatched.promise,
 		failStart: (error: unknown) => answer.reject(error),
+		/** The Start's own answer: its session opened. */
+		openStart: () => answer.resolve({ session_id: "s1", state: "streaming" }),
 		expire: () => expire?.(),
 		/** A new engine process; the box reads its hello on the next connect. */
 		restart: async (next: string | undefined) => {
@@ -444,5 +459,97 @@ describe("a late session of a lost Start", () => {
 		await engine.session.reconcileLostSession(() => true);
 		await Bun.sleep(5);
 		expect((await startAgain(engine)).result).toBe("started");
+	});
+
+	test("a replacement only the backend met releases the box at the next press", async () => {
+		const engine = legacyEngine("engine-1", { stopDrops: 1 });
+		await PATHS["automatic rollback"](engine, "dropped after the write");
+		expect(await engine.session.reconcile()).toBe("reconciling");
+		// A new engine process says hello on a connection of the backend's own;
+		// nothing reads the engine for the orchestrator.
+		await engine.restart("engine-2");
+		// That press finds the box still held, and has it read the engine.
+		expect((await startAgain(engine)).result).toBe("busy");
+		await Bun.sleep(5);
+		expect(engine.session.snapshot().state).toBe("idle");
+		expect((await startAgain(engine)).result).toBe("started");
+	});
+
+	test("the Start's own late answer, opened after its launch was cut, is Stopped and settles idle", async () => {
+		const engine = legacyEngine("engine-1", { stopDrops: 1 });
+		const first = engine.starting();
+		await engine.dispatched;
+		engine.expire();
+		expect((await first).result).toBe("failed");
+		expect(engine.session.snapshot().state).toBe("reconciling");
+		const before = engine.stops();
+		// The cut launch's session opens late; nothing else reads the engine.
+		engine.observe("streaming");
+		engine.openStart();
+		await Bun.sleep(5);
+		expect(engine.stops()).toBeGreaterThan(before);
+		expect(engine.session.snapshot().state).toBe("idle");
+		expect(engine.session.streamLiveness()).toBe("idle");
+		expect((await startAgain(engine)).result).toBe("started");
+	});
+
+	test("the Start's own late answer, opened after the engine already ended it, settles idle", async () => {
+		const engine = legacyEngine("engine-1", { stopDrops: 1 });
+		const first = engine.starting();
+		await engine.dispatched;
+		engine.expire();
+		await first;
+		expect(await engine.session.reconcile()).not.toBe("idle");
+		engine.openStart();
+		await Bun.sleep(5);
+		expect(engine.session.snapshot().state).toBe("idle");
+		expect((await startAgain(engine)).result).toBe("started");
+	});
+});
+
+describe("what is not owed", () => {
+	test("an authority peer's lost Start is settled by its Stop, not owed", async () => {
+		const engine = legacyEngine("engine-1", { authority: true, stopDrops: 1 });
+		const first = engine.starting();
+		await engine.dispatched;
+		engine.failStart(dropped());
+		expect((await first).result).toBe("failed");
+		await Bun.sleep(5);
+		expect(await engine.session.reconcile()).toBe("idle");
+		expect((await startAgain(engine)).result).toBe("started");
+	});
+
+	test("no second Start is written while one is owed", async () => {
+		const engine = legacyEngine("engine-1", { stopDrops: 1 });
+		await PATHS["automatic rollback"](engine, "dropped after the write");
+		await engine.session.reconcile();
+		let launched = false;
+		const second = await engine.session.start({
+			origin: "ui",
+			launch: async () => {
+				launched = true;
+			},
+		});
+		expect(second.result).toBe("busy");
+		expect(launched).toBe(false);
+	});
+
+	test("an idle status frame while owed does not settle the box", async () => {
+		const engine = legacyEngine("engine-1", { stopDrops: 1 });
+		await PATHS["automatic rollback"](engine, "dropped after the write");
+		await engine.session.reconcile();
+		engine.session.noteEngineStatus({
+			type: "status",
+			state: "idle",
+			streaming: false,
+			seq: 2,
+		} as never);
+		await Bun.sleep(5);
+		expect(engine.session.snapshot().state).toBe("reconciling");
+		expect(engine.session.streamLiveness()).toBe("unknown");
+		expect((await startAgain(engine)).result).toBe("busy");
+		expect(await engine.session.stop("operator")).toMatchObject({
+			result: "stop_failed",
+		});
 	});
 });
