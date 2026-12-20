@@ -17,6 +17,7 @@ import {
 import { idleProductionHarness } from "./helpers/stream-idle-production.ts";
 
 const gone = () => new CerastreamConnectionError("gone", undefined, "closed");
+const dropped = () => new CerastreamConnectionError("lost", undefined, "lost");
 
 let directory = "";
 let h: ReturnType<typeof idleProductionHarness>;
@@ -75,8 +76,8 @@ async function running() {
 				connect: async (...args: Parameters<typeof connect>) => {
 					const client = await connect(...args);
 					const subscribe = client.subscribeEvents.bind(client);
-					client.subscribeEvents = async (params, callback) => {
-						const subscription = await subscribe(params, callback);
+					client.subscribeEvents = async (params, callback, options) => {
+						const subscription = await subscribe(params, callback, options);
 						callback({
 							type: "status",
 							seq: 1,
@@ -143,11 +144,17 @@ test("a Start whose own read reached the engine does not call it unreachable", a
 	expect((await h.start()).result).toBe("busy");
 
 	// It goes away again, and with it the connection that the read kept open:
-	// the earlier answers do not hide that.
+	// the earlier answers do not hide that, though only the subscription says so.
 	engine.goDown();
-	await engine.dropConnection();
+	h.engine.clients.at(-1)?.disconnect(dropped());
 	expect(await h.start()).toMatchObject({
 		result: "failed",
 		failure: { code: "engine_unreachable" },
 	});
+
+	// Back without the stream, the box is free again.
+	engine.comeBack("idle");
+	await monitorCheck();
+	expect(h.view()).toMatchObject({ live: false, liveness: "idle" });
+	expect((await h.start()).result).toBe("started");
 });

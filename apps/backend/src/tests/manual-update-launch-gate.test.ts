@@ -122,16 +122,12 @@ async function updaterInstalling(): Promise<Bun.Subprocess<"ignore", "pipe">> {
 }
 
 function updaterNow() {
-	const run = Bun.spawnSync([
-		"bash",
-		"-c",
-		UPDATER,
-		"updater",
-		lock,
-		flag,
-		marker,
-		go,
-	]);
+	// An updater that wrongly installs would wait for `go` forever: killed, it
+	// has no exit code and fails the assertion instead.
+	const run = Bun.spawnSync(
+		["bash", "-c", UPDATER, "updater", lock, flag, marker, go],
+		{ timeout: 5_000, killSignal: "SIGKILL" },
+	);
 	return { code: run.exitCode, out: run.stdout.toString() };
 }
 

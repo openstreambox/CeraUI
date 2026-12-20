@@ -64,6 +64,7 @@ const legacyEngine = (
 	} = {},
 ) => {
 	let current = instance;
+	let helloGate: Promise<void> | undefined;
 	let streaming = false;
 	let stops = 0;
 	let observed: EngineRuntimeState = "idle";
@@ -83,6 +84,9 @@ const legacyEngine = (
 		onEngineUnreachable: () => {},
 		connect: async () => {
 			const id = current;
+			const gate = helloGate;
+			helloGate = undefined;
+			await gate;
 			return {
 				hello: {
 					schema_version: options.authority ? "0.25.0" : "0.1.0",
@@ -217,6 +221,16 @@ const legacyEngine = (
 		restart: async (next: string | undefined) => {
 			current = next;
 			await backend.reconcileRuntimeState().catch(() => {});
+		},
+		/** A probe whose hello, from the engine it reached now, arrives late. */
+		delayedHello: () => {
+			const gate = Promise.withResolvers<void>();
+			helloGate = gate.promise;
+			const probe = backend.probeEngine();
+			return async () => {
+				gate.resolve();
+				await probe;
+			};
 		},
 		observe: (state: EngineRuntimeState) => {
 			observed = state;
@@ -487,6 +501,35 @@ describe("a late session of a lost Start", () => {
 		await Bun.sleep(5);
 		expect(engine.session.snapshot().state).toBe("idle");
 		expect((await startAgain(engine)).result).toBe("started");
+	});
+
+	test("a late hello from the engine before is no replacement", async () => {
+		const engine = legacyEngine("engine-1", { stopDrops: 1 });
+		const arrives = engine.delayedHello();
+		await engine.restart("engine-2");
+		await PATHS["automatic rollback"](engine, "dropped after the write");
+		await arrives();
+		// engine-2 still owes the Start, whatever the one before it answers.
+		await expectHeld(engine);
+
+		await engine.restart("engine-3");
+		await engine.session.reconcileLostSession(() => true);
+		await Bun.sleep(5);
+		expect((await startAgain(engine)).result).toBe("started");
+	});
+
+	test("hellos out of order name no engine until the next connection", async () => {
+		const { backend, ...engine } = legacyEngine("engine-1");
+		const same = engine.delayedHello();
+		await engine.restart("engine-1");
+		await same();
+		expect(backend.latestEngineInstance()).toBe("engine-1");
+		const other = engine.delayedHello();
+		await engine.restart("engine-2");
+		await other();
+		expect(backend.latestEngineInstance()).toBeUndefined();
+		await engine.restart("engine-2");
+		expect(backend.latestEngineInstance()).toBe("engine-2");
 	});
 
 	test("a replacement met while the launch is still out is read once the launch is over", async () => {

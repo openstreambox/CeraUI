@@ -1092,6 +1092,9 @@ export class CerastreamBackend implements StreamingBackend {
 	private peerAuthority: boolean | undefined;
 	/** The instance id of the engine's most recent hello on any connection. */
 	private helloInstance: string | undefined;
+	/** Dials begun, and the latest of them whose hello arrived. */
+	private dials = 0;
+	private newestHelloDial = 0;
 	/** Status frames, on any connection, in which the engine reported a session. */
 	private sessionSightings = 0;
 	private lastPolicyReloadRequested: string | undefined;
@@ -1111,9 +1114,10 @@ export class CerastreamBackend implements StreamingBackend {
 		this.deps = {
 			...merged,
 			connect: async (options) => {
+				const dial = ++this.dials;
 				const client = await connect(options);
 				// Test doubles may omit the hello; it names nothing then.
-				this.helloInstance = client?.hello?.instance_id;
+				this.noteHelloInstance(dial, client?.hello?.instance_id);
 				this.countSessionSightings(client);
 				return client;
 			},
@@ -1121,7 +1125,20 @@ export class CerastreamBackend implements StreamingBackend {
 	}
 
 	/**
-	 * The engine process the box last connected to, when its hello named it.
+	 * A hello that arrives after a later dial's may come from an engine that is
+	 * gone. If the two name different engines, neither is known to be the latest
+	 * until the next connection.
+	 */
+	private noteHelloInstance(dial: number, instance: string | undefined): void {
+		if (dial > this.newestHelloDial) {
+			this.newestHelloDial = dial;
+			this.helloInstance = instance;
+		} else if (instance !== this.helloInstance) this.helloInstance = undefined;
+	}
+
+	/**
+	 * The engine process the box last connected to, when its hello named it and
+	 * no overlapping connection named another.
 	 * An engine cannot gain an id or change it without a new process.
 	 */
 	latestEngineInstance(): string | undefined {
@@ -1848,6 +1865,7 @@ export class CerastreamBackend implements StreamingBackend {
 			ENGINE_STOP_REQUEST_DEADLINE_MS,
 			caller?.remainingMs() ?? ENGINE_STOP_REQUEST_DEADLINE_MS,
 		);
+		const schemaAttempt = beginEngineSchemaObservation();
 		const request = (async () => {
 			const candidate = await this.authorityIo().connect();
 			const expired = () => deadlineExpired || caller?.expired() === true;
@@ -1939,6 +1957,7 @@ export class CerastreamBackend implements StreamingBackend {
 			// reconnect loop would only learn it at its next liveness probe; it
 			// learns it now and reads the engine again as soon as it answers.
 			if (!deadlineExpired && isEngineControlLoss(error, stopClient)) {
+				noteEngineSchemaLoss(schemaAttempt, error);
 				if (this.deps.onEngineUnreachable !== undefined)
 					this.deps.onEngineUnreachable("stop");
 				else reportEngineControlLoss(error, { site: "stop" });
@@ -2552,6 +2571,8 @@ export class CerastreamBackend implements StreamingBackend {
 						observe,
 						{
 							onDisconnect: (error) => {
+								// This session's answers came over the lost connection.
+								if (adopted && ownsSession()) this.runtimeEvidence = undefined;
 								if (
 									(adopted && ownsSession() && this.active) ||
 									(!adopted && acceptingEvents && ownsProbe())

@@ -159,6 +159,38 @@ test("an engine that comes back after a failed probe logs the skew again", async
 	expect(spy.skewWarnings()).toHaveLength(2);
 });
 
+test.each(["dial", "request"] as const)(
+	"an engine only a Stop found gone, at its %s, logs the skew again",
+	async (at) => {
+		const spy = logSpy();
+		const lost = () => new CerastreamConnectionError("gone", undefined, "lost");
+		let down = false;
+		const backend = new CerastreamBackend({
+			connect: async () => {
+				if (down && at === "dial") throw lost();
+				const client = await helloClient(ENGINE_SCHEMA);
+				if (down)
+					client.stop = async () => {
+						throw lost();
+					};
+				return client;
+			},
+			onEngineUnreachable: () => {},
+			logger: spy.logger,
+		});
+
+		await backend.probeEngine();
+		down = true;
+		await expect(backend.confirmStop()).rejects.toThrow("gone");
+		expect(spy.skewWarnings()).toHaveLength(1);
+		down = false;
+		await backend.probeEngine();
+		await backend.probeEngine();
+
+		expect(spy.skewWarnings()).toHaveLength(2);
+	},
+);
+
 test("availability invalidation does not re-arm the skew warning", async () => {
 	const spy = logSpy();
 	await readCapabilities(spy.logger, ENGINE_SCHEMA);
