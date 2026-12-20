@@ -1065,6 +1065,7 @@ export class CerastreamBackend implements StreamingBackend {
 		| {
 				readonly session: object | undefined;
 				readonly attemptId: string | undefined;
+				readonly sessionSeq: number | undefined;
 				readonly silenced: boolean;
 		  }
 		| undefined;
@@ -1078,6 +1079,7 @@ export class CerastreamBackend implements StreamingBackend {
 				readonly current: () => boolean;
 				readonly pipelinePlaying: boolean | undefined;
 				readonly attemptId: string | undefined;
+				readonly sessionSeq?: number | undefined;
 				readonly audioOff: boolean | undefined;
 		  }
 		| undefined;
@@ -2143,13 +2145,22 @@ export class CerastreamBackend implements StreamingBackend {
 		if (
 			switched !== undefined &&
 			switched.session === session &&
-			switched.attemptId === attemptId
+			switched.attemptId === attemptId &&
+			!this.streamReplacedSince(switched.sessionSeq)
 		)
 			return switched.silenced;
 		if (session?.confirmedStart !== false)
 			return pinnedLaunchedAudio()?.audio_silenced === true;
 		const adopted = session.adoptedAudio;
 		return adopted?.attemptId === attemptId && adopted?.silenced === true;
+	}
+
+	/** The engine numbers its streams; the first number seen names the running one. */
+	private streamReplacedSince(sessionSeq: number | undefined): boolean {
+		return (
+			sessionSeq !== undefined &&
+			this.runtimeEvidence?.sessionSeq !== sessionSeq
+		);
 	}
 
 	/** A person's press joining the running Stop. */
@@ -3120,6 +3131,7 @@ export class CerastreamBackend implements StreamingBackend {
 		const client = this.client;
 		const session = this.delaySession;
 		const attemptId = this.runtimeEvidence?.attemptId;
+		const sessionSeq = this.runtimeEvidence?.sessionSeq;
 		const raw = await this.withSessionClient("switch-audio", (client) =>
 			asRawRequestClient(client, "switch-audio").rawRequest(
 				"switch-audio",
@@ -3129,8 +3141,11 @@ export class CerastreamBackend implements StreamingBackend {
 		const result = switchAudioResultSchema.parse(raw);
 		if (this.client === client) {
 			const silenced = result.active_audio_input === AUDIO_SILENCE_LEG_ID;
-			if (this.delaySession === session)
-				this.switchedSilence = { session, attemptId, silenced };
+			if (
+				this.delaySession === session &&
+				!this.streamReplacedSince(sessionSeq)
+			)
+				this.switchedSilence = { session, attemptId, sessionSeq, silenced };
 			followLiveAudio({ audio_silenced: silenced });
 		}
 		return result;
@@ -3313,9 +3328,21 @@ export class CerastreamBackend implements StreamingBackend {
 							: classified,
 					pipelinePlaying,
 					attemptId: event.stream_id ?? event.attempt_id,
+					// A frame without the number continues the same stream.
+					sessionSeq:
+						event.session_seq ??
+						(previous?.current() ? previous.sessionSeq : undefined),
 					audioOff: audioOffFromStatus(event.audio_launch),
 					current,
 				};
+				if (
+					this.switchedSilence !== undefined &&
+					this.switchedSilence.sessionSeq === undefined
+				)
+					this.switchedSilence = {
+						...this.switchedSilence,
+						sessionSeq: event.session_seq,
+					};
 				if (!legacyUnproven) this.deps.onEngineStatus?.(event, current);
 				const capture = event.active_encode?.capture;
 				if (engineAdvertises("capture-standby")) {

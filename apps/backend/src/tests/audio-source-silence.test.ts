@@ -444,7 +444,7 @@ describe("a silence the operator chose", () => {
 		return { remove: () => (contents = undefined) };
 	}
 	/** A fresh backend process finds the stream the engine still runs. */
-	async function adopted() {
+	async function adopted(first?: Partial<StatusEvent>) {
 		const h = harness();
 		const engine = evidenceHarness(false, { schemaVersion: "0.28.0" });
 		onTestFinished(engine.dispose);
@@ -452,13 +452,17 @@ describe("a silence the operator chose", () => {
 		await engine.probeSubscribed;
 		const peer = engine.clients.at(-1);
 		if (peer === undefined) throw new Error("no engine connection");
-		peer.emit(frame());
+		peer.emit(frame(first));
 		expect(await adopting).toBe("streaming");
+		let held: Promise<void> | undefined;
 		Object.assign(peer.client, {
 			rawRequest: async (
 				_method: string,
 				params: { audio_input_id: string },
-			) => ({ active_audio_input: params.audio_input_id, mode: "manual" }),
+			) => {
+				await held;
+				return { active_audio_input: params.audio_input_id, mode: "manual" };
+			},
 		});
 		const emit = async (event: StatusEvent) => {
 			peer.emit(event);
@@ -467,6 +471,11 @@ describe("a silence the operator chose", () => {
 		};
 		return {
 			...h,
+			holdAnswer: () => {
+				const answer = Promise.withResolvers<void>();
+				held = answer.promise;
+				return answer;
+			},
 			choose: (audio_input_id: string) =>
 				engine.backend.switchAudio({ audio_input_id, mode: "manual" }),
 			report: async (rest?: Partial<StatusEvent>) => {
@@ -512,6 +521,39 @@ describe("a silence the operator chose", () => {
 		const h = await adopted();
 		await h.choose("silence");
 		await h.report({ attempt_id: OTHER });
+		expect(h.shown).toHaveLength(1);
+	});
+
+	test.each([
+		["numbered from the first frame", 1],
+		["numbered only after the choice", undefined],
+	])("ends with a stream that has only a number, %s", async (...args) => {
+		const [, session_seq] = args;
+		marker(undefined, false).remove();
+		const h = await adopted({ attempt_id: undefined, session_seq });
+		await h.choose("silence");
+		await h.report({ attempt_id: undefined, session_seq: 1 });
+		await h.report({ attempt_id: undefined });
+		expect(h.shown).toEqual([]);
+		await h.report({
+			attempt_id: undefined,
+			session_seq: 2,
+			audio_silenced: false,
+		});
+		await h.report({ attempt_id: undefined, session_seq: 2 });
+		expect(h.shown).toHaveLength(1);
+	});
+
+	test("does not carry over when the answer comes after the next stream began", async () => {
+		marker(undefined, false).remove();
+		const unnamed = { attempt_id: undefined };
+		const h = await adopted({ ...unnamed, session_seq: 1 });
+		const answer = h.holdAnswer();
+		const choice = h.choose("silence");
+		await h.report({ ...unnamed, session_seq: 2, audio_silenced: false });
+		answer.resolve();
+		await choice;
+		await h.report({ ...unnamed, session_seq: 2 });
 		expect(h.shown).toHaveLength(1);
 	});
 
