@@ -477,6 +477,7 @@ describe("CerastreamBackend behavioural contract", () => {
 		const deadStart = Promise.withResolvers<StartResult>();
 		const deadStop = deferred<{ state: "idle" }>();
 		const dead = makeFakeClient({
+			instanceId: "dead",
 			startGate: deadStart.promise,
 			stopGate: deadStop.promise,
 		});

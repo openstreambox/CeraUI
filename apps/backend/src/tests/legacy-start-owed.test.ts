@@ -6,8 +6,9 @@
   Start's answer is owed, no idle from the engine that took it settles the box:
   not after the launch is retired, not after a Stop, not on the reconnect path.
   Only the Start's own answer, the engine reporting a session, or a different
-  engine process (a new instance id, or one started after the Start was
-  written) ends the debt.
+  engine process ends the debt. A process is different only when both name
+  themselves and the names differ; how old one looks beside the stream's marker
+  proves nothing, since a clock can step and a touch can fail.
 */
 
 import { describe, expect, test } from "bun:test";
@@ -74,6 +75,7 @@ const legacyEngine = (
 		| undefined;
 	let youngerThanMarker = false;
 	let streaming = false;
+	let marked = false;
 	let stops = 0;
 	let observed: EngineRuntimeState = "idle";
 	// A raw status frame that overrides `observed` on the next snapshot.
@@ -168,6 +170,12 @@ const legacyEngine = (
 			return observed;
 		},
 		silenceSettlesUnconfirmed: async () => youngerThanMarker,
+		markStreamingForOta: () => {
+			marked = true;
+		},
+		unmarkStreamingForOta: () => {
+			marked = false;
+		},
 		latestEngineInstance: () => backend.latestEngineInstance(),
 		engineSessionsSeen: () => backend.engineSessionsSeen(),
 		streamAuthority: () => backend.authorityPeer(),
@@ -272,8 +280,11 @@ const legacyEngine = (
 				await read;
 			};
 		},
-		/** A new process of an engine whose hello never names it. */
-		restartUnnamed: (says: "idle" | "nothing") => {
+		/**
+		 * The engine process reads as younger than the stream's marker: a real
+		 * restart, a clock that stepped back or a marker touch that failed.
+		 */
+		looksYounger: (says: "idle" | "nothing") => {
 			youngerThanMarker = true;
 			silent = says === "nothing";
 			observed = silent ? "unknown" : "idle";
@@ -286,6 +297,8 @@ const legacyEngine = (
 			frame = next;
 		},
 		stops: () => stops,
+		/** Whether the updater still finds the stream's marker. */
+		marked: () => marked,
 	};
 };
 
@@ -343,11 +356,13 @@ const expectHeld = async (engine: Engine) => {
 	await engine.session.reconcileLostSession(() => true);
 	expect(engine.session.snapshot().state).not.toBe("idle");
 	expect(engine.session.streamLiveness()).toBe("unknown");
+	expect(engine.marked()).toBe(true);
 	expect((await startAgain(engine)).result).toBe("busy");
 	expect(await engine.session.stop("operator")).toMatchObject({
 		result: "stop_failed",
 	});
 	expect(engine.session.snapshot().state).not.toBe("idle");
+	expect(engine.marked()).toBe(true);
 	expect((await startAgain(engine)).result).toBe("busy");
 };
 
@@ -380,7 +395,8 @@ describe("who answered last decides", () => {
 		["engine-1", ["engine-1"], false],
 		[undefined, [undefined], false],
 		["engine-1", [undefined], false],
-		[undefined, ["engine-2"], true],
+		// Nothing names the engine the Start went to, so nothing differs from it.
+		[undefined, ["engine-2"], false],
 		["engine-1", ["engine-2"], true],
 		// An unnamed Stop peer does not block a named replacement after it.
 		["engine-1", [undefined, "engine-2"], true],
@@ -592,16 +608,59 @@ describe("a late session of a lost Start", () => {
 
 	for (const path of Object.keys(PATHS) as Path[])
 		for (const says of ["idle", "nothing"] as const)
-			test(`${path}: a younger process of an unnamed engine, reporting ${says}, releases the box`, async () => {
-				const engine = legacyEngine(undefined, pathOptions(path));
-				await PATHS[path](engine, "dropped after the write");
-				expect(await engine.session.reconcile()).not.toBe("idle");
-				engine.restartUnnamed(says);
-				await engine.session.reconcileLostSession(() => true);
-				await Bun.sleep(5);
+			for (const instance of ["engine-1", undefined])
+				test(`${path}: an engine that looks younger than the marker, reporting ${says}, still owes the Start (${instance ?? "unnamed"})`, async () => {
+					const engine = legacyEngine(instance, pathOptions(path));
+					await PATHS[path](engine, "dropped after the write");
+					engine.looksYounger(says);
+					await expectHeld(engine);
+				});
+
+	describe("with the Stop held", () => {
+		/** The Stop's own query reads unknown and its fallback Stop is lost. */
+		const heldStop = async (instance: string | undefined) => {
+			const engine = legacyEngine(instance, { stopDrops: 1 });
+			engine.observe("unknown");
+			await PATHS["operator Stop during dispatch"](engine, "timed out");
+			expect(engine.marked()).toBe(true);
+			return engine;
+		};
+
+		for (const instance of ["engine-1", undefined])
+			test(`an engine that looks younger than the marker still owes the Start (${instance ?? "unnamed"})`, async () => {
+				const engine = await heldStop(instance);
+				engine.looksYounger("idle");
+				await expectHeld(engine);
+			});
+
+		for (const [by, act] of [
+			[
+				"the periodic check",
+				async (engine: Engine) => {
+					await engine.session.reconcileLostSession(() => true);
+					await Bun.sleep(5);
+				},
+			],
+			[
+				"an operator's retry",
+				async (engine: Engine) => {
+					// The box is released; the Stop that was lost stays unconfirmed.
+					expect(await engine.session.stop("operator")).toMatchObject({
+						confirmation: "unconfirmed",
+					});
+				},
+			],
+		] as const)
+			test(`a replacement releases the box through ${by}`, async () => {
+				const engine = await heldStop("engine-1");
+				engine.observe("idle");
+				await engine.restart("engine-2");
+				await act(engine);
 				expect(engine.session.snapshot().state).toBe("idle");
+				expect(engine.marked()).toBe(false);
 				expect((await startAgain(engine)).result).toBe("started");
 			});
+	});
 
 	for (const instances of [["engine-1", "engine-2"], [undefined]])
 		test(`a session an older connection reports late settles nothing (${instances.join(" to ") || "unnamed"})`, async () => {

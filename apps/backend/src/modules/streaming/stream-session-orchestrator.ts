@@ -745,15 +745,21 @@ export function createStreamSessionOrchestrator(
 	 * Legacy Starts whose answer the box does not have. The engine each was
 	 * written to may still open its session, so no Idle that engine reports
 	 * proves the device free. Each is set when the Start is written and outlives
-	 * its launch and every Stop; only its answer, a session the engine reports,
-	 * a named engine other than the Start's peer, or an engine process that
-	 * started after the Start was written ends it.
+	 * its launch and every Stop; only its answer, a session the engine reports
+	 * or a replaced engine ends it.
 	 */
 	const owedStarts = new Set<OwedStart>();
 	const sessionsSeen = () => deps.engineSessionsSeen?.() ?? 0;
 	/**
 	 * Drops the owed Starts a replacement, or a session the engine reported
 	 * since, ended. True when one was dropped and none is left.
+	 *
+	 * The one proof of a replacement, for every path: the instance id of the
+	 * engine the Start was written to and the id of the engine met last are both
+	 * known and differ. An id missing on either side proves nothing, and neither
+	 * does the process's age beside the stream's marker, which a stepped clock
+	 * or a failed touch makes wrong. Such a Start stays owed until it is
+	 * answered, a session shows or the backend restarts.
 	 */
 	const pruneOwedStarts = (): boolean => {
 		const latest = deps.latestEngineInstance?.();
@@ -761,7 +767,9 @@ export function createStreamSessionOrchestrator(
 		let pruned = false;
 		for (const owed of owedStarts)
 			if (
-				(latest !== undefined && latest !== owed.instance) ||
+				(latest !== undefined &&
+					owed.instance !== undefined &&
+					latest !== owed.instance) ||
 				seen > owed.seen
 			) {
 				owedStarts.delete(owed);
@@ -2938,17 +2946,13 @@ export function createStreamSessionOrchestrator(
 			flight() !== undefined;
 		runtimeObservations++;
 		let runtimeState: EngineRuntimeState = "unknown";
-		let replaced = false;
 		// Asked again for every query: each one must come from an engine that
 		// started after the stream's marker was last dated.
-		const engineReplaced = async (): Promise<boolean> => {
-			replaced =
-				unconfirmed &&
-				deps.silenceSettlesUnconfirmed !== undefined &&
-				(await deps.silenceSettlesUnconfirmed().catch(() => false)) &&
-				!superseded();
-			return replaced;
-		};
+		const engineReplaced = async (): Promise<boolean> =>
+			unconfirmed &&
+			deps.silenceSettlesUnconfirmed !== undefined &&
+			(await deps.silenceSettlesUnconfirmed().catch(() => false)) &&
+			!superseded();
 		// Nothing observes here before the launch and its cleanup are over.
 		const failedBeforeStartWritten = (): boolean =>
 			unconfirmed && endedBeforeStartWritten() && !superseded();
@@ -3009,15 +3013,6 @@ export function createStreamSessionOrchestrator(
 				runtimeState = "idle";
 				break;
 			}
-			// The marker is dated right before every Start is written, so an engine
-			// process younger than it took none of them. An engine without an
-			// instance id shows its replacement only this way.
-			if (
-				runtimeState === "idle" &&
-				owedStarts.size > 0 &&
-				(replaced || (await engineReplaced()))
-			)
-				owedStarts.clear();
 		} finally {
 			runtimeObservations--;
 			if (currentObservation === ownsObservation)
