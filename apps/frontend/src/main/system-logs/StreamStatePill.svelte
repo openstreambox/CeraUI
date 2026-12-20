@@ -1,26 +1,29 @@
 <!--
-  StreamStatePill.svelte: the stream state in the System Logs header: Live, Idle
-  or Offline, read from the same HUD state as the top bar and styled like its
+  StreamStatePill.svelte: the stream state in the System Logs header: Live, Idle,
+  Unconfirmed or Offline, read from the same HUD state as the top bar and styled like its
   lead badge. Live is the only lime in the view, because it is the live signal.
   The live and idle tokens are not registered Tailwind colours (`bg-status-live`
   generates nothing), so the pill reads them as CSS variables.
 -->
 <script lang="ts">
 import { m } from '@ceraui/i18n/svelte';
+import CircleHelpIcon from '@lucide/svelte/icons/circle-help';
 import ClockIcon from '@lucide/svelte/icons/clock';
 
 import { type StreamPillState, streamPillState } from '$lib/device-logs/stream-pill';
 import { getHudState } from '$lib/stores/hud.svelte';
+import { streamShownUnconfirmed } from '$lib/streaming/unconfirmed-stream-band.svelte';
 import { cn } from '$lib/utils';
 
 const TONE: Record<StreamPillState, string> = {
 	live: 'bg-(--status-live) text-primary-foreground',
 	idle: 'text-muted-foreground',
 	offline: 'bg-muted text-muted-foreground',
+	unconfirmed: 'text-muted-foreground',
 };
 
 const hud = $derived(getHudState());
-const pill = $derived(streamPillState(hud.isStreaming, hud.isFullyStale));
+const pill = $derived(streamPillState(hud.isStreaming, hud.isFullyStale, streamShownUnconfirmed(hud.isStreaming)));
 </script>
 
 <span
@@ -37,6 +40,9 @@ const pill = $derived(streamPillState(hud.isStreaming, hud.isFullyStale));
 	{:else if pill === 'offline'}
 		<ClockIcon aria-hidden="true" class="size-3" />
 		{m["hud.offline"]()}
+	{:else if pill === 'unconfirmed'}
+		<CircleHelpIcon aria-hidden="true" class="size-3" />
+		{m["hud.unconfirmed"]()}
 	{:else}
 		<span class="bg-(--status-idle) size-2 rounded-full" data-pill-dot></span>
 		{m["hud.idle"]()}

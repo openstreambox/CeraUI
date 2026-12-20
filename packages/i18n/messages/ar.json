@@ -376,6 +376,7 @@
 	"hud.healthUnknown": "غير معروف",
 	"hud.moreLinks": "روابط غير معروضة: {count}",
 	"hud.idle": "خامل",
+	"hud.unconfirmed": "غير مؤكد",
 	"hud.lastSeen": "آخر ظهور",
 	"hud.lastUpdated": "آخر تحديث",
 	"hud.link": "رابط",

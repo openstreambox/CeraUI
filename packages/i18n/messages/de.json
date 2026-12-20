@@ -372,6 +372,7 @@
 	"hud.healthUnknown": "Unbekannt",
 	"hud.moreLinks": "Nicht angezeigte Links: {count}",
 	"hud.idle": "Leerlauf",
+	"hud.unconfirmed": "Unbestätigt",
 	"hud.lastSeen": "Zuletzt gesehen",
 	"hud.lastUpdated": "Zuletzt aktualisiert",
 	"hud.link": "Verbindung",

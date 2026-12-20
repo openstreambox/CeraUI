@@ -70,6 +70,9 @@ vi.mock("$lib/helpers/SystemHelper", () => ({
 vi.mock("$lib/stores/hud.svelte", () => ({
 	getHudState: () => ({ isStreaming: false, isFullyStale: false }),
 }));
+vi.mock("$lib/streaming/unconfirmed-stream-band.svelte", () => ({
+	streamShownUnconfirmed: () => false,
+}));
 
 function listed(bootId: string): LogBootInfo {
 	const found = fourBoots().find((boot) => boot.bootId === bootId);

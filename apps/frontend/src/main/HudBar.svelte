@@ -30,6 +30,7 @@ import { getBufferingState } from '$lib/stores/buffering.svelte';
 import { getDisplayProfile, getDisplayRefreshNonce, prefersEinkTheme } from '$lib/stores/display-profile.svelte';
 import { getHudState, getSocTelemetry } from '$lib/stores/hud.svelte';
 import { getStreamHealthRollup, getStreamHealthState, type HealthIndicator, type HealthRollup } from '$lib/stores/stream-health.svelte';
+import { streamShownUnconfirmed } from '$lib/streaming/unconfirmed-stream-band.svelte';
 import type { LinkSignal } from '$lib/types/hud';
 import { cn } from '$lib/utils';
 import { visibleLinkCount } from './hud-links-overflow';
@@ -85,12 +86,15 @@ const reconnectingLabel = $derived.by(() => {
 	if (reconnect?.first_start !== true) return m['hud.reconnecting']();
 	return reconnect.input !== undefined ? m['hud.startWait']() : m['hud.startRetry']();
 });
-const clientLabel = $derived(reconnecting ? reconnectingLabel : restarting ? m['hud.restartingConnection']() : carrying === 'streaming' ? m['hud.active']() : carrying === 'unknown' ? m['hud.checking']() : null);
+// The device cannot say whether its own stream ended, and the Live view says so
+// in its band. "Idle" here would contradict it.
+const unconfirmed = $derived(!isLive && !isOffline && !restarting && streamShownUnconfirmed(hud.isStreaming));
+const clientLabel = $derived(reconnecting ? reconnectingLabel : restarting ? m['hud.restartingConnection']() : unconfirmed ? m['live.unconfirmedStream.title']() : carrying === 'streaming' ? m['hud.active']() : carrying === 'unknown' ? m['hud.checking']() : null);
 // Client traffic as the badge shows it: absent offline and while idle.
 const traffic = $derived(!isOffline && (carrying === 'streaming' || carrying === 'unknown') ? carrying : undefined);
 const trafficLabel = $derived(traffic === 'streaming' ? m['hud.active']() : traffic === 'unknown' ? m['hud.checking']() : undefined);
-type HudLifecycle = 'live' | 'idle' | 'offline' | 'forwarding' | 'checking' | 'restarting';
-const lifecycle = $derived<HudLifecycle>(isOffline ? 'offline' : isLive ? 'live' : restarting ? 'restarting' : carrying === 'streaming' ? 'forwarding' : carrying === 'unknown' ? 'checking' : 'idle');
+type HudLifecycle = 'live' | 'idle' | 'offline' | 'forwarding' | 'checking' | 'restarting' | 'unconfirmed';
+const lifecycle = $derived<HudLifecycle>(isOffline ? 'offline' : isLive ? 'live' : restarting ? 'restarting' : unconfirmed ? 'unconfirmed' : carrying === 'streaming' ? 'forwarding' : carrying === 'unknown' ? 'checking' : 'idle');
 
 // Bitrate honesty: it is a LIVE streaming value, so it is shown ONLY while
 // genuinely live. Idle/offline render "—" (absence rendered as absence).
@@ -358,12 +362,15 @@ $effect(() => {
 	} else if (live && !prevLive) {
 		message = m["hud.announceStreamStarted"]();
 	} else if (!live && prevLive) {
-		// A stale connection cannot establish that the stream stopped.
+		// A stale connection cannot establish that the stream stopped, and
+		// neither can a device that has not confirmed it.
 		if (!isOffline) {
 			// The flag dropping later must not cancel this announcement.
 			message = untrack(() => restarting)
 				? m["hud.announceConnectionRestarting"]()
-				: m["hud.announceStreamStopped"]();
+				: untrack(() => unconfirmed)
+					? m["live.unconfirmedStream.title"]()
+					: m["hud.announceStreamStopped"]();
 		}
 	} else if (links < prevActiveLinks) {
 		message = m["hud.announceLinkDropped"]();
@@ -407,6 +414,20 @@ $effect(() => () => clearTimeout(pendingTransition));
 		<ForwardIcon class="text-status-live size-3 shrink-0" strokeWidth={2.5} aria-hidden="true" />
 	{:else}
 		<CircleDashedIcon class="text-foreground size-3 shrink-0" strokeWidth={2.5} aria-hidden="true" />
+	{/if}
+{/snippet}
+
+<!-- Client traffic beside a lead badge that states the box's own stream. -->
+{#snippet trafficAddon()}
+	{#if traffic}
+		<span
+			data-testid="hud-traffic-addon"
+			class="bg-secondary inline-flex items-center rounded-e-full ps-1.5 pe-2"
+			title={trafficLabel}
+		>
+			{@render trafficIcon()}
+			<span class="sr-only">{trafficLabel}</span>
+		</span>
 	{/if}
 {/snippet}
 
@@ -506,16 +527,21 @@ $effect(() => () => clearTimeout(pendingTransition));
 										<span class="size-2 rounded-full bg-current motion-safe:animate-pulse"></span>
 										{m["hud.live"]()}
 									</span>
-									{#if traffic}
-										<span
-											data-testid="hud-traffic-addon"
-											class="bg-secondary inline-flex items-center rounded-e-full ps-1.5 pe-2"
-											title={trafficLabel}
-										>
-											{@render trafficIcon()}
-											<span class="sr-only">{trafficLabel}</span>
-										</span>
-									{/if}
+									{@render trafficAddon()}
+								</span>
+							{:else if unconfirmed}
+								<span id={`${detailsDescriptionId}-lifecycle`} class="inline-flex shrink-0 items-stretch" data-traffic={traffic ?? undefined}>
+									<span
+										class={cn(
+											'bg-secondary text-muted-foreground inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[0.7rem] font-semibold uppercase tracking-wider',
+											traffic && 'rounded-e-none',
+										)}
+										title={m["live.unconfirmedStream.title"]()}
+									>
+										<CircleHelpIcon class="size-3" aria-hidden="true" />
+										{m["hud.unconfirmed"]()}
+									</span>
+									{@render trafficAddon()}
 								</span>
 							{:else if traffic && !restarting}
 								<span

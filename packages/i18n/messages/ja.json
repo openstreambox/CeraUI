@@ -357,6 +357,7 @@
 	"hud.healthUnknown": "不明",
 	"hud.moreLinks": "表示されていないリンク: {count}",
 	"hud.idle": "アイドル",
+	"hud.unconfirmed": "未確認",
 	"hud.lastSeen": "最終確認",
 	"hud.lastUpdated": "最終更新",
 	"hud.link": "リンク",
