@@ -295,6 +295,7 @@ export const SUPPORT_LOG_TEMPLATES: readonly (readonly string[])[] = [
 	],
 	["Modem ", " removed"],
 	["Modem config"],
+	["Modem device ", " left NetworkManager, its autoconnect hold ended with it"],
 	["Modem list read for a waiting link failed"],
 	["Modem settings were not carried over to the modem"],
 	["Modem status poll failed"],

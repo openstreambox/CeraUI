@@ -731,9 +731,13 @@ export function classifyAttachSetFailure(
 	return "refused";
 }
 
-/** One `nmcli device` call on a modem's device; false when it failed. */
+/** nmcli's exit status for a connection, device or access point it lacks. */
+const NMCLI_NOT_FOUND = 10;
+
+/** One `nmcli device` call on a modem's device; `undefined` when it failed. */
 async function nmcliDeviceStep(
 	args: ReadonlyArray<string>,
+	onFailure?: (err: unknown) => void,
 ): Promise<string | undefined> {
 	try {
 		return await run("nmcli", [...args], {
@@ -744,22 +748,51 @@ async function nmcliDeviceStep(
 		logger.warn(
 			`NetworkManager device ${args[0] === "-g" ? "read" : "write"} failed: ${mmcliFailureKind(err)}`,
 		);
+		onFailure?.(err);
 		return undefined;
 	}
 }
 
-/** A device's autoconnect as NetworkManager reads it back. */
+/**
+ * A device's autoconnect as NetworkManager reads it back: `"gone"` when
+ * NetworkManager answers that it has no such device, `undefined` when it gave
+ * no usable answer.
+ */
 async function readDeviceAutoconnect(
 	device: string,
 ): Promise<string | undefined> {
-	const read = await nmcliDeviceStep([
-		"-g",
-		"GENERAL.AUTOCONNECT",
-		"device",
-		"show",
-		device,
-	]);
-	return read?.trim();
+	let gone = false;
+	const read = await nmcliDeviceStep(
+		["-g", "GENERAL.AUTOCONNECT", "device", "show", device],
+		(err) => {
+			gone = (err as { code?: unknown } | null)?.code === NMCLI_NOT_FOUND;
+		},
+	);
+	return gone ? "gone" : read?.trim();
+}
+
+/**
+ * End a hold of NetworkManager's autoconnect. The hold is a runtime setting of
+ * the device and ends with it: a modem that left, as a restarting one does,
+ * comes back as a new device with autoconnect on, so nothing is left to undo.
+ */
+export async function releaseDeviceAutoconnect(
+	device: string,
+	setOn: () => Promise<unknown>,
+	read: () => Promise<string | undefined>,
+): Promise<boolean> {
+	for (let attempt = 0; attempt < 2; attempt++) {
+		await setOn();
+		const now = await read();
+		if (now === "yes") return true;
+		if (now === "gone") {
+			logger.info(
+				`Modem device ${device} left NetworkManager, its autoconnect hold ended with it`,
+			);
+			return true;
+		}
+	}
+	return false;
 }
 
 const MODEL = "modem.generic.model";
@@ -814,11 +847,11 @@ const realAttachApnDeps: AttachApnDeps = {
 	},
 	releaseAutoconnect: async (port) => {
 		const device = argMatch(ID_RE, port);
-		for (let attempt = 0; attempt < 2; attempt++) {
-			await nmcliDeviceStep(["device", "set", device, "autoconnect", "yes"]);
-			if ((await readDeviceAutoconnect(device)) === "yes") return true;
-		}
-		return false;
+		return releaseDeviceAutoconnect(
+			device,
+			() => nmcliDeviceStep(["device", "set", device, "autoconnect", "yes"]),
+			() => readDeviceAutoconnect(device),
+		);
 	},
 	// mmcli's own D-Bus timeout ends the call 2 s before the process limit, so
 	// a write that runs long is reported by mmcli, not killed mid-answer.

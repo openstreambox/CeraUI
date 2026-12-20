@@ -30,6 +30,7 @@ import {
 	type ModemApplyDeps,
 	mmcliFailureKind,
 	type NetworkTypeRestartDeps,
+	releaseDeviceAutoconnect,
 } from "../modules/modems/modems.ts";
 import {
 	getModems,
@@ -928,6 +929,39 @@ describe("a failed attach write is classified by what the plugin and mmcli said"
 			expect(classifyAttachSetFailure(failed(stderr))).toBe("refused");
 		expect(classifyAttachSetFailure(new RunAbortError(cmd))).toBe("refused");
 		expect(classifyAttachSetFailure(new Error(cmd))).toBe("refused");
+	});
+});
+
+describe("ending the autoconnect hold", () => {
+	const reads = (...answers: Array<string | undefined>) => {
+		let sets = 0;
+		return {
+			run: () =>
+				releaseDeviceAutoconnect(
+					"ttyUSB3",
+					async () => {
+						sets++;
+					},
+					async () => answers.shift(),
+				),
+			sets: () => sets,
+		};
+	};
+
+	test("a modem that left NetworkManager has no hold to end", async () => {
+		const gone = reads("gone");
+		expect(await gone.run()).toBe(true);
+		expect(gone.sets()).toBe(1);
+	});
+
+	test("a modem that leaves between the two attempts counts the same", async () => {
+		expect(await reads("no", "gone").run()).toBe(true);
+	});
+
+	test("an unreadable or still held device is not released", async () => {
+		expect(await reads(undefined, undefined).run()).toBe(false);
+		expect(await reads("no", "no").run()).toBe(false);
+		expect(await reads(undefined, "yes").run()).toBe(true);
 	});
 });
 
