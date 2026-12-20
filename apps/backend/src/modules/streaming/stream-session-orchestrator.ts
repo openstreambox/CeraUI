@@ -1417,6 +1417,26 @@ export function createStreamSessionOrchestrator(
 			)
 				return admissionTimedOut();
 		}
+		// The cached outage can be older than the engine's last answer, for example
+		// when the read above adopted a stream that is not this process's. A person
+		// is told the engine does not answer only after it was asked for this Start.
+		// A lost session keeps its own recovery.
+		if (
+			(request.origin === "ui" || request.origin === "remote-control") &&
+			ownership.state === "reconciling" &&
+			stream.loss === undefined &&
+			stream.stopLostEngine !== true &&
+			heldByUnreachableEngine(answersBefore)
+		) {
+			const reading = engineReadUnderWay()
+				? engineReadEndedWithin(RECONCILE_WAIT_MS)
+				: reconcile();
+			if (
+				(await beforeStartDeadline<unknown>(reading, launchDeadlineAt)) ===
+				START_DEADLINE_ELAPSED
+			)
+				return admissionTimedOut();
+		}
 		// A Stop can leave a cut change's verdict owed, whichever path idled. A Start
 		// that carries a person's values (Go Live, a dashboard Start, their retries)
 		// is refused until it settles, never merged with it; an internal start sends

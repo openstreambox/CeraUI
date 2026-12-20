@@ -60,7 +60,7 @@ async function running() {
 				},
 			});
 		},
-		/** The session's own control connection drops, and is retired. */
+		/** The control connection held for the stream drops, and is retired. */
 		dropConnection: async () => {
 			h.engine.backend["noteConnectionLoss"](
 				h.engine.backend["client"],
@@ -139,9 +139,13 @@ test("a Start whose own read reached the engine does not call it unreachable", a
 	engine.comeBack("streaming");
 	expect((await h.start()).result).toBe("busy");
 	expect(h.view().liveness).not.toBe("idle");
+	// Neither does the next press: each one asks the engine again.
+	expect((await h.start()).result).toBe("busy");
 
-	// It goes away again: the earlier answer does not hide that.
+	// It goes away again, and with it the connection that the read kept open:
+	// the earlier answers do not hide that.
 	engine.goDown();
+	await engine.dropConnection();
 	expect(await h.start()).toMatchObject({
 		result: "failed",
 		failure: { code: "engine_unreachable" },
