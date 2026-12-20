@@ -39,8 +39,9 @@ export class CarryingTracker {
 	private rateMeasured = false;
 
 	/** Whether the latest counter sample measured a rate against the one
-	 * before it. A first sample, one after a gap and an unreadable one are
-	 * only baselines: they read idle without having seen any traffic. */
+	 * before it on every interface. A first sample, one after a gap, an
+	 * unreadable one and one with a new or reset counter are only baselines:
+	 * they read idle without having seen all the traffic. */
 	measuredRate(): boolean {
 		return this.rateMeasured;
 	}
@@ -74,6 +75,7 @@ export class CarryingTracker {
 			return;
 		}
 		let delta = 0;
+		let comparable = true;
 		for (const [name, count] of Object.entries(bytes)) {
 			const old = previous.bytes[name];
 			if (!Number.isSafeInteger(count) || count < 0) {
@@ -82,9 +84,10 @@ export class CarryingTracker {
 				return;
 			}
 			if (old !== undefined && count >= old) delta += count - old;
+			else comparable = false;
 		}
 		const bps = (delta * 8 * 1000) / (now - previous.at);
-		this.rateMeasured = true;
+		this.rateMeasured = comparable;
 		const held =
 			this.lastEvidence !== null && now - this.lastEvidence < HOLD_MS;
 		if (bps > ENTRY_BPS) this.lastAboveAt = now;

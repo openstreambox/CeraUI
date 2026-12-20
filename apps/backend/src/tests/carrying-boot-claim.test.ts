@@ -89,6 +89,13 @@ test("the backend writes its idle proof only after measuring idle, and withdraws
 	expect(code, stderr).toBe(0);
 });
 
+test("going busy withdraws the idle proof before the carrying marker goes up", async () => {
+	const { code, stderr } = await runBackendTestFixture(
+		new URL("./fixtures/carrying-idle-proof-order.ts", import.meta.url),
+	);
+	expect(code, stderr).toBe(0);
+});
+
 test("only a sample with a predecessor in range measures a rate", () => {
 	const tracker = new CarryingTracker();
 	tracker.upload(0, { wlan0: 0 });
@@ -98,6 +105,19 @@ test("only a sample with a predecessor in range measures a rate", () => {
 	tracker.upload(30_000, { wlan0: 0 });
 	expect(tracker.measuredRate()).toBe(false);
 	tracker.upload(31_000, null);
+	expect(tracker.measuredRate()).toBe(false);
+});
+
+test("a counter that is new or went backwards measures no rate", () => {
+	const tracker = new CarryingTracker();
+	tracker.upload(0, {});
+	tracker.upload(5_000, { wlan0: 9_000_000 });
+	expect(tracker.measuredRate()).toBe(false);
+	tracker.upload(10_000, { wlan0: 9_000_000 });
+	expect(tracker.measuredRate()).toBe(true);
+	tracker.upload(15_000, { wlan0: 100 });
+	expect(tracker.measuredRate()).toBe(false);
+	tracker.upload(20_000, { wlan0: 100, usb0: 5 });
 	expect(tracker.measuredRate()).toBe(false);
 });
 

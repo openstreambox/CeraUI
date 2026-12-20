@@ -74,10 +74,12 @@ function publishCarrying(): void {
 	// unconfirmed keep the generic line.
 	const restartHold = isHeldOnlyByCarryingStartup();
 	const protect = state !== "idle";
+	// The proof goes before the marker rises and appears only after it is
+	// gone, so no crash in between leaves the proof without the marker (a
+	// restart discards a marker write that was not renamed into place).
+	if (protect) updateIdleProof(false);
 	if (markerProtected !== protect && setCarryingOtaProtection(protect))
 		markerProtected = protect;
-	// After the marker: going busy raises the marker before the proof goes,
-	// going idle drops the carrying line before the proof appears.
 	updateIdleProof(
 		state === "idle" &&
 			markerProtected === false &&

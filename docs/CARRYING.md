@@ -21,9 +21,10 @@ remaining protection. The first start after a boot takes no such window: no
 earlier process held evidence to lose, anything carried before the reboot was
 already cut, and new client traffic is measured from the first sample interval.
 Nor does a restart whose predecessor proved itself idle. A backend writes
-`/run/ceralive/carrying-idle` (`CERALIVE_CARRYING_IDLE_PROOF`) once a measured
-client rate reads idle and its carrying line is gone from the OTA marker, and
-removes it, after raising the marker, as soon as it is anything but idle. Every
+`/run/ceralive/carrying-idle` (`CERALIVE_CARRYING_IDLE_PROOF`) once a client
+rate measured on every interface (no new or reset counter in the sample) reads
+idle and its carrying line is gone from the OTA marker, and removes it, before
+raising the marker, as soon as it is anything but idle. Every
 start consumes the file. A restart that finds it, and finds no OTA marker
 either (see below: no stream behind the file), had nothing to lose. Holding
 there kept the marker for two minutes after every restart of an idle box, and a
