@@ -355,6 +355,17 @@ claim_case 4815162342 configure
 rm -f "$claim"; started_stub 4815162342
 CERALIVE_CARRYING_BOOT_CLAIM="$claim" run_maintainer postinst "$rundir_absent" configure 2026.8.5
 [[ ! -e "$claim" ]] || fail "an image build (no running systemd) must not write the boot claim"
+# The idle proof speaks only for the backend that wrote it. An upgrade may
+# replace a backend that never writes one (a downgrade earlier in this boot),
+# so the postinst drops any proof before the restart.
+proof="$work/carrying-idle"
+started_stub 4815162342
+CERALIVE_CARRYING_IDLE_PROOF="$proof" CERALIVE_CARRYING_BOOT_CLAIM="$claim" \
+    run_maintainer postinst "$rundir_present" configure 2026.8.5
+proof_rm="$(grep -nFx "rm -f $proof" "$stub_log" | cut -d: -f1 | head -1 || true)"
+restart="$(grep -nE '^(deb-systemd-invoke|systemctl) restart ceralive.service$' "$stub_log" | cut -d: -f1 | head -1 || true)"
+[[ -n "$proof_rm" && -n "$restart" && "$proof_rm" -lt "$restart" ]] \
+    || fail "postinst upgrade must remove the carrying idle proof before the restart"
 cat > "$stubdir/systemctl" <<'STUB'
 #!/bin/bash
 printf '%s %s\n' "${0##*/}" "$*" >> "$CERALIVE_STUB_LOG"

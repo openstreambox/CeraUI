@@ -1,4 +1,4 @@
-import { closeSync, openSync } from "node:fs";
+import { closeSync, lstatSync, openSync, rmSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { isSharedLanPort } from "../network/ethernet-role.ts";
 import {
@@ -51,6 +51,21 @@ export const CARRYING_RESTART_HOLD = {
 
 let published: string | undefined;
 let markerProtected: boolean | undefined;
+/** Whether this process's idle proof is on disk; undefined after a write or
+ * removal failed, so the next publication tries again. */
+let idleProofWritten: boolean | undefined;
+function updateIdleProof(proven: boolean): void {
+	if (idleProofWritten === proven) return;
+	const path = carryingIdleProofPath();
+	try {
+		if (proven) writeFileSync(path, "", { mode: 0o600 });
+		else rmSync(path, { force: true });
+		idleProofWritten = proven;
+	} catch (error) {
+		idleProofWritten = undefined;
+		console.warn(`carrying: cannot update ${path}: ${error}`);
+	}
+}
 function publishCarrying(): void {
 	const carrying = getCarryingStatus();
 	const { state, startup } = carrying;
@@ -61,6 +76,13 @@ function publishCarrying(): void {
 	const protect = state !== "idle";
 	if (markerProtected !== protect && setCarryingOtaProtection(protect))
 		markerProtected = protect;
+	// After the marker: going busy raises the marker before the proof goes,
+	// going idle drops the carrying line before the proof appears.
+	updateIdleProof(
+		state === "idle" &&
+			markerProtected === false &&
+			carryingTracker.measuredRate(),
+	);
 	const signature = `${state}:${startup}:${restartHold}`;
 	if (signature === published) return;
 	published = signature;
@@ -140,6 +162,38 @@ export function carryingBootClaimPath(): string {
 	);
 }
 
+/** A backend that measured its clients idle and dropped its carrying line
+ * says so here for the next process in this boot. /run starts empty on every
+ * boot, so an upgrade from a backend that never wrote it finds none. */
+export function carryingIdleProofPath(): string {
+	return (
+		process.env.CERALIVE_CARRYING_IDLE_PROOF ?? "/run/ceralive/carrying-idle"
+	);
+}
+
+/** Consumes the previous process's idle proof. Only a regular file that
+ * could be removed counts: a proof left standing would speak for this
+ * process before it measured anything. */
+export function takePredecessorIdleProof(
+	path: string = carryingIdleProofPath(),
+): boolean {
+	let found = false;
+	try {
+		found = lstatSync(path).isFile();
+	} catch {
+		// Absent, or unreadable: no proof.
+	}
+	try {
+		rmSync(path, { force: true });
+		idleProofWritten = false;
+		return found;
+	} catch (error) {
+		idleProofWritten = undefined;
+		console.warn(`carrying: cannot remove ${path}: ${error}`);
+		return false;
+	}
+}
+
 /** Only creating the claim proves a first start; an existing or unwritable
  * claim counts as a restart, which keeps the startup hold. */
 export function claimFirstStartThisBoot(
@@ -161,21 +215,26 @@ export function claimFirstStartThisBoot(
  * there only refused restarts, power-off and SSH for two minutes after every
  * boot.
  *
- * A restart whose predecessor left no OTA marker has nothing to stand in for
- * either. That process kept the marker for every state but confirmed idle
- * (its carrying line, its stream's empty file), so absence means it was idle
- * at its last write. Holding there kept the marker for two minutes after
- * every restart of an idle box, and a shutdown in that window deferred slot
- * activation to the next boot. A marker that is present or unreadable keeps
- * the hold.
+ * A restart whose predecessor proved itself idle has nothing to stand in for
+ * either: that process measured a client rate, found it idle and dropped its
+ * carrying line before it wrote its idle proof, and it removes the proof
+ * before anything else whenever it stops being idle. With the proof and no
+ * OTA marker (no stream behind the file either), holding only kept the
+ * marker for two minutes after every restart of an idle box, and a shutdown
+ * in that window deferred slot activation to the next boot. Anything less
+ * keeps the hold: no proof (an upgrade from a backend that never wrote one,
+ * a crash before the first measured idle), or a marker present or
+ * unreadable. The proof is taken on every start, so it never outlives the
+ * process that wrote it.
  */
 export function initCarrying(
 	firstStartThisBoot: boolean = claimFirstStartThisBoot(),
-	predecessorLeftMarker: boolean = otaMarkerFoundAtStart() !== "idle",
+	predecessorProvedIdle: boolean = takePredecessorIdleProof() &&
+		otaMarkerFoundAtStart() === "idle",
 ): void {
 	enabled = true;
 	carryingTracker.bind(publishCarrying);
-	if (!firstStartThisBoot && predecessorLeftMarker)
+	if (!firstStartThisBoot && !predecessorProvedIdle)
 		carryingTracker.start(performance.now());
 	carryingTracker.upload(performance.now(), null);
 	publishCarrying();

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { CarryingTracker } from "../modules/system/carrying.ts";
 import {
 	carryingBootClaimPath,
+	carryingIdleProofPath,
 	claimFirstStartThisBoot,
 } from "../modules/system/carrying-runtime.ts";
 import { runBackendTestFixture } from "./helpers/run-test-command.ts";
@@ -42,13 +43,62 @@ test("a claim that cannot be written counts as a restart and keeps the hold", ()
 	expect(claimFirstStartThisBoot(missingParent)).toBe(false);
 });
 
-test("the first start of a boot takes no startup hold; a restart after a marked predecessor takes the two-minute hold", async () => {
+test("the first start of a boot takes no startup hold; a restart without the predecessor's idle proof takes the two-minute hold", async () => {
 	// initCarrying owns process-lifetime state. Clearing the marker alone leaves
 	// the publisher convinced it is protected when the next file starts.
 	const { code, stderr } = await runBackendTestFixture(
 		new URL("./fixtures/carrying-boot-init.ts", import.meta.url),
 	);
 	expect(code, stderr).toBe(0);
+});
+
+for (const scenario of [
+	"first-start",
+	"legacy",
+	"proof",
+	"proof-and-marker",
+	"proof-not-a-file",
+]) {
+	test(`the production defaults decide the restart hold from /run: ${scenario}`, async () => {
+		// "legacy": a restart that finds no proof, as after a package upgrade
+		// from a backend that never wrote one, or a crash before the first
+		// measured idle. Each case runs in its own process because the marker
+		// owner records presence when it loads.
+		const { code, stderr } = await runBackendTestFixture(
+			new URL("./fixtures/carrying-idle-proof-start.ts", import.meta.url),
+			{ CARRYING_IDLE_PROOF_CASE: scenario },
+		);
+		expect(code, stderr).toBe(0);
+	});
+}
+
+test("the proof path is boot-scoped by default and overridable for tests", () => {
+	const saved = process.env.CERALIVE_CARRYING_IDLE_PROOF;
+	try {
+		delete process.env.CERALIVE_CARRYING_IDLE_PROOF;
+		expect(carryingIdleProofPath()).toBe("/run/ceralive/carrying-idle");
+	} finally {
+		process.env.CERALIVE_CARRYING_IDLE_PROOF = saved;
+	}
+});
+
+test("the backend writes its idle proof only after measuring idle, and withdraws it on any doubt", async () => {
+	const { code, stderr } = await runBackendTestFixture(
+		new URL("./fixtures/carrying-idle-proof-publication.ts", import.meta.url),
+	);
+	expect(code, stderr).toBe(0);
+});
+
+test("only a sample with a predecessor in range measures a rate", () => {
+	const tracker = new CarryingTracker();
+	tracker.upload(0, { wlan0: 0 });
+	expect(tracker.measuredRate()).toBe(false);
+	tracker.upload(5_000, { wlan0: 0 });
+	expect(tracker.measuredRate()).toBe(true);
+	tracker.upload(30_000, { wlan0: 0 });
+	expect(tracker.measuredRate()).toBe(false);
+	tracker.upload(31_000, null);
+	expect(tracker.measuredRate()).toBe(false);
 });
 
 test("without the hold, one quiet counter sample confirms idle", () => {

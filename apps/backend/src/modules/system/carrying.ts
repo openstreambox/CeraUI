@@ -36,6 +36,14 @@ export class CarryingTracker {
 	private lastAboveAt: number | null = null;
 	private uploadAt: number | null = null;
 	private uploadUnknown = false;
+	private rateMeasured = false;
+
+	/** Whether the latest counter sample measured a rate against the one
+	 * before it. A first sample, one after a gap and an unreadable one are
+	 * only baselines: they read idle without having seen any traffic. */
+	measuredRate(): boolean {
+		return this.rateMeasured;
+	}
 
 	/** A fresh hold when the backend restarts within a boot covers a hold the
 	 * earlier process lost with its memory (see `initCarrying`). */
@@ -53,6 +61,7 @@ export class CarryingTracker {
 	upload(now: number, bytes: Readonly<Record<string, number>> | null): void {
 		this.uploadAt = now;
 		this.uploadUnknown = bytes === null;
+		this.rateMeasured = false;
 		const previous = this.previous;
 		this.previous = bytes === null ? null : { at: now, bytes };
 		if (
@@ -75,6 +84,7 @@ export class CarryingTracker {
 			if (old !== undefined && count >= old) delta += count - old;
 		}
 		const bps = (delta * 8 * 1000) / (now - previous.at);
+		this.rateMeasured = true;
 		const held =
 			this.lastEvidence !== null && now - this.lastEvidence < HOLD_MS;
 		if (bps > ENTRY_BPS) this.lastAboveAt = now;

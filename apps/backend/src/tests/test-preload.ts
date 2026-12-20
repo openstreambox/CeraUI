@@ -98,6 +98,8 @@ const previousUpdateLockPath = process.env.CERALIVE_UPDATE_LOCK_PATH;
 process.env.CERALIVE_UPDATE_LOCK_PATH = join(runtimeRoot, "update.lock");
 const previousManualUpdater = process.env.CERALIVE_MANUAL_UPDATER;
 process.env.CERALIVE_MANUAL_UPDATER = join(runtimeRoot, "ceralive-update");
+const previousCarryingIdleProof = process.env.CERALIVE_CARRYING_IDLE_PROOF;
+process.env.CERALIVE_CARRYING_IDLE_PROOF = join(runtimeRoot, "carrying-idle");
 const previousCarryingBootClaim = process.env.CERALIVE_CARRYING_BOOT_CLAIM;
 process.env.CERALIVE_CARRYING_BOOT_CLAIM = join(
 	runtimeRoot,
@@ -190,6 +192,9 @@ afterAll(async () => {
 	if (previousManualUpdater === undefined)
 		delete process.env.CERALIVE_MANUAL_UPDATER;
 	else process.env.CERALIVE_MANUAL_UPDATER = previousManualUpdater;
+	if (previousCarryingIdleProof === undefined)
+		delete process.env.CERALIVE_CARRYING_IDLE_PROOF;
+	else process.env.CERALIVE_CARRYING_IDLE_PROOF = previousCarryingIdleProof;
 	if (previousCarryingBootClaim === undefined)
 		delete process.env.CERALIVE_CARRYING_BOOT_CLAIM;
 	else process.env.CERALIVE_CARRYING_BOOT_CLAIM = previousCarryingBootClaim;

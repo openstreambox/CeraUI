@@ -20,12 +20,17 @@ keep-level traffic cannot extend it. A restart therefore cannot lose the
 remaining protection. The first start after a boot takes no such window: no
 earlier process held evidence to lose, anything carried before the reboot was
 already cut, and new client traffic is measured from the first sample interval.
-Nor does a restart whose predecessor left no OTA marker (see below): that
-process kept the marker in every state but confirmed idle, so it had no evidence
-to lose. Holding there kept the marker for two minutes after every restart of
-an idle box, and a shutdown in that window deferred OS slot activation to the
-next boot. A marker that is present or unreadable when the backend starts keeps
-the window.
+Nor does a restart whose predecessor proved itself idle. A backend writes
+`/run/ceralive/carrying-idle` (`CERALIVE_CARRYING_IDLE_PROOF`) once a measured
+client rate reads idle and its carrying line is gone from the OTA marker, and
+removes it, after raising the marker, as soon as it is anything but idle. Every
+start consumes the file. A restart that finds it, and finds no OTA marker
+either (see below: no stream behind the file), had nothing to lose. Holding
+there kept the marker for two minutes after every restart of an idle box, and a
+shutdown in that window deferred OS slot activation to the next boot. Anything
+less keeps the window: no proof (an upgrade from a backend that never wrote
+one, a crash before its first measured idle), a proof that is not a regular file
+or cannot be removed, or a marker that is present or unreadable.
 The first readable sample is only a baseline: it clears "unreadable", and the
 first rate needs a second sample of the same interfaces, five seconds later.
 A phone already forwarding when the backend starts is therefore reported idle
@@ -40,7 +45,10 @@ it before restarting the backend on every upgrade while systemd runs: that is a
 restart within the boot. It does not ask systemd whether the backend ran, because
 an old prerm may already have stopped, disabled and unloaded the unit, which
 clears that record. At worst a backend that had not run yet gets the restart
-hold. A fresh install and an image build write nothing.
+hold. The same upgrade removes the idle proof, which speaks only for the backend
+that wrote it: the one being replaced may never write one (a downgrade earlier
+in the boot), so an upgrade keeps the hold. A fresh install and an image build
+write nothing.
 A two-minute hold after the last
 positive evidence covers reconnects. While an above-threshold upload is still
 qualifying, liveness is unknown, so idle actions wait without calling a short burst
@@ -213,7 +221,9 @@ The marker is updated only when protection changes, with failed writes retried.
 Qualification samples count as idle-clock activity; after carrying ends the clock
 ages from the hold boundary rather than remaining pinned to the current time.
 
-Al iniciar o reiniciar el servicio, la protección dura al menos dos minutos.
+Al reiniciar el servicio dentro del mismo arranque, la protección dura al menos
+dos minutos, salvo que el proceso anterior dejara su prueba de inactividad medida
+y ningún marcador OTA. El primer inicio tras arrancar no espera.
 Una carga superior a 1 Mbit/s inicia la comprobación de 20 segundos; más de
 250 kbit/s mantiene la comprobación y una protección existente. Las actualizaciones,
 los reinicios y el apagado esperan tanto las transmisiones de clientes como la propia.

@@ -140,7 +140,7 @@ describe("an update check refused by the restart hold says so", () => {
 				.filter(([, name]) => name === "client-carrying")
 				.at(-1)?.[8];
 		try {
-			initCarrying(false, true);
+			initCarrying(false, false);
 			await tickCarrying();
 			expect(lastKey()).toBe("notifications.clientCarryingRestartHold");
 			// The box's own stream is not confirmed: its own reason, not the hold.
@@ -168,7 +168,7 @@ describe("an update check refused by the restart hold says so", () => {
 			},
 		);
 		try {
-			initCarrying(false, true);
+			initCarrying(false, false);
 			await tickCarrying();
 			expect(sent.at(-1)).toBe("notifications.clientCarryingRestartHold");
 			const before = sent.length;

@@ -328,6 +328,10 @@ if [ "$1" = "configure" ]; then
         # run yet gets the two-minute restart hold.
         claim="${CERALIVE_CARRYING_BOOT_CLAIM:-/run/ceralive/carrying-boot-claim}"
         { : >> "$claim" && chmod 0600 "$claim"; } 2>/dev/null || true
+        # The idle proof lets a restart skip that hold. It speaks only for the
+        # backend that wrote it, and the one being replaced may never write one
+        # (a downgrade earlier in this boot), so an upgrade keeps the hold.
+        rm -f "${CERALIVE_CARRYING_IDLE_PROOF:-/run/ceralive/carrying-idle}" 2>/dev/null || true
         if command -v deb-systemd-invoke >/dev/null 2>&1; then
             deb-systemd-invoke restart ceralive.service || true
         else
