@@ -324,6 +324,7 @@
 	"notifications.modemRecoveryCheck": "다시 시도하기 전에 현재 모뎀 복구 경고를 확인하세요.",
 	"notifications.modemHeldOut": "{name}의 설정 변경에 대한 복구가 필요합니다. 본드 선택에서 보류 중인 링크: {links}. 기존 모뎀을 사용할 수 있으면 원래 USB 포트에 다시 연결하세요. 복구가 계속 대기 중이면 지원팀에 문의하세요.",
 	"notifications.modemHeldOutUnknown": "모뎀의 설정 변경에 대한 복구가 필요합니다. 본드 선택에서 보류 중인 링크: {links}. 기존 모뎀을 사용할 수 있으면 원래 USB 포트에 다시 연결하세요. 복구가 계속 대기 중이면 지원팀에 문의하세요.",
+	"notifications.audioSourceSilent": "오디오 소스에서 소리가 들어오지 않습니다. 영상은 계속 방송되며, 소스가 돌아오면 소리도 자동으로 돌아옵니다.",
 	"notifications.streamHealthReceiverUnreachable": "스트림이 릴레이 서버나 수신기에 도달하지 않습니다.",
 	"notifications.streamRecoveredAfterRestart": "서비스가 다시 시작된 뒤 스트림이 자동으로 복구되었습니다.",
 	"notifications.streamRecoveryFailedAfterRestart": "서비스가 다시 시작된 뒤 스트림을 복구하지 못했습니다. 자세한 내용은 설정 → 시스템 로그를 열어 확인하세요.",

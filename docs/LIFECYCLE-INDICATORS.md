@@ -339,6 +339,30 @@ RØDE USB-unbind mid-stream: toast + banner + recovered toast all PASS
 (same drill as `usb-source-disconnect-streaming`,
 `task-20-device-stability-wrapup.md` Drill 2+3).
 
+### `audio-source-fails-streaming`
+The device stays present but stops delivering sound, so the row above never
+fires. The engine keeps the picture streaming, sends silence, retries the source
+and reports `audio_silenced: true` on its status frames.
+
+**Current indicator:** `apps/backend/src/modules/streaming/audio-source-silence.ts`
+raises one persistent, dismissable warning, `audio-source-silent`
+(`notifications.audioSourceSilent`), once the report has held for
+`AUDIO_SOURCE_SILENCE_HOLD_MS`. The page flow and the notification bell show it
+like any other persistent notice; there is no cockpit band and no recovered
+toast. It clears by itself on `audio_silenced: false`, on Stop, when the engine
+goes idle and when the engine connection is lost.
+
+- A healthy source that happens to be quiet reports `false` and raises nothing.
+- An absent `audio_silenced` means unknown: it neither raises nor clears.
+- The engine reports `true` for a chosen silence too. The launch record, or the
+  armed-stream marker after a backend restart, tells the two apart.
+- It yields to `active-audio-lost`, `active-source-lost`, the Bluetooth bands and
+  capture standby, so one outage shows one notice.
+- The engine reports this for a single audio source. A failed input of an audio
+  mix raises nothing.
+
+**Status: EXISTS**
+
 ---
 
 ## 7. Device health
@@ -463,11 +487,12 @@ audit; documented here for completeness against the plan's exact 31-ID list.
 
 | Status | Count | Rows |
 |--------|-------|------|
-| `EXISTS` | 17 | usb-source-connect-idle, usb-source-disconnect-idle, stream-start, stream-start-failure, stream-stop, midstream-engine-process-error, one-link-drops, ws-backend-disconnect, update-in-progress, preview-unavailable-predial, preview-socket-drops, preview-open-no-video, preview-decoder-failure, audio-device-vanishes-idle, disk-low-full, engine-schema-skew, source-unplugged-before-start |
+| `EXISTS` | 18 | usb-source-connect-idle, usb-source-disconnect-idle, stream-start, stream-start-failure, stream-stop, midstream-engine-process-error, one-link-drops, ws-backend-disconnect, update-in-progress, preview-unavailable-predial, preview-socket-drops, preview-open-no-video, preview-decoder-failure, audio-device-vanishes-idle, disk-low-full, engine-schema-skew, source-unplugged-before-start, audio-source-fails-streaming |
 | `FIXED` | 8 | usb-source-disconnect-streaming, all-links-down, engine-unavailable, engine-recovered, engine-crash-during-streaming, audio-device-vanishes-streaming, source-unplugged-midstream, audio-unplugged-midstream |
 | `RECOMMENDED` | 6 | stream-stop-hang, link-recovers, backend-restart-dashboard-open, thermal-warning, multiple-browser-tabs, audio-unplugged-before-start |
 
-31 rows total. `RECOMMENDED` rows are recommendations for future work, not
+32 rows total: the 31 of the original matrix and `audio-source-fails-streaming`,
+added later. `RECOMMENDED` rows are recommendations for future work, not
 commitments — see `docs/CONVENTIONS.md` status-label rules for the same
 discipline applied to feature claims generally.
 

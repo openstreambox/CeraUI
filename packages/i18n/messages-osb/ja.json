@@ -324,6 +324,7 @@
 	"notifications.modemRecoveryCheck": "再試行する前に、最新のモデム復旧警告を確認してください。",
 	"notifications.modemHeldOut": "{name} の設定変更は復旧待ちです。 ボンドの選択から除外されているリンク: {links}。元のモデムがある場合は元の USB ポートに再接続してください。復旧待ちが続く場合はサポートへお問い合わせください。",
 	"notifications.modemHeldOutUnknown": "モデムの設定変更は復旧待ちです。 ボンドの選択から除外されているリンク: {links}。元のモデムがある場合は元の USB ポートに再接続してください。復旧待ちが続く場合はサポートへお問い合わせください。",
+	"notifications.audioSourceSilent": "音声ソースから音が届いていません。映像の配信は続いており、ソースが復旧すると音声は自動的に戻ります。",
 	"notifications.streamHealthReceiverUnreachable": "配信がリレーサーバーまたは受信側に届いていません。",
 	"notifications.streamRecoveredAfterRestart": "サービスの再起動後、配信が自動的に復旧しました。",
 	"notifications.streamRecoveryFailedAfterRestart": "サービスの再起動後、配信を復旧できませんでした。詳細は 設定 → システムログ を開いてください。",

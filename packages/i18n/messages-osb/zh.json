@@ -324,6 +324,7 @@
 	"notifications.modemRecoveryCheck": "请先查看当前的调制解调器恢复警告，然后再试。",
 	"notifications.modemHeldOut": "{name} 的一项设置更改正在等待恢复。 已从链路聚合选择中排除的链路：{links}。如果原调制解调器仍可用，请将其重新连接到原 USB 端口。如果仍然等待恢复，请联系支持。",
 	"notifications.modemHeldOutUnknown": "一台调制解调器的设置更改正在等待恢复。 已从链路聚合选择中排除的链路：{links}。如果原调制解调器仍可用，请将其重新连接到原 USB 端口。如果仍然等待恢复，请联系支持。",
+	"notifications.audioSourceSilent": "您的音频源没有传来声音。画面仍在继续直播，音频源恢复后声音会自动恢复。",
 	"notifications.streamHealthReceiverUnreachable": "您的推流未到达中继服务器或接收端。",
 	"notifications.streamRecoveredAfterRestart": "服务重启后，直播流已自动恢复。",
 	"notifications.streamRecoveryFailedAfterRestart": "服务重启后无法恢复直播流。打开 设置 → 系统日志 查看详情。",

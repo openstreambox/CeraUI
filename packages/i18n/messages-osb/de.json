@@ -324,6 +324,7 @@
 	"notifications.modemRecoveryCheck": "Prüfe vor einem erneuten Versuch die aktuelle Warnung zur Modemwiederherstellung.",
 	"notifications.modemHeldOut": "Eine Einstellungsänderung an {name} wartet auf Wiederherstellung. Von der Bündelauswahl ausgeschlossene Verbindungen: {links}. Schließen Sie das ursprüngliche Modem wieder am ursprünglichen USB-Anschluss an, falls es verfügbar ist. Wenden Sie sich an den Support, wenn die Wiederherstellung weiter aussteht.",
 	"notifications.modemHeldOutUnknown": "Eine Einstellungsänderung an einem Modem wartet auf Wiederherstellung. Von der Bündelauswahl ausgeschlossene Verbindungen: {links}. Schließen Sie das ursprüngliche Modem wieder am ursprünglichen USB-Anschluss an, falls es verfügbar ist. Wenden Sie sich an den Support, wenn die Wiederherstellung weiter aussteht.",
+	"notifications.audioSourceSilent": "Von deiner Audioquelle kommt kein Ton. Dein Bild wird weiter gestreamt, und der Ton kehrt von selbst zurück, sobald die Quelle wieder da ist.",
 	"notifications.streamHealthReceiverUnreachable": "Dein Stream erreicht den Relay-Server oder Empfänger nicht.",
 	"notifications.streamRecoveredAfterRestart": "Der Stream wurde nach einem Dienstneustart automatisch wiederhergestellt.",
 	"notifications.streamRecoveryFailedAfterRestart": "Der Stream konnte nach einem Dienstneustart nicht wiederhergestellt werden. Öffnen Sie Einstellungen → Systemprotokolle für Details.",

@@ -135,6 +135,11 @@ type IndicatorState = "ok" | "bad";
 const indicatorStates = new Map<LifecycleIndicator, IndicatorState>();
 const lostVideoSources = new Set<string>();
 
+/** Whether an indicator's persistent notice is up right now. */
+export function isIndicatorStanding(indicator: LifecycleIndicator): boolean {
+	return indicatorStates.get(indicator) === "bad";
+}
+
 /**
  * Core emit-on-transition machine. `isStreaming` gates every indicator — an
  * indicator only fires while a stream is requested. When not streaming, a

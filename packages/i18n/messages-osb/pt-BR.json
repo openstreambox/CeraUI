@@ -324,6 +324,7 @@
 	"notifications.modemRecoveryCheck": "Confira o aviso atual de recuperação do modem antes de tentar novamente.",
 	"notifications.modemHeldOut": "Uma alteração nas configurações de {name} aguarda recuperação. Links excluídos da seleção do conjunto: {links}. Se o modem original estiver disponível, reconecte-o à porta USB original. Entre em contato com o suporte se a recuperação continuar pendente.",
 	"notifications.modemHeldOutUnknown": "Uma alteração nas configurações de um modem aguarda recuperação. Links excluídos da seleção do conjunto: {links}. Se o modem original estiver disponível, reconecte-o à porta USB original. Entre em contato com o suporte se a recuperação continuar pendente.",
+	"notifications.audioSourceSilent": "Não está chegando som da sua fonte de áudio. Sua imagem continua sendo transmitida, e o som volta sozinho quando a fonte voltar.",
 	"notifications.streamHealthReceiverUnreachable": "Sua transmissão não está chegando ao servidor relay ou ao receptor.",
 	"notifications.streamRecoveredAfterRestart": "A transmissão foi restaurada automaticamente após a reinicialização de um serviço.",
 	"notifications.streamRecoveryFailedAfterRestart": "Não foi possível restaurar a transmissão após a reinicialização de um serviço. Abra Configurações → Logs do sistema para ver os detalhes.",

@@ -324,6 +324,7 @@
 	"notifications.modemRecoveryCheck": "Consultez l’alerte de récupération du modem avant de réessayer.",
 	"notifications.modemHeldOut": "Une modification des réglages de {name} est en attente de récupération. Liens exclus de la sélection du faisceau : {links}. Si le modem d’origine est disponible, rebranchez-le sur son port USB d’origine. Contactez l’assistance si la récupération reste en attente.",
 	"notifications.modemHeldOutUnknown": "Une modification des réglages d’un modem est en attente de récupération. Liens exclus de la sélection du faisceau : {links}. Si le modem d’origine est disponible, rebranchez-le sur son port USB d’origine. Contactez l’assistance si la récupération reste en attente.",
+	"notifications.audioSourceSilent": "Aucun son ne vient de votre source audio. Votre image continue d'être diffusée et le son revient tout seul dès que la source est rétablie.",
 	"notifications.streamHealthReceiverUnreachable": "Votre flux n'atteint pas le serveur relais ou le récepteur.",
 	"notifications.streamRecoveredAfterRestart": "Le flux a été rétabli automatiquement après le redémarrage d'un service.",
 	"notifications.streamRecoveryFailedAfterRestart": "Le flux n'a pas pu être rétabli après le redémarrage d'un service. Ouvrez Paramètres → Journaux système pour plus de détails.",

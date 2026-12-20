@@ -52,6 +52,8 @@ export const NOTIFICATION_SUMMARIES: Readonly<Record<string, string>> = {
 		"The active video source was lost. Reconnect it or select another source.",
 	"active-audio-lost":
 		"The active audio source was lost. Streaming continues in silence.",
+	"audio-source-silent":
+		"The audio source delivers no sound. The picture keeps streaming.",
 	"all-links-down":
 		"All bonded links are down. Streaming needs a working link.",
 	"engine-crashed": "The streaming engine stopped unexpectedly. Recovering.",

@@ -327,6 +327,7 @@
 	"notifications.modemRecoveryCheck": "Check the current modem recovery warning before trying again.",
 	"notifications.modemHeldOut": "A setting change on {name} is pending recovery. Links held from bond selection: {links}. Reconnect the original modem to its original USB port if available. Contact support if recovery is still pending.",
 	"notifications.modemHeldOutUnknown": "A modem setting change is pending recovery. Links held from bond selection: {links}. Reconnect the original modem to its original USB port if available. Contact support if recovery is still pending.",
+	"notifications.audioSourceSilent": "No sound is coming from your audio source. Your picture keeps streaming, and the sound returns by itself when the source is back.",
 	"notifications.streamHealthReceiverUnreachable": "Your stream isn't reaching the relay server or receiver.",
 	"notifications.streamRecoveredAfterRestart": "The stream was restored automatically after a service restart.",
 	"notifications.streamRecoveryFailedAfterRestart": "The stream could not be restored after a service restart. Open Settings → System Logs for details.",

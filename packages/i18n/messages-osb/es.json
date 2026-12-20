@@ -324,6 +324,7 @@
 	"notifications.modemRecoveryCheck": "Consulta el aviso actual de recuperación del módem antes de volver a intentarlo.",
 	"notifications.modemHeldOut": "Hay un cambio de configuración de {name} pendiente de recuperación. Enlaces excluidos de la selección del conjunto: {links}. Si tiene el módem original, vuelva a conectarlo a su puerto USB original. Si la recuperación sigue pendiente, contacte con soporte.",
 	"notifications.modemHeldOutUnknown": "Hay un cambio de configuración de un módem pendiente de recuperación. Enlaces excluidos de la selección del conjunto: {links}. Si tiene el módem original, vuelva a conectarlo a su puerto USB original. Si la recuperación sigue pendiente, contacte con soporte.",
+	"notifications.audioSourceSilent": "No llega sonido de tu fuente de audio. Tu imagen se sigue transmitiendo y el sonido vuelve solo cuando la fuente se recupera.",
 	"notifications.streamHealthReceiverUnreachable": "Tu directo no llega al servidor de retransmisión ni al receptor.",
 	"notifications.streamRecoveredAfterRestart": "La transmisión se restauró automáticamente tras reiniciarse un servicio.",
 	"notifications.streamRecoveryFailedAfterRestart": "No se pudo restaurar la transmisión tras reiniciarse un servicio. Abre Configuración → Registros del sistema para ver los detalles.",

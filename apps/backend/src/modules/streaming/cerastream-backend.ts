@@ -720,12 +720,15 @@ function defaultOnSessionConnectionLost(
 				{ retireLostStreamSession },
 				{ reportEngineState },
 				{ getIsStreaming },
+				{ noteAudioSourceStatus },
 			] = await Promise.all([
 				import("./stream-session-orchestrator.ts"),
 				import("./lifecycle-indicators.ts"),
 				import("./streaming.ts"),
+				import("./audio-source-silence.ts"),
 			]);
 			if (!current()) return;
+			noteAudioSourceStatus(undefined);
 			reportEngineState({ isStreaming: getIsStreaming(), reachable: false });
 			await retireLostStreamSession();
 			defaultLogger.warn(
@@ -3357,6 +3360,17 @@ export class CerastreamBackend implements StreamingBackend {
 					...(nextBitrate ? { bitrate: nextBitrate } : {}),
 					...(nextPreview ? { preview_encoder_realized: nextPreview } : {}),
 				};
+				const captureState = (nextEncode as ActiveEncode | undefined)?.capture
+					?.state;
+				void import("./audio-source-silence.ts").then(
+					({ noteAudioSourceStatus }) => {
+						if (current())
+							noteAudioSourceStatus(
+								classified === "streaming" ? event : undefined,
+								captureState,
+							);
+					},
+				);
 				this.deps.bridge.broadcastStatus();
 				if (buffering) this.deps.bridge.broadcastBuffering(buffering);
 				break;
