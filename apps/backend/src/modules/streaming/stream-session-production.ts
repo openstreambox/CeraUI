@@ -46,6 +46,7 @@ import {
 	START_MODEM_ADMISSION_WAIT_MS,
 	tryAcquireLifecycle,
 } from "./lifecycle-admission.ts";
+import { manualUpdateBlocksLaunch } from "./manual-update-gate.ts";
 import {
 	adoptOtaStreamingMarker,
 	claimOtaMarkerForLaunch,
@@ -304,7 +305,7 @@ export const streamSessionProductionDeps: StreamSessionOrchestratorDeps = {
 			);
 	},
 	ensureShutdownProtection: ensureEncoderShutdownProtection,
-	claimLaunchMarker: claimOtaMarkerForLaunch,
+	claimLaunchMarker: () => claimOtaMarkerForLaunch(manualUpdateBlocksLaunch),
 	admitLifecycle: () => tryAcquireLifecycle("streaming"),
 	modemAdmissionWait: {
 		held: (origin) =>

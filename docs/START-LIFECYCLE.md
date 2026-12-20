@@ -93,6 +93,12 @@ StartFailure = {
 `retriable: false`. Wait for the refusing condition to clear, not an automatic
 retry; `settled` is not required.
 
+`typedManualUpdateFailure()` builds the same class with `code:
+'manual_os_update'` and no update phase fields when the image's manual OS
+updater is running (flag plus held update lock, checked after the streaming
+marker is written). See "Manual OS updater gate" in
+[DEVICE-UPDATES.md](./DEVICE-UPDATES.md).
+
 Probe, stop and OTA-marker semantics are in the
 [DEVICE-UPDATES D8 section](./DEVICE-UPDATES.md#d8-stream-admission);
 see the root AGENTS.md D8 Known gaps for launch and post-admission limits.

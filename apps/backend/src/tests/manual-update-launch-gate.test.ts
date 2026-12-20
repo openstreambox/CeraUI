@@ -1,0 +1,277 @@
+/**
+ * Start admission against the image's manual OS updater (`ceralive-update`).
+ *
+ * The updater holds the update lock, sets its flag, reads the stream marker
+ * last and then stops the encoder. Start writes the marker first and then
+ * refuses while the flag stands with the lock held. These tests run a real
+ * stand-in for the updater (bash and flock(1), the same order of steps on the
+ * same kind of files) against the real marker owner, the real probe and the
+ * real orchestrator, in both orders, and with a flag left by an updater that
+ * is gone.
+ */
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+	manualUpdateBlocksLaunch,
+	manualUpdateState,
+} from "../modules/streaming/manual-update-gate.ts";
+import { createOtaMarkerOwner } from "../modules/streaming/ota-streaming-marker.ts";
+import { MANUAL_OS_UPDATE } from "../modules/streaming/start-failure-taxonomy.ts";
+import { createStreamSessionOrchestrator } from "../modules/streaming/stream-session-orchestrator.ts";
+
+const UPDATER = `
+set -u
+LOCK=$1 FLAG=$2 MARKER=$3 GO=$4
+exec 9>"$LOCK"
+flock -n -x 9 || { echo "update lock busy"; exit 3; }
+trap 'rm -f -- "$FLAG"' EXIT
+: >"$FLAG"
+if [[ -e "$MARKER" ]]; then echo "stream marker present; refusing"; exit 1; fi
+echo "installing"
+while [[ ! -e "$GO" ]]; do sleep 0.02; done
+echo "installed"
+`;
+
+let dir: string;
+let flag: string;
+let lock: string;
+let marker: string;
+let go: string;
+let saved: Record<string, string | undefined>;
+const running: Bun.Subprocess[] = [];
+
+beforeEach(() => {
+	dir = mkdtempSync(join(tmpdir(), "manual-update-gate-"));
+	flag = join(dir, "manual-update");
+	lock = join(dir, "update.lock");
+	marker = join(dir, "streaming");
+	go = join(dir, "go");
+	saved = {
+		CERALIVE_MANUAL_UPDATE_FLAG: process.env.CERALIVE_MANUAL_UPDATE_FLAG,
+		CERALIVE_UPDATE_LOCK_PATH: process.env.CERALIVE_UPDATE_LOCK_PATH,
+	};
+	process.env.CERALIVE_MANUAL_UPDATE_FLAG = flag;
+	process.env.CERALIVE_UPDATE_LOCK_PATH = lock;
+});
+
+afterEach(async () => {
+	for (const child of running.splice(0)) {
+		child.kill();
+		await child.exited;
+	}
+	for (const [key, value] of Object.entries(saved)) {
+		if (value === undefined) delete process.env[key];
+		else process.env[key] = value;
+	}
+	rmSync(dir, { recursive: true, force: true });
+});
+
+function markerOwner() {
+	return createOtaMarkerOwner({
+		path: () => marker,
+		fs: require("node:fs"),
+		setShutdownProtection: () => true,
+		quiet: true,
+	});
+}
+
+/** The updater in the background, resolved once it holds lock and flag. */
+async function updaterInstalling(): Promise<Bun.Subprocess<"ignore", "pipe">> {
+	const child = Bun.spawn(
+		["bash", "-c", UPDATER, "updater", lock, flag, marker, go],
+		{
+			stdout: "pipe",
+			stderr: "inherit",
+		},
+	);
+	running.push(child);
+	const reader = child.stdout.getReader();
+	let seen = "";
+	while (!seen.includes("installing")) {
+		const { value, done } = await reader.read();
+		if (done) throw new Error(`updater ended before installing: ${seen}`);
+		seen += new TextDecoder().decode(value);
+	}
+	reader.releaseLock();
+	return child;
+}
+
+function updaterNow() {
+	const run = Bun.spawnSync([
+		"bash",
+		"-c",
+		UPDATER,
+		"updater",
+		lock,
+		flag,
+		marker,
+		go,
+	]);
+	return { code: run.exitCode, out: run.stdout.toString() };
+}
+
+function session(owner: ReturnType<typeof markerOwner>, launched: string[]) {
+	let admission: AbortSignal | undefined;
+	const orchestrator = createStreamSessionOrchestrator({
+		createAttemptId: () => `attempt-${launched.length}`,
+		setStreamingStatus: () => {},
+		stopRuntime: async () => {},
+		queryRuntime: async () => "idle",
+		ensureShutdownProtection: (_current, signal) => {
+			admission = signal;
+			return true;
+		},
+		claimLaunchMarker: () => owner.claimForLaunch(manualUpdateBlocksLaunch),
+	});
+	return { orchestrator, admission: () => admission };
+}
+
+test("updater first: Start is refused as an update and leaves nothing behind", async () => {
+	const updater = await updaterInstalling();
+	expect(manualUpdateState()).toBe("running");
+	const owner = markerOwner();
+	const launched: string[] = [];
+	const { orchestrator, admission } = session(owner, launched);
+
+	const result = await orchestrator.start({
+		origin: "ui",
+		launch: async () => {
+			launched.push("launch");
+		},
+	});
+
+	expect(result.result).toBe("failed");
+	if (result.result !== "failed") throw new Error("unreachable");
+	expect(result.failure).toMatchObject({
+		phase: "params",
+		class: "update_in_progress",
+		code: MANUAL_OS_UPDATE,
+	});
+	expect(launched).toEqual([]);
+	// The marker the claim wrote is gone again, and the shutdown owner this
+	// Start took was handed back.
+	expect(existsSync(marker)).toBe(false);
+	expect(owner.liveness()).toBe("idle");
+	expect(admission()?.aborted).toBe(true);
+	expect(orchestrator.streamLiveness()).toBe("idle");
+
+	// The updater runs to its end untouched and takes its flag with it.
+	writeFileSync(go, "");
+	expect(await updater.exited).toBe(0);
+	expect(existsSync(flag)).toBe(false);
+	expect(manualUpdateState()).toBe("absent");
+	expect(owner.claimForLaunch(manualUpdateBlocksLaunch)).toBe("claimed");
+	expect(existsSync(marker)).toBe(true);
+});
+
+test("launch first: the updater finds the marker and refuses", async () => {
+	const owner = markerOwner();
+	const launched: string[] = [];
+	const { orchestrator } = session(owner, launched);
+	let refusal: ReturnType<typeof updaterNow> | undefined;
+
+	await orchestrator.start({
+		origin: "ui",
+		launch: async () => {
+			launched.push("launch");
+			// The updater starts the moment the encoder is asked to launch.
+			refusal = updaterNow();
+		},
+	});
+
+	expect(launched).toEqual(["launch"]);
+	expect(refusal).toEqual({
+		code: 1,
+		out: "stream marker present; refusing\n",
+	});
+	expect(existsSync(flag)).toBe(false);
+});
+
+test("a refused claim puts a carrying marker back as it was", async () => {
+	// The updater refuses any marker, carrying too, so client traffic begins
+	// while it installs.
+	await updaterInstalling();
+	const owner = markerOwner();
+	owner.setCarrying(true);
+	expect(readFileSync(marker, "utf8")).toBe("carrying\n");
+	expect(owner.claimForLaunch(manualUpdateBlocksLaunch)).toBe("manual_update");
+	expect(readFileSync(marker, "utf8")).toBe("carrying\n");
+	expect(owner.liveness()).toBe("idle");
+});
+
+test("a stale flag never blocks Start", () => {
+	writeFileSync(flag, "");
+	// No lock file at all: nobody can hold it.
+	expect(manualUpdateState()).toBe("stale");
+	expect(markerOwner().claimForLaunch(manualUpdateBlocksLaunch)).toBe(
+		"claimed",
+	);
+	rmSync(marker);
+	// A lock file nobody holds, as a killed updater leaves it.
+	writeFileSync(lock, "");
+	expect(manualUpdateState()).toBe("stale");
+	expect(markerOwner().claimForLaunch(manualUpdateBlocksLaunch)).toBe(
+		"claimed",
+	);
+	// The probe released the lock it took: an updater still gets it.
+	rmSync(marker);
+	writeFileSync(go, "");
+	expect(updaterNow()).toEqual({ code: 0, out: "installing\ninstalled\n" });
+});
+
+test("the update lock without the flag never blocks Start", async () => {
+	// CeraUI's own staging and the recovery tool hold the lock without a flag.
+	const holder = Bun.spawn(
+		["flock", "-x", lock, "bash", "-c", "echo held; exec sleep 30"],
+		{ stdout: "pipe" },
+	);
+	running.push(holder);
+	const { value } = await holder.stdout.getReader().read();
+	expect(new TextDecoder().decode(value)).toBe("held\n");
+	writeFileSync(go, "");
+	expect(updaterNow()).toEqual({ code: 3, out: "update lock busy\n" });
+	expect(manualUpdateState()).toBe("absent");
+	expect(markerOwner().claimForLaunch(manualUpdateBlocksLaunch)).toBe(
+		"claimed",
+	);
+});
+
+test("unreadable evidence beside the flag refuses", () => {
+	writeFileSync(flag, "");
+	symlinkSync(join(dir, "elsewhere"), lock);
+	expect(manualUpdateState()).toBe("unknown");
+	expect(markerOwner().claimForLaunch(manualUpdateBlocksLaunch)).toBe(
+		"manual_update",
+	);
+	expect(existsSync(marker)).toBe(false);
+
+	rmSync(flag);
+	mkdirSync(join(dir, "file-dir"));
+	writeFileSync(join(dir, "file-dir", "f"), "");
+	process.env.CERALIVE_MANUAL_UPDATE_FLAG = join(dir, "file-dir", "f", "flag");
+	expect(manualUpdateState()).toBe("unknown");
+	expect(markerOwner().claimForLaunch(manualUpdateBlocksLaunch)).toBe(
+		"manual_update",
+	);
+});
+
+test("production Start admission asks the probe after the marker", async () => {
+	const { streamSessionProductionDeps } = await import(
+		"../modules/streaming/stream-session-production.ts"
+	);
+	await updaterInstalling();
+	expect(streamSessionProductionDeps.claimLaunchMarker?.()).toBe(
+		"manual_update",
+	);
+	writeFileSync(go, "");
+});

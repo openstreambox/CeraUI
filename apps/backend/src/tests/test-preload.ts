@@ -91,6 +91,11 @@ process.env.CERALIVE_APN_PROVENANCE_STATE_DIR = join(
 	"apn-provenance",
 );
 process.env.CERALIVE_STREAMING_MARKER = join(runtimeRoot, "streaming");
+// Start admission's manual-update probe never reads this host's flag or lock.
+const previousManualUpdateFlag = process.env.CERALIVE_MANUAL_UPDATE_FLAG;
+process.env.CERALIVE_MANUAL_UPDATE_FLAG = join(runtimeRoot, "manual-update");
+const previousUpdateLockPath = process.env.CERALIVE_UPDATE_LOCK_PATH;
+process.env.CERALIVE_UPDATE_LOCK_PATH = join(runtimeRoot, "update.lock");
 const previousCarryingBootClaim = process.env.CERALIVE_CARRYING_BOOT_CLAIM;
 process.env.CERALIVE_CARRYING_BOOT_CLAIM = join(
 	runtimeRoot,
@@ -174,6 +179,12 @@ afterAll(async () => {
 	if (previousStreamingMarker === undefined)
 		delete process.env.CERALIVE_STREAMING_MARKER;
 	else process.env.CERALIVE_STREAMING_MARKER = previousStreamingMarker;
+	if (previousManualUpdateFlag === undefined)
+		delete process.env.CERALIVE_MANUAL_UPDATE_FLAG;
+	else process.env.CERALIVE_MANUAL_UPDATE_FLAG = previousManualUpdateFlag;
+	if (previousUpdateLockPath === undefined)
+		delete process.env.CERALIVE_UPDATE_LOCK_PATH;
+	else process.env.CERALIVE_UPDATE_LOCK_PATH = previousUpdateLockPath;
 	if (previousCarryingBootClaim === undefined)
 		delete process.env.CERALIVE_CARRYING_BOOT_CLAIM;
 	else process.env.CERALIVE_CARRYING_BOOT_CLAIM = previousCarryingBootClaim;

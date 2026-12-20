@@ -120,7 +120,7 @@ function productionSession(
 		onStreamCommitted: () => {},
 		onStreamArmed: () => {},
 		ensureShutdownProtection: async () => true,
-		claimLaunchMarker: () => true,
+		claimLaunchMarker: () => "claimed" as const,
 		admitUpdate: undefined,
 		awaitRecovery: undefined,
 		recoveryPending: undefined,

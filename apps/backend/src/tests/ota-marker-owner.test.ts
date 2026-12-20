@@ -151,7 +151,7 @@ function apply(w: World, event: Event): boolean {
 			// Admission needs an idle session; its last step and the launch are
 			// one tick, and a refused claim launches nothing.
 			if (w.streamLive || w.owner.liveness() !== "idle") return false;
-			if (!w.owner.claimForLaunch()) return true;
+			if (w.owner.claimForLaunch() !== "claimed") return true;
 			w.owner.takeEncoder();
 			w.owner.adoptStream();
 			w.inherited = false;
@@ -443,7 +443,7 @@ test("only the stream's own marker reports when it was written; carrying keeps t
 	expect(disk.files.get(PATH)).toBe(LINE);
 	// The carrying line is not a stream's.
 	expect(owner.streamWrittenAt()).toBeUndefined();
-	expect(owner.claimForLaunch()).toBe(true);
+	expect(owner.claimForLaunch()).toBe("claimed");
 	const launched = owner.streamWrittenAt();
 	expect(launched).toBe(mtime);
 	// Carrying ending and starting again rewrites nothing under the stream.
@@ -474,7 +474,7 @@ test("only the stream's own marker is dated by a touch", () => {
 	expect(disk.files.get(PATH)).toBe(LINE);
 	expect(owner.touchStream()).toBe(false);
 	expect(touched).toEqual([]);
-	expect(owner.claimForLaunch()).toBe(true);
+	expect(owner.claimForLaunch()).toBe("claimed");
 	expect(owner.touchStream()).toBe(true);
 	expect(touched).toEqual([PATH]);
 	owner.releaseEncoder();

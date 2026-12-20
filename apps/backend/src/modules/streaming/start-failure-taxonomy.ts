@@ -239,6 +239,25 @@ export function typedUpdateInProgressFailure(
 	};
 }
 
+/** The code a manual OS update refusal carries, for logs and tests. */
+export const MANUAL_OS_UPDATE = "manual_os_update";
+
+/**
+ * Start refused because the image's manual OS updater (`ceralive-update`)
+ * holds its flag and the update lock (manual-update-gate.ts). The same class
+ * and copy as a D8 refusal: an update is installing and Start works again
+ * once it ends. The updater publishes no phase or progress, so none is sent.
+ */
+export function typedManualUpdateFailure(attemptId: string): StartFailure {
+	return {
+		attemptId,
+		phase: "params",
+		class: "update_in_progress",
+		code: MANUAL_OS_UPDATE,
+		retriable: isRetriableStartFailure("update_in_progress", "params"),
+	};
+}
+
 function classifyClass(
 	phase: StartFailurePhase,
 	error: unknown,

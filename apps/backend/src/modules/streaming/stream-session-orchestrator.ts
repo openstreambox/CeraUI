@@ -55,11 +55,13 @@ import {
 	noteOperatorStopIntent,
 	onOperatorStopIntent,
 } from "./operator-stop-intent.ts";
+import type { LaunchMarkerClaim } from "./ota-streaming-marker.ts";
 import { onRecoveryBarrierRaised } from "./recovery-barrier.ts";
 import {
 	classifyStartFailure,
 	type RetryPolicy,
 	type SuppressionContext,
+	typedManualUpdateFailure,
 	typedStartFailure,
 	typedUpdateInProgressFailure,
 } from "./start-failure-taxonomy.ts";
@@ -392,10 +394,13 @@ export type StreamSessionOrchestratorDeps = {
 		readonly budgetMs: number;
 	};
 	/** Confirm the shutdown block before any media launch effect. */
-	/** Last admission step, in the same tick as the launch. False when the OTA
-	 * marker would still read carrying-only beside it; the Start is then
-	 * refused like unavailable shutdown protection and gives that owner back. */
-	readonly claimLaunchMarker?: () => boolean;
+	/** Last admission step, in the same tick as the launch. `carrying_only`
+	 * when the OTA marker would still read carrying-only beside it; the Start is
+	 * then refused like unavailable shutdown protection and gives that owner
+	 * back. `manual_update` when, with the marker written, the image's manual OS
+	 * updater holds its flag and the update lock; the Start is refused as an
+	 * update in progress and the marker is put back. */
+	readonly claimLaunchMarker?: () => LaunchMarkerClaim;
 	readonly ensureShutdownProtection?: (
 		current: () => boolean,
 		signal?: AbortSignal,
@@ -1479,18 +1484,26 @@ export function createStreamSessionOrchestrator(
 					"start_admission_deadline",
 				);
 			}
-			if (shutdownProtected === false || deps.claimLaunchMarker?.() === false) {
+			const markerClaim =
+				shutdownProtected === false ? undefined : deps.claimLaunchMarker?.();
+			if (
+				shutdownProtected === false ||
+				(markerClaim !== undefined && markerClaim !== "claimed")
+			) {
 				// A refused marker claim gives back the owner this Start introduced.
 				if (shutdownProtected !== false) attempt.shutdownAdmission.abort();
 				return {
 					result: "failed",
 					attemptId,
-					failure: typedStartFailure(
-						attemptId,
-						"params",
-						"start_invalid",
-						"Shutdown protection is unavailable. Please try again.",
-					),
+					failure:
+						markerClaim === "manual_update"
+							? typedManualUpdateFailure(attemptId)
+							: typedStartFailure(
+									attemptId,
+									"params",
+									"start_invalid",
+									"Shutdown protection is unavailable. Please try again.",
+								),
 				};
 			}
 			attempt.launchAdmitted = true;

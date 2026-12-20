@@ -1065,6 +1065,20 @@ reconciliation to idle clears it. The host regressions do not qualify image
 activation or either board. The typed failure is documented in
 [START-LIFECYCLE.md](./START-LIFECYCLE.md).
 
+**Manual OS updater gate.** The image's root-only `ceralive-update` takes
+`/run/lock/ceralive-update.lock`, creates `/run/ceralive/manual-update`, then
+refuses while `/run/ceralive/streaming` exists. Start mirrors that order: after
+it writes the streaming marker and before it launches the encoder, it refuses
+when the flag exists and a non-blocking `flock` probe finds the lock held
+(`manual-update-gate.ts`). Each side writes its own mark before it reads the
+other's, so at least one of them refuses; both refusing is possible and safe. A
+refused Start restores the marker to its previous state and fails with
+`update_in_progress`, code `manual_os_update`, without phase or progress. A
+stale flag with the lock free does not block, and CeraUI's own staging holds the
+lock without the flag, so it does not block either. A flag or lock that cannot
+be read blocks (fail closed). The probe briefly takes the lock when the flag is
+stale, so an updater started in that same instant can report the lock as busy.
+
 ## Package pipeline
 
 `startPackageInstall` wraps the existing `startSoftwareUpdate()`. On a legacy

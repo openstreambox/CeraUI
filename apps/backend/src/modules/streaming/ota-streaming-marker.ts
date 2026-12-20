@@ -57,6 +57,9 @@ export function initialOtaStreamLiveness(): "idle" | "unknown" {
 	}
 }
 
+/** Start admission's marker claim: taken, or refused and put back. */
+export type LaunchMarkerClaim = "claimed" | "carrying_only" | "manual_update";
+
 /** Written only into a marker that carrying alone explains. */
 const CARRYING_ONLY = "carrying\n";
 
@@ -308,17 +311,30 @@ export function createOtaMarkerOwner(io: {
 		 * it beside a live stream as idle, so nothing is taken and Start is
 		 * refused. Until this call a Start changes nothing, so a cancelled one
 		 * leaves nothing to put back.
+		 *
+		 * `launchBlocked` is the manual OS updater's gate (manual-update-gate.ts),
+		 * asked only once the stream's marker is on disk. A refusal puts the
+		 * marker back as it was, as the carrying refusal does. A caller that
+		 * protects a session already running passes no gate.
 		 */
-		claimForLaunch: (): boolean => {
+		claimForLaunch: (launchBlocked?: () => boolean): LaunchMarkerClaim => {
 			const held = { encoder, explained, inherited };
 			encoder = true;
 			explained = false;
 			inherited = false;
 			sync();
-			if (saysCarryingOnly() === false) return true;
+			// The gate reads only after the marker was written: a writer that
+			// checks the marker after setting its own flag cannot miss both.
+			const claim: LaunchMarkerClaim =
+				saysCarryingOnly() !== false
+					? "carrying_only"
+					: launchBlocked?.() === true
+						? "manual_update"
+						: "claimed";
+			if (claim === "claimed") return claim;
 			({ encoder, explained, inherited } = held);
 			sync();
-			return false;
+			return claim;
 		},
 	};
 }

@@ -44,7 +44,7 @@ test.skipIf(!directory)(
 			onStreamCommitted: () => {},
 			onStreamArmed: () => {},
 			ensureShutdownProtection: async () => true,
-			claimLaunchMarker: () => true,
+			claimLaunchMarker: () => "claimed" as const,
 			admitLifecycle: undefined,
 			admitUpdate: undefined,
 			awaitRecovery: undefined,

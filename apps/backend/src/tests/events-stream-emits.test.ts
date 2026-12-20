@@ -86,7 +86,7 @@ function session(overrides: Partial<StreamSessionOrchestratorDeps> = {}) {
 		admitUpdate: async () => ({ allowed: true }),
 		// Keep the fixture's launch and adoption from claiming the shared marker.
 		ensureShutdownProtection: () => true,
-		claimLaunchMarker: () => true,
+		claimLaunchMarker: () => "claimed" as const,
 		markStreamingForOta: () => true,
 		confirmStreamingForOta: () => true,
 		unmarkStreamingForOta: () => true,
