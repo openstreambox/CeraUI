@@ -1676,9 +1676,10 @@ export function createStreamSessionOrchestrator(
 						attempt.unansweredStart = settled.promise;
 						startRequest = ended;
 						stopPrecededAnswer = stopPreceded;
-						// An authority peer's Stop names the attempt; a legacy Start stays
-						// owed past this launch until its answer or a replacement.
-						if (!peer.authority) {
+						// An authority peer's Stop and a scoped Start's cancel name the
+						// attempt; a legacy Start stays owed past this launch until its
+						// answer or a replacement.
+						if (!peer.authority && !peer.scoped) {
 							const owed: OwedStart = {
 								instance: peer.instance,
 								ended,

@@ -44,6 +44,8 @@ export type StartPeer = {
 	readonly instance: string | undefined;
 	/** The Start went to a lifecycle-authority peer, whose Stop names it. */
 	readonly authority: boolean;
+	/** The Start carried an attempt id, which the box's cancel-start names. */
+	readonly scoped: boolean;
 };
 
 /**

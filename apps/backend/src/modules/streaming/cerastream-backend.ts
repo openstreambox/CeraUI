@@ -1562,6 +1562,7 @@ export class CerastreamBackend implements StreamingBackend {
 							noteStartSent(startRequest, stoppedByBox, {
 								instance: client.hello.instance_id,
 								authority,
+								scoped,
 							});
 							return request;
 						};
