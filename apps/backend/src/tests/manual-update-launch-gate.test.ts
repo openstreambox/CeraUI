@@ -23,11 +23,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
 	manualUpdateBlocksLaunch,
+	manualUpdateFlagPath,
+	manualUpdateLockPath,
+	manualUpdaterPath,
 	manualUpdateState,
 } from "../modules/streaming/manual-update-gate.ts";
 import { createOtaMarkerOwner } from "../modules/streaming/ota-streaming-marker.ts";
 import { MANUAL_OS_UPDATE } from "../modules/streaming/start-failure-taxonomy.ts";
 import { createStreamSessionOrchestrator } from "../modules/streaming/stream-session-orchestrator.ts";
+import { SOFTWARE_UPDATE_LOCK } from "../modules/system/software-update-service-contract.ts";
 
 const UPDATER = `
 set -u
@@ -47,6 +51,7 @@ let flag: string;
 let lock: string;
 let marker: string;
 let go: string;
+let updaterBin: string;
 let saved: Record<string, string | undefined>;
 const running: Bun.Subprocess[] = [];
 
@@ -56,12 +61,15 @@ beforeEach(() => {
 	lock = join(dir, "update.lock");
 	marker = join(dir, "streaming");
 	go = join(dir, "go");
+	updaterBin = join(dir, "ceralive-update");
 	saved = {
 		CERALIVE_MANUAL_UPDATE_FLAG: process.env.CERALIVE_MANUAL_UPDATE_FLAG,
 		CERALIVE_UPDATE_LOCK_PATH: process.env.CERALIVE_UPDATE_LOCK_PATH,
+		CERALIVE_MANUAL_UPDATER: process.env.CERALIVE_MANUAL_UPDATER,
 	};
 	process.env.CERALIVE_MANUAL_UPDATE_FLAG = flag;
 	process.env.CERALIVE_UPDATE_LOCK_PATH = lock;
+	process.env.CERALIVE_MANUAL_UPDATER = updaterBin;
 });
 
 afterEach(async () => {
@@ -76,9 +84,9 @@ afterEach(async () => {
 	rmSync(dir, { recursive: true, force: true });
 });
 
-function markerOwner() {
+function markerOwner(path = () => marker) {
 	return createOtaMarkerOwner({
-		path: () => marker,
+		path,
 		fs: require("node:fs"),
 		setShutdownProtection: () => true,
 		quiet: true,
@@ -122,6 +130,8 @@ function updaterNow() {
 
 function session(owner: ReturnType<typeof markerOwner>, launched: string[]) {
 	let admission: AbortSignal | undefined;
+	// What the gate found on disk when it was asked.
+	const markerAtProbe: boolean[] = [];
 	const orchestrator = createStreamSessionOrchestrator({
 		createAttemptId: () => `attempt-${launched.length}`,
 		setStreamingStatus: () => {},
@@ -131,9 +141,13 @@ function session(owner: ReturnType<typeof markerOwner>, launched: string[]) {
 			admission = signal;
 			return true;
 		},
-		claimLaunchMarker: () => owner.claimForLaunch(manualUpdateBlocksLaunch),
+		claimLaunchMarker: () =>
+			owner.claimForLaunch((marked) => {
+				markerAtProbe.push(existsSync(marker));
+				return manualUpdateBlocksLaunch(marked);
+			}),
 	});
-	return { orchestrator, admission: () => admission };
+	return { orchestrator, admission: () => admission, markerAtProbe };
 }
 
 test("updater first: Start is refused as an update and leaves nothing behind", async () => {
@@ -177,8 +191,10 @@ test("updater first: Start is refused as an update and leaves nothing behind", a
 test("launch first: the updater finds the marker and refuses", async () => {
 	const owner = markerOwner();
 	const launched: string[] = [];
-	const { orchestrator } = session(owner, launched);
+	const { orchestrator, markerAtProbe } = session(owner, launched);
 	let refusal: ReturnType<typeof updaterNow> | undefined;
+	// Were the marker missing, the updater would install and return at once.
+	writeFileSync(go, "");
 
 	await orchestrator.start({
 		origin: "ui",
@@ -190,6 +206,7 @@ test("launch first: the updater finds the marker and refuses", async () => {
 	});
 
 	expect(launched).toEqual(["launch"]);
+	expect(markerAtProbe).toEqual([true]);
 	expect(refusal).toEqual({
 		code: 1,
 		out: "stream marker present; refusing\n",
@@ -274,4 +291,56 @@ test("production Start admission asks the probe after the marker", async () => {
 		"manual_update",
 	);
 	writeFileSync(go, "");
+});
+
+test("a launch the updater cannot see is refused where it is installed", async () => {
+	// The marker cannot be created: its directory does not exist.
+	const unwritable = join(dir, "missing", "streaming");
+	const launched: string[] = [];
+	// No updater on this host: nothing can race the launch, which goes ahead.
+	expect(
+		markerOwner(() => unwritable).claimForLaunch(manualUpdateBlocksLaunch),
+	).toBe("claimed");
+	writeFileSync(updaterBin, "");
+	const owner = markerOwner(() => unwritable);
+	expect(owner.claimForLaunch(manualUpdateBlocksLaunch)).toBe("unmarked");
+	expect(owner.liveness()).toBe("idle");
+	const orchestrator = createStreamSessionOrchestrator({
+		createAttemptId: () => "attempt-unmarked",
+		setStreamingStatus: () => {},
+		stopRuntime: async () => {},
+		queryRuntime: async () => "idle",
+		ensureShutdownProtection: () => true,
+		claimLaunchMarker: () => owner.claimForLaunch(manualUpdateBlocksLaunch),
+	});
+	const result = await orchestrator.start({
+		origin: "ui",
+		launch: async () => {
+			launched.push("launch");
+		},
+	});
+	expect(result.result).toBe("failed");
+	if (result.result !== "failed") throw new Error("unreachable");
+	expect(result.failure.class).toBe("start_invalid");
+	expect(launched).toEqual([]);
+	expect(orchestrator.streamLiveness()).toBe("idle");
+});
+
+test("empty path overrides name the updater's own defaults", () => {
+	process.env.CERALIVE_MANUAL_UPDATE_FLAG = "";
+	process.env.CERALIVE_UPDATE_LOCK_PATH = "";
+	process.env.CERALIVE_MANUAL_UPDATER = "";
+	expect(manualUpdateFlagPath()).toBe("/run/ceralive/manual-update");
+	expect(manualUpdateLockPath()).toBe(SOFTWARE_UPDATE_LOCK);
+	expect(manualUpdaterPath()).toBe("/usr/local/bin/ceralive-update");
+});
+
+test("something other than a file at the lock path refuses without waiting", () => {
+	writeFileSync(flag, "");
+	// A FIFO with no writer would block a plain open forever.
+	expect(Bun.spawnSync(["mkfifo", lock]).exitCode).toBe(0);
+	expect(manualUpdateState()).toBe("unknown");
+	rmSync(lock);
+	mkdirSync(lock);
+	expect(manualUpdateState()).toBe("unknown");
 });

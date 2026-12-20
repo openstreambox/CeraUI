@@ -399,7 +399,9 @@ export type StreamSessionOrchestratorDeps = {
 	 * then refused like unavailable shutdown protection and gives that owner
 	 * back. `manual_update` when, with the marker written, the image's manual OS
 	 * updater holds its flag and the update lock; the Start is refused as an
-	 * update in progress and the marker is put back. */
+	 * update in progress and the marker is put back. `unmarked` when no marker
+	 * could be written where that updater is installed; refused like
+	 * `carrying_only`. */
 	readonly claimLaunchMarker?: () => LaunchMarkerClaim;
 	readonly ensureShutdownProtection?: (
 		current: () => boolean,

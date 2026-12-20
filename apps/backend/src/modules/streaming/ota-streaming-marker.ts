@@ -58,7 +58,12 @@ export function initialOtaStreamLiveness(): "idle" | "unknown" {
 }
 
 /** Start admission's marker claim: taken, or refused and put back. */
-export type LaunchMarkerClaim = "claimed" | "carrying_only" | "manual_update";
+export type LaunchMarkerClaim =
+	| "claimed"
+	| "carrying_only"
+	| "manual_update"
+	/** No marker could be written and the gate will not launch unseen. */
+	| "unmarked";
 
 /** Written only into a marker that carrying alone explains. */
 const CARRYING_ONLY = "carrying\n";
@@ -313,11 +318,14 @@ export function createOtaMarkerOwner(io: {
 		 * leaves nothing to put back.
 		 *
 		 * `launchBlocked` is the manual OS updater's gate (manual-update-gate.ts),
-		 * asked only once the stream's marker is on disk. A refusal puts the
-		 * marker back as it was, as the carrying refusal does. A caller that
-		 * protects a session already running passes no gate.
+		 * asked only after the stream's marker was written and told whether it
+		 * is on disk: a launch with no marker is invisible to the updater. A
+		 * refusal puts the marker back as it was, as the carrying refusal does.
+		 * A caller that protects a session already running passes no gate.
 		 */
-		claimForLaunch: (launchBlocked?: () => boolean): LaunchMarkerClaim => {
+		claimForLaunch: (
+			launchBlocked?: (marked: boolean) => boolean,
+		): LaunchMarkerClaim => {
 			const held = { encoder, explained, inherited };
 			encoder = true;
 			explained = false;
@@ -325,11 +333,16 @@ export function createOtaMarkerOwner(io: {
 			sync();
 			// The gate reads only after the marker was written: a writer that
 			// checks the marker after setting its own flag cannot miss both.
+			// The content is read again, as the carrying check needs it anyway.
+			const content = contentNow();
+			const marked = content !== null;
 			const claim: LaunchMarkerClaim =
-				saysCarryingOnly() !== false
+				content === undefined || content === CARRYING_ONLY
 					? "carrying_only"
-					: launchBlocked?.() === true
-						? "manual_update"
+					: launchBlocked?.(marked) === true
+						? marked
+							? "manual_update"
+							: "unmarked"
 						: "claimed";
 			if (claim === "claimed") return claim;
 			({ encoder, explained, inherited } = held);

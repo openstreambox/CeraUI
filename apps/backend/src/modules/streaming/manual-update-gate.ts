@@ -38,7 +38,16 @@
  * Evidence that cannot be read while the flag stands (the flag itself, the
  * lock file, the flock call) refuses the launch, like the updater's own
  * unreadable-evidence rule. No flag, or a flag with a free or missing lock,
- * admits.
+ * admits. The lock is opened non-blocking and must be a regular file, so
+ * something else at its path cannot stall the backend.
+ *
+ * The argument rests on the marker: a launch whose marker could not be
+ * written is invisible to the updater, so no probe here can close the gap.
+ * Such a launch is refused wherever the updater is installed; elsewhere (a
+ * development host) nothing can race it and it goes ahead as before.
+ *
+ * Empty path overrides fall back to the defaults, as the updater's own
+ * `${VAR:-default}` expansions do, so both sides always name the same files.
  */
 
 import { dlopen, FFIType } from "bun:ffi";
@@ -60,24 +69,35 @@ const LOCK_EX = 2;
 const LOCK_NB = 4;
 const LOCK_UN = 8;
 
-type ProbeFs = Pick<typeof fs, "lstatSync" | "openSync" | "closeSync">;
+type ProbeFs = Pick<
+	typeof fs,
+	"lstatSync" | "openSync" | "fstatSync" | "closeSync"
+>;
 
 const isEnoent = (error: unknown) =>
 	error instanceof Error && "code" in error && error.code === "ENOENT";
 
 export function manualUpdateFlagPath(): string {
 	return (
-		process.env.CERALIVE_MANUAL_UPDATE_FLAG ?? "/run/ceralive/manual-update"
+		process.env.CERALIVE_MANUAL_UPDATE_FLAG || "/run/ceralive/manual-update"
 	);
 }
 
 export function manualUpdateLockPath(): string {
-	return process.env.CERALIVE_UPDATE_LOCK_PATH ?? SOFTWARE_UPDATE_LOCK;
+	return process.env.CERALIVE_UPDATE_LOCK_PATH || SOFTWARE_UPDATE_LOCK;
+}
+
+/** Where the image installs the manual updater. */
+export function manualUpdaterPath(): string {
+	return (
+		process.env.CERALIVE_MANUAL_UPDATER || "/usr/local/bin/ceralive-update"
+	);
 }
 
 export function createManualUpdateProbe(io: {
 	readonly flagPath: () => string;
 	readonly lockPath: () => string;
+	readonly updaterPath: () => string;
 	readonly fs: ProbeFs;
 	/** flock(2): 0 on success, anything else on failure (busy or error). */
 	readonly flock: (fd: number, operation: number) => number;
@@ -93,13 +113,16 @@ export function createManualUpdateProbe(io: {
 			// The runtime opens every descriptor close-on-exec already.
 			fd = io.fs.openSync(
 				io.lockPath(),
-				fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW,
+				fs.constants.O_RDONLY |
+					fs.constants.O_NOFOLLOW |
+					fs.constants.O_NONBLOCK,
 			);
 		} catch (error) {
 			// No lock file: nobody can hold it, so the flag is stale.
 			return isEnoent(error) ? "stale" : "unknown";
 		}
 		try {
+			if (!io.fs.fstatSync(fd).isFile()) return "unknown";
 			// Busy and failure both leave the updater possibly running.
 			if (io.flock(fd, LOCK_EX | LOCK_NB) !== 0) return "running";
 			io.flock(fd, LOCK_UN);
@@ -114,10 +137,27 @@ export function createManualUpdateProbe(io: {
 			}
 		}
 	};
+	/** Anything at the updater's path but nothing counts as installed. */
+	const updaterInstalled = (): boolean => {
+		try {
+			io.fs.lstatSync(io.updaterPath());
+			return true;
+		} catch (error) {
+			return !isEnoent(error);
+		}
+	};
 	return {
 		state,
-		/** True when Start admission must refuse: the updater runs or may run. */
-		blocksLaunch: (): boolean => {
+		/** True when Start admission must refuse: the updater runs or may run,
+		 * or, with no marker on disk, could start unseen. */
+		blocksLaunch: (marked: boolean): boolean => {
+			if (!marked) {
+				if (!updaterInstalled()) return false;
+				logger.warn("stream start refused: stream marker missing", {
+					updater: io.updaterPath(),
+				});
+				return true;
+			}
 			const now = state();
 			if (now === "running" || now === "unknown") {
 				logger.warn("stream start refused: manual OS update", {
@@ -141,6 +181,7 @@ function openFlock() {
 const probe = createManualUpdateProbe({
 	flagPath: manualUpdateFlagPath,
 	lockPath: manualUpdateLockPath,
+	updaterPath: manualUpdaterPath,
 	fs,
 	flock: (fd, operation) => {
 		if (process.platform !== "linux") throw new Error("flock unavailable");

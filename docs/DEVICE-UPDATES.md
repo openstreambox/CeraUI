@@ -1076,8 +1076,13 @@ refused Start restores the marker to its previous state and fails with
 `update_in_progress`, code `manual_os_update`, without phase or progress. A
 stale flag with the lock free does not block, and CeraUI's own staging holds the
 lock without the flag, so it does not block either. A flag or lock that cannot
-be read blocks (fail closed). The probe briefly takes the lock when the flag is
-stale, so an updater started in that same instant can report the lock as busy.
+be read blocks (fail closed), and the lock is opened non-blocking and must be a
+regular file. A Start whose marker could not be written is invisible to the
+updater, so it is refused (`start_invalid`, like other shutdown-protection
+refusals) wherever `/usr/local/bin/ceralive-update` exists. Empty path overrides
+fall back to the defaults, as the updater's own do. The probe briefly takes the
+lock when the flag is stale, so an updater started in that same instant can
+report the lock as busy.
 
 ## Package pipeline
 
