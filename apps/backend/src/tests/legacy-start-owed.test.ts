@@ -15,7 +15,7 @@ import {
 	CerastreamRpcError,
 	CerastreamTimeoutError,
 	STATUS_SNAPSHOT_FEATURE,
-} from "@ceralive/cerastream";
+} from "@ceraui/cerastream";
 import type { StopFacts } from "../modules/streaming/authority-stop.ts";
 import { CerastreamBackend } from "../modules/streaming/cerastream-backend.ts";
 import { createLaunchTransaction } from "../modules/streaming/launch-transaction.ts";
@@ -41,7 +41,7 @@ const dropped = () =>
 const timedOut = () => new CerastreamTimeoutError("start", 10_000);
 const refused = () =>
 	new CerastreamRpcError(-32000, "start refused", undefined, 1);
-/** The pinned SDK's guard before the write: no Start byte left the box. */
+/** The in-repo client's guard before the write: no Start byte left the box. */
 const notWritten = () =>
 	new CerastreamConnectionError(
 		"control connection is not open",

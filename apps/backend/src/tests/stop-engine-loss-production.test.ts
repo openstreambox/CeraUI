@@ -7,7 +7,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CerastreamConnectionError } from "@ceralive/cerastream";
+import { CerastreamConnectionError } from "@ceraui/cerastream";
 import {
 	clearCapabilitiesCache,
 	getCapabilities,

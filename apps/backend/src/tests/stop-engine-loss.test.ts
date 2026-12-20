@@ -1,6 +1,6 @@
 import { describe, expect, onTestFinished, test } from "bun:test";
 
-import { CerastreamConnectionError } from "@ceralive/cerastream";
+import { CerastreamConnectionError } from "@ceraui/cerastream";
 import { StreamStopUnconfirmed } from "../modules/streaming/authority-stop.ts";
 import {
 	clearCapabilitiesCache,
