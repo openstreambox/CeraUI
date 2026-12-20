@@ -1683,6 +1683,9 @@ export const SUPPORT_LOG_TEMPLATES: readonly (readonly string[])[] = [
 	["usb modem restart refused"],
 	["usb modem restart refused: device changed"],
 	["usb modem restart refused: no longer needed or not safe"],
+	[
+		"usb modem restart: modem authorised but not configured, it restarts itself",
+	],
 	["usb modem restart: writing authorized=", " failed"],
 	["usb-net scan degraded"],
 	["usb-net scan skipped an interface"],

@@ -271,21 +271,58 @@ export function claimUsbRestart(
 }
 
 /**
+ * Whether the failed give-back was the measured restart path. The kernel sets
+ * `authorized` before it configures the device; an FM350 does not answer that
+ * configuration, so the write ends in ETIMEDOUT on a device that is authorised
+ * and has no configuration, and the module then reboots itself. Anything else,
+ * an unreadable or different device included, stays a failure.
+ */
+async function gaveBackUnconfigured(
+	target: UsbRestartTarget,
+	error: unknown,
+	deps: UsbRestartDeps,
+): Promise<boolean> {
+	if ((error as NodeJS.ErrnoException | null)?.code !== "ETIMEDOUT")
+		return false;
+	try {
+		const id = await readUsbId(target.usbDir, deps);
+		if (id?.vidPid !== target.vidPid || id.device !== target.device)
+			return false;
+		const read = async (name: string) =>
+			(await deps.readFile(join(target.usbDir, name))).trim();
+		return (
+			(await read("authorized")) === "1" &&
+			(await read("bConfigurationValue")) === ""
+		);
+	} catch {
+		return false;
+	}
+}
+
+/**
  * Write `authorized`. Only giving it BACK is retried: a failed take-away may
  * mean the device just left, and a retry could hit whatever enumerates at the
  * same path next, without the identity check the first write had.
  */
 async function writeAuthorized(
-	path: string,
+	target: UsbRestartTarget,
 	value: "0" | "1",
 	deps: UsbRestartDeps,
 ): Promise<boolean> {
+	const path = join(target.usbDir, "authorized");
 	const attempts = value === "1" ? 2 : 1;
 	for (let attempt = 0; attempt < attempts; attempt++) {
 		try {
 			await deps.writeFile(path, value);
 			return true;
 		} catch (error) {
+			if (value === "1" && (await gaveBackUnconfigured(target, error, deps))) {
+				logger.info(
+					"usb modem restart: modem authorised but not configured, it restarts itself",
+					{ stable_key: target.stableKey },
+				);
+				return true;
+			}
 			logger.error(`usb modem restart: writing authorized=${value} failed`, {
 				error,
 			});
@@ -325,11 +362,10 @@ async function dispatch(
 		usb_id: target.vidPid,
 		reason,
 	});
-	const authorized = join(target.usbDir, "authorized");
-	const deauthorised = await writeAuthorized(authorized, "0", deps);
+	const deauthorised = await writeAuthorized(target, "0", deps);
 	if (deauthorised) await deps.sleep(USB_RESTART_HOLD_MS);
 	// Always given back: a device left deauthorised is gone until a reboot.
-	const reauthorised = await writeAuthorized(authorized, "1", deps);
+	const reauthorised = await writeAuthorized(target, "1", deps);
 	if (!reauthorised) {
 		logger.error("usb modem restart left the device deauthorised", {
 			stable_key: target.stableKey,

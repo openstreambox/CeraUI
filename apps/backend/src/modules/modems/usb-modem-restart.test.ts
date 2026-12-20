@@ -1,5 +1,13 @@
-import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
+import {
+	afterEach,
+	describe,
+	expect,
+	setSystemTime,
+	spyOn,
+	test,
+} from "bun:test";
 
+import { logger } from "../../helpers/logger.ts";
 import {
 	claimUsbRestart,
 	defaultUsbRestartDeps,
@@ -17,12 +25,19 @@ const ROOT = "/fixture";
 const USB = `${ROOT}/sys/devices/platform/usb4/4-1/4-1.2`;
 const IFACE = `${USB}/4-1.2:1.0`;
 
-type Device = { id: string; bus?: string; dev?: string };
+type Device = {
+	id: string;
+	bus?: string;
+	dev?: string;
+	authorized?: string;
+	config?: string;
+};
 
 /** A sysfs with one FM350 (`0e8d:7127`) whose RNDIS netdev is `enx0a`. */
 function sysfs(
 	devices: Record<string, Device> = { [USB]: { id: "0e8d:7127" } },
 	failWrites: Record<string, number> = {},
+	failCode = "EACCES",
 ) {
 	const writes: Array<[string, string]> = [];
 	let clock = 1_000_000;
@@ -39,6 +54,8 @@ function sysfs(
 				if (path === `${dir}/idProduct`) return `${pid}\n`;
 				if (path === `${dir}/busnum`) return `${d.bus ?? "4"}\n`;
 				if (path === `${dir}/devnum`) return `${d.dev ?? "3"}\n`;
+				if (path === `${dir}/authorized`) return `${d.authorized ?? "0"}\n`;
+				if (path === `${dir}/bConfigurationValue`) return d.config ?? "";
 			}
 			throw new Error("ENOENT");
 		},
@@ -46,7 +63,7 @@ function sysfs(
 			const left = failWrites[data] ?? 0;
 			if (left > 0) {
 				failWrites[data] = left - 1;
-				throw new Error("EACCES");
+				throw Object.assign(new Error(failCode), { code: failCode });
 			}
 			writes.push([path, data]);
 		},
@@ -182,6 +199,66 @@ describe("restarting it", () => {
 		expect(await restartUsbModem(TARGET, "not-responding", stuck.deps)).toEqual(
 			{ kind: "failed" },
 		);
+	});
+});
+
+describe("a give-back the module did not answer", () => {
+	// The measured FM350 restart: the kernel authorises the device, its
+	// configuration times out, the module reboots itself.
+	const unconfigured = { id: "0e8d:7127", authorized: "1", config: "" };
+
+	test("is the expected restart when the device is authorised and unconfigured", async () => {
+		const errors = spyOn(logger, "error");
+		try {
+			const { deps, writes } = sysfs(
+				{ [USB]: unconfigured },
+				{ "1": 1 },
+				"ETIMEDOUT",
+			);
+			expect(await restartUsbModem(TARGET, "attach-apn", deps)).toEqual({
+				kind: "dispatched",
+			});
+			expect(writes).toEqual([[`${USB}/authorized`, "0"]]);
+			expect(errors).not.toHaveBeenCalled();
+		} finally {
+			errors.mockRestore();
+		}
+	});
+
+	for (const [name, device, code] of [
+		["another error", unconfigured, "EACCES"],
+		["still deauthorised", { ...unconfigured, authorized: "0" }, "ETIMEDOUT"],
+		["already configured", { ...unconfigured, config: "1\n" }, "ETIMEDOUT"],
+	] as const) {
+		test(`${name}: stays an error and is written again`, async () => {
+			const errors = spyOn(logger, "error");
+			try {
+				const { deps, writes } = sysfs({ [USB]: device }, { "1": 1 }, code);
+				expect(await restartUsbModem(TARGET, "attach-apn", deps)).toEqual({
+					kind: "dispatched",
+				});
+				expect(writes.at(-1)).toEqual([`${USB}/authorized`, "1"]);
+				expect(errors).toHaveBeenCalledTimes(1);
+			} finally {
+				errors.mockRestore();
+			}
+		});
+	}
+
+	test("another device at the same path is no proof", async () => {
+		const devices: Record<string, Device> = { [USB]: { ...unconfigured } };
+		const { deps } = sysfs(devices, { "1": 2 }, "ETIMEDOUT");
+		const sleep = deps.sleep;
+		const swapped = {
+			...deps,
+			sleep: async (ms: number) => {
+				devices[USB] = { ...unconfigured, dev: "9" };
+				await sleep(ms);
+			},
+		};
+		expect(await restartUsbModem(TARGET, "attach-apn", swapped)).toEqual({
+			kind: "failed",
+		});
 	});
 });
 
