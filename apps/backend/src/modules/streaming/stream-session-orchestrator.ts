@@ -2645,10 +2645,9 @@ export function createStreamSessionOrchestrator(
 		void import("./capture-resilience.ts").then(({ noteCaptureStatus }) => {
 			if (ownership.owns(intentOwner)) noteCaptureStatus(undefined, false);
 		});
-		void import("./audio-source-silence.ts").then(
-			({ noteAudioSourceStatus }) => {
-				if (ownership.owns(intentOwner)) noteAudioSourceStatus(undefined);
-			},
+		// Not bound to the owner: this Stop replaces it before the import resolves.
+		void import("./audio-source-silence.ts").then(({ noteAudioSourceStatus }) =>
+			noteAudioSourceStatus(undefined),
 		);
 		// The browser submits immediately. Only the scoped producer can cut
 		// an admitted Apply; legacy gives it the full ordered transaction budget.

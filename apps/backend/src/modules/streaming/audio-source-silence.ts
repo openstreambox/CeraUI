@@ -7,10 +7,6 @@ import {
 	notificationBroadcast,
 	notificationRemove,
 } from "../ui/notifications.ts";
-import {
-	pinnedLaunchedAudio,
-	readArmedStreamMarker,
-} from "./armed-stream-marker.ts";
 import { standingBluetoothAudioBand } from "./bluetooth-audio-resilience.ts";
 import { isIndicatorStanding } from "./lifecycle-indicators.ts";
 
@@ -26,8 +22,6 @@ const NOTICE = "audio-source-silent";
 export interface AudioSourceSilenceDeps {
 	readonly notify: typeof notificationBroadcast;
 	readonly removeNotification: (name: string) => void;
-	/** The operator switched the running stream to silence. */
-	readonly silenceChosen: () => boolean;
 	/** Another standing notice already explains the missing sound or picture. */
 	readonly explainedElsewhere: () => boolean;
 	readonly now: () => number;
@@ -37,10 +31,6 @@ function defaultDeps(): AudioSourceSilenceDeps {
 	return {
 		notify: notificationBroadcast,
 		removeNotification: notificationRemove,
-		// The marker answers for a stream that outlived a backend restart.
-		silenceChosen: () =>
-			(pinnedLaunchedAudio() ?? readArmedStreamMarker()?.config)
-				?.audio_silenced === true,
 		explainedElsewhere: () =>
 			isIndicatorStanding("active-audio-lost") ||
 			isIndicatorStanding("active-source-lost") ||
@@ -52,6 +42,9 @@ function defaultDeps(): AudioSourceSilenceDeps {
 let deps = defaultDeps();
 let silentSince: number | undefined;
 let standing = false;
+/** The stream the state belongs to, and the last capture state it reported. */
+let sessionSeq: number | undefined;
+let captureState: CaptureStatus["state"] | undefined;
 
 function clear(): void {
 	silentSince = undefined;
@@ -60,37 +53,57 @@ function clear(): void {
 	deps.removeNotification(NOTICE);
 }
 
+function reset(): void {
+	clear();
+	sessionSeq = undefined;
+	captureState = undefined;
+}
+
 export function setAudioSourceSilenceDepsForTest(
 	next: Partial<AudioSourceSilenceDeps> | null,
 ): void {
-	clear();
+	reset();
 	deps = { ...defaultDeps(), ...next };
 }
 
 /**
  * Read one engine status frame. `audio` is undefined once no stream runs.
  * An absent `audio_silenced` on a single-source stream means the engine does not
- * know right now, so it neither raises nor clears.
+ * know right now, so it neither raises nor clears. An absent capture state keeps
+ * the last one this stream reported.
  */
 export function noteAudioSourceStatus(
 	audio: SessionAudio | undefined,
-	captureState?: CaptureStatus["state"],
+	{
+		capture,
+		silenceChosen = false,
+	}: {
+		readonly capture?: CaptureStatus["state"] | undefined;
+		/** The operator switched this stream to silence. */
+		readonly silenceChosen?: boolean;
+	} = {},
 ): void {
+	if (audio === undefined) {
+		reset();
+		return;
+	}
+	if (audio.session_seq !== undefined && audio.session_seq !== sessionSeq) {
+		// The first number seen names the stream already being read.
+		if (sessionSeq !== undefined) reset();
+		sessionSeq = audio.session_seq;
+	}
+	captureState = capture ?? captureState;
 	if (
-		audio === undefined ||
 		audio.audio_silenced === false ||
 		(audio.audio_launch !== undefined && audio.audio_launch !== "single") ||
 		captureState === "standby" ||
+		silenceChosen ||
 		deps.explainedElsewhere()
 	) {
 		clear();
 		return;
 	}
 	if (audio.audio_silenced === undefined) return;
-	if (deps.silenceChosen()) {
-		clear();
-		return;
-	}
 	silentSince ??= deps.now();
 	if (standing || deps.now() - silentSince < AUDIO_SOURCE_SILENCE_HOLD_MS)
 		return;

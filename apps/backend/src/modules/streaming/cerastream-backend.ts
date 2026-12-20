@@ -1056,7 +1056,16 @@ export class CerastreamBackend implements StreamingBackend {
 				readonly adoptedAudio?: {
 					readonly attemptId: string;
 					readonly off: boolean;
+					readonly silenced: boolean;
 				};
+		  }
+		| undefined;
+	/** The last audio switch the engine acknowledged, for the stream it answered for. */
+	private switchedSilence:
+		| {
+				readonly session: object | undefined;
+				readonly attemptId: string | undefined;
+				readonly silenced: boolean;
 		  }
 		| undefined;
 	private clientEpoch = 0;
@@ -2123,6 +2132,26 @@ export class CerastreamBackend implements StreamingBackend {
 		);
 	}
 
+	/**
+	 * Whether the operator switched the running stream to silence. Only a record
+	 * of this very stream counts: a marker another stream left behind does not.
+	 */
+	private silenceChosen(): boolean {
+		const session = this.delaySession;
+		const attemptId = this.runtimeEvidence?.attemptId;
+		const switched = this.switchedSilence;
+		if (
+			switched !== undefined &&
+			switched.session === session &&
+			switched.attemptId === attemptId
+		)
+			return switched.silenced;
+		if (session?.confirmedStart !== false)
+			return pinnedLaunchedAudio()?.audio_silenced === true;
+		const adopted = session.adoptedAudio;
+		return adopted?.attemptId === attemptId && adopted?.silenced === true;
+	}
+
 	/** A person's press joining the running Stop. */
 	upgradeBoundStop(deadline?: StopRequestDeadline): void {
 		this.boundFlight?.upgrade(deadline);
@@ -2739,7 +2768,11 @@ export class CerastreamBackend implements StreamingBackend {
 					...(matched === undefined || attemptId === undefined
 						? {}
 						: {
-								adoptedAudio: { attemptId, off: matched.asrc === NO_AUDIO_ID },
+								adoptedAudio: {
+									attemptId,
+									off: matched.asrc === NO_AUDIO_ID,
+									silenced: matched.audio_silenced === true,
+								},
 							}),
 				};
 				this.subscription = subscription;
@@ -3085,6 +3118,8 @@ export class CerastreamBackend implements StreamingBackend {
 	async switchAudio(params: SwitchAudioParams): Promise<SwitchAudioResult> {
 		const parsed = switchAudioParamsSchema.parse(params);
 		const client = this.client;
+		const session = this.delaySession;
+		const attemptId = this.runtimeEvidence?.attemptId;
 		const raw = await this.withSessionClient("switch-audio", (client) =>
 			asRawRequestClient(client, "switch-audio").rawRequest(
 				"switch-audio",
@@ -3092,10 +3127,12 @@ export class CerastreamBackend implements StreamingBackend {
 			),
 		);
 		const result = switchAudioResultSchema.parse(raw);
-		if (this.client === client)
-			followLiveAudio({
-				audio_silenced: result.active_audio_input === AUDIO_SILENCE_LEG_ID,
-			});
+		if (this.client === client) {
+			const silenced = result.active_audio_input === AUDIO_SILENCE_LEG_ID;
+			if (this.delaySession === session)
+				this.switchedSilence = { session, attemptId, silenced };
+			followLiveAudio({ audio_silenced: silenced });
+		}
 		return result;
 	}
 
@@ -3360,14 +3397,15 @@ export class CerastreamBackend implements StreamingBackend {
 					...(nextBitrate ? { bitrate: nextBitrate } : {}),
 					...(nextPreview ? { preview_encoder_realized: nextPreview } : {}),
 				};
-				const captureState = (nextEncode as ActiveEncode | undefined)?.capture
-					?.state;
 				void import("./audio-source-silence.ts").then(
 					({ noteAudioSourceStatus }) => {
 						if (current())
 							noteAudioSourceStatus(
 								classified === "streaming" ? event : undefined,
-								captureState,
+								{
+									capture: capture?.state,
+									silenceChosen: this.silenceChosen(),
+								},
 							);
 					},
 				);

@@ -349,15 +349,19 @@ raises one persistent, dismissable warning, `audio-source-silent`
 (`notifications.audioSourceSilent`), once the report has held for
 `AUDIO_SOURCE_SILENCE_HOLD_MS`. The page flow and the notification bell show it
 like any other persistent notice; there is no cockpit band and no recovered
-toast. It clears by itself on `audio_silenced: false`, on Stop, when the engine
-goes idle and when the engine connection is lost.
+toast. It clears by itself on `audio_silenced: false`, when Stop is pressed, when
+the stream ends for any other reason, when the engine connection is lost and when
+a new stream starts (`session_seq` changes).
 
 - A healthy source that happens to be quiet reports `false` and raises nothing.
 - An absent `audio_silenced` means unknown: it neither raises nor clears.
-- The engine reports `true` for a chosen silence too. The launch record, or the
-  armed-stream marker after a backend restart, tells the two apart.
+- The engine reports `true` for a chosen silence too. The last audio switch it
+  acknowledged for this stream tells the two apart, then the launch record, or
+  after a backend restart the armed-stream marker if it names this stream and
+  boot. Without any of them the silence counts as a fault.
 - It yields to `active-audio-lost`, `active-source-lost`, the Bluetooth bands and
-  capture standby, so one outage shows one notice.
+  capture standby, so one outage shows one notice. A frame that leaves the capture
+  state out keeps the last one this stream reported.
 - The engine reports this for a single audio source. A failed input of an audio
   mix raises nothing.
 

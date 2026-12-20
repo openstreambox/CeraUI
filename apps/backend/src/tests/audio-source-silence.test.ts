@@ -1,4 +1,17 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import {
+	afterEach,
+	beforeEach,
+	describe,
+	expect,
+	onTestFinished,
+	spyOn,
+	test,
+} from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+// First, because the session modules import each other and load only this way round.
+import "../modules/streaming/stream-session-orchestrator.ts";
 import type { StatusEvent } from "@ceraui/cerastream";
 import {
 	defaultArmedStreamMarkerDeps,
@@ -17,6 +30,13 @@ import {
 	reportActiveVideoSource,
 	setLifecycleIndicatorDepsForTest,
 } from "../modules/streaming/lifecycle-indicators.ts";
+import { streamSessionProductionDeps } from "../modules/streaming/stream-session-production.ts";
+import { updateStatus } from "../modules/streaming/streaming.ts";
+import {
+	evidenceHarness,
+	flushEvidence,
+} from "./helpers/stream-engine-evidence.ts";
+import { idleProductionHarness } from "./helpers/stream-idle-production.ts";
 
 const NOTICE = "audio-source-silent";
 const HEARTBEAT_MS = 2_000;
@@ -39,7 +59,6 @@ function harness(overrides: Partial<AudioSourceSilenceDeps> = {}) {
 		removeNotification: (name) => {
 			removed.push(name);
 		},
-		silenceChosen: () => false,
 		explainedElsewhere: () => false,
 		now: () => now,
 		...overrides,
@@ -54,10 +73,10 @@ function harness(overrides: Partial<AudioSourceSilenceDeps> = {}) {
 		/** Engine heartbeats for longer than the hold. */
 		hold: (
 			frame: Parameters<typeof noteAudioSourceStatus>[0],
-			capture?: Parameters<typeof noteAudioSourceStatus>[1],
+			context?: Parameters<typeof noteAudioSourceStatus>[1],
 		) => {
 			for (let t = 0; t <= AUDIO_SOURCE_SILENCE_HOLD_MS + HEARTBEAT_MS; ) {
-				noteAudioSourceStatus(frame, capture);
+				noteAudioSourceStatus(frame, context);
 				advance(HEARTBEAT_MS);
 				t += HEARTBEAT_MS;
 			}
@@ -125,6 +144,50 @@ describe("a failed audio source", () => {
 	});
 });
 
+describe("a new stream", () => {
+	test("starts its own hold", () => {
+		const h = harness();
+		noteAudioSourceStatus({ ...failed, session_seq: 1 });
+		h.advance(AUDIO_SOURCE_SILENCE_HOLD_MS);
+		noteAudioSourceStatus({ ...failed, session_seq: 2 });
+		expect(h.shown).toEqual([]);
+		h.advance(AUDIO_SOURCE_SILENCE_HOLD_MS);
+		noteAudioSourceStatus({ ...failed, session_seq: 2 });
+		expect(h.shown).toHaveLength(1);
+	});
+
+	test("takes down the notice of the one before it", () => {
+		const h = harness();
+		h.hold({ ...failed, session_seq: 1 });
+		noteAudioSourceStatus({ ...unknown, session_seq: 2 });
+		expect(h.removed).toEqual([NOTICE]);
+	});
+
+	test.each([
+		["after its number changed", false],
+		["after the stream before it ended", true],
+	])("does not inherit standby %s", (_when, ended) => {
+		const h = harness();
+		noteAudioSourceStatus(
+			{ ...failed, session_seq: 1 },
+			{ capture: "standby" },
+		);
+		if (ended) noteAudioSourceStatus(undefined);
+		h.hold({ ...failed, session_seq: 2 });
+		expect(h.shown).toHaveLength(1);
+	});
+
+	test("a frame without the number continues the same stream", () => {
+		const h = harness();
+		noteAudioSourceStatus(failed);
+		h.advance(AUDIO_SOURCE_SILENCE_HOLD_MS - 1);
+		noteAudioSourceStatus({ ...failed, session_seq: 1 });
+		h.advance(1);
+		noteAudioSourceStatus(failed);
+		expect(h.shown).toHaveLength(1);
+	});
+});
+
 describe("no notice", () => {
 	test("for a healthy source, however quiet the room is", () => {
 		const h = harness();
@@ -152,24 +215,21 @@ describe("no notice", () => {
 
 	test("while the picture itself is on standby", () => {
 		const h = harness();
-		h.hold(failed, "standby");
+		h.hold(failed, { capture: "standby" });
 		expect(h.shown).toEqual([]);
-		h.hold(failed, "degraded");
+		h.hold(failed, { capture: "degraded" });
 		expect(h.shown).toHaveLength(1);
-		noteAudioSourceStatus(failed, "standby");
+		noteAudioSourceStatus(failed, { capture: "standby" });
 		expect(h.removed).toEqual([NOTICE]);
 	});
 
 	test("after the operator chose silence, until they choose a source again", () => {
-		let chosen = false;
-		const h = harness({ silenceChosen: () => chosen });
+		const h = harness();
 		h.hold(failed);
-		chosen = true;
-		noteAudioSourceStatus(failed);
+		noteAudioSourceStatus(failed, { silenceChosen: true });
 		expect(h.removed).toEqual([NOTICE]);
-		h.hold(failed);
+		h.hold(failed, { silenceChosen: true });
 		expect(h.shown).toHaveLength(1);
-		chosen = false;
 		noteAudioSourceStatus(failed);
 		expect(h.shown).toHaveLength(1);
 		h.hold(failed);
@@ -223,41 +283,7 @@ describe("the real answers behind the notice", () => {
 		});
 	});
 
-	test("the launch record tells a chosen silence from a fault", () => {
-		pinLaunchedAudio({ asrc: "usb", audio_silenced: true });
-		const h = live();
-		h.hold();
-		expect(h.shown).toEqual([]);
-		pinLaunchedAudio({ asrc: "usb" });
-		h.hold();
-		expect(h.shown).toEqual([NOTICE]);
-	});
-
-	test("the armed marker answers after a backend restart", () => {
-		const { readMarker } = defaultArmedStreamMarkerDeps;
-		const marker = (audio_silenced: boolean) =>
-			JSON.stringify({
-				version: 1,
-				armedAt: 1,
-				bootId: "boot",
-				config: { asrc: "usb", ...(audio_silenced ? { audio_silenced } : {}) },
-			});
-		let silenced = true;
-		defaultArmedStreamMarkerDeps.readMarker = () => marker(silenced);
-		try {
-			const h = live();
-			h.hold();
-			expect(h.shown).toEqual([]);
-			silenced = false;
-			h.hold();
-			expect(h.shown).toEqual([NOTICE]);
-		} finally {
-			defaultArmedStreamMarkerDeps.readMarker = readMarker;
-		}
-	});
-
 	test("an unplugged audio device keeps its own notice alone", () => {
-		pinLaunchedAudio({ asrc: "usb" });
 		const h = live();
 		reportActiveAudioSource({ isStreaming: true, isDeviceLost: true });
 		expect(isIndicatorStanding("active-audio-lost")).toBe(true);
@@ -270,7 +296,6 @@ describe("the real answers behind the notice", () => {
 	});
 
 	test("a lost video source keeps its own notice alone", () => {
-		pinLaunchedAudio({ asrc: "usb" });
 		const h = live();
 		reportActiveVideoSource({
 			isStreaming: true,
@@ -359,6 +384,15 @@ describe("engine status frames", () => {
 		h.advance(AUDIO_SOURCE_SILENCE_HOLD_MS);
 		await delivered(engine, status(failed));
 		expect(h.shown).toEqual([]);
+		const { capture: _omitted, ...withoutCapture } = encode;
+		for (let i = 0; i < 2; i += 1) {
+			await delivered(
+				engine,
+				status({ ...failed, active_encode: withoutCapture }),
+			);
+			h.advance(AUDIO_SOURCE_SILENCE_HOLD_MS);
+		}
+		expect(h.shown).toEqual([]);
 	});
 
 	test("a frame of a replaced connection is ignored", async () => {
@@ -368,5 +402,183 @@ describe("engine status frames", () => {
 		h.advance(AUDIO_SOURCE_SILENCE_HOLD_MS);
 		await delivered(engine, status(failed), () => false);
 		expect(h.shown).toEqual([]);
+	});
+});
+
+describe("a silence the operator chose", () => {
+	const ATTEMPT = "11111111-1111-4111-8111-111111111111";
+	const OTHER = "22222222-2222-4222-8222-222222222222";
+	const frame = (rest: Partial<StatusEvent> = {}): StatusEvent => ({
+		type: "status",
+		seq: 1,
+		state: "streaming",
+		streaming: true,
+		attempt_id: ATTEMPT,
+		...failed,
+		...rest,
+	});
+	/** What a backend process before this one left on disk. */
+	function marker(
+		engineAttemptId: string | undefined,
+		audio_silenced: boolean,
+		bootId = "boot",
+	) {
+		const deps = defaultArmedStreamMarkerDeps;
+		let contents: string | undefined = JSON.stringify({
+			version: 1,
+			armedAt: 1,
+			bootId,
+			...(engineAttemptId === undefined ? {} : { engineAttemptId }),
+			config: { asrc: "usb", ...(audio_silenced ? { audio_silenced } : {}) },
+		});
+		const spies = [
+			spyOn(deps, "readBootId").mockReturnValue("boot"),
+			spyOn(deps, "readMarker").mockImplementation(() => contents),
+			spyOn(deps, "writeMarker").mockImplementation((_path, next) => {
+				contents = next;
+			}),
+		];
+		onTestFinished(() => {
+			for (const spy of spies) spy.mockRestore();
+		});
+		return { remove: () => (contents = undefined) };
+	}
+	/** A fresh backend process finds the stream the engine still runs. */
+	async function adopted() {
+		const h = harness();
+		const engine = evidenceHarness(false, { schemaVersion: "0.28.0" });
+		onTestFinished(engine.dispose);
+		const adopting = engine.backend.reconcileRuntimeState();
+		await engine.probeSubscribed;
+		const peer = engine.clients.at(-1);
+		if (peer === undefined) throw new Error("no engine connection");
+		peer.emit(frame());
+		expect(await adopting).toBe("streaming");
+		Object.assign(peer.client, {
+			rawRequest: async (
+				_method: string,
+				params: { audio_input_id: string },
+			) => ({ active_audio_input: params.audio_input_id, mode: "manual" }),
+		});
+		const emit = async (event: StatusEvent) => {
+			peer.emit(event);
+			await flushEvidence();
+			await Bun.sleep(0);
+		};
+		return {
+			...h,
+			choose: (audio_input_id: string) =>
+				engine.backend.switchAudio({ audio_input_id, mode: "manual" }),
+			report: async (rest?: Partial<StatusEvent>) => {
+				await emit(frame(rest));
+				h.advance(AUDIO_SOURCE_SILENCE_HOLD_MS);
+				await emit(frame(rest));
+			},
+		};
+	}
+
+	test("is remembered for the same stream after a backend restart", async () => {
+		marker(ATTEMPT, true);
+		const h = await adopted();
+		await h.report();
+		expect(h.shown).toEqual([]);
+	});
+
+	test.each([
+		["another stream", OTHER, "boot"],
+		["an earlier boot", ATTEMPT, "boot-before"],
+		["an unnamed stream", undefined, "boot"],
+	])("does not hide a fault when the record is of %s", async (...args) => {
+		const [, attemptId, bootId] = args;
+		marker(attemptId, true, bootId);
+		const h = await adopted();
+		await h.report();
+		expect(h.shown).toHaveLength(1);
+	});
+
+	test("counts without any launch record, until a source is chosen again", async () => {
+		marker(undefined, false).remove();
+		const h = await adopted();
+		await h.choose("silence");
+		await h.report();
+		expect(h.shown).toEqual([]);
+		await h.choose("hw:1");
+		await h.report();
+		expect(h.shown).toHaveLength(1);
+	});
+
+	test("ends with the stream it was chosen for", async () => {
+		marker(undefined, false).remove();
+		const h = await adopted();
+		await h.choose("silence");
+		await h.report({ attempt_id: OTHER });
+		expect(h.shown).toHaveLength(1);
+	});
+
+	test("is read from this process's own launch", async () => {
+		const h = harness();
+		const engine = evidenceHarness();
+		onTestFinished(engine.dispose);
+		const report = async () => {
+			for (let i = 0; i < 2; i += 1) {
+				engine.backend.handleEvent(frame());
+				await flushEvidence();
+				await Bun.sleep(0);
+				h.advance(AUDIO_SOURCE_SILENCE_HOLD_MS);
+			}
+		};
+		pinLaunchedAudio({ asrc: "usb", audio_silenced: true });
+		await report();
+		expect(h.shown).toEqual([]);
+		pinLaunchedAudio({ asrc: "usb" });
+		await report();
+		expect(h.shown).toHaveLength(1);
+	});
+});
+
+describe("Stop", () => {
+	async function streaming(confirmed = true) {
+		const directory = await mkdtemp(join(tmpdir(), "audio-silence-"));
+		const statuses: boolean[] = [];
+		const production = idleProductionHarness(directory, {
+			setStreamingStatus: (value) => {
+				statuses.push(value);
+				streamSessionProductionDeps.setStreamingStatus(value);
+			},
+		});
+		onTestFinished(async () => {
+			await production.dispose();
+			updateStatus(false);
+			await rm(directory, { recursive: true, force: true });
+		});
+		expect(await production.start()).toMatchObject({ result: "started" });
+		const h = harness();
+		h.hold(failed);
+		expect(h.shown).toHaveLength(1);
+		if (!confirmed) production.engine.failStop();
+		return { ...h, production, statuses };
+	}
+
+	test("takes the notice down at the press, before the engine answers", async () => {
+		const h = await streaming(false);
+		const stopping = h.production.session.stop("operator");
+		await flushEvidence();
+		await Bun.sleep(0);
+		expect(h.removed).toEqual([NOTICE]);
+		await h.production.expireProbe();
+		void stopping;
+	});
+
+	test("ends with the stream, also when no engine frame says so", async () => {
+		const h = await streaming();
+		streamSessionProductionDeps.setStreamingStatus(false);
+		expect(h.removed).toEqual([NOTICE]);
+	});
+
+	test("a confirmed Stop leaves no notice behind", async () => {
+		const h = await streaming();
+		await h.production.session.stop("operator");
+		expect(h.statuses.at(-1)).toBe(false);
+		expect(h.removed).toEqual([NOTICE]);
 	});
 });

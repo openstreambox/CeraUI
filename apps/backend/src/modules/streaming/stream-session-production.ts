@@ -18,6 +18,7 @@ import {
 	readArmedStreamMarker,
 } from "./armed-stream-marker.ts";
 import { asrcProbeRemainingMs } from "./audio.ts";
+import { noteAudioSourceStatus } from "./audio-source-silence.ts";
 import { getLastCapabilities } from "./capabilities.ts";
 import {
 	broadcastConfigChangePhase,
@@ -168,6 +169,8 @@ export const streamSessionProductionDeps: StreamSessionOrchestratorDeps = {
 		// In the same turn: a later one would take the notice of an ending that
 		// came after this stream.
 		if (streaming) clearAutostartFailureNotice();
+		// Its text says the picture keeps streaming, so it ends with the stream.
+		else noteAudioSourceStatus(undefined);
 	},
 	noteStopHandback: noteStreamStopHandback,
 	clearStopOutcome: clearStreamStopOutcome,
