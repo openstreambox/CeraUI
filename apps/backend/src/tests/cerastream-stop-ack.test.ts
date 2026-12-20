@@ -269,6 +269,122 @@ test("a failed fresh stop connection completes with its error, never a false idl
 	expect(trace).toContain("session:close");
 });
 
+test("an engine that drops its Stop's connection is reported unreachable at once", async () => {
+	// Given a session and a fresh stop connection the engine will drop.
+	const trace: string[] = [];
+	const session = makeClient({ name: "session", trace });
+	const crash = deferred<{ state: "idle" }>();
+	const stopClient = makeClient({
+		name: "stop",
+		trace,
+		stopGate: crash.promise,
+	});
+	const lost = new CerastreamConnectionError(
+		"control connection lost",
+		undefined,
+		"lost",
+	);
+	const unreachable: string[] = [];
+	let connection = 0;
+	const backend = new CerastreamBackend({
+		connect: async () => {
+			connection += 1;
+			return connection === 1 ? session : stopClient;
+		},
+		onEngineUnreachable: (site) => unreachable.push(site),
+		logger: { debug() {}, info() {}, warn() {}, error() {} },
+	});
+	await backend.start(STREAM_CONFIG, RUN_OPTIONS);
+	const failures: unknown[] = [];
+	let acknowledged = false;
+
+	// When the engine crashes while it handles the Stop.
+	backend.stop(
+		() => {
+			acknowledged = true;
+		},
+		(error) => {
+			failures.push(error);
+		},
+	);
+	await waitFor(() => trace.includes("stop:stop"));
+	crash.reject(lost);
+	await backend.settle();
+
+	// Then the Stop fails with that loss and the reconnect loop hears of it.
+	expect(failures).toEqual([lost]);
+	expect(acknowledged).toBe(false);
+	expect(unreachable).toEqual(["stop"]);
+});
+
+test("an engine already gone when the Stop connects is reported unreachable at once", async () => {
+	const failure = new CerastreamConnectionError(
+		"engine exited",
+		undefined,
+		"closed",
+	);
+	const unreachable: string[] = [];
+	let reachable = true;
+	const backend = new CerastreamBackend({
+		connect: async () => {
+			if (!reachable) throw failure;
+			return makeClient({ name: "session", trace: [] });
+		},
+		onEngineUnreachable: (site) => unreachable.push(site),
+		logger: { debug() {}, info() {}, warn() {}, error() {} },
+	});
+	await backend.start(STREAM_CONFIG, RUN_OPTIONS);
+	reachable = false;
+	const failures: unknown[] = [];
+
+	backend.stop(
+		() => undefined,
+		(error) => {
+			failures.push(error);
+		},
+	);
+	await backend.settle();
+
+	expect(failures).toEqual([failure]);
+	expect(unreachable).toEqual(["stop"]);
+});
+
+test("a Stop the engine answered without reaching idle reports no engine loss", async () => {
+	const trace: string[] = [];
+	const session = makeClient({ name: "session", trace });
+	const stopClient = makeClient({
+		name: "stop",
+		trace,
+		stopGate: Promise.resolve({ state: "streaming" } as unknown as {
+			state: "idle";
+		}),
+	});
+	const unreachable: string[] = [];
+	let connection = 0;
+	const backend = new CerastreamBackend({
+		connect: async () => {
+			connection += 1;
+			return connection === 1 ? session : stopClient;
+		},
+		onEngineUnreachable: (site) => unreachable.push(site),
+		logger: { debug() {}, info() {}, warn() {}, error() {} },
+	});
+	await backend.start(STREAM_CONFIG, RUN_OPTIONS);
+	const failures: unknown[] = [];
+
+	backend.stop(
+		() => undefined,
+		(error) => {
+			failures.push(error);
+		},
+	);
+	await backend.settle();
+
+	expect(failures).toHaveLength(1);
+	expect((failures[0] as Error).message).toBe("engine_stop_unknown");
+	expect(unreachable).toEqual([]);
+});
+
 test("a device read cancelled by explicit Stop confirmation does not report engine loss", async () => {
 	const trace: string[] = [];
 	const listEntered = Promise.withResolvers<void>();

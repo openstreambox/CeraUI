@@ -18,6 +18,7 @@ import {
 	readArmedStreamMarker,
 } from "./armed-stream-marker.ts";
 import { asrcProbeRemainingMs } from "./audio.ts";
+import { getLastCapabilities } from "./capabilities.ts";
 import {
 	broadcastConfigChangePhase,
 	changeEngineRuntimeConfig,
@@ -259,6 +260,8 @@ export const streamSessionProductionDeps: StreamSessionOrchestratorDeps = {
 	},
 	pendingGateRemainingMs: () => asrcProbeRemainingMs(),
 	suppressionContext: getStartSuppressionContext,
+	// A reported loss sets this until the engine answers again.
+	engineUnreachable: () => getLastCapabilities()?.engineUnavailable === true,
 	reportRetry: reportStartRetry,
 	reportTerminalFailure: reportStartTerminalFailure,
 	raiseTerminalNotice: raiseStartTerminalNotice,

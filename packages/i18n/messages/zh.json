@@ -811,6 +811,7 @@
 	"notifications.streamStartAttemptCapacity": "待处理的开播请求过多。",
 	"live.startFailure.class.engine_restarting": "推流引擎正在重启。",
 	"live.startFailure.class.engine_unavailable": "推流引擎不可用。",
+	"live.startFailure.engineNotAnswering": "推流引擎目前没有响应。设备会继续检查。引擎恢复后请重新开播。",
 	"live.startFailure.class.modem_transition_active": "某个调制解调器正在切换 USB 模式，其链路即将变化。请等切换完成后再重新开始。",
 	"live.startFailure.class.mutation_blocked": "某个调制解调器的更改无法确认，因此无法开始推流。请打开网络，在蜂窝网络中处理。",
 	"live.startFailure.class.protocol_incompatible": "推流引擎版本不兼容。请更新设备。",

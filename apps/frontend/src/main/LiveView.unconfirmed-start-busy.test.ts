@@ -73,11 +73,25 @@ vi.mock("$lib/rpc/subscriptions.svelte", async () => ({
 }));
 
 const BUSY = { success: false, error: "START_IN_PROGRESS" } as const;
+/** What the device answers when the engine that could settle the state is down. */
+const ENGINE_DOWN = {
+	success: false,
+	result: "failed",
+	attemptId: "00000000-0000-4000-8000-000000000001",
+	error: "engine_unreachable",
+	failure: {
+		class: "engine_unavailable",
+		phase: "connect",
+		code: "engine_unreachable",
+		retriable: true,
+	},
+} as const;
+let reply: typeof BUSY | typeof ENGINE_DOWN = BUSY;
 // The reply waits for `release` when a test holds it.
 let held: Promise<void> | undefined;
 const busyStart = vi.fn(async () => {
 	await held;
-	return BUSY;
+	return reply;
 });
 vi.mock("$lib/rpc/client", () => ({
 	rpc: {
@@ -159,6 +173,7 @@ beforeEach(() => {
 	toastError.mockReset();
 	busyStart.mockClear();
 	held = undefined;
+	reply = BUSY;
 });
 
 afterEach(() => {
@@ -202,6 +217,28 @@ describe("LiveView: a real Start answered busy", () => {
 				}) as HTMLButtonElement
 			).disabled,
 		).toBe(true);
+	});
+
+	it("when the engine is not answering: the toast says that, not to press a Stop that needs the same engine", async () => {
+		setLiveStatus({ stream_lifecycle: "idle", is_streaming: false });
+		reply = ENGINE_DOWN;
+		let release = () => {};
+		held = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const { container } = render(LiveView);
+
+		await pressStart(container);
+		await waitFor(() => expect(busyStart).toHaveBeenCalledTimes(1));
+		setLiveStatus({ stream_lifecycle: "reconciling", is_streaming: false });
+		release();
+
+		await waitFor(() => expect(toastError).toHaveBeenCalledTimes(1));
+		expect(toastError.mock.calls[0]?.[0]).toBe(
+			"The streaming engine isn't answering right now. The device keeps checking it. Start again once it's back.",
+		);
+		expect(toastError.mock.calls[0]?.[1]?.action).toBeUndefined();
+		expect(getStreamingOptimismState()).toBe("idle");
 	});
 
 	it("while the band is up, Start sends nothing", async () => {

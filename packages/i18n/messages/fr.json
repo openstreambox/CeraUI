@@ -918,6 +918,7 @@
 	"notifications.streamStartAttemptCapacity": "Trop de démarrages de diffusion en attente.",
 	"live.startFailure.class.engine_restarting": "Le moteur de streaming redémarre.",
 	"live.startFailure.class.engine_unavailable": "Le moteur de streaming n'est pas disponible.",
+	"live.startFailure.engineNotAnswering": "Le moteur de streaming ne répond pas pour le moment. L'appareil continue de vérifier. Relance la diffusion dès qu'il est de retour.",
 	"live.startFailure.class.modem_transition_active": "Un modem change de mode USB, sa liaison va donc changer. Attendez la fin du basculement, puis relancez.",
 	"live.startFailure.class.mutation_blocked": "Une modification de modem n'a pas pu être confirmée, aucun flux ne peut donc démarrer. Ouvrez Réseau et réglez cela dans Cellulaire.",
 	"live.startFailure.class.protocol_incompatible": "La version du moteur de streaming est incompatible. Mettez à jour l'appareil.",

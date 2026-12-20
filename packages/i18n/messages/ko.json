@@ -811,6 +811,7 @@
 	"notifications.streamStartAttemptCapacity": "대기 중인 방송 시작 요청이 너무 많습니다.",
 	"live.startFailure.class.engine_restarting": "스트리밍 엔진이 다시 시작 중입니다.",
 	"live.startFailure.class.engine_unavailable": "스트리밍 엔진을 사용할 수 없습니다.",
+	"live.startFailure.engineNotAnswering": "스트리밍 엔진이 지금 응답하지 않습니다. 기기가 계속 확인하고 있습니다. 엔진이 돌아오면 다시 시작하세요.",
 	"live.startFailure.class.modem_transition_active": "모뎀이 USB 모드를 전환 중이라 링크가 곧 바뀝니다. 전환이 끝난 뒤 다시 시작하세요.",
 	"live.startFailure.class.mutation_blocked": "모뎀 변경을 확인하지 못해 스트림을 시작할 수 없습니다. 네트워크를 열고 셀룰러에서 해결하세요.",
 	"live.startFailure.class.protocol_incompatible": "스트리밍 엔진 버전이 호환되지 않습니다. 기기를 업데이트하세요.",

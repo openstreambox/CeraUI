@@ -12,6 +12,7 @@ import {
 	type LifecycleState,
 	type StartFailure,
 	type StartFailureClass,
+	type StartFailurePhase,
 	type StartResult,
 	type StopResult,
 } from "@ceraui/rpc/schemas";
@@ -43,6 +44,7 @@ import {
 	inputSwitchPending,
 	stagedChangeSettled,
 } from "./config-change-staging.ts";
+import { isEngineControlLoss } from "./engine-control-loss.ts";
 import { withRuntimeObservationOwner } from "./engine-runtime-observation.ts";
 import { createFailedApplyEnds } from "./failed-apply-end.ts";
 import {
@@ -335,6 +337,11 @@ export type StreamSessionOrchestratorDeps = {
 	 */
 	readonly lossStopWindowMs?: number;
 	readonly suppressionContext?: () => SuppressionContext;
+	/**
+	 * Whether the engine is known not to answer right now (gone, or coming
+	 * back). Only words a refusal; it never admits a Start.
+	 */
+	readonly engineUnreachable?: () => boolean;
 	readonly reportRetry?: (
 		diagnostic: StartRetryDiagnostic,
 		options?: { readonly notify?: boolean },
@@ -842,6 +849,11 @@ export function createStreamSessionOrchestrator(
 			retirement?: Promise<void>;
 			cleaned: boolean;
 		};
+		/**
+		 * A Stop of this stream found the engine gone: what the engine runs when
+		 * it answers again settles that Stop, with nobody pressing Stop twice.
+		 */
+		stopLostEngine?: true;
 	};
 	let stream: StreamRun = {};
 	const finishLegacyApply = (
@@ -1103,6 +1115,22 @@ export function createStreamSessionOrchestrator(
 		noteRetirementIdle(record);
 		return true;
 	};
+	/**
+	 * A Stop found the engine gone, whether it went down before the Stop
+	 * connected or while it stopped. Once the local sender is retired nothing of
+	 * the stream leaves the box, so the streaming flag clears now. Liveness stays
+	 * unknown, and the device protected, until the engine answers again.
+	 */
+	const noteStopEngineLoss = (record: StopRecord, error: unknown): void => {
+		if (!isEngineControlLoss(error)) return;
+		if (stopRecord !== record || record.stream !== stream) return;
+		// A Start still owed its answer may yet open its session on this same
+		// engine, so its Idle proves nothing: the debt settles that Stop.
+		pruneOwedStarts();
+		if (owedStarts.size > 0) return;
+		stream.stopLostEngine = true;
+		if (record.facts.swept === true) deps.setStreamingStatus(false);
+	};
 	const retainStopEvidence = (facts: StopFacts, error: unknown): void => {
 		if (error instanceof StreamStopQuarantined) retainQuarantine(facts);
 		if (error instanceof StopPeerReplaced) facts.replacement = true;
@@ -1222,11 +1250,26 @@ export function createStreamSessionOrchestrator(
 		attemptId: string,
 		failureClass: StartFailureClass,
 		code: string,
+		phase: StartFailurePhase = "params",
 	): StartResult => ({
 		result: "failed",
 		attemptId,
-		failure: typedStartFailure(attemptId, "params", failureClass, code),
+		failure: typedStartFailure(attemptId, phase, failureClass, code),
 	});
+
+	/**
+	 * The device cannot say whether a stream still runs, and the engine that
+	 * would know does not answer. That is no duplicate Start, so a person hears
+	 * the reason instead of `busy`. A quarantined Stop waits for more than the
+	 * engine's next answer and keeps `busy`.
+	 */
+	const heldByUnreachableEngine = (): boolean =>
+		unsettled() &&
+		flight() === undefined &&
+		!ownership.launchPending &&
+		!cleanup.pending &&
+		hold()?.quarantined !== true &&
+		deps.engineUnreachable?.() === true;
 
 	// A read that still holds the session at `reconciling`, up to the end of
 	// the cleanup of the box's own session that it may lead to. One that was
@@ -1341,6 +1384,31 @@ export function createStreamSessionOrchestrator(
 			)
 				return admissionTimedOut();
 		}
+		// A Stop that found the engine gone waits for the engine's next answer. A
+		// Start asks for it now rather than wait for the reconnect loop, or joins
+		// the reading already under way: an engine that came back with no stream
+		// frees the device and this Start goes ahead; one that is still down, or
+		// runs a stream, leaves the refusal below in place.
+		const releaseCheck = stopRecord?.observing;
+		if (
+			stream.stopLostEngine === true &&
+			unsettled() &&
+			flight() === undefined &&
+			!ownership.launchPending &&
+			// A release check is itself the cleanup that is pending.
+			(releaseCheck !== undefined || !cleanup.pending)
+		) {
+			const reading =
+				releaseCheck ??
+				(engineReadUnderWay()
+					? engineReadEndedWithin(RECONCILE_WAIT_MS)
+					: reconcile());
+			if (
+				(await beforeStartDeadline<unknown>(reading, launchDeadlineAt)) ===
+				START_DEADLINE_ELAPSED
+			)
+				return admissionTimedOut();
+		}
 		// A Stop can leave a cut change's verdict owed, whichever path idled. A Start
 		// that carries a person's values (Go Live, a dashboard Start, their retries)
 		// is refused until it settles, never merged with it; an internal start sends
@@ -1432,8 +1500,20 @@ export function createStreamSessionOrchestrator(
 			flight() !== undefined ||
 			ownership.launchPending ||
 			owed
-		)
+		) {
+			// The device's own Starts act on `busy` and retry by themselves.
+			if (
+				(request.origin === "ui" || request.origin === "remote-control") &&
+				heldByUnreachableEngine()
+			)
+				return refuseStart(
+					attemptId,
+					"engine_unavailable",
+					"engine_unreachable",
+					"connect",
+				);
 			return { result: "busy", attemptId };
+		}
 
 		// The interlock is consulted HERE and nowhere else: after the
 		// duplicate-start rejection above (so a genuine duplicate keeps its own
@@ -2650,6 +2730,7 @@ export function createStreamSessionOrchestrator(
 					(peerChanged(error) && !facts.replacement)
 				)
 					record.reconcile = true;
+				noteStopEngineLoss(record, error);
 				const reason = error instanceof Error ? error.message : "stop_failed";
 				logger.error("stream stop failed during reconciliation", { reason });
 				if (facts.quarantined) return quarantineResult;
@@ -2743,6 +2824,7 @@ export function createStreamSessionOrchestrator(
 			ownership.commit(owner, "stop_failed", "unknown");
 			// Protection holds once; then the replacement peer's own state is learned.
 			if (peerChanged(error) && !facts.replacement) record.reconcile = true;
+			noteStopEngineLoss(record, error);
 			const reason = error instanceof Error ? error.message : "stop_failed";
 			logger.error(
 				reason === "stop_timeout"
@@ -2986,6 +3068,8 @@ export function createStreamSessionOrchestrator(
 				adopted = true;
 			}
 			if (adopted) deps.clearStopOutcome?.();
+			// The engine answered: no Stop waits for that any more.
+			delete stream.stopLostEngine;
 		}
 		if (runtimeState === "unknown") {
 			if (hold() !== undefined) return ownership.state;
@@ -3578,9 +3662,13 @@ export function createStreamSessionOrchestrator(
 			// `stop_failed` with nothing else to observe the engine again.
 			const stoppedUnwritten =
 				ownership.state === "stop_failed" && endedBeforeStartWritten();
+			// So does one that found the engine already gone.
+			const stoppedWithoutEngine =
+				ownership.state === "stop_failed" && session.stopLostEngine === true;
 			if (
 				ownership.state === "reconciling" ||
 				stoppedUnwritten ||
+				stoppedWithoutEngine ||
 				projectedIdle
 			)
 				await reconcile(

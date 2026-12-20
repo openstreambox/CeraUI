@@ -911,6 +911,7 @@
 	"notifications.streamStartAttemptCapacity": "Zu viele ausstehende Streamstarts.",
 	"live.startFailure.class.engine_restarting": "Die Streaming-Engine startet neu.",
 	"live.startFailure.class.engine_unavailable": "Die Streaming-Engine ist nicht verfügbar.",
+	"live.startFailure.engineNotAnswering": "Die Streaming-Engine antwortet gerade nicht. Das Gerät prüft weiter. Starte erneut, sobald sie wieder da ist.",
 	"live.startFailure.class.modem_transition_active": "Ein Modem wechselt gerade den USB-Modus, seine Verbindung ändert sich also gleich. Warte, bis der Wechsel fertig ist, und starte dann erneut.",
 	"live.startFailure.class.mutation_blocked": "Eine Modem-Änderung konnte nicht bestätigt werden, deshalb kann kein Stream starten. Öffne Netzwerk und kläre das unter Mobilfunk.",
 	"live.startFailure.class.protocol_incompatible": "Die Version der Streaming-Engine ist nicht kompatibel. Aktualisiere das Gerät.",

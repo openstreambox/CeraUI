@@ -918,6 +918,7 @@
 	"notifications.streamStartAttemptCapacity": "Hay demasiados inicios de transmisión pendientes.",
 	"live.startFailure.class.engine_restarting": "El motor de streaming se está reiniciando.",
 	"live.startFailure.class.engine_unavailable": "El motor de streaming no está disponible.",
+	"live.startFailure.engineNotAnswering": "El motor de streaming no responde en este momento. El dispositivo sigue comprobándolo. Vuelve a iniciar cuando esté de vuelta.",
 	"live.startFailure.class.modem_transition_active": "Un módem está cambiando de modo USB, así que su enlace está a punto de cambiar. Espera a que termine y vuelve a iniciar.",
 	"live.startFailure.class.mutation_blocked": "No se pudo confirmar un cambio en un módem, así que no se puede iniciar una transmisión. Abre Red y resuélvelo en Celular.",
 	"live.startFailure.class.protocol_incompatible": "La versión del motor de streaming no es compatible. Actualiza el dispositivo.",

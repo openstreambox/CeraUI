@@ -939,6 +939,7 @@
 	"notifications.streamStartAttemptCapacity": "محاولات كثيرة معلّقة لبدء البث.",
 	"live.startFailure.class.engine_restarting": "يُعاد تشغيل محرك البث.",
 	"live.startFailure.class.engine_unavailable": "محرك البث غير متاح.",
+	"live.startFailure.engineNotAnswering": "محرك البث لا يستجيب حاليًا. يواصل الجهاز التحقق منه. ابدأ البث مجددًا عندما يعود.",
 	"live.startFailure.class.modem_transition_active": "يقوم أحد المودمات بتبديل وضع USB، لذا سيتغيّر اتصاله بعد قليل. انتظر انتهاء التبديل ثم ابدأ من جديد.",
 	"live.startFailure.class.mutation_blocked": "تعذّر تأكيد تغيير في أحد المودمات، لذا لا يمكن بدء بث. افتح الشبكة واحسم ذلك ضمن خلوي.",
 	"live.startFailure.class.protocol_incompatible": "إصدار محرك البث غير متوافق. حدّث الجهاز.",

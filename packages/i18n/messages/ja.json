@@ -811,6 +811,7 @@
 	"notifications.streamStartAttemptCapacity": "配信開始の保留が多すぎます。",
 	"live.startFailure.class.engine_restarting": "ストリーミングエンジンが再起動中です。",
 	"live.startFailure.class.engine_unavailable": "ストリーミングエンジンを利用できません。",
+	"live.startFailure.engineNotAnswering": "ストリーミングエンジンが現在応答していません。デバイスは確認を続けています。復帰したら、もう一度開始してください。",
 	"live.startFailure.class.modem_transition_active": "モデムが USB モードを切り替えているため、回線がまもなく変わります。切り替えの完了を待ってから開始し直してください。",
 	"live.startFailure.class.mutation_blocked": "モデムの変更を確認できなかったため、配信を開始できません。ネットワークを開き、セルラーで解決してください。",
 	"live.startFailure.class.protocol_incompatible": "ストリーミングエンジンのバージョンに互換性がありません。デバイスを更新してください。",

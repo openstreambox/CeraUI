@@ -372,8 +372,9 @@ export interface CerastreamBackendDeps {
 	// PROVEN dead (see the module header). `site` names the call that found it.
 	onSessionConnectionLost: (site: string) => void;
 	// Called once per proven loss of the session's control connection, after
-	// `onSessionConnectionLost`, so the reconnect loop keeps asking the engine
-	// until it answers again. Defaults to re-arming the engine reconnect loop.
+	// `onSessionConnectionLost`, and when a Stop finds the engine gone, so the
+	// reconnect loop keeps asking the engine until it answers again. Defaults
+	// to re-arming the engine reconnect loop.
 	onEngineUnreachable?: (site: string) => void;
 	onConfigChangePhase?: (
 		event: import("./stream-session-orchestrator.ts").ConfigChangePhaseEvent,
@@ -1852,14 +1853,20 @@ export class CerastreamBackend implements StreamingBackend {
 			const expired = () => deadlineExpired || caller?.expired() === true;
 			// This socket decides, never a cached decision: an engine that settles its
 			// own Stop gets no device-wide one. An old engine's hello settles it locally.
+			let lost: unknown;
 			const authority = expired()
 				? undefined
-				: await speaksAuthority(candidate).catch(() => undefined);
+				: await speaksAuthority(candidate).catch((error: unknown) => {
+						// An engine that went away has no protocol left to read.
+						if (isEngineControlLoss(error, candidate)) lost = error;
+						return undefined;
+					});
 			if (expired()) {
 				await this.closeWithinDeadline(candidate);
 				throw new Error("stop_timeout");
 			}
 			stopClient = candidate;
+			if (lost !== undefined) throw lost;
 			if (authority === true) this.peerAuthority = true;
 			// Asked once, by the deadline's own Stop: an explicit Stop never waits
 			// on that flight, so it never reaches this with the question pending.
@@ -1925,6 +1932,18 @@ export class CerastreamBackend implements StreamingBackend {
 		try {
 			await Promise.race([request, deadline]);
 			return precededAnswer;
+		} catch (error) {
+			// The engine is gone: it dropped this Stop's connection (most likely
+			// a crash while it stopped) or never took it. Nothing else reports
+			// that here, as the session's connection is no longer active, so the
+			// reconnect loop would only learn it at its next liveness probe; it
+			// learns it now and reads the engine again as soon as it answers.
+			if (!deadlineExpired && isEngineControlLoss(error, stopClient)) {
+				if (this.deps.onEngineUnreachable !== undefined)
+					this.deps.onEngineUnreachable("stop");
+				else reportEngineControlLoss(error, { site: "stop" });
+			}
+			throw error;
 		} finally {
 			if (timer !== undefined) this.deps.cancelTimeout(timer);
 			const closeSession =

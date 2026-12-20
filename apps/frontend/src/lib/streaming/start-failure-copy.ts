@@ -45,6 +45,13 @@ type StartFailureNextStep =
 /** The backend's `code` for an explicit HDMI audio pick it cannot list. */
 export const HDMI_AUDIO_NOT_DETECTED = "hdmi_audio_not_detected";
 
+/**
+ * The backend's `code` for a Start it refused, without trying to launch,
+ * because the device cannot confirm an earlier stream ended and the engine
+ * that would know does not answer.
+ */
+export const ENGINE_UNREACHABLE = "engine_unreachable";
+
 function startFailureNextStep(
 	failure: StartFailureCopyInput,
 	repeated: boolean,
@@ -117,6 +124,14 @@ export function startFailureMessage(
 		return {
 			step: undefined,
 			message: m["notifications.streamStartAttemptCapacity"](),
+		};
+	// Nothing was launched or retried, so neither retry suffix is true, and the
+	// Stop the unconfirmed-stream copy asks for needs the same engine. The device
+	// settles it by itself once the engine answers.
+	if (failure.code === ENGINE_UNREACHABLE)
+		return {
+			step: undefined,
+			message: m["live.startFailure.engineNotAnswering"](),
 		};
 	const reason = classReason(failure);
 	const next = startFailureNextStep(failure, repeated, admitted);

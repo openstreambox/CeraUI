@@ -911,6 +911,7 @@
 	"notifications.streamStartAttemptCapacity": "स्ट्रीम शुरू करने के बहुत से अनुरोध लंबित हैं।",
 	"live.startFailure.class.engine_restarting": "स्ट्रीमिंग इंजन पुनः आरंभ हो रहा है।",
 	"live.startFailure.class.engine_unavailable": "स्ट्रीमिंग इंजन उपलब्ध नहीं है।",
+	"live.startFailure.engineNotAnswering": "स्ट्रीमिंग इंजन अभी जवाब नहीं दे रहा है। डिवाइस जाँच करता रहेगा। इंजन के वापस आने पर फिर से शुरू करें।",
 	"live.startFailure.class.modem_transition_active": "एक मॉडेम USB मोड बदल रहा है, इसलिए उसका लिंक बदलने वाला है। स्विच पूरा होने तक रुकें, फिर दोबारा शुरू करें।",
 	"live.startFailure.class.mutation_blocked": "मॉडेम के एक बदलाव की पुष्टि नहीं हो सकी, इसलिए स्ट्रीम शुरू नहीं हो सकती। नेटवर्क खोलें और सेल्युलर में इसे सुलझाएँ।",
 	"live.startFailure.class.protocol_incompatible": "स्ट्रीमिंग इंजन का संस्करण असंगत है। डिवाइस को अपडेट करें।",

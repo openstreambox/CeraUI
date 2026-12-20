@@ -918,6 +918,7 @@
 	"notifications.streamStartAttemptCapacity": "Há muitas tentativas de iniciar a transmissão pendentes.",
 	"live.startFailure.class.engine_restarting": "O motor de streaming está reiniciando.",
 	"live.startFailure.class.engine_unavailable": "O motor de streaming está indisponível.",
+	"live.startFailure.engineNotAnswering": "O motor de streaming não está respondendo no momento. O dispositivo continua verificando. Inicie de novo quando ele voltar.",
 	"live.startFailure.class.modem_transition_active": "Um modem está trocando de modo USB, então o enlace dele vai mudar. Espere a troca terminar e inicie de novo.",
 	"live.startFailure.class.mutation_blocked": "Não foi possível confirmar uma alteração em um modem, então uma transmissão não pode iniciar. Abra Rede e resolva isso em Celular.",
 	"live.startFailure.class.protocol_incompatible": "A versão do motor de streaming é incompatível. Atualize o dispositivo.",

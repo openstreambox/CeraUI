@@ -188,11 +188,18 @@ runtime orchestrator dependency, so system/update consumers cannot create a cycl
 The existing update-refusal catalogs describe an active or unconfirmed stream and
 the Stop confirmation path. Reboot removes the `/run` tmpfs sentinel; it does not
 make a later silent IPC subscription an affirmative idle snapshot.
-The Start taxonomy has no honest existing engine-state-unconfirmed member. With
-wire changes forbidden, unknown still returns `busy`/`START_IN_PROGRESS`; a truthful
-typed refusal and rendered Stop availability are owner/integration decisions, not
-closed by this core correction. Production-path host tests cover these transitions;
-cross-connection Stop versus in-flight Start and real media remain unqualified.
+A Start a person presses (`ui`, `remote-control`) while an unsettled run holds the
+box and the engine is not answering is refused with class `engine_unavailable`,
+code `engine_unreachable`, stage `connect`: no other Start is in progress, and the
+refusal says so. The evidence cannot tell a restarting engine from a crashed one,
+so both share it. Internal origins, and a held box whose engine does answer, keep
+`busy`/`START_IN_PROGRESS`.
+A Stop that loses the engine, or finds it already down when it connects, keeps its
+hold and marks the run `stopLostEngine`. The reconnect reconciles that run like a
+crash during the Stop; the hold is released only by a committed answer from the
+engine, and no operator Stop is needed. Production-path host tests cover these
+transitions; cross-connection Stop versus in-flight Start and real media remain
+unqualified.
 
 ### Lifecycle-authority Stop [PARTIAL]
 
