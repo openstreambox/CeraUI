@@ -4,7 +4,9 @@ import { join } from "node:path";
 import { getConfig } from "../../modules/config.ts";
 import { setup } from "../../modules/setup.ts";
 import {
+	pinLaunchedAudio,
 	pinLaunchedCapture,
+	pinnedLaunchedAudio,
 	pinnedLaunchedCapture,
 } from "../../modules/streaming/armed-stream-marker.ts";
 import * as runtime from "../../modules/streaming/engine-runtime-state.ts";
@@ -46,6 +48,7 @@ export function idleProductionHarness(
 	const savedIps = setup.ips_file;
 	const savedPreview = getConfig().previewEncode;
 	const savedLaunchedCapture = pinnedLaunchedCapture();
+	const savedLaunchedAudio = pinnedLaunchedAudio();
 	setup.ips_file = join(directory, "ips");
 	writeFileSync(setup.ips_file, "192.0.2.1\n");
 	getConfig().previewEncode = undefined;
@@ -154,6 +157,7 @@ export function idleProductionHarness(
 				await Promise.all(children.map((child) => child.exited));
 			} finally {
 				pinLaunchedCapture(savedLaunchedCapture);
+				pinLaunchedAudio(savedLaunchedAudio);
 				// Clear the test's own marker before the saved path comes back.
 				clearOtaStreamingMarker();
 				if (savedMarker === undefined)
