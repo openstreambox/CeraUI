@@ -6,7 +6,8 @@
   Start's answer is owed, no idle from the engine that took it settles the box:
   not after the launch is retired, not after a Stop, not on the reconnect path.
   Only the Start's own answer, the engine reporting a session, or a different
-  engine process (a new instance id) ends the debt.
+  engine process (a new instance id, or one started after the Start was
+  written) ends the debt.
 */
 
 import { describe, expect, test } from "bun:test";
@@ -18,6 +19,7 @@ import {
 } from "@ceraui/cerastream";
 import type { StopFacts } from "../modules/streaming/authority-stop.ts";
 import { CerastreamBackend } from "../modules/streaming/cerastream-backend.ts";
+import { currentRuntimeObservationSilence } from "../modules/streaming/engine-runtime-observation.ts";
 import { createLaunchTransaction } from "../modules/streaming/launch-transaction.ts";
 import { createStreamSessionOrchestrator } from "../modules/streaming/stream-session-orchestrator.ts";
 import type { EngineRuntimeState } from "../modules/streaming/streaming-backend.ts";
@@ -67,12 +69,17 @@ const legacyEngine = (
 	let helloGate:
 		| { readonly gate: Promise<void>; readonly from: string | undefined }
 		| undefined;
+	let eventGate:
+		| { readonly gate: Promise<void>; readonly subscribed: () => void }
+		| undefined;
+	let youngerThanMarker = false;
 	let streaming = false;
 	let stops = 0;
 	let observed: EngineRuntimeState = "idle";
 	// A raw status frame that overrides `observed` on the next snapshot.
 	let frame: { state: string; streaming: boolean } | undefined;
 	let facts: StopFacts | undefined;
+	let silent = false;
 	let expire: (() => void) | undefined;
 	let firstStart = true;
 	const dispatched = Promise.withResolvers<void>();
@@ -111,7 +118,18 @@ const legacyEngine = (
 					params: { snapshot?: boolean },
 					onEvent: (event: unknown) => void,
 				) => {
-					if (params.snapshot)
+					const held = eventGate;
+					eventGate = undefined;
+					if (held !== undefined) {
+						held.subscribed();
+						await held.gate;
+						onEvent({
+							type: "status",
+							state: "streaming",
+							streaming: true,
+							seq: 1,
+						});
+					} else if (params.snapshot)
 						onEvent({
 							type: "status",
 							state: observed === "streaming" ? "streaming" : "idle",
@@ -144,7 +162,12 @@ const legacyEngine = (
 			streaming = value;
 		},
 		getStreamingStatus: () => streaming,
-		queryRuntime: async () => observed,
+		queryRuntime: async () => {
+			if (observed === "unknown" && silent)
+				currentRuntimeObservationSilence()("empty_snapshot");
+			return observed;
+		},
+		silenceSettlesUnconfirmed: async () => youngerThanMarker,
 		latestEngineInstance: () => backend.latestEngineInstance(),
 		engineSessionsSeen: () => backend.engineSessionsSeen(),
 		streamAuthority: () => backend.authorityPeer(),
@@ -233,6 +256,27 @@ const legacyEngine = (
 				gate.resolve();
 				await probe;
 			};
+		},
+		/**
+		 * A read that gets its engine's frame, a session, only when released:
+		 * the connection is made now, whatever engine runs by then.
+		 */
+		delayedSighting: async () => {
+			const gate = Promise.withResolvers<void>();
+			const subscribed = Promise.withResolvers<void>();
+			eventGate = { gate: gate.promise, subscribed: subscribed.resolve };
+			const read = backend.reconcileRuntimeState();
+			await subscribed.promise;
+			return async () => {
+				gate.resolve();
+				await read;
+			};
+		},
+		/** A new process of an engine whose hello never names it. */
+		restartUnnamed: (says: "idle" | "nothing") => {
+			youngerThanMarker = true;
+			silent = says === "nothing";
+			observed = silent ? "unknown" : "idle";
 		},
 		observe: (state: EngineRuntimeState) => {
 			observed = state;
@@ -545,6 +589,32 @@ describe("a late session of a lost Start", () => {
 		await engine.restart("engine-2");
 		expect(backend.latestEngineInstance()).toBe("engine-2");
 	});
+
+	for (const path of Object.keys(PATHS) as Path[])
+		for (const says of ["idle", "nothing"] as const)
+			test(`${path}: a younger process of an unnamed engine, reporting ${says}, releases the box`, async () => {
+				const engine = legacyEngine(undefined, pathOptions(path));
+				await PATHS[path](engine, "dropped after the write");
+				expect(await engine.session.reconcile()).not.toBe("idle");
+				engine.restartUnnamed(says);
+				await engine.session.reconcileLostSession(() => true);
+				await Bun.sleep(5);
+				expect(engine.session.snapshot().state).toBe("idle");
+				expect((await startAgain(engine)).result).toBe("started");
+			});
+
+	for (const instances of [["engine-1", "engine-2"], [undefined]])
+		test(`a session an older connection reports late settles nothing (${instances.join(" to ") || "unnamed"})`, async () => {
+			const engine = legacyEngine(instances[0], { stopDrops: 1 });
+			const arrives = await engine.delayedSighting();
+			await engine.restart(instances.at(-1));
+			const first = engine.starting();
+			await engine.dispatched;
+			await arrives();
+			engine.failStart(dropped());
+			expect((await first).result).toBe("failed");
+			await expectHeld(engine);
+		});
 
 	test("a replacement met while the launch is still out is read once the launch is over", async () => {
 		const engine = legacyEngine("engine-1", { stopDeadlineMs: 20 });

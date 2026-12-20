@@ -1094,8 +1094,12 @@ export class CerastreamBackend implements StreamingBackend {
 	private helloInstance: string | undefined;
 	/** How many hellos arrived, to tell which connections overlapped. */
 	private hellos = 0;
-	/** Status frames, on any connection, in which the engine reported a session. */
+	/** Status frames in which the engine reported a session. */
 	private sessionSightings = 0;
+	/** `hellos` as each connection's own arrived, counting it. */
+	private readonly helloOrder = new WeakMap<CerastreamClient, number>();
+	/** The hello of the connection the last Start was written on. */
+	private startHello = 0;
 	private lastPolicyReloadRequested: string | undefined;
 
 	constructor(deps: Partial<CerastreamBackendDeps> = {}) {
@@ -1117,7 +1121,7 @@ export class CerastreamBackend implements StreamingBackend {
 				const client = await connect(options);
 				// Test doubles may omit the hello; it names nothing then.
 				this.noteHelloInstance(hellosBefore, client?.hello?.instance_id);
-				this.countSessionSightings(client);
+				this.countSessionSightings(client, hellosBefore);
 				return client;
 			},
 		};
@@ -1148,18 +1152,29 @@ export class CerastreamBackend implements StreamingBackend {
 	}
 
 	/**
-	 * How many status frames so far reported a session, whichever connection
-	 * read them: the runtime query, a Stop's own check or the live subscription.
-	 * A later count than the one taken when a Start was written means the engine
-	 * reported a session since then.
+	 * How many status frames so far reported a session, whichever reader asked:
+	 * the runtime query, a Stop's own check or the live subscription. A later
+	 * count than the one taken when a Start was written means the engine that
+	 * took it, or one after it, reported a session since then.
 	 */
 	engineSessionsSeen(): number {
 		return this.sessionSightings;
 	}
 
-	private countSessionSightings(client: CerastreamClient | undefined): void {
-		const subscribe = client?.subscribeEvents?.bind(client);
-		if (client === undefined || subscribe === undefined) return;
+	private countSessionSightings(
+		client: CerastreamClient | undefined,
+		hellosBefore: number,
+	): void {
+		if (client === undefined) return;
+		const order = this.hellos;
+		this.helloOrder.set(client, order);
+		const subscribe = client.subscribeEvents?.bind(client);
+		if (subscribe === undefined) return;
+		// A connection dialled before the Start's own had answered may belong to
+		// an engine that was gone when the Start was written, and its frames can
+		// still arrive afterwards. They say nothing about that Start.
+		const bearsOnLastStart = () =>
+			order === this.startHello || hellosBefore >= this.startHello;
 		client.subscribeEvents = (params, handler, options) =>
 			subscribe(
 				params,
@@ -1168,7 +1183,9 @@ export class CerastreamBackend implements StreamingBackend {
 					// contradicts itself is unknown, not a sighting.
 					if (
 						event.type === "status" &&
-						classifyRuntimeState(event.state, event.streaming) === "streaming"
+						classifyRuntimeState(event.state, event.streaming) ===
+							"streaming" &&
+						bearsOnLastStart()
 					)
 						this.sessionSightings += 1;
 					handler(event);
@@ -1579,6 +1596,7 @@ export class CerastreamBackend implements StreamingBackend {
 								if (this.startInFlight === inFlight)
 									this.startInFlight = undefined;
 							});
+							this.startHello = this.helloOrder.get(client) ?? this.startHello;
 							noteStartSent(startRequest, stoppedByBox, {
 								instance: client.hello.instance_id,
 								authority,
@@ -2685,8 +2703,12 @@ export class CerastreamBackend implements StreamingBackend {
 				status !== undefined &&
 				runtimeState === "streaming"
 			) {
-				// Lost since it answered: no session to adopt, and no answer either.
-				if (disconnected !== undefined) throw disconnected;
+				// Lost since it answered: no session to adopt and no current answer,
+				// but the engine may still run the stream it reported.
+				if (disconnected !== undefined) {
+					uncertainStatus();
+					throw disconnected;
+				}
 				beginCapabilitiesEpoch();
 				confirmEngineSchemaSession(
 					client,

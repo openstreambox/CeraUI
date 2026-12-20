@@ -265,9 +265,10 @@ export type StreamSessionOrchestratorDeps = {
 	 */
 	readonly latestEngineInstance?: () => string | undefined;
 	/**
-	 * How many status frames so far reported a session, on any connection. A
-	 * count past the one taken when a legacy Start was written means the engine
-	 * reported a session since: no owed Start can open one beside it.
+	 * How many status frames so far reported a session, leaving out those of
+	 * connections older than the last Start's. A count past the one taken when a
+	 * legacy Start was written means the engine reported a session since: no
+	 * owed Start can open one beside it.
 	 */
 	readonly engineSessionsSeen?: () => number;
 	/** The stream a Stop admitted now may write to. */
@@ -745,7 +746,8 @@ export function createStreamSessionOrchestrator(
 	 * written to may still open its session, so no Idle that engine reports
 	 * proves the device free. Each is set when the Start is written and outlives
 	 * its launch and every Stop; only its answer, a session the engine reports,
-	 * or a named engine other than the Start's peer ends it.
+	 * a named engine other than the Start's peer, or an engine process that
+	 * started after the Start was written ends it.
 	 */
 	const owedStarts = new Set<OwedStart>();
 	const sessionsSeen = () => deps.engineSessionsSeen?.() ?? 0;
@@ -2936,13 +2938,17 @@ export function createStreamSessionOrchestrator(
 			flight() !== undefined;
 		runtimeObservations++;
 		let runtimeState: EngineRuntimeState = "unknown";
+		let replaced = false;
 		// Asked again for every query: each one must come from an engine that
 		// started after the stream's marker was last dated.
-		const engineReplaced = async (): Promise<boolean> =>
-			unconfirmed &&
-			deps.silenceSettlesUnconfirmed !== undefined &&
-			(await deps.silenceSettlesUnconfirmed().catch(() => false)) &&
-			!superseded();
+		const engineReplaced = async (): Promise<boolean> => {
+			replaced =
+				unconfirmed &&
+				deps.silenceSettlesUnconfirmed !== undefined &&
+				(await deps.silenceSettlesUnconfirmed().catch(() => false)) &&
+				!superseded();
+			return replaced;
+		};
 		// Nothing observes here before the launch and its cleanup are over.
 		const failedBeforeStartWritten = (): boolean =>
 			unconfirmed && endedBeforeStartWritten() && !superseded();
@@ -3003,6 +3009,15 @@ export function createStreamSessionOrchestrator(
 				runtimeState = "idle";
 				break;
 			}
+			// The marker is dated right before every Start is written, so an engine
+			// process younger than it took none of them. An engine without an
+			// instance id shows its replacement only this way.
+			if (
+				runtimeState === "idle" &&
+				owedStarts.size > 0 &&
+				(replaced || (await engineReplaced()))
+			)
+				owedStarts.clear();
 		} finally {
 			runtimeObservations--;
 			if (currentObservation === ownsObservation)

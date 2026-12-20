@@ -4,6 +4,7 @@
  * the sender process are stubbed.
  */
 import { afterEach, beforeEach, expect, test } from "bun:test";
+import { existsSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -161,6 +162,19 @@ test("a Start whose own read reached the engine does not call it unreachable", a
 	await monitorCheck();
 	expect(h.view()).toMatchObject({ live: false, liveness: "idle" });
 	expect((await h.start()).result).toBe("started");
+});
+
+test("a stream reported on an empty boot is protected when its connection drops", async () => {
+	expect(h.view().liveness).toBe("idle");
+	h.engine.startExternal(4000);
+	const reading = h.session.reconcile();
+	await h.engine.probeDeadline;
+	h.engine.status(0, true);
+	h.engine.clients[0]?.disconnect(dropped());
+	await reading;
+
+	expect(existsSync(join(directory, "streaming"))).toBe(true);
+	expect(h.view()).toMatchObject({ live: false, liveness: "unknown" });
 });
 
 test("a stream whose connection drops as it answers is not adopted", async () => {
