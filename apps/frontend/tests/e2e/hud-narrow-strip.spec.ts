@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import type { Page, WebSocketRoute } from "@playwright/test";
 import { expect, test } from "./fixtures/index.js";
 import { ensureAuthenticated } from "./helpers/index.js";
@@ -36,15 +37,24 @@ const CASES: Case[] = [
 	{ locale: "es", width: 360, height: 844 },
 ];
 
+function unconfirmedWord(locale: string): string {
+	const file = new URL(`../../../../packages/i18n/messages/${locale}.json`, import.meta.url);
+	return JSON.parse(readFileSync(file, "utf8"))["hud.unconfirmed"];
+}
+
 /** Sub-pixel rounding. */
 const TOL = 1;
 
 type Box = { left: number; right: number; top: number; bottom: number; width: number };
 
+/** Client traffic while the box cannot confirm its stream ended. */
+type Unconfirmed = "idle" | "streaming" | "unknown";
+
 async function installSocket(
 	page: Page,
 	current: () => Form,
 	netif?: Record<string, { ip: string; tp: number; enabled: boolean }>,
+	unconfirmed: () => Unconfirmed | undefined = () => undefined,
 ) {
 	let route: WebSocketRoute | undefined;
 	let lastStatus: Record<string, unknown> | undefined;
@@ -52,9 +62,13 @@ async function installSocket(
 	let bufferActive = true;
 	const status = (frame: Record<string, unknown>) => {
 		const form = FORMS[current()];
+		const traffic = unconfirmed();
 		return {
 			...frame,
-			is_streaming: true,
+			is_streaming: traffic === undefined,
+			...(traffic === undefined
+				? {}
+				: { stream_lifecycle: "stop_failed", carrying: { state: traffic, startup: false } }),
 			engine_bitrate: { applied_kbps: form.applied },
 			...(netif ? { buffering: { active: bufferActive, spooled_bytes: 12 * 1024 * 1024 } } : {}),
 			linkTelemetry:
@@ -307,7 +321,8 @@ for (const c of CASES) {
 	test(`HUD strip keeps its four facts apart at ${name}`, async ({ page }, info) => {
 		test.skip(info.project.name !== "desktop");
 		let form: Form = "short";
-		const socket = await installSocket(page, () => form);
+		let unconfirmed: Unconfirmed | undefined;
+		const socket = await installSocket(page, () => form, undefined, () => unconfirmed);
 		await page.addInitScript((code: string) => {
 			localStorage.setItem("locale", JSON.stringify({ code }));
 		}, c.locale);
@@ -368,6 +383,28 @@ for (const c of CASES) {
 					`link badge ${JSON.stringify(badge)} is whole inside ${JSON.stringify(g.links)} (${at})`,
 				).toBe(true);
 			}
+		}
+
+		// A stream the box cannot confirm ended: the longer badge may cost link
+		// badges, but a link or the count still shows.
+		form = "short";
+		const leadBadge = strip.locator('[id$="-lifecycle"]');
+		const addon = strip.getByTestId("hud-traffic-addon");
+		for (const traffic of ["idle", "streaming", "unknown"] as const) {
+			unconfirmed = traffic;
+			socket.resend();
+			const at = `${name}, unconfirmed stream, client traffic ${traffic}`;
+			await expect(leadBadge, at).toContainText(unconfirmedWord(c.locale));
+			await expect(addon, at).toHaveCount(traffic === "idle" ? 0 : 1);
+			await expect
+				.poll(
+					async () => {
+						const g = await measure(page);
+						return g.badges.length + ((g.more?.width ?? 0) > 0 ? 1 : 0);
+					},
+					{ message: `a link badge or the link count shows (${at})` },
+				)
+				.toBeGreaterThan(0);
 		}
 	});
 }
