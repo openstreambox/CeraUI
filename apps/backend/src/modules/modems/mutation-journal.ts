@@ -16,6 +16,7 @@
 */
 
 import { writeFileAtomicSync } from "../../helpers/config-loader.ts";
+import { logger } from "../../helpers/logger.ts";
 
 /**
  * The DURABLE modem-mutation journal.
@@ -265,16 +266,58 @@ export async function readMutationEntry(
 	return parseEntry(raw, slotFile(stableKey));
 }
 
+/**
+ * A temp file of {@link commitMutationEntry}, or of the atomic write inside it.
+ * The first group holds the process id that made it.
+ */
+const COMMIT_TEMP_RE =
+	/^(?:[0-9a-f]{64}\.json\.(\d+)\.tmp|\.[0-9a-f]{64}\.json\.(\d+)\.tmp\.[0-9a-f-]{36}\.\d+\.tmp)$/;
+
+/**
+ * Remove the temp files a process killed inside a commit left behind. They were
+ * never renamed, so they are no record and nothing reads them. Only names a
+ * commit makes are touched, and never this process's own: one of those may be a
+ * commit in progress. A file that cannot be removed stays for the next start.
+ */
+export async function removeStaleCommitTemps(
+	names: readonly string[],
+	deps: MutationJournalDeps = activeDeps,
+): Promise<void> {
+	for (const name of names) {
+		const match = COMMIT_TEMP_RE.exec(name);
+		if (match === null) continue;
+		if ((match[1] ?? match[2]) === String(process.pid)) continue;
+		try {
+			await deps.fs.unlink(join(deps.dir, name));
+			logger.info("removed an unfinished modem mutation journal write", {
+				module: "modems",
+				file: name,
+			});
+		} catch (err) {
+			if ((err as NodeJS.ErrnoException | null)?.code === "ENOENT") continue;
+			logger.warn(
+				"an unfinished modem mutation journal write could not be removed",
+				{ module: "modems", file: name, err },
+			);
+		}
+	}
+}
+
 /** Inventory either reports each unreadable slot and continues, or the caller
- * throws to reject a partial census. Failure to list the directory still throws. */
+ * throws to reject a partial census. Failure to list the directory still throws.
+ * `onOther` is handed the names that are no journal slot. */
 export async function scanMutationEntries(
 	onUnreadable: (slot: string, readError?: unknown) => void,
 	deps: MutationJournalDeps = activeDeps,
+	onOther?: (name: string) => void,
 ): Promise<readonly ModemMutationEntry[]> {
 	const names = await deps.fs.listDir(deps.dir);
 	const entries: ModemMutationEntry[] = [];
 	for (const name of names) {
-		if (!name.endsWith(".json")) continue;
+		if (!name.endsWith(".json")) {
+			onOther?.(name);
+			continue;
+		}
 		let raw: string | undefined;
 		try {
 			raw = await deps.fs.readText(join(deps.dir, name));

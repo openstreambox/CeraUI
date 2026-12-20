@@ -9,7 +9,7 @@
  * means a device that never recovers.
  */
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as modemControl from "@ceralive/modem-control";
@@ -578,6 +578,45 @@ test("capture and recovery reject canonical collisions on distinct ports", async
 	const unit = mintLinkId("usb-serial:2c7c:fixture_ABC123");
 	expect(await captureModemUnitLinkId(KEY)).toBeUndefined();
 	expect(await captureModemState(KEY, undefined, unit)).toBeUndefined();
+});
+
+describe("temp files of a commit that was killed", () => {
+	const slot = "a".repeat(64);
+	const uuid = "0b8f5c1e-3c55-4a0e-9d5e-0123456789ab";
+	const other = process.pid + 1;
+
+	test("are removed at the start, and nothing else is", async () => {
+		await commitMutationEntry(seed("failed"));
+		const record = (await readdir(dir))[0] as string;
+		const keep = [
+			// This process's own: may be a commit in progress.
+			`${slot}.json.${process.pid}.tmp`,
+			`${slot}.json.tmp`,
+			`${slot}.json.${other}.tmp.bak`,
+			`notes.${other}.tmp`,
+		];
+		for (const name of [
+			`${slot}.json.${other}.tmp`,
+			`.${slot}.json.${other}.tmp.${uuid}.${other}.tmp`,
+			...keep,
+		])
+			await writeFile(join(dir, name), "{");
+		useDevice(present());
+		const summary = await initMutationRecovery();
+		expect(summary.unreadable).toBe(0);
+		expect((await readdir(dir)).sort()).toEqual([record, ...keep].sort());
+	});
+
+	test("one that cannot be removed does not hold up the replay", async () => {
+		await commitMutationEntry(seed("armed"));
+		// A directory of that name: unlink refuses it.
+		const stuck = `${slot}.json.${other}.tmp`;
+		await mkdir(join(dir, stuck));
+		useDevice(present());
+		const summary = await initMutationRecovery();
+		expect(summary).toMatchObject({ rolledBack: 1, unreadable: 0 });
+		expect(await readdir(dir)).toEqual([stuck]);
+	});
 });
 
 describe("crash-point replay — one test per journal state", () => {

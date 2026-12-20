@@ -53,6 +53,7 @@ import {
 	nextEntry,
 	readMutationEntry,
 	removeMutationEntry,
+	removeStaleCommitTemps,
 	scanMutationEntries,
 } from "./mutation-journal.ts";
 import {
@@ -242,7 +243,13 @@ export async function runMutationReplay(
 	try {
 		await settlePendingMutationRemovals();
 		for (const name of await listUnreadableSlots()) damaged.add(name);
-		const hints = await scanMutationEntries((name) => damaged.add(name));
+		const others: string[] = [];
+		const hints = await scanMutationEntries(
+			(name) => damaged.add(name),
+			undefined,
+			(name) => others.push(name),
+		);
+		await removeStaleCommitTemps(others);
 		for (const name of damaged) {
 			logger.error("modem mutation journal slot is unreadable; left in place", {
 				module: "modems",
