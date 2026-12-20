@@ -1092,9 +1092,8 @@ export class CerastreamBackend implements StreamingBackend {
 	private peerAuthority: boolean | undefined;
 	/** The instance id of the engine's most recent hello on any connection. */
 	private helloInstance: string | undefined;
-	/** Dials begun, and the latest of them whose hello arrived. */
-	private dials = 0;
-	private newestHelloDial = 0;
+	/** How many hellos arrived, to tell which connections overlapped. */
+	private hellos = 0;
 	/** Status frames, on any connection, in which the engine reported a session. */
 	private sessionSightings = 0;
 	private lastPolicyReloadRequested: string | undefined;
@@ -1114,10 +1113,10 @@ export class CerastreamBackend implements StreamingBackend {
 		this.deps = {
 			...merged,
 			connect: async (options) => {
-				const dial = ++this.dials;
+				const hellosBefore = this.hellos;
 				const client = await connect(options);
 				// Test doubles may omit the hello; it names nothing then.
-				this.noteHelloInstance(dial, client?.hello?.instance_id);
+				this.noteHelloInstance(hellosBefore, client?.hello?.instance_id);
 				this.countSessionSightings(client);
 				return client;
 			},
@@ -1125,15 +1124,18 @@ export class CerastreamBackend implements StreamingBackend {
 	}
 
 	/**
-	 * A hello that arrives after a later dial's may come from an engine that is
-	 * gone. If the two name different engines, neither is known to be the latest
-	 * until the next connection.
+	 * Of two engines named by overlapping connections, either may be the one
+	 * that is gone, whichever was dialled or answered first. Neither counts as
+	 * the latest until a connection begun later names it.
 	 */
-	private noteHelloInstance(dial: number, instance: string | undefined): void {
-		if (dial > this.newestHelloDial) {
-			this.newestHelloDial = dial;
-			this.helloInstance = instance;
-		} else if (instance !== this.helloInstance) this.helloInstance = undefined;
+	private noteHelloInstance(
+		hellosBefore: number,
+		instance: string | undefined,
+	): void {
+		const overlapped = this.hellos !== hellosBefore;
+		this.hellos++;
+		this.helloInstance =
+			overlapped && instance !== this.helloInstance ? undefined : instance;
 	}
 
 	/**
@@ -2457,6 +2459,7 @@ export class CerastreamBackend implements StreamingBackend {
 		let resampleTimer: ReturnType<typeof setTimeout> | undefined;
 		let acceptingEvents = true;
 		let adopted = false;
+		let disconnected: CerastreamConnectionError | undefined;
 		const probeEpoch = ++this.probeEpoch;
 		let adoptedEpoch = clientEpoch;
 		const ownsSession = () =>
@@ -2571,6 +2574,7 @@ export class CerastreamBackend implements StreamingBackend {
 						observe,
 						{
 							onDisconnect: (error) => {
+								disconnected = error;
 								// This session's answers came over the lost connection.
 								if (adopted && ownsSession()) this.runtimeEvidence = undefined;
 								if (
@@ -2681,6 +2685,8 @@ export class CerastreamBackend implements StreamingBackend {
 				status !== undefined &&
 				runtimeState === "streaming"
 			) {
+				// Lost since it answered: no session to adopt, and no answer either.
+				if (disconnected !== undefined) throw disconnected;
 				beginCapabilitiesEpoch();
 				confirmEngineSchemaSession(
 					client,

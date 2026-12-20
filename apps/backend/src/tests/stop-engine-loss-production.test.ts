@@ -71,7 +71,10 @@ async function running() {
 			await retirement;
 		},
 		/** Back up; every status subscription is told what the engine runs. */
-		comeBack: (state: "idle" | "streaming") => {
+		comeBack: (
+			state: "idle" | "streaming",
+			{ thenDrop = false }: { thenDrop?: boolean } = {},
+		) => {
 			Object.assign(deps, {
 				connect: async (...args: Parameters<typeof connect>) => {
 					const client = await connect(...args);
@@ -84,6 +87,7 @@ async function running() {
 							state,
 							streaming: state === "streaming",
 						});
+						if (thenDrop) h.engine.clients.at(-1)?.disconnect(dropped());
 						return subscription;
 					};
 					return client;
@@ -157,4 +161,23 @@ test("a Start whose own read reached the engine does not call it unreachable", a
 	await monitorCheck();
 	expect(h.view()).toMatchObject({ live: false, liveness: "idle" });
 	expect((await h.start()).result).toBe("started");
+});
+
+test("a stream whose connection drops as it answers is not adopted", async () => {
+	const engine = await running();
+	engine.goDown();
+	expect((await h.session.stop("operator")).result).toBe("stop_failed");
+
+	// The answer and the loss arrive together, before the read goes on.
+	engine.comeBack("streaming", { thenDrop: true });
+	await h.start();
+	engine.goDown();
+	expect(await h.start()).toMatchObject({
+		result: "failed",
+		failure: { code: "engine_unreachable" },
+	});
+
+	engine.comeBack("streaming");
+	expect((await h.start()).result).toBe("busy");
+	expect(h.view().launches).toBe(1);
 });

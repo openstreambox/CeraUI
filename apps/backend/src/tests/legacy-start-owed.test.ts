@@ -64,7 +64,9 @@ const legacyEngine = (
 	} = {},
 ) => {
 	let current = instance;
-	let helloGate: Promise<void> | undefined;
+	let helloGate:
+		| { readonly gate: Promise<void>; readonly from: string | undefined }
+		| undefined;
 	let streaming = false;
 	let stops = 0;
 	let observed: EngineRuntimeState = "idle";
@@ -83,10 +85,10 @@ const legacyEngine = (
 		touchStreamMarker: () => {},
 		onEngineUnreachable: () => {},
 		connect: async () => {
-			const id = current;
-			const gate = helloGate;
+			const delayed = helloGate;
 			helloGate = undefined;
-			await gate;
+			const id = delayed === undefined ? current : delayed.from;
+			await delayed?.gate;
 			return {
 				hello: {
 					schema_version: options.authority ? "0.25.0" : "0.1.0",
@@ -222,10 +224,10 @@ const legacyEngine = (
 			current = next;
 			await backend.reconcileRuntimeState().catch(() => {});
 		},
-		/** A probe whose hello, from the engine it reached now, arrives late. */
-		delayedHello: () => {
+		/** A probe whose hello, from the engine it reached, arrives late. */
+		delayedHello: (from = current) => {
 			const gate = Promise.withResolvers<void>();
-			helloGate = gate.promise;
+			helloGate = { gate: gate.promise, from };
 			const probe = backend.probeEngine();
 			return async () => {
 				gate.resolve();
@@ -527,6 +529,18 @@ describe("a late session of a lost Start", () => {
 		const other = engine.delayedHello();
 		await engine.restart("engine-2");
 		await other();
+		expect(backend.latestEngineInstance()).toBeUndefined();
+		await engine.restart("engine-2");
+		expect(backend.latestEngineInstance()).toBe("engine-2");
+	});
+
+	test("a later dial that reached the engine before names no replacement", async () => {
+		const { backend, ...engine } = legacyEngine("engine-2");
+		const successor = engine.delayedHello("engine-2");
+		const before = engine.delayedHello("engine-1");
+		await successor();
+		expect(backend.latestEngineInstance()).toBe("engine-2");
+		await before();
 		expect(backend.latestEngineInstance()).toBeUndefined();
 		await engine.restart("engine-2");
 		expect(backend.latestEngineInstance()).toBe("engine-2");
