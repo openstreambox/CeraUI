@@ -871,6 +871,10 @@ export const SUPPORT_LOG_TEMPLATES: readonly (readonly string[])[] = [
 		" from legacy pipeline/selected_video_input for the device-first source model",
 	],
 	[
+		'config.json: stored audio backend "',
+		'" is not offered; the engine default applies',
+	],
+	[
 		'config.json: stored balancer "adaptive" moved to the default "aimd" (one time)',
 	],
 	["config: background load failed"],

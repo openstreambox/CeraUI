@@ -4911,12 +4911,12 @@ test.each([
 			liveEngine();
 			getConfig().asrc = "micOld";
 			getConfig().audio_inputs = [entry("micOld", [1]), entry("Second", [2])];
-			getConfig().audio_backend = "alsa";
+			getConfig().audio_backend = "pipewire";
 			saveConfig();
 			expect(await start()).toMatchObject({ success: true });
 			await liveEdit("micOld", { mute: true, gain_db: -9, delay_ms: 120 });
 			expect(await pick("Third")).toMatchObject({ success: true });
-			getConfig().audio_backend = "pipewire";
+			getConfig().audio_backend = undefined;
 			saveConfig();
 			const saved = await disk();
 			await loseEngine();
@@ -4988,7 +4988,7 @@ test.each([
 						},
 						wire("Second", [2]),
 					),
-					backend: "alsa",
+					backend: "pipewire",
 				},
 			]);
 			if (stage === "preparing a scoped engine Start")
@@ -5283,7 +5283,7 @@ test("a single admitted microphone survives recycled addresses, cold adoption, a
 		await listPhysicalMics(["micOld", ORIGINAL_MIC]);
 		keepMarker();
 		getConfig().audio_inputs = undefined;
-		getConfig().audio_backend = "alsa";
+		getConfig().audio_backend = "pipewire";
 		saveConfig();
 		GATES["update admission"]?.();
 		const starting = start({ asrc: "micOld" });
@@ -5294,9 +5294,11 @@ test("a single admitted microphone survives recycled addresses, cold adoption, a
 			gate.resolve();
 		}
 		expect(await starting).toMatchObject({ success: true });
-		expect(launchedAudio()).toEqual([{ ...device("micNew"), backend: "alsa" }]);
+		expect(launchedAudio()).toEqual([
+			{ ...device("micNew"), backend: "pipewire" },
+		]);
 		expect(await pick("Third")).toMatchObject({ success: true });
-		getConfig().audio_backend = "pipewire";
+		getConfig().audio_backend = undefined;
 		saveConfig();
 		const saved = await disk();
 
@@ -5316,7 +5318,7 @@ test("a single admitted microphone survives recycled addresses, cold adoption, a
 			const launches = engine.startRequests.length;
 			expect((await restore()).result).toBe("recovered");
 			expect(launchedAudio().slice(launches)).toEqual([
-				{ ...device(next), backend: "alsa" },
+				{ ...device(next), backend: "pipewire" },
 			]);
 		}
 		expect(await disk()).toEqual(saved);

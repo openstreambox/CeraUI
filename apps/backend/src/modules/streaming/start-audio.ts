@@ -9,6 +9,7 @@ import {
 	NO_AUDIO_ID,
 	refreshBluetoothAudioDevices,
 } from "./audio.ts";
+import { dropUnofferedAudioBackend } from "./audio-backend.ts";
 import {
 	audioInputEngineId,
 	effectiveAudioInputs,
@@ -156,7 +157,9 @@ export function restoredStartAudio({
 			...(audio_inputs === undefined
 				? getConfig()
 				: { audio_inputs: audio_inputs ?? undefined }),
-			...recorded,
+			// A marker from an earlier build may record a backend this release
+			// does not offer; that one is left to the saved setting.
+			...dropUnofferedAudioBackend(recorded),
 			...(audio_silenced ? { asrc: NO_AUDIO_ID } : {}),
 		},
 		// An older marker cannot attest to whoever now occupies its address.

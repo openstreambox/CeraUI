@@ -68,10 +68,9 @@ export function isAudioBackendOffered(backend: AudioBackend): boolean {
  * The engine's capability block narrowed to the offered backends. `active`
  * stays verbatim: it reports what the engine runs, not what may be chosen.
  */
-export function offeredAudioBackendCapability<
-	T extends AudioBackendCapability | undefined,
->(capability: T): T {
-	if (capability === undefined) return capability;
+export function offeredAudioBackendCapability(
+	capability: AudioBackendCapability,
+): { supported: AudioBackend[]; active: AudioBackend } {
 	return {
 		...capability,
 		supported: capability.supported.filter(isAudioBackendOffered),
@@ -79,20 +78,23 @@ export function offeredAudioBackendCapability<
 }
 
 /**
- * A stored backend this release does not offer is dropped on load, so the
- * engine gets no backend key and runs its own default. The next save writes
- * the file without it. Pure: returns the input when nothing changes.
+ * A stored backend this release does not offer is dropped, so the engine gets
+ * no backend key and runs its own default (or a saved setting applies). Used
+ * on config load and on a restored marker. Pure: returns the input when
+ * nothing changes.
  */
 export function dropUnofferedAudioBackend<
 	T extends { audio_backend?: AudioBackend | undefined },
->(config: T): T {
+>(
+	config: T,
+): Omit<T, "audio_backend"> & { audio_backend?: AudioBackend | undefined } {
 	if (
 		config.audio_backend === undefined ||
 		isAudioBackendOffered(config.audio_backend)
 	)
 		return config;
 	const { audio_backend: _dropped, ...rest } = config;
-	return rest as T;
+	return rest;
 }
 
 export function isAudioBackendSupported(

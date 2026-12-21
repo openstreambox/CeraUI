@@ -53,7 +53,14 @@ import {
 	setStreamingState,
 	stopMockService,
 } from "../mocks/mock-service.ts";
-import { getConfig } from "../modules/config.ts";
+import {
+	getConfig,
+	getConfigFilePath,
+	loadConfig,
+	saveConfig,
+	setConfigFilePath,
+} from "../modules/config.ts";
+import type { ArmedStreamConfig } from "../modules/streaming/armed-stream-marker.ts";
 import {
 	AUDIO_BACKEND_UNSUPPORTED_ERROR,
 	dropUnofferedAudioBackend,
@@ -72,6 +79,7 @@ import {
 	initPipelines,
 	setMockHardware,
 } from "../modules/streaming/pipelines.ts";
+import { restoredStartAudio } from "../modules/streaming/start-audio.ts";
 import { updateStatus } from "../modules/streaming/streaming.ts";
 import type { StreamRunOptions } from "../modules/streaming/streaming-backend.ts";
 import {
@@ -326,7 +334,6 @@ describe("offered backends — PipeWire only in this release", () => {
 				active: "alsa",
 			}),
 		).toEqual({ supported: ["pipewire"], active: "alsa" });
-		expect(offeredAudioBackendCapability(undefined)).toBeUndefined();
 	});
 
 	test("a stored alsa is dropped on load, so the engine default applies", () => {
@@ -342,6 +349,71 @@ describe("offered backends — PipeWire only in this release", () => {
 		const none: RuntimeConfig = { max_br: 5000 };
 		expect(dropUnofferedAudioBackend(piped)).toBe(piped);
 		expect(dropUnofferedAudioBackend(none)).toBe(none);
+	});
+});
+
+describe("an ALSA selection from an earlier build does not take effect", () => {
+	let tempDir: string;
+	let priorPath: string;
+
+	beforeEach(() => {
+		tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "audio-backend-load-"));
+		priorPath = getConfigFilePath();
+	});
+
+	afterEach(async () => {
+		setConfigFilePath(priorPath);
+		await loadConfig();
+		fs.rmSync(tempDir, { recursive: true, force: true });
+	});
+
+	test("loadConfig drops a stored alsa and the next save leaves it out", async () => {
+		const file = path.join(tempDir, "config.json");
+		fs.writeFileSync(
+			file,
+			JSON.stringify({ max_br: 5000, audio_backend: "alsa" }),
+		);
+		setConfigFilePath(file);
+
+		await loadConfig();
+		expect(getConfig().audio_backend).toBeUndefined();
+		expect(getConfig().max_br).toBe(5000);
+
+		saveConfig();
+		const written = JSON.parse(fs.readFileSync(file, "utf8"));
+		expect(written).not.toHaveProperty("audio_backend");
+		expect(written.max_br).toBe(5000);
+	});
+
+	test("a restored marker that recorded alsa starts with the saved backend", async () => {
+		setConfigFilePath(path.join(tempDir, "config.json"));
+		await loadConfig();
+		const marker = {
+			audio_inputs: null,
+			audio_backend: "alsa",
+		} as ArmedStreamConfig;
+
+		getConfig().audio_backend = undefined;
+		expect(restoredStartAudio(marker).config.audio_backend).toBeUndefined();
+
+		// An older marker without the mix falls back to the saved settings.
+		const { audio_inputs: _older, ...olderMarker } = marker;
+		getConfig().audio_backend = "pipewire";
+		expect(
+			restoredStartAudio(olderMarker as ArmedStreamConfig).config.audio_backend,
+		).toBe("pipewire");
+	});
+
+	test("a restored marker that recorded pipewire keeps it", async () => {
+		setConfigFilePath(path.join(tempDir, "config.json"));
+		await loadConfig();
+		getConfig().audio_backend = undefined;
+		expect(
+			restoredStartAudio({
+				audio_inputs: null,
+				audio_backend: "pipewire",
+			} as ArmedStreamConfig).config.audio_backend,
+		).toBe("pipewire");
 	});
 });
 
