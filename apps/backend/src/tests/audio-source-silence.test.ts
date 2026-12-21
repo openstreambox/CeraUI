@@ -16,6 +16,7 @@ import type { StatusEvent } from "@ceraui/cerastream";
 import {
 	defaultArmedStreamMarkerDeps,
 	pinLaunchedAudio,
+	pinnedLaunchedAudio,
 } from "../modules/streaming/armed-stream-marker.ts";
 import {
 	AUDIO_SOURCE_SILENCE_HOLD_MS,
@@ -471,10 +472,14 @@ describe("a silence the operator chose", () => {
 		};
 		return {
 			...h,
+			emit: async (rest?: Partial<StatusEvent>) => emit(frame(rest)),
 			holdAnswer: () => {
 				const answer = Promise.withResolvers<void>();
 				held = answer.promise;
 				return answer;
+			},
+			answerAtOnce: () => {
+				held = undefined;
 			},
 			choose: (audio_input_id: string) =>
 				engine.backend.switchAudio({ audio_input_id, mode: "manual" }),
@@ -555,6 +560,92 @@ describe("a silence the operator chose", () => {
 		await choice;
 		await h.report({ ...unnamed, session_seq: 2 });
 		expect(h.shown).toHaveLength(1);
+	});
+
+	test("an answer after the stream was replaced changes nothing, even unnumbered at the choice", async () => {
+		marker(undefined, false).remove();
+		pinLaunchedAudio({ asrc: "usb" });
+		const unnamed = { attempt_id: undefined };
+		const h = await adopted(unnamed);
+		const answer = h.holdAnswer();
+		const choice = h.choose("silence");
+		await h.emit({ ...unnamed, session_seq: 1, ...healthy });
+		await h.emit({ ...unnamed, session_seq: 2, ...healthy });
+		answer.resolve();
+		await choice;
+		expect(pinnedLaunchedAudio()?.audio_silenced).toBeUndefined();
+		await h.report({ ...unnamed, session_seq: 2 });
+		expect(h.shown).toHaveLength(1);
+	});
+
+	test("an earlier answer does not undo a later choice", async () => {
+		marker(undefined, false).remove();
+		const h = await adopted();
+		const answer = h.holdAnswer();
+		const silence = h.choose("silence");
+		h.answerAtOnce();
+		await h.choose("hw:1");
+		answer.resolve();
+		await silence;
+		await h.report();
+		expect(h.shown).toHaveLength(1);
+	});
+
+	test.each([
+		["unnumbered", undefined],
+		["numbered the same again", 1],
+	])("ends with its stream when the next one is %s", async (...args) => {
+		const [, session_seq] = args;
+		marker(undefined, false).remove();
+		const unnamed = { attempt_id: undefined, session_seq };
+		const h = await adopted(unnamed);
+		await h.choose("silence");
+		await h.report(unnamed);
+		expect(h.shown).toEqual([]);
+		await h.emit({ ...unnamed, state: "idle", streaming: false });
+		await h.report(unnamed);
+		expect(h.shown).toHaveLength(1);
+	});
+
+	test("holds while a frame of the same stream leaves out its id", async () => {
+		marker(undefined, false).remove();
+		const h = await adopted({ session_seq: 1 });
+		await h.choose("silence");
+		await h.report({ attempt_id: undefined, session_seq: 1 });
+		expect(h.shown).toEqual([]);
+	});
+
+	test("a notice ends when an unnumbered stream with a new id follows", async () => {
+		marker(undefined, false).remove();
+		const h = await adopted();
+		await h.report();
+		expect(h.shown).toHaveLength(1);
+		await h.emit({ attempt_id: OTHER, audio_silenced: undefined });
+		expect(h.removed).toEqual([NOTICE]);
+	});
+
+	test("the launch speaks only for the stream it started", async () => {
+		const h = harness();
+		const engine = evidenceHarness();
+		onTestFinished(engine.dispose);
+		const report = async (rest: Partial<StatusEvent>) => {
+			for (let i = 0; i < 2; i += 1) {
+				engine.backend.handleEvent(frame({ attempt_id: undefined, ...rest }));
+				await flushEvidence();
+				await Bun.sleep(0);
+				h.advance(AUDIO_SOURCE_SILENCE_HOLD_MS);
+			}
+		};
+		pinLaunchedAudio({ asrc: "usb", audio_silenced: true });
+		await report({ session_seq: 1 });
+		expect(h.shown).toEqual([]);
+		await report({ session_seq: 2, ...healthy });
+		await report({ session_seq: 2 });
+		expect(h.shown).toHaveLength(1);
+		pinLaunchedAudio({ asrc: "usb", audio_silenced: true });
+		await report({ session_seq: 3 });
+		expect(h.shown).toHaveLength(1);
+		expect(h.removed).toEqual([NOTICE]);
 	});
 
 	test("is read from this process's own launch", async () => {

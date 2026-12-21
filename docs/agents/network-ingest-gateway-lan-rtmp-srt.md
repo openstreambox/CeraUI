@@ -110,10 +110,11 @@ minute after, or while the reconnect window names an input. With automatic recon
   line read showed it empty (and then resumes on the publisher's return like any
   `no_input` end); when the last line showed a publisher it ends as a failed start;
 - a publisher that is back under a stream that still stands still (it returned before
-  the Stop) gets one supervised restart, at most once per session and not within 30 s of
-  the stream's start. It comes 2 s after the return on RTMP and 5 s on SRT
-  (`RETURN_GRACE_MS`): the engine's SRT reader connects again by itself, may wait for the
-  next keyframe, and reports its frames every 2 s;
+  the Stop) gets one supervised restart, at most once per publisher session and at least
+  30 s after the previous supervised restart (`RESTART_FLOOR_MS`; the first one is not
+  held back from the stream's start). It comes once the stall is confirmed (3 s) and 2 s
+  after the return on RTMP or 5 s on SRT (`RETURN_GRACE_MS`): the engine's SRT reader
+  connects again by itself, may wait for the next keyframe, and reports its frames every 2 s;
 - after a `no_input` end the publisher's return opens a new window, for up to 30 min;
 - a Start with nothing publishing fails in the engine once and then waits in the same
   window (`streaming.start` answers `waiting_for_input`). A window that is already

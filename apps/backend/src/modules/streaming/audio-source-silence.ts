@@ -44,6 +44,7 @@ let silentSince: number | undefined;
 let standing = false;
 /** The stream the state belongs to, and the last capture state it reported. */
 let sessionSeq: number | undefined;
+let stream: number | undefined;
 let captureState: CaptureStatus["state"] | undefined;
 
 function clear(): void {
@@ -56,6 +57,7 @@ function clear(): void {
 function reset(): void {
 	clear();
 	sessionSeq = undefined;
+	stream = undefined;
 	captureState = undefined;
 }
 
@@ -77,15 +79,22 @@ export function noteAudioSourceStatus(
 	{
 		capture,
 		silenceChosen = false,
+		stream: next,
 	}: {
 		readonly capture?: CaptureStatus["state"] | undefined;
 		/** The operator switched this stream to silence. */
 		readonly silenceChosen?: boolean;
+		/** Which stream the caller reads; a change starts over, numbered or not. */
+		readonly stream?: number;
 	} = {},
 ): void {
 	if (audio === undefined) {
 		reset();
 		return;
+	}
+	if (next !== undefined && next !== stream) {
+		if (stream !== undefined) reset();
+		stream = next;
 	}
 	if (audio.session_seq !== undefined && audio.session_seq !== sessionSeq) {
 		// The first number seen names the stream already being read.
