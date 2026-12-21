@@ -42,6 +42,7 @@ import {
 	announceConfigSave,
 	announceConfigSaved,
 } from "./config-save-listeners.ts";
+import { dropUnofferedAudioBackend } from "./streaming/audio-backend.ts";
 import { getSshPasswordHash, setSshPasswordHash } from "./system/ssh.ts";
 
 /**
@@ -92,7 +93,11 @@ export async function loadConfig() {
 		{ parsed: raw },
 	);
 	const loaded = dropEmptySshPassword(coerceLegacySource(result.data));
-	config = migrateAdaptiveBalancer(loaded);
+	config = dropUnofferedAudioBackend(migrateAdaptiveBalancer(loaded));
+	if (loaded.audio_backend !== config.audio_backend)
+		logger.info(
+			`config.json: stored audio backend "${loaded.audio_backend}" is not offered; the engine default applies`,
+		);
 	authorityFailure = undefined;
 	// Write a moved balancer back at once, so the file says what the device
 	// sends. Only the two balancer keys change in the file as it was read:

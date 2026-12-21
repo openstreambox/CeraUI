@@ -50,6 +50,51 @@ export interface AudioBackendCapability {
 	active: AudioBackend;
 }
 
+/**
+ * The backends this release offers. The engine may build more arms than this:
+ * its ALSA arm cannot open a capture PCM while the PipeWire daemon holds it,
+ * and the daemon keeps every capture node it has opened (the idle level meter
+ * opens them between sessions). An ALSA start after any idle period therefore
+ * finds the card busy and fails. Until the two can hand a card over, only
+ * PipeWire is offered or accepted, whatever the engine advertises.
+ */
+export const OFFERED_AUDIO_BACKENDS: readonly AudioBackend[] = ["pipewire"];
+
+export function isAudioBackendOffered(backend: AudioBackend): boolean {
+	return OFFERED_AUDIO_BACKENDS.includes(backend);
+}
+
+/**
+ * The engine's capability block narrowed to the offered backends. `active`
+ * stays verbatim: it reports what the engine runs, not what may be chosen.
+ */
+export function offeredAudioBackendCapability<
+	T extends AudioBackendCapability | undefined,
+>(capability: T): T {
+	if (capability === undefined) return capability;
+	return {
+		...capability,
+		supported: capability.supported.filter(isAudioBackendOffered),
+	};
+}
+
+/**
+ * A stored backend this release does not offer is dropped on load, so the
+ * engine gets no backend key and runs its own default. The next save writes
+ * the file without it. Pure: returns the input when nothing changes.
+ */
+export function dropUnofferedAudioBackend<
+	T extends { audio_backend?: AudioBackend | undefined },
+>(config: T): T {
+	if (
+		config.audio_backend === undefined ||
+		isAudioBackendOffered(config.audio_backend)
+	)
+		return config;
+	const { audio_backend: _dropped, ...rest } = config;
+	return rest as T;
+}
+
 export function isAudioBackendSupported(
 	backend: AudioBackend,
 	capability: AudioBackendCapability | undefined,

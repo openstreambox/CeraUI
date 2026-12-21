@@ -51,6 +51,7 @@ import {
 	normalizeFramerateToRung,
 } from "@ceraui/rpc/schemas";
 import { logger as defaultLogger } from "../../helpers/logger.ts";
+import { offeredAudioBackendCapability } from "./audio-backend.ts";
 import {
 	closeEngineControl,
 	isEngineControlLoss,
@@ -574,6 +575,14 @@ async function resolveCapabilities(
 					rawCaps.encoder.bitrate_range,
 				),
 			},
+			// Offer only the backends this release supports (audio-backend.ts).
+			...(rawCaps.audio_backends !== undefined
+				? {
+						audio_backends: offeredAudioBackendCapability(
+							rawCaps.audio_backends,
+						),
+					}
+				: {}),
 		};
 		const resolvedModes = await resolveDeviceModes(deps);
 		if (!ownsRead()) return retainedCapabilities();

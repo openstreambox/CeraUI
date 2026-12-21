@@ -56,9 +56,14 @@ import {
 import { getConfig } from "../modules/config.ts";
 import {
 	AUDIO_BACKEND_UNSUPPORTED_ERROR,
+	dropUnofferedAudioBackend,
 	isAudioBackendSupported,
+	offeredAudioBackendCapability,
 } from "../modules/streaming/audio-backend.ts";
-import { clearCapabilitiesCache } from "../modules/streaming/capabilities.ts";
+import {
+	clearCapabilitiesCache,
+	getLastCapabilities,
+} from "../modules/streaming/capabilities.ts";
 import {
 	CerastreamBackend,
 	type CerastreamBackendDeps,
@@ -313,6 +318,33 @@ describe("isAudioBackendSupported — fail-closed on absent evidence", () => {
 	});
 });
 
+describe("offered backends — PipeWire only in this release", () => {
+	test("an advertised ALSA arm is not offered; active stays verbatim", () => {
+		expect(
+			offeredAudioBackendCapability({
+				supported: ["alsa", "pipewire"],
+				active: "alsa",
+			}),
+		).toEqual({ supported: ["pipewire"], active: "alsa" });
+		expect(offeredAudioBackendCapability(undefined)).toBeUndefined();
+	});
+
+	test("a stored alsa is dropped on load, so the engine default applies", () => {
+		const loaded: RuntimeConfig = { max_br: 5000, audio_backend: "alsa" };
+		const out = dropUnofferedAudioBackend(loaded);
+		expect(out).toEqual({ max_br: 5000 });
+		expect(out).not.toHaveProperty("audio_backend");
+		expect(loaded.audio_backend).toBe("alsa");
+	});
+
+	test("a stored pipewire or no backend passes through unchanged", () => {
+		const piped: RuntimeConfig = { audio_backend: "pipewire" };
+		const none: RuntimeConfig = { max_br: 5000 };
+		expect(dropUnofferedAudioBackend(piped)).toBe(piped);
+		expect(dropUnofferedAudioBackend(none)).toBe(none);
+	});
+});
+
 describe("config.json round-trip", () => {
 	let tempDir: string;
 	let configPath: string;
@@ -518,6 +550,22 @@ describe("streaming.setConfig / getConfig — capability-gated audio backend", (
 		);
 		expect(result.success).toBe(false);
 		expect(getConfig().max_br).toBe(priorMaxBr);
+	});
+
+	test("alsa is refused and not offered even when the engine advertises it", async () => {
+		await useCaps({ supported: ["alsa", "pipewire"], active: "pipewire" });
+		expect(getLastCapabilities()?.audio_backends).toEqual({
+			supported: ["pipewire"],
+			active: "pipewire",
+		});
+		const result = await call(
+			setConfigProcedure,
+			{ audio_backend: "alsa" },
+			{ context: makeContext() },
+		);
+		expect(result.success).toBe(false);
+		expect(result.error).toBe(AUDIO_BACKEND_UNSUPPORTED_ERROR);
+		expect(getConfig().audio_backend).toBeUndefined();
 	});
 
 	test("a save that never mentions the backend is not gated at all", async () => {

@@ -748,7 +748,7 @@ describe("two overlapping apply-now saves", () => {
 		// admission, and only then does A continue.
 		const first = call(
 			setConfigProcedure,
-			{ resolution: "2160p", audio_backend: "alsa", apply_now: true },
+			{ resolution: "2160p", audio_backend: "pipewire", apply_now: true },
 			{ context: makeContext() },
 		);
 		await bluetoothAsked;
@@ -773,7 +773,7 @@ describe("two overlapping apply-now saves", () => {
 		const secondResult = await second;
 		expect(secondResult.configChange?.result).toBe("applied");
 		expect(getConfig().resolution).toBe("720p");
-		expect(getConfig().audio_backend).toBe("alsa");
+		expect(getConfig().audio_backend).toBe("pipewire");
 		expect(getStagedConfigChange()).toBeUndefined();
 		expect(readInflightMarker()).toBeUndefined();
 	});
