@@ -653,8 +653,8 @@ and rearms restoration) and stream restoration is disarmed. When the stream read
 network input (pipeline `rtmp` or `srt`) and its camera or encoder goes away,
 `network-input-recovery.ts` stops the engine into this window as soon as the stream's
 frames stand still, the leg on air is the network input and the gateway's log shows
-the publisher gone (the engine never reads a returning publisher on its own, and
-retrying against an empty input floods the gateway's journal). The window then names
+the publisher gone (the engine's RTMP reader never reads a returning publisher on its
+own, and its SRT reader, retrying against an empty input, floods the gateway's journal). The window then names
 the input (`stream_reconnect.input`), tries again when the publisher returns and
 otherwise once every 30 s, and ends as `no_input` with that input, not the links. After
 that end it starts again by itself when the publisher returns (`resumes`, for up to
