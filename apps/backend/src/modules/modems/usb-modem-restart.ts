@@ -283,34 +283,39 @@ async function deviceAtTarget(
 }
 
 /**
- * Whether the failed give-back looks like the measured restart path. The kernel
- * sets `authorized` before it configures the device; an FM350 does not answer
- * that configuration, so the write ends in ETIMEDOUT on a device that is
- * authorised and has no configuration, and the module then reboots itself. A
- * module that stays hung reads the same, so this expects the reboot and does
- * not prove it. The device is identified before and after its state is read:
- * those are separate reads, and a replacement in between would answer for it.
- * Anything else, an unreadable or different device included, stays a failure.
+ * What a failed give-back left. "unconfigured" looks like the measured restart
+ * path: the kernel sets `authorized` before it configures the device; an FM350
+ * does not answer that configuration, so the write ends in ETIMEDOUT on a
+ * device that is authorised and has no configuration, and the module then
+ * reboots itself. A module that stays hung reads the same, so this expects the
+ * reboot and does not prove it. The device is identified before and after its
+ * state is read: those are separate reads, and a replacement in between would
+ * answer for it. Anything else, an unreadable device included, stays a failure.
  */
-async function gaveBackUnconfigured(
+async function failedGiveBack(
 	target: UsbRestartTarget,
 	error: unknown,
 	deps: UsbRestartDeps,
-): Promise<boolean> {
+): Promise<"unconfigured" | "failed" | "replaced"> {
+	const before = await deviceAtTarget(target, deps);
+	if (before === "replaced") return "replaced";
 	if ((error as NodeJS.ErrnoException | null)?.code !== "ETIMEDOUT")
-		return false;
+		return "failed";
+	const read = async (name: string) =>
+		(await deps.readFile(join(target.usbDir, name))).trim();
+	let unconfigured = false;
 	try {
-		if ((await deviceAtTarget(target, deps)) !== "same") return false;
-		const read = async (name: string) =>
-			(await deps.readFile(join(target.usbDir, name))).trim();
-		return (
+		unconfigured =
 			(await read("authorized")) === "1" &&
-			(await read("bConfigurationValue")) === "" &&
-			(await deviceAtTarget(target, deps)) === "same"
-		);
+			(await read("bConfigurationValue")) === "";
 	} catch {
-		return false;
+		// Unreadable state proves nothing.
 	}
+	const after = await deviceAtTarget(target, deps);
+	if (after === "replaced") return "replaced";
+	return unconfigured && before === "same" && after === "same"
+		? "unconfigured"
+		: "failed";
 }
 
 /**
@@ -331,7 +336,9 @@ async function writeAuthorized(
 			await deps.writeFile(path, value);
 			return "written";
 		} catch (error) {
-			if (value === "1" && (await gaveBackUnconfigured(target, error, deps))) {
+			const giveBack =
+				value === "1" ? await failedGiveBack(target, error, deps) : "failed";
+			if (giveBack === "unconfigured") {
 				logger.info(
 					"usb modem restart: modem reads authorised but not configured, its own restart is expected",
 					{ stable_key: target.stableKey },
@@ -341,6 +348,8 @@ async function writeAuthorized(
 			logger.error(`usb modem restart: writing authorized=${value} failed`, {
 				error,
 			});
+			// Seen once is enough: a later unreadable look does not undo it.
+			if (giveBack === "replaced") return "replaced";
 			if (attempt + 1 < attempts) await deps.sleep(1_000);
 			if (value === "1" && (await deviceAtTarget(target, deps)) === "replaced")
 				return "replaced";

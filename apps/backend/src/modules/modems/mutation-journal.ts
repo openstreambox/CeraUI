@@ -274,6 +274,9 @@ export async function readMutationEntry(
 const COMMIT_TEMP_RE =
 	/^(?:[0-9a-f]{64}\.json\.([1-9]\d*)\.tmp|\.[0-9a-f]{64}\.json\.([1-9]\d*)\.tmp\.[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.\2\.tmp)$/;
 
+/** Process ids on 64-bit Linux stay below this, whatever `pid_max` is set to. */
+const PID_LIMIT = 4_194_304;
+
 /**
  * Remove the temp files a process killed inside a commit left behind. They were
  * never renamed, so they are no record and nothing reads them. Only names a
@@ -287,7 +290,8 @@ export async function removeStaleCommitTemps(
 	for (const name of names) {
 		const match = COMMIT_TEMP_RE.exec(name);
 		if (match === null) continue;
-		if ((match[1] ?? match[2]) === String(process.pid)) continue;
+		const pid = Number(match[1] ?? match[2]);
+		if (pid >= PID_LIMIT || pid === process.pid) continue;
 		try {
 			await deps.fs.unlink(join(deps.dir, name));
 			logger.info("removed an unfinished modem mutation journal write", {

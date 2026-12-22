@@ -446,7 +446,10 @@ describe("a silence the operator chose", () => {
 		return { remove: () => (contents = undefined) };
 	}
 	/** A fresh backend process finds the stream the engine still runs. */
-	async function adopted(first?: Partial<StatusEvent>) {
+	async function adopted(
+		first?: Partial<StatusEvent>,
+		...sameRead: Partial<StatusEvent>[]
+	) {
 		const h = harness();
 		const engine = evidenceHarness(false, { schemaVersion: "0.28.0" });
 		onTestFinished(engine.dispose);
@@ -454,7 +457,7 @@ describe("a silence the operator chose", () => {
 		await engine.probeSubscribed;
 		const peer = engine.clients.at(-1);
 		if (peer === undefined) throw new Error("no engine connection");
-		peer.emit(frame(first));
+		for (const rest of [first, ...sameRead]) peer.emit(frame(rest));
 		expect(await adopting).toBe("streaming");
 		let held: Promise<void> | undefined;
 		Object.assign(peer.client, {
@@ -655,6 +658,53 @@ describe("a silence the operator chose", () => {
 		marker(ATTEMPT, true);
 		const h = await adopted({ session_seq: 1 });
 		await h.report({ attempt_id: undefined, session_seq: 1 });
+		expect(h.shown).toEqual([]);
+	});
+
+	const NAMED = { session_seq: 1, audio_launch: undefined };
+	const BARE = { ...NAMED, attempt_id: undefined };
+
+	test.each([
+		["only an earlier frame of the first read", [NAMED, BARE], BARE],
+		["only a frame after the adoption", [BARE], NAMED],
+	])("a launch record holds when %s names its stream", async (...args) => {
+		const [, read, next] = args;
+		marker(ATTEMPT, true, "boot", "No audio");
+		const h = await adopted(...read);
+		await h.report(next);
+		expect(h.shown).toEqual([]);
+		expect(h.audioOff()).toBe(true);
+	});
+
+	test("a launch record is not taken over by a second stream in the first read", async () => {
+		marker(ATTEMPT, true, "boot", "No audio");
+		const next = { ...BARE, session_seq: 2 };
+		const h = await adopted(NAMED, next);
+		await h.report(next);
+		expect(h.shown).toHaveLength(1);
+		expect(h.audioOff()).toBeUndefined();
+	});
+
+	test("an open capture transition of the stream before does not unname the next", async () => {
+		marker(OTHER, true);
+		const active_encode: StatusEvent["active_encode"] = {
+			codec: "h265",
+			resolution: "1920x1080",
+			framerate: 30,
+			capture: {
+				state: "normal",
+				live_inputs: ["hdmi"],
+				degraded_inputs: [],
+				failover_rate_policy: "retime",
+				transition: { kind: "suspending", since_ms: 1 },
+			},
+		};
+		const h = await adopted(
+			{ session_seq: 1, active_encode },
+			{ attempt_id: OTHER, session_seq: 2, active_encode: undefined },
+			{ ...BARE, session_seq: 2, active_encode: undefined },
+		);
+		await h.report({ ...BARE, session_seq: 2 });
 		expect(h.shown).toEqual([]);
 	});
 

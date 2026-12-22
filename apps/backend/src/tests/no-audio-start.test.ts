@@ -2018,6 +2018,23 @@ test("live audio delay reattaches to the launch audio recorded for the same stre
 	});
 });
 
+test("a frame without an id keeps the launch audio of the adopted stream it continues", async () => {
+	authorityEngine();
+	await running("No audio", "mix");
+	const numbered = { ...playingDelaySnapshot, session_seq: 1 };
+	await restartBackend(numbered);
+	const { stream_id: _id, ...bare } = numbered;
+	const report = (event: StatusFrame) => engine.clients.at(-1)?.emit(event);
+
+	report(bare);
+	expect(await offActive()).toEqual({ snapshot: true, pulled: true });
+	report({ ...bare, stream_id: STREAM_Y });
+	expect(await offActive()).toEqual({ snapshot: undefined, pulled: undefined });
+	report(numbered);
+	report({ ...bare, session_seq: 2 });
+	expect(await offActive()).toEqual({ snapshot: undefined, pulled: undefined });
+});
+
 test("live audio delay rejects an adopted producing stream that owns no matching launch record", async () => {
 	authorityEngine(undefined, () => ({
 		...playingDelaySnapshot,

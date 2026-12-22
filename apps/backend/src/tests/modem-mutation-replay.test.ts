@@ -602,6 +602,11 @@ describe("temp files of a commit that was killed", () => {
 			`.${slot}.json.${other}.tmp.${uuid.replace("-9d5e", "-7d5e")}.${other}.tmp`,
 			`.${slot}.json.0${other}.tmp.${uuid}.0${other}.tmp`,
 			`${slot}.json.0${other}.tmp`,
+			// No process has these ids.
+			...["4194304", "9".repeat(40)].flatMap((pid) => [
+				`${slot}.json.${pid}.tmp`,
+				`.${slot}.json.${pid}.tmp.${uuid}.${pid}.tmp`,
+			]),
 		];
 		for (const name of [
 			`${slot}.json.${other}.tmp`,

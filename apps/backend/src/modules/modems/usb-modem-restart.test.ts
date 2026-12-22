@@ -282,6 +282,26 @@ describe("a give-back the module did not answer", () => {
 		},
 	);
 
+	test("a device seen replaced is not written to when the next look fails", async () => {
+		const h = replacedAfterRead("bConfigurationValue");
+		let waited = false;
+		const deps = {
+			...h.deps,
+			sleep: async (ms: number) => {
+				if (ms === 1_000) waited = true;
+			},
+			readFile: async (path: string) => {
+				if (waited) throw new Error("EIO");
+				return h.deps.readFile(path);
+			},
+		};
+		expect(await restartUsbModem(TARGET, "attach-apn", deps)).toEqual({
+			kind: "failed",
+		});
+		expect(h.failWrites["1"]).toBe(1);
+		expect(h.writes).toEqual([[`${USB}/authorized`, "0"]]);
+	});
+
 	test("a device replaced before the second give-back is not written to, whatever the error", async () => {
 		const errors = spyOn(logger, "error");
 		try {

@@ -1017,6 +1017,33 @@ function startNotWritten(error: unknown): boolean {
 	);
 }
 
+/** What a launch record says about the sound of the stream it names. */
+type AdoptedAudio = {
+	readonly attemptId: string;
+	readonly off: boolean;
+	readonly silenced: boolean;
+};
+
+function adoptedAudio(
+	attemptId: string | undefined,
+	launched:
+		| {
+				readonly asrc?: string | undefined;
+				readonly audio_silenced?: boolean | undefined;
+		  }
+		| undefined,
+): AdoptedAudio[] {
+	return attemptId === undefined || launched === undefined
+		? []
+		: [
+				{
+					attemptId,
+					off: launched.asrc === NO_AUDIO_ID,
+					silenced: launched.audio_silenced === true,
+				},
+			];
+}
+
 export class CerastreamBackend implements StreamingBackend {
 	private readonly deps: CerastreamBackendDeps;
 	private readonly errorListeners: Array<BackendErrorListener> = [];
@@ -1053,11 +1080,8 @@ export class CerastreamBackend implements StreamingBackend {
 				readonly epoch: number;
 				readonly authority: boolean;
 				readonly confirmedStart: boolean;
-				readonly adoptedAudio?: {
-					readonly attemptId: string;
-					readonly off: boolean;
-					readonly silenced: boolean;
-				};
+				/** The launch records known at adoption, each for the stream it names. */
+				readonly adoptedAudio?: readonly AdoptedAudio[];
 		  }
 		| undefined;
 	/** The last audio switch the engine acknowledged, for the stream it answered for. */
@@ -1084,9 +1108,13 @@ export class CerastreamBackend implements StreamingBackend {
 	private pinnedStream:
 		| { readonly token: number; readonly stream: number }
 		| undefined;
-	/** The stream the adopted launch record was matched to by id, and only it. */
+	/** The stream an adopted launch record was matched to by id, and only it. */
 	private adoptedStream:
-		| { readonly session: object; readonly stream: number }
+		| {
+				readonly session: object;
+				readonly stream: number;
+				readonly audio: AdoptedAudio;
+		  }
 		| undefined;
 	private clientEpoch = 0;
 	private probeEpoch = 0;
@@ -2141,7 +2169,9 @@ export class CerastreamBackend implements StreamingBackend {
 		const evidence = this.runtimeEvidence;
 		if (evidence?.current() !== true || evidence.state !== "streaming")
 			return undefined;
-		if (session.authority && evidence.attemptId !== this.boundStream?.id)
+		// A frame without an id is of the stream the frames before it named.
+		const streamId = evidence.attemptId ?? this.engineStreamId;
+		if (session.authority && streamId !== this.boundStream?.id)
 			return undefined;
 		return evidence.audioOff ?? this.adoptedStreamAudio()?.off;
 	}
@@ -2156,7 +2186,7 @@ export class CerastreamBackend implements StreamingBackend {
 		return session !== undefined &&
 			adopted?.session === session &&
 			adopted.stream === this.engineStream
-			? session.adoptedAudio
+			? adopted.audio
 			: undefined;
 	}
 
@@ -2211,8 +2241,12 @@ export class CerastreamBackend implements StreamingBackend {
 		}
 		if (!event.streaming) return;
 		const session = this.delaySession;
-		if (id !== undefined && session?.adoptedAudio?.attemptId === id)
-			this.adoptedStream = { session, stream: this.engineStream };
+		const audio =
+			id === undefined
+				? undefined
+				: session?.adoptedAudio?.find((record) => record.attemptId === id);
+		if (session !== undefined && audio !== undefined)
+			this.adoptedStream = { session, stream: this.engineStream, audio };
 		if (this.engineStreamOpen) return;
 		this.engineStreamOpen = true;
 		// Only the first stream after a launch is the one it sent; a later one
@@ -2638,6 +2672,9 @@ export class CerastreamBackend implements StreamingBackend {
 			const snapshot = capabilities.features?.includes(STATUS_SNAPSHOT_FEATURE);
 			let latestStatus: Extract<EventParams, { type: "status" }> | undefined;
 			let openTransition: Extract<EventParams, { type: "status" }> | undefined;
+			// Every frame read before adoption: an early one may be the only one
+			// that names the stream.
+			const probed: Array<Extract<EventParams, { type: "status" }>> = [];
 			const observed = Promise.withResolvers<void>();
 			const observe = (event: EventParams): void => {
 				// Anything the engine sends here, owned or not, means it was not silent.
@@ -2665,6 +2702,7 @@ export class CerastreamBackend implements StreamingBackend {
 					noteBoundStreamOwner(target, event);
 				// A later frame in the same read can withdraw the first proof.
 				latestStatus = event;
+				if (!afterRefusal) probed.push(event);
 				if (afterRefusal && event.vacant !== true && !targetLive(event)) return;
 				// A socket read can deliver several frames before the waiter resumes.
 				// The temporary subscription observes; only settlement can publish.
@@ -2819,31 +2857,19 @@ export class CerastreamBackend implements StreamingBackend {
 				);
 				this.client = client;
 				adoptedEpoch = ++this.clientEpoch;
-				const attemptId = status.stream_id ?? status.attempt_id;
 				const marker = readArmedStreamMarker();
 				const launched = pinnedLaunchedAudio();
-				const matched =
-					attemptId === undefined
-						? undefined
-						: launched?.engineAttemptId === attemptId
-							? launched
-							: marker?.engineAttemptId === attemptId &&
-									marker.bootId === defaultArmedStreamMarkerDeps.readBootId()
-								? marker.config
-								: undefined;
 				this.delaySession = {
 					epoch: adoptedEpoch,
 					authority,
 					confirmedStart: false,
-					...(matched === undefined || attemptId === undefined
-						? {}
-						: {
-								adoptedAudio: {
-									attemptId,
-									off: matched.asrc === NO_AUDIO_ID,
-									silenced: matched.audio_silenced === true,
-								},
-							}),
+					adoptedAudio: [
+						...adoptedAudio(launched?.engineAttemptId, launched),
+						...(marker !== undefined &&
+						marker.bootId === defaultArmedStreamMarkerDeps.readBootId()
+							? adoptedAudio(marker.engineAttemptId, marker.config)
+							: []),
+					],
 				};
 				this.subscription = subscription;
 				this.active = true;
@@ -2863,10 +2889,13 @@ export class CerastreamBackend implements StreamingBackend {
 						: undefined;
 				}
 				reportRuntimeAdoption(this.boundStream);
-				// A later bare heartbeat in the same read must not erase an open transition edge.
-				if (openTransition !== undefined && openTransition !== status)
-					this.handleEvent(openTransition, ownsSession);
-				this.handleEvent(status, ownsSession);
+				// In the order read. A later bare heartbeat must not erase an open
+				// transition edge; any other earlier frame only says which stream it is of.
+				for (const frame of probed) {
+					if (frame === status || frame === openTransition)
+						this.handleEvent(frame, ownsSession);
+					else this.noteEngineStream(frame);
+				}
 				return runtimeState;
 			}
 			if (ownsProbe() && !settling && authority && status !== undefined) {
