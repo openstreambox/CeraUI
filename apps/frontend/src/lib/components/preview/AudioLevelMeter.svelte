@@ -30,7 +30,7 @@ interface Props {
 const {
 	rmsDb = [],
 	peakDb = [],
-	unavailable = false,
+	unavailable: markedUnavailable = false,
 	checking = false,
 	reason = undefined,
 	class: className = undefined,
@@ -61,7 +61,10 @@ const channels = $derived(
 	}),
 );
 
-const silent = $derived(channels.length === 0 || channels.every((c) => c.peak === 0));
+// Silence is a measurement: the engine sends floor values for it. No channels
+// means no level arrived, which says nothing about the sound.
+const unavailable = $derived(markedUnavailable || channelCount === 0);
+const silent = $derived(channelCount > 0 && channels.every((c) => c.peak === 0));
 </script>
 
 <!-- biome-ignore lint/a11y/useSemanticElements: This read-only audio group is not a form fieldset; retain its existing block layout and named grouping. -->

@@ -50,9 +50,17 @@ describe("AudioLevelMeter (Task 33)", () => {
 		).toHaveLength(0);
 	});
 
-	it("treats an empty feed as silent without crashing", () => {
+	it("does not call a feed without any level silent", () => {
 		const { container } = render(AudioLevelMeter, { props: {} });
-		expect(meterOf(container).getAttribute("data-silent")).toBe("true");
+		const meter = meterOf(container);
+		expect(meter.getAttribute("data-silent")).toBe("false");
+		expect(meter.getAttribute("data-unavailable")).toBe("true");
+		expect(meter.querySelector('[data-testid="audio-silent"]')).toBeNull();
+		expect(
+			meter
+				.querySelector('[data-testid="audio-unavailable"]')
+				?.textContent?.trim(),
+		).toBe("Meter unavailable");
 	});
 });
 

@@ -193,6 +193,31 @@ describe("PreviewCanvas", () => {
 		expect(off.textContent).toMatch(/preview off/i);
 	});
 
+	it("calls the sound silent only once the engine measured silence", async () => {
+		vi.stubGlobal("VideoDecoder", DecoderStub);
+		vi.stubGlobal("WebSocket", FakeWebSocket);
+		const { getByTestId, queryByTestId } = render(PreviewCanvas);
+		await turnOn(getByTestId);
+		const ws = FakeWebSocket.instances.at(-1);
+		goLive(ws);
+		await flush();
+		expect(queryByTestId("audio-silent")).toBeNull();
+		expect(getByTestId("audio-unavailable").textContent?.trim()).toBe(
+			"Meter unavailable",
+		);
+
+		ws?.onmessage?.({
+			data: JSON.stringify({
+				type: "audio-level",
+				rms_db: [-1e6, -1e6],
+				peak_db: [-1e6, -1e6],
+			}),
+		});
+		await flush();
+		expect(getByTestId("audio-silent").textContent?.trim()).toBe("Silent");
+		expect(queryByTestId("audio-unavailable")).toBeNull();
+	});
+
 	it("mints a token then opens a WebCodecs canvas dialing the backend /preview", async () => {
 		vi.stubGlobal(
 			"VideoDecoder",
