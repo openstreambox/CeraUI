@@ -351,7 +351,7 @@ raises one persistent, dismissable warning, `audio-source-silent`
 like any other persistent notice; there is no cockpit band and no recovered
 toast. It clears by itself on `audio_silenced: false`, when Stop is pressed, when
 the stream ends for any other reason, when the engine connection is lost and when
-a new stream starts (`session_seq` changes).
+a new stream starts (`session_seq` or the stream's id changes).
 
 - A healthy source that happens to be quiet reports `false` and raises nothing.
 - An absent `audio_silenced` means unknown: it neither raises nor clears.

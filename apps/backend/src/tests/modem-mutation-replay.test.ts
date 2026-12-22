@@ -594,6 +594,14 @@ describe("temp files of a commit that was killed", () => {
 			`${slot}.json.tmp`,
 			`${slot}.json.${other}.tmp.bak`,
 			`notes.${other}.tmp`,
+			// No commit makes these: the inner name repeats the process id around a
+			// random UUID, and a process id has no leading zero.
+			`.${slot}.json.${other}.tmp.${uuid}.${other + 1}.tmp`,
+			`.${slot}.json.${other}.tmp.${"-".repeat(36)}.${other}.tmp`,
+			`.${slot}.json.${other}.tmp.${uuid.replace("-4a0e", "-1a0e")}.${other}.tmp`,
+			`.${slot}.json.${other}.tmp.${uuid.replace("-9d5e", "-7d5e")}.${other}.tmp`,
+			`.${slot}.json.0${other}.tmp.${uuid}.0${other}.tmp`,
+			`${slot}.json.0${other}.tmp`,
 		];
 		for (const name of [
 			`${slot}.json.${other}.tmp`,

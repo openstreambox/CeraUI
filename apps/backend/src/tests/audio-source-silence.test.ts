@@ -423,6 +423,7 @@ describe("a silence the operator chose", () => {
 		engineAttemptId: string | undefined,
 		audio_silenced: boolean,
 		bootId = "boot",
+		asrc = "usb",
 	) {
 		const deps = defaultArmedStreamMarkerDeps;
 		let contents: string | undefined = JSON.stringify({
@@ -430,7 +431,7 @@ describe("a silence the operator chose", () => {
 			armedAt: 1,
 			bootId,
 			...(engineAttemptId === undefined ? {} : { engineAttemptId }),
-			config: { asrc: "usb", ...(audio_silenced ? { audio_silenced } : {}) },
+			config: { asrc, ...(audio_silenced ? { audio_silenced } : {}) },
 		});
 		const spies = [
 			spyOn(deps, "readBootId").mockReturnValue("boot"),
@@ -472,6 +473,7 @@ describe("a silence the operator chose", () => {
 		};
 		return {
 			...h,
+			audioOff: () => engine.backend.getAudioOffActive(),
 			emit: async (rest?: Partial<StatusEvent>) => emit(frame(rest)),
 			holdAnswer: () => {
 				const answer = Promise.withResolvers<void>();
@@ -614,6 +616,62 @@ describe("a silence the operator chose", () => {
 		await h.report({ attempt_id: undefined, session_seq: 1 });
 		expect(h.shown).toEqual([]);
 	});
+
+	test.each([
+		["its number first", { session_seq: 2, attempt_id: undefined }],
+		["its id first", { attempt_id: OTHER }],
+	])("holds for a stream that shows %s", async (...args) => {
+		const [, first] = args;
+		marker(undefined, false).remove();
+		const h = await adopted({ session_seq: 1 });
+		await h.emit({ ...first, ...healthy });
+		await h.choose("silence");
+		await h.report({ session_seq: 2, attempt_id: OTHER });
+		expect(h.shown).toEqual([]);
+	});
+
+	test("a notice stays when the stream it is about shows its id later", async () => {
+		marker(undefined, false).remove();
+		const h = await adopted({ session_seq: 1 });
+		await h.report({ session_seq: 2, attempt_id: undefined });
+		expect(h.shown).toHaveLength(1);
+		await h.report({ session_seq: 2, attempt_id: OTHER });
+		expect(h.shown).toHaveLength(1);
+		expect(h.removed).toEqual([]);
+	});
+
+	test("a remembered start without sound stays known while a frame of its stream leaves out the id", async () => {
+		marker(ATTEMPT, false, "boot", "No audio");
+		const bare = { audio_launch: undefined, session_seq: 1 };
+		const h = await adopted(bare);
+		expect(h.audioOff()).toBe(true);
+		await h.emit({ ...bare, attempt_id: undefined });
+		expect(h.audioOff()).toBe(true);
+		await h.emit({ ...bare, attempt_id: undefined, session_seq: 2 });
+		expect(h.audioOff()).toBeUndefined();
+	});
+
+	test("a remembered silence holds while a frame of its stream leaves out the id", async () => {
+		marker(ATTEMPT, true);
+		const h = await adopted({ session_seq: 1 });
+		await h.report({ attempt_id: undefined, session_seq: 1 });
+		expect(h.shown).toEqual([]);
+	});
+
+	test.each([
+		["a new number", { session_seq: 2 }, false],
+		["no number, after the end", {}, true],
+	])(
+		"a remembered silence is not taken over by a stream with %s and no id",
+		async (...args) => {
+			const [, next, ended] = args;
+			marker(ATTEMPT, true);
+			const h = await adopted({ session_seq: 1 });
+			if (ended) await h.emit({ state: "idle", streaming: false });
+			await h.report({ attempt_id: undefined, ...next });
+			expect(h.shown).toHaveLength(1);
+		},
+	);
 
 	test("a notice ends when an unnumbered stream with a new id follows", async () => {
 		marker(undefined, false).remove();

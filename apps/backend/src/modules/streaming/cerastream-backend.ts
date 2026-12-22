@@ -1084,6 +1084,10 @@ export class CerastreamBackend implements StreamingBackend {
 	private pinnedStream:
 		| { readonly token: number; readonly stream: number }
 		| undefined;
+	/** The stream the adopted launch record was matched to by id, and only it. */
+	private adoptedStream:
+		| { readonly session: object; readonly stream: number }
+		| undefined;
 	private clientEpoch = 0;
 	private probeEpoch = 0;
 	private refusalEvidenceFence: (() => boolean) | undefined;
@@ -2139,13 +2143,21 @@ export class CerastreamBackend implements StreamingBackend {
 			return undefined;
 		if (session.authority && evidence.attemptId !== this.boundStream?.id)
 			return undefined;
-		const adopted = session.adoptedAudio;
-		return (
-			evidence.audioOff ??
-			(adopted !== undefined && evidence.attemptId === adopted.attemptId
-				? adopted.off
-				: undefined)
-		);
+		return evidence.audioOff ?? this.adoptedStreamAudio()?.off;
+	}
+
+	/**
+	 * The launch record adopted for the running stream. Once a frame named that
+	 * stream, a later frame of it may leave the id out.
+	 */
+	private adoptedStreamAudio() {
+		const session = this.delaySession;
+		const adopted = this.adoptedStream;
+		return session !== undefined &&
+			adopted?.session === session &&
+			adopted.stream === this.engineStream
+			? session.adoptedAudio
+			: undefined;
 	}
 
 	/**
@@ -2154,7 +2166,6 @@ export class CerastreamBackend implements StreamingBackend {
 	 */
 	private silenceChosen(): boolean {
 		const session = this.delaySession;
-		const attemptId = this.runtimeEvidence?.attemptId;
 		const switched = this.switchedSilence;
 		if (
 			switched !== undefined &&
@@ -2168,8 +2179,7 @@ export class CerastreamBackend implements StreamingBackend {
 				this.pinnedStream.stream === this.engineStream &&
 				pinnedLaunchedAudio()?.audio_silenced === true
 			);
-		const adopted = session.adoptedAudio;
-		return adopted?.attemptId === attemptId && adopted?.silenced === true;
+		return this.adoptedStreamAudio()?.silenced === true;
 	}
 
 	/** Follow which engine stream a status frame of the current connection describes. */
@@ -2189,11 +2199,21 @@ export class CerastreamBackend implements StreamingBackend {
 			this.engineStream += 1;
 			this.engineStreamOpen = false;
 		}
-		this.engineStreamSeq = ended
-			? undefined
-			: (event.session_seq ?? this.engineStreamSeq);
-		this.engineStreamId = ended ? undefined : (id ?? this.engineStreamId);
-		if (!event.streaming || this.engineStreamOpen) return;
+		// What a replacement's frame leaves out is unknown, not the old stream's:
+		// its id or number may follow later without being another stream.
+		if (replaced || ended) {
+			this.engineStreamSeq = undefined;
+			this.engineStreamId = undefined;
+		}
+		if (!ended) {
+			this.engineStreamSeq = event.session_seq ?? this.engineStreamSeq;
+			this.engineStreamId = id ?? this.engineStreamId;
+		}
+		if (!event.streaming) return;
+		const session = this.delaySession;
+		if (id !== undefined && session?.adoptedAudio?.attemptId === id)
+			this.adoptedStream = { session, stream: this.engineStream };
+		if (this.engineStreamOpen) return;
 		this.engineStreamOpen = true;
 		// Only the first stream after a launch is the one it sent; a later one
 		// on the same launch was started by something else.

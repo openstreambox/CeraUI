@@ -245,6 +245,82 @@ describe("a give-back the module did not answer", () => {
 		});
 	}
 
+	/** Another FM350 stands at the path once `name` was read there. */
+	const replacedAfterRead = (name: string, code = "ETIMEDOUT") => {
+		const devices: Record<string, Device> = { [USB]: { ...unconfigured } };
+		const failWrites = { "1": 2 };
+		const { deps, writes } = sysfs(devices, failWrites, code);
+		let gaveBack = false;
+		return {
+			writes,
+			failWrites,
+			deps: {
+				...deps,
+				writeFile: async (path: string, data: string) => {
+					gaveBack = data === "1";
+					await deps.writeFile(path, data);
+				},
+				readFile: async (path: string) => {
+					const text = await deps.readFile(path);
+					if (gaveBack && path === `${USB}/${name}`)
+						devices[USB] = { ...unconfigured, dev: "9" };
+					return text;
+				},
+			},
+		};
+	};
+
+	test.each(["devnum", "authorized", "bConfigurationValue"])(
+		"a device replaced after %s was read is no proof and is not written to",
+		async (name) => {
+			const h = replacedAfterRead(name);
+			expect(await restartUsbModem(TARGET, "attach-apn", h.deps)).toEqual({
+				kind: "failed",
+			});
+			expect(h.failWrites["1"]).toBe(1);
+			expect(h.writes).toEqual([[`${USB}/authorized`, "0"]]);
+		},
+	);
+
+	test("a device replaced before the second give-back is not written to, whatever the error", async () => {
+		const errors = spyOn(logger, "error");
+		try {
+			const devices: Record<string, Device> = { [USB]: { id: "0e8d:7127" } };
+			const failWrites = { "1": 1 };
+			const { deps, writes } = sysfs(devices, failWrites);
+			const swapped = {
+				...deps,
+				sleep: async (ms: number) => {
+					if (ms === 1_000) devices[USB] = { ...unconfigured, dev: "9" };
+				},
+			};
+			expect(await restartUsbModem(TARGET, "attach-apn", swapped)).toEqual({
+				kind: "failed",
+			});
+			expect(writes).toEqual([[`${USB}/authorized`, "0"]]);
+			// The failed write alone: nothing says the modem was left deauthorised.
+			expect(errors).toHaveBeenCalledTimes(1);
+		} finally {
+			errors.mockRestore();
+		}
+	});
+
+	test("a device that no longer reads is still given its authorisation back", async () => {
+		const devices: Record<string, Device> = { [USB]: { ...unconfigured } };
+		const { deps, writes } = sysfs(devices, { "1": 1 }, "ETIMEDOUT");
+		const unreadable = {
+			...deps,
+			readFile: async (path: string) => {
+				if (writes.length > 0) throw new Error("EIO");
+				return deps.readFile(path);
+			},
+		};
+		expect(await restartUsbModem(TARGET, "attach-apn", unreadable)).toEqual({
+			kind: "dispatched",
+		});
+		expect(writes.at(-1)).toEqual([`${USB}/authorized`, "1"]);
+	});
+
 	test("another device at the same path is no proof", async () => {
 		const devices: Record<string, Device> = { [USB]: { ...unconfigured } };
 		const { deps } = sysfs(devices, { "1": 2 }, "ETIMEDOUT");

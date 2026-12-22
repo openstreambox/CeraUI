@@ -268,10 +268,11 @@ export async function readMutationEntry(
 
 /**
  * A temp file of {@link commitMutationEntry}, or of the atomic write inside it.
- * The first group holds the process id that made it.
+ * The group that matched holds the process id that made it; the inner name
+ * carries the same id twice, around a random (version 4) UUID.
  */
 const COMMIT_TEMP_RE =
-	/^(?:[0-9a-f]{64}\.json\.(\d+)\.tmp|\.[0-9a-f]{64}\.json\.(\d+)\.tmp\.[0-9a-f-]{36}\.\d+\.tmp)$/;
+	/^(?:[0-9a-f]{64}\.json\.([1-9]\d*)\.tmp|\.[0-9a-f]{64}\.json\.([1-9]\d*)\.tmp\.[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.\2\.tmp)$/;
 
 /**
  * Remove the temp files a process killed inside a commit left behind. They were

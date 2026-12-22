@@ -270,12 +270,27 @@ export function claimUsbRestart(
 	};
 }
 
+/** What stands at the target's path: that device, another one, or unreadable. */
+async function deviceAtTarget(
+	target: UsbRestartTarget,
+	deps: UsbRestartDeps,
+): Promise<"same" | "replaced" | "unreadable"> {
+	const id = await readUsbId(target.usbDir, deps);
+	if (id === undefined) return "unreadable";
+	return id.vidPid === target.vidPid && id.device === target.device
+		? "same"
+		: "replaced";
+}
+
 /**
- * Whether the failed give-back was the measured restart path. The kernel sets
- * `authorized` before it configures the device; an FM350 does not answer that
- * configuration, so the write ends in ETIMEDOUT on a device that is authorised
- * and has no configuration, and the module then reboots itself. Anything else,
- * an unreadable or different device included, stays a failure.
+ * Whether the failed give-back looks like the measured restart path. The kernel
+ * sets `authorized` before it configures the device; an FM350 does not answer
+ * that configuration, so the write ends in ETIMEDOUT on a device that is
+ * authorised and has no configuration, and the module then reboots itself. A
+ * module that stays hung reads the same, so this expects the reboot and does
+ * not prove it. The device is identified before and after its state is read:
+ * those are separate reads, and a replacement in between would answer for it.
+ * Anything else, an unreadable or different device included, stays a failure.
  */
 async function gaveBackUnconfigured(
 	target: UsbRestartTarget,
@@ -285,14 +300,13 @@ async function gaveBackUnconfigured(
 	if ((error as NodeJS.ErrnoException | null)?.code !== "ETIMEDOUT")
 		return false;
 	try {
-		const id = await readUsbId(target.usbDir, deps);
-		if (id?.vidPid !== target.vidPid || id.device !== target.device)
-			return false;
+		if ((await deviceAtTarget(target, deps)) !== "same") return false;
 		const read = async (name: string) =>
 			(await deps.readFile(join(target.usbDir, name))).trim();
 		return (
 			(await read("authorized")) === "1" &&
-			(await read("bConfigurationValue")) === ""
+			(await read("bConfigurationValue")) === "" &&
+			(await deviceAtTarget(target, deps)) === "same"
 		);
 	} catch {
 		return false;
@@ -302,34 +316,37 @@ async function gaveBackUnconfigured(
 /**
  * Write `authorized`. Only giving it BACK is retried: a failed take-away may
  * mean the device just left, and a retry could hit whatever enumerates at the
- * same path next, without the identity check the first write had.
+ * same path next, without the identity check the first write had. A give-back
+ * is not retried either once another device is known to stand at that path.
  */
 async function writeAuthorized(
 	target: UsbRestartTarget,
 	value: "0" | "1",
 	deps: UsbRestartDeps,
-): Promise<boolean> {
+): Promise<"written" | "failed" | "replaced"> {
 	const path = join(target.usbDir, "authorized");
 	const attempts = value === "1" ? 2 : 1;
 	for (let attempt = 0; attempt < attempts; attempt++) {
 		try {
 			await deps.writeFile(path, value);
-			return true;
+			return "written";
 		} catch (error) {
 			if (value === "1" && (await gaveBackUnconfigured(target, error, deps))) {
 				logger.info(
-					"usb modem restart: modem authorised but not configured, it restarts itself",
+					"usb modem restart: modem reads authorised but not configured, its own restart is expected",
 					{ stable_key: target.stableKey },
 				);
-				return true;
+				return "written";
 			}
 			logger.error(`usb modem restart: writing authorized=${value} failed`, {
 				error,
 			});
 			if (attempt + 1 < attempts) await deps.sleep(1_000);
+			if (value === "1" && (await deviceAtTarget(target, deps)) === "replaced")
+				return "replaced";
 		}
 	}
-	return false;
+	return "failed";
 }
 
 async function dispatch(
@@ -340,8 +357,7 @@ async function dispatch(
 ): Promise<UsbRestartResult> {
 	// Re-read at the exact directory: a swapped or re-enumerated device is never
 	// the one this request was made for.
-	const now = await readUsbId(target.usbDir, deps);
-	if (now?.vidPid !== target.vidPid || now.device !== target.device) {
+	if ((await deviceAtTarget(target, deps)) !== "same") {
 		logger.warn("usb modem restart refused: device changed", {
 			stable_key: target.stableKey,
 			reason,
@@ -362,11 +378,18 @@ async function dispatch(
 		usb_id: target.vidPid,
 		reason,
 	});
-	const deauthorised = await writeAuthorized(target, "0", deps);
+	const deauthorised = (await writeAuthorized(target, "0", deps)) === "written";
 	if (deauthorised) await deps.sleep(USB_RESTART_HOLD_MS);
 	// Always given back: a device left deauthorised is gone until a reboot.
-	const reauthorised = await writeAuthorized(target, "1", deps);
-	if (!reauthorised) {
+	const givenBack = await writeAuthorized(target, "1", deps);
+	if (givenBack === "replaced") {
+		logger.warn(
+			"usb modem restart inconclusive: another device took the modem's place",
+			{ stable_key: target.stableKey },
+		);
+		return { kind: "failed" };
+	}
+	if (givenBack === "failed") {
 		logger.error("usb modem restart left the device deauthorised", {
 			stable_key: target.stableKey,
 		});
