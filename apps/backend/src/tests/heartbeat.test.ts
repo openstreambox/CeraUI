@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { addClient, removeClient } from "../rpc/events.ts";
+import { addClient, broadcast, removeClient } from "../rpc/events.ts";
 import {
 	emitHeartbeat,
 	HEARTBEAT_INTERVAL_MS,
@@ -33,9 +33,9 @@ describe("heartbeat constants", () => {
 });
 
 describe("emitHeartbeat", () => {
-	function makeClient(sent: string[]): AppWebSocket {
+	function makeClient(sent: string[], isAuthenticated = true): AppWebSocket {
 		return {
-			data: { isAuthenticated: true, lastActive: 0 },
+			data: { isAuthenticated, lastActive: 0 },
 			send: (msg: string) => {
 				sent.push(msg);
 			},
@@ -55,5 +55,21 @@ describe("emitHeartbeat", () => {
 		expect(sent).toHaveLength(1);
 		const parsed = JSON.parse(sent[0] as string);
 		expect(parsed.ping).toEqual({ t: 1234 });
+	});
+
+	it("reaches a signed-out client, which still gets no state", () => {
+		const sent: string[] = [];
+		const client = makeClient(sent, false);
+		addClient(client);
+		try {
+			emitHeartbeat(5678);
+			broadcast("status", { is_streaming: false });
+		} finally {
+			removeClient(client);
+		}
+
+		expect(sent.map((frame) => JSON.parse(frame))).toEqual([
+			{ ping: { t: 5678 }, seq: expect.any(Number) },
+		]);
 	});
 });

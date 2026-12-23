@@ -329,7 +329,7 @@ Toast notifications pushed from the server. Emitted event-driven.
 
 ### `ping`
 
-Server-to-client heartbeat. Emitted every 5s by the backend heartbeat timer. The client acknowledges with `{ pong: true }` and never routes `ping` to `handleMessage` — it is consumed entirely in `client.ts`.
+Server-to-client heartbeat. Emitted every 5s by the backend heartbeat timer to every connected client, signed in or not. The client acknowledges with `{ pong: true }` and never routes `ping` to `handleMessage` — it is consumed entirely in `client.ts`.
 
 ```json
 {
@@ -428,7 +428,7 @@ When the connection transitions from any state to `"connected"`, `seqTracker.res
 
 ## 6. Server-to-Client Heartbeat
 
-The server emits an app-level `{ ping: { t } }` message every **5 seconds** to all authenticated clients. This is the server-to-client direction only — the client already sends its own keepalive tick (see [Section 11](#11-client-to-server-keepalive)).
+The server emits an app-level `{ ping: { t } }` message every **5 seconds** to every connected client, signed in or not. The sign-in page receives no state, so without the ping its half-open check would close a healthy socket about every 20 seconds. This is the server-to-client direction only — the client already sends its own keepalive tick (see [Section 11](#11-client-to-server-keepalive)).
 
 Bun's `ServerWebSocket` exposes a protocol-level `ping()` frame, but browsers answer those pongs at the protocol layer where JS cannot observe them. The app-level ping carries a timestamp so the client can measure staleness.
 
@@ -441,7 +441,7 @@ export const HEARTBEAT_INTERVAL_MS = 5000;
 export const HEARTBEAT_STALE_THRESHOLD_MS = 15000;
 
 export function emitHeartbeat(now = Date.now()): void {
-  broadcast("ping", { t: now });
+  broadcast("ping", { t: now }, { authedOnly: false });
 }
 
 export function startHeartbeat(intervalMs = HEARTBEAT_INTERVAL_MS): void { ... }

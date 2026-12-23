@@ -60,12 +60,14 @@ export function onHeartbeatTick(listener: () => void): () => void {
 }
 
 /**
- * Broadcast a single ping to all authenticated clients.
+ * Send a single ping to every client, signed in or not. The sign-in page usually
+ * gets no other message, so without the ping its half-open check would close a
+ * healthy socket and reconnect over and over. The ping holds a timestamp, no state.
  * Exported for testing the emitted shape without driving the timer.
  */
 export function emitHeartbeat(now: number = Date.now()): void {
 	const ping: Ping = { t: now };
-	broadcast("ping", ping);
+	broadcast("ping", ping, { authedOnly: false });
 }
 
 /**
