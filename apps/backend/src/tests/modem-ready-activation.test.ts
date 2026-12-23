@@ -2238,6 +2238,53 @@ test("a dial owed to a modem that registered anew is made though ModemManager st
 	expect(activations()).toHaveLength(2);
 });
 
+for (const [kind, kept] of [
+	["that autoconnects", "yes"],
+	["preparation owns", "no"],
+] as const) {
+	test(`a modem that registered anew is dialled on a profile ${kind} though ModemManager still calls it connected`, async () => {
+		automaticGrant = kept === "no";
+		setModemReadyActivationDepsForTest({
+			...baseDeps,
+			automaticReady: async () => automaticGrant,
+		});
+		await runModemStatusPoll();
+		nmState = "100 (connected)";
+		mmState = "connected";
+		await runModemStatusPoll();
+		expect(activations()).toHaveLength(1);
+		autoconnect = kept;
+		now = 60_000;
+		nmState = "30 (disconnected)";
+		oweModemDial(KEY, UUID);
+		removeModem(2);
+		await discoverModems();
+		onConnect = async () => {
+			nmState = "100 (connected)";
+		};
+		await pollUntil(600_000);
+		expect(activations()).toHaveLength(2);
+	});
+}
+
+test("a stale connected bearer must rest before the first activation dials", async () => {
+	mmState = "connected";
+	await runModemStatusPoll();
+	now = 10_000;
+	// On its way up: the wait starts again when it is back at rest.
+	nmState = "50 (connecting)";
+	await runModemStatusPoll();
+	now = 25_000;
+	nmState = "30 (disconnected)";
+	await runModemStatusPoll();
+	now = 44_999;
+	await runModemStatusPoll();
+	expect(activations()).toEqual([]);
+	now = 45_000;
+	await runModemStatusPoll();
+	expect(activations()).toHaveLength(1);
+});
+
 test("a profile that came up during the first activation's last reads is left alone", async () => {
 	let cameUp = false;
 	onModemRead = async () => {

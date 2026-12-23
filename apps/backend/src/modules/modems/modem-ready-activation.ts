@@ -52,8 +52,11 @@ interface ActivationIntent {
 	lateConfigRunning: boolean;
 	/** When this registration appeared (`deps.now()` time base). */
 	armedAt: number;
-	/** ModemManager reads the modem disabled since then, poll after poll. */
-	disabledSince?: number;
+	/**
+	 * With the device at rest, ModemManager reads the modem disabled, or still
+	 * connected, since then, poll after poll.
+	 */
+	stuck?: { readonly state: "disabled" | "connected"; readonly since: number };
 	/** Registered with the device at rest since then, waiting to be dialled. */
 	restingSince?: number;
 }
@@ -205,8 +208,9 @@ function activationCooldown(key: string, takeover: boolean): number {
     NetworkManager tore the device down; that counts like `registered`.
   - So does `disabled`, where a failed enable or module restart can leave a
     modem: without autoconnect nothing else enables it again, the dial does.
-    The first activation dials such a modem too, after REDIAL_DWELL_MS in that
-    state, because NetworkManager enables a new modem itself once.
+    The first activation dials a modem in either state too, after
+    REDIAL_DWELL_MS in it: NetworkManager enables a new modem itself once, and
+    a stale bearer can be on its way out.
   - Each dial runs under the modem's background lease
     (`withBackgroundModemLease`), rechecked after it is taken: it excludes
     other mutations of this modem but never refuses a Stream Start, and it
@@ -403,7 +407,10 @@ async function readReadiness(
 	const code = raw?.match(/^(\d+)(?: \([^()\r\n]+\))?$/)?.[1];
 	if (!isPending(id, intent) || getModem(id)?.config?.conn !== uuid)
 		return undefined;
-	if (code !== "30") delete intent.restingSince;
+	if (code !== "30") {
+		delete intent.restingSince;
+		delete intent.stuck;
+	}
 	let takeover = false;
 	if (code === "100") {
 		const carrier = await carriesAnotherSim(id, device, uuid);
@@ -430,23 +437,24 @@ async function readReadiness(
 	} else if (code !== "30") return undefined;
 	const registration = await deps.readRegistration(id);
 	// NetworkManager enables a new modem once. One that stays disabled after
-	// that never registers; the dial enables it again.
-	if (registration !== "disabled") delete intent.disabledSince;
-	else intent.disabledSince ??= deps.now();
+	// that never registers; the dial enables it again. And ModemManager can hold
+	// on to a bearer NetworkManager has let go of, and then never says registered.
+	if (takeover || (registration !== "disabled" && registration !== "connected"))
+		delete intent.stuck;
+	else if (intent.stuck?.state !== registration)
+		intent.stuck = { state: registration, since: deps.now() };
 	if (registration !== "registered" || takeover) delete intent.restingSince;
 	else intent.restingSince ??= deps.now();
-	const leftDisabled =
-		!takeover &&
-		intent.disabledSince !== undefined &&
-		deps.now() - intent.disabledSince >= REDIAL_DWELL_MS;
+	const staysStuck =
+		intent.stuck !== undefined &&
+		deps.now() - intent.stuck.since >= REDIAL_DWELL_MS;
 	// The bearer another SIM's profile holds makes ModemManager say connected.
 	if (
 		registration !== "registered" &&
-		!leftDisabled &&
+		!staysStuck &&
 		!(takeover && registration === "connected")
 	) {
-		// ModemManager may still hold the bearer CeraUI took down in
-		// NetworkManager, and then never says registered.
+		// The bearer CeraUI took down itself needs no wait.
 		if (registration === "connected") await leaveOwedDial(id, intent, uuid);
 		return undefined;
 	}
