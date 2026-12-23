@@ -94,10 +94,16 @@ const CLOSED_RE = new RegExp(
 	`${STAMP}\\[(?:RTMP|SRT)\\] ${CONN} closed: (.*)$`,
 );
 const NO_STREAM = `no stream is available on path '${RTMP_INGEST_PATH}'`;
+// How the gateway words a wrong or missing key: MediaMTX 1.19 the first way,
+// 1.23 the second. Both are fixed texts, without the name or key sent.
+const AUTH_FAILED =
+	"(?:authentication failed|failed to authenticate): authentication failed";
 // The reasons the gateway gives for a close that hold no text of a client's:
-// its own two words, and the operating system's error for a broken connection.
+// its own words, and the operating system's error for a broken connection.
+// Since 1.23 an RTMP publisher that stops is "stream unpublished", not "EOF",
+// and an SRT publisher that sent nothing for ten seconds is "i/o timeout".
 const CLOSE_REASON_RE = new RegExp(
-	`^(?:EOF|terminated|(?:read|write) (?:tcp|udp)[46]? ${ADDR}->${ADDR}: [a-z/ :]+)$`,
+	`^(?:EOF|terminated|stream unpublished|i/o timeout|${AUTH_FAILED}|(?:read|write) (?:tcp|udp)[46]? ${ADDR}->${ADDR}: [a-z/ :]+)$`,
 );
 const READING_RE = new RegExp(
 	`${STAMP}\\[(?:RTMP|SRT)\\] ${CONN} is reading from path '${PATH}'(?:, ${TRACKS})?$`,
@@ -128,6 +134,7 @@ const PLAIN_RES = [
 	new RegExp(
 		`${DATE}WAR \\[(?:RTMP|SRT)\\] ${CONN} skipping track \\d+ \\([A-Za-z0-9 .,/_+-]+\\)$`,
 	),
+	new RegExp(`${DATE}WAR \\[(?:RTMP|SRT)\\] ${CONN} ${AUTH_FAILED}$`),
 	new RegExp(`${STAMP}configuration loaded from [\\w./-]+$`),
 	new RegExp(
 		`${STAMP}\\[[A-Za-z]+\\] listener opened on [0-9A-Za-z:.,()/\\[\\] -]+$`,

@@ -122,6 +122,26 @@ describe("parseGatewayLogLine", () => {
 			});
 	});
 
+	test("knows the close reasons of MediaMTX 1.23, whole", () => {
+		for (const reason of [
+			"stream unpublished",
+			"i/o timeout",
+			"failed to authenticate: authentication failed",
+			"authentication failed: authentication failed",
+		]) {
+			const line = `2026/12/23 03:37:41 INF [RTMP] [conn ${PUBLISHER}] closed: ${reason}`;
+			expect(readGatewayLogLine(line, true)).toEqual({
+				event: { kind: "closed", conn: PUBLISHER },
+				whole: true,
+			});
+			// More text after the gateway's own may be a client's.
+			expect(readGatewayLogLine(`${line} extra`, true).whole).toBe(false);
+		}
+		const refused = `2026/12/23 03:43:16 WAR [SRT] [conn ${PUBLISHER}] failed to authenticate: authentication failed`;
+		expect(readGatewayLogLine(refused, true)).toEqual({ whole: true });
+		expect(readGatewayLogLine(`${refused} extra`, true).whole).toBe(false);
+	});
+
 	test("reads the path taken over, addresses in brackets, and journald's notice", () => {
 		expect(parseGatewayLogLine(L.replaced)).toEqual({ kind: "replaced" });
 		expect(parseGatewayLogLine(L.availableAlways)).toEqual({
@@ -319,6 +339,22 @@ function journal() {
 }
 
 describe("createIngestPublisherWatch", () => {
+	test("a clean RTMP stop on MediaMTX 1.23 leaves no doubt", async () => {
+		const j = journal();
+		const watch = createIngestPublisherWatch({ read: j.read });
+		j.stdout(1000, L.available, L.publishing);
+		await watch.poll();
+		expect(watch.publisher().present).toBe(true);
+		// The engine's reader closes in the same moment.
+		j.stdout(
+			60_000,
+			`2026/12/23 03:37:41 INF [RTMP] [conn ${PUBLISHER}] closed: stream unpublished`,
+			L.readerClosed,
+		);
+		await watch.poll();
+		expect(watch.publisher()).toMatchObject({ present: false });
+	});
+
 	test("unknown until the log shows one way or the other", async () => {
 		const j = journal();
 		const watch = createIngestPublisherWatch({ read: j.read });
