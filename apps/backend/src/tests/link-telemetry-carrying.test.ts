@@ -135,6 +135,24 @@ describe("a link that is in the bond but carries nothing", () => {
 		expect(linkCarryingState("wlan0")).toBe("carrying");
 	});
 
+	test("the first data after that is no longer called dead, while its row waits for more", () => {
+		start([MODEM, WIFI]);
+		const rows = (t: number): Conn[] => [
+			{
+				link_id: MODEM.linkId,
+				bytes_sent_total: t > LINK_CARRYING_SHOW_MS ? t : 0,
+			},
+			{ link_id: WIFI.linkId, bytes_sent_total: t * 500 },
+		];
+		feed(0, LINK_CARRYING_SHOW_MS, rows);
+		expect(linkCarryingState("wwan0")).toBe("not_carrying");
+		feed(LINK_CARRYING_SHOW_MS + 1_000, LINK_CARRYING_SHOW_MS + 1_000, rows);
+		expect(linkCarryingState("wwan0")).toBe("unknown");
+		expect(row("wwan0")?.carrying).toBe(false);
+		feed(LINK_CARRYING_SHOW_MS + 2_000, LINK_CARRYING_SHOW_MS + 4_000, rows);
+		expect(linkCarryingState("wwan0")).toBe("carrying");
+	});
+
 	test("no claim before the dwell, so a stream that just started shows nothing", () => {
 		start([MODEM, WIFI]);
 		feed(0, LINK_CARRYING_SHOW_MS - 1_000, () => [

@@ -266,10 +266,15 @@ export function noteModemDial(key: string): void {
 /**
  * CeraUI takes this profile down: the redial brings it back. Where nobody could
  * tell that it was up (`wasUp` false), only one that autoconnects is dialled:
- * any other may be down because the operator took it down.
+ * any other may be down because the operator took it down. A dial still owed
+ * from a time when it was known to be up stays known.
  */
 export function oweModemDial(key: string, uuid: string, wasUp = true): void {
-	owedDials.set(key, { uuid, wasUp });
+	const owed = owedDials.get(key);
+	owedDials.set(key, {
+		uuid,
+		wasUp: wasUp || (owed?.uuid === uuid && owed.wasUp),
+	});
 }
 /**
  * The modem's own profile was already up when CeraUI took it down, so there is
@@ -425,8 +430,20 @@ async function readReadiness(
 	if (
 		(await deps.readAutoconnect(uuid))?.trim() !== "yes" &&
 		!(await deps.automaticReady(uuid))
-	)
+	) {
+		// Never this activation's to dial. Where CeraUI took it down and the modem
+		// registered anew since, waiting on would hold up the redial that owes it.
+		const key = deps.stableKey(id);
+		if (
+			!takeover &&
+			key !== undefined &&
+			(await redialReason(id, key, uuid)) === "owed" &&
+			isPending(id, intent) &&
+			getModem(id)?.config?.conn === uuid
+		)
+			consumeActivation(id, intent);
 		return undefined;
+	}
 	const modem = getModem(id);
 	return isPending(id, intent) &&
 		modem?.config?.conn === uuid &&
@@ -942,6 +959,8 @@ export async function runModemReadyActivations(
 				clearRecoveryLog("first_activation", id);
 				if ((await readReadiness(id, intent, uuid)) !== "ready" || !current())
 					return;
+				// Last: a profile may have come up during those reads.
+				if ((await readDeviceState(uuid)) !== "30" || !current()) return;
 				// No await between consumption and dispatch; failure never rearms it.
 				consumeActivation(id, intent);
 				const stamp = stampDial(key, intent.armedAt);

@@ -261,6 +261,17 @@ export class LinkProgressTracker {
 		return sawNotCarrying && !sawUnknown ? "not_carrying" : "unknown";
 	}
 
+	/**
+	 * Did the last snapshot show any row of `iface` move stream data? True as
+	 * soon as it does, while the state may still read `not_carrying` for
+	 * LINK_CARRYING_CLEAR_MS.
+	 */
+	movedInLastSnapshot(iface: string): boolean {
+		return [...this.tracks.values()].some(
+			(track) => track.iface === iface && track.progressSinceMs !== undefined,
+		);
+	}
+
 	/** Every interface whose combined state is `not_carrying`, sorted. */
 	notCarryingIfaces(nowMs: number): string[] {
 		const ifaces = new Set([...this.tracks.values()].map((t) => t.iface));

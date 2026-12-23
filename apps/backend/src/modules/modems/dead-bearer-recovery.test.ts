@@ -1072,6 +1072,8 @@ describe("runDeadBearerRecovery", () => {
 	let nmReason: string | undefined;
 	/** The keyed tag of the modem on the port. */
 	let identityTag: string | undefined;
+	/** Which activation has the profile up on its interface, if one has. */
+	let activation: number | undefined;
 	/** The port each listed modem id sits on. */
 	let stableKeys: Record<number, string>;
 	/** Profiles noted as owed a dial. */
@@ -1139,6 +1141,7 @@ describe("runDeadBearerRecovery", () => {
 			connect: async (uuid, timeout) => {
 				calls.push(`up ${uuid} ${timeout}`);
 				device = { state: "100", connection: uuid };
+				activation = (activation ?? 0) + 1;
 				onConnect?.();
 				return connectResult;
 			},
@@ -1163,6 +1166,10 @@ describe("runDeadBearerRecovery", () => {
 			},
 			nmStateReason: async () => nmReason,
 			identity: () => identityTag,
+			activation: async (uuid, iface) =>
+				activation !== undefined && uuid === UUID && iface === "wwan0"
+					? `/org/freedesktop/NetworkManager/ActiveConnection/${activation}`
+					: undefined,
 			broadcast: (ids) => {
 				broadcasts.push([...ids]);
 			},
@@ -1250,6 +1257,7 @@ describe("runDeadBearerRecovery", () => {
 		onRestart = undefined;
 		nmReason = "0";
 		identityTag = undefined;
+		activation = 1;
 		stableKeys = { 2: KEY };
 		owed = [];
 		resetLinkTeardownPendingForTest();
@@ -3314,6 +3322,7 @@ describe("runDeadBearerRecovery", () => {
 			health = dead();
 			expect(await pollUntil(1_200_000)).toEqual([]);
 			// Once the new settings have answered, a dead bearer is reconnected.
+			activation = 2;
 			health = record({ state: "up" }, wall);
 			await pollUntil(now + 120_000);
 			health = dead();
@@ -3413,11 +3422,90 @@ describe("runDeadBearerRecovery", () => {
 			carrying = { wwan0: "not_carrying" };
 			health = dead();
 			expect(await pollUntil(3_600_000)).toEqual([]);
+			activation = 2;
 			carrying = { wwan0: "carrying" };
 			await pollUntil(now + 60_000);
 			carrying = { wwan0: "not_carrying" };
 			expect(await pollUntil(now + 120_000)).toHaveLength(1);
 		});
+
+		test("is left alone when the bearer that carried was still on the APN before", async () => {
+			await carriesFromTheStart();
+			const row = modem();
+			if (row.config) row.config.apn = "synthetic.example";
+			setModem(2, row);
+			// Saved, but not dialled again: the old bearer carries on.
+			await pollUntil(now + 600_000);
+			carrying = { wwan0: "not_carrying" };
+			health = dead();
+			expect(await pollUntil(now + 3_600_000)).toEqual([]);
+		});
+
+		test("is left alone when another profile had the interface while it carried", async () => {
+			activation = undefined;
+			await carriesFromTheStart();
+			carrying = { wwan0: "not_carrying" };
+			health = dead();
+			expect(await pollUntil(now + 3_600_000)).toEqual([]);
+		});
+
+		test("is left alone when another modem carried on that port", async () => {
+			identityTag = "first";
+			await carriesFromTheStart();
+			identityTag = "second";
+			carrying = { wwan0: "not_carrying" };
+			health = dead();
+			expect(await pollUntil(now + 3_600_000)).toEqual([]);
+		});
+
+		test("is left alone when a modem that cannot be named registered anew on that port", async () => {
+			await carriesFromTheStart();
+			removeModem(2);
+			setModem(2, modem());
+			carrying = { wwan0: "not_carrying" };
+			health = dead();
+			expect(await pollUntil(now + 3_600_000)).toEqual([]);
+		});
+
+		test("is reconnected when the same modem has registered anew and names itself again", async () => {
+			identityTag = "first";
+			await carriesFromTheStart();
+			removeModem(2);
+			setModem(2, modem());
+			identityTag = undefined;
+			carrying = { wwan0: "not_carrying" };
+			health = dead();
+			expect(await pollUntil(now + 120_000)).toEqual([]);
+			identityTag = "first";
+			expect(await pollUntil(now + 120_000)).toHaveLength(1);
+		});
+
+		test("still counts as proven right after another dial of the same settings", async () => {
+			await carriesFromTheStart();
+			activation = 2;
+			carrying = { wwan0: "not_carrying" };
+			health = dead();
+			expect(await pollUntil(now + 120_000)).toHaveLength(1);
+		});
+	});
+
+	test("an answer the stream left behind does not count when the stream ended just before an idle look", async () => {
+		others = [eth()];
+		autoconnect = "yes";
+		streaming = true;
+		carrying = { wwan0: "carrying" };
+		health = record({ state: "up" }, wall);
+		await pollUntil(300_000);
+		streaming = false;
+		// One look DATA_CHECK_SETTLE_MS after the last streaming one: the stream
+		// may have run until just before it.
+		now += DATA_CHECK_SETTLE_MS;
+		wall += DATA_CHECK_SETTLE_MS;
+		health = record({ state: "up" }, wall);
+		others = [eth()];
+		await runDeadBearerRecovery();
+		health = dead();
+		expect(await pollUntil(now + 3_600_000)).toEqual([]);
 	});
 
 	test("a network-type write during a stream does not hold back the reconnect of a profile that worked before", async () => {

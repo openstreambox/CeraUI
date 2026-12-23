@@ -841,6 +841,14 @@ export interface DeadBearerDeps {
 	readonly nmStateReason: (uuid: string) => Promise<string | undefined>;
 	/** A keyed tag of the modem's equipment identifier, when it is known. */
 	readonly identity: (id: ModemId) => string | undefined;
+	/**
+	 * Names the activation that has this profile up on this interface, a new
+	 * one for every dial; undefined while it is not up there, or unreadable.
+	 */
+	readonly activation: (
+		uuid: string,
+		iface: string,
+	) => Promise<string | undefined>;
 	/** Publish rows whose "No data" state changed. */
 	readonly broadcast: (ids: readonly ModemId[]) => void;
 }
@@ -888,6 +896,20 @@ async function readNmStateReason(uuid: string): Promise<string | undefined> {
 		await readModemNmDeviceProp(device, "GENERAL.REASON"),
 	);
 	return raw?.match(/^(\d+)(?: \([^()\r\n]+\))?$/)?.[1];
+}
+
+/** An activation keeps its D-Bus path for life, and no later one reuses it. */
+async function readActivation(
+	uuid: string,
+	iface: string,
+): Promise<string | undefined> {
+	const fields = await nmConnGetFields(uuid, [
+		"GENERAL.STATE",
+		"GENERAL.IP-IFACE",
+		"GENERAL.DBUS-PATH",
+	] as const);
+	const [state, on, path] = (fields ?? []).map((field) => field.trim());
+	return state === "activated" && on === iface && path ? path : undefined;
 }
 
 const MODEM_MANAGER_UNIT = "ModemManager.service";
@@ -1004,6 +1026,7 @@ const defaultDeps: DeadBearerDeps = {
 	restartModemManager: restartModemManagerService,
 	nmStateReason: readNmStateReason,
 	identity: modemIdentityTagForId,
+	activation: readActivation,
 	broadcast: (ids) =>
 		broadcastModems(Object.fromEntries(ids.map((id) => [id, true]))),
 };
@@ -1020,21 +1043,25 @@ const lostSeen = dataPathLostSeen;
 const lostIdentity = new Map<string, string>();
 /** When a session without an address was first seen, monotonic. */
 const noAddressSeen = new Map<string, number>();
-/**
- * The profile settings each modem was last seen with (a digest), since when,
- * monotonic, whether a probe got through on them, and the last stream (its
- * admission count) whose data went out on them.
- */
-const settingsSeen = new Map<
-	string,
-	{
-		readonly settings: string;
-		readonly since: number;
-		readonly answered: boolean;
-		readonly carriedIn?: number;
-	}
->();
-/** Since when no stream has run, as far as the polls saw, monotonic. */
+/** What is known to have worked on a port, by stable key. */
+interface SettingsSeen {
+	/** The modem: its identity, or this registration where it has none. */
+	readonly owner: string | symbol;
+	/** A digest of the profile settings. */
+	readonly settings: string;
+	/** The last activation seen with these settings. */
+	readonly activation?: string;
+	/** The activation that was up before they were saved: it runs on the old. */
+	readonly outdated?: string;
+	/** Since when these settings and this activation are seen, monotonic. */
+	readonly since: number;
+	/** A probe got through on them. */
+	readonly answered: boolean;
+	/** The last stream (its admission count) whose data went out on them. */
+	readonly carriedIn?: number;
+}
+const settingsSeen = new Map<string, SettingsSeen>();
+/** The first look that saw no stream since the last one that did, monotonic. */
 let idleSince: { readonly at: number; readonly cycle: number } | undefined;
 
 /** The data-path check running for this modem, if any. */
@@ -1170,7 +1197,7 @@ async function readInput(
 			recoverable:
 				autoconnect === "yes" &&
 				(modem.config?.autoconfig === true ||
-					workedOnSettings(key, modem, base.stream, base.streamCycle)),
+					workedOnSettings(id, key, modem, base.stream, base.streamCycle)),
 			keptUp: owned || autoconnect === "yes",
 			...(reason !== undefined
 				? { downOnRequest: reason === NM_REASON_USER_REQUESTED }
@@ -1202,7 +1229,10 @@ function streamSample() {
  */
 function sampleStreamForAnswers(): void {
 	const { now, streaming, streamCycle } = streamSample();
-	if (streaming || idleSince?.cycle !== streamCycle)
+	// Counted from the first idle look: a stream seen by the last one may have
+	// run until just before this one.
+	if (streaming) idleSince = undefined;
+	else if (idleSince?.cycle !== streamCycle)
 		idleSince = { at: now, cycle: streamCycle };
 }
 
@@ -1217,6 +1247,7 @@ function profileSettings(modem: Modem | undefined): string | undefined {
 				.update(
 					JSON.stringify([
 						config.conn,
+						config.autoconfig,
 						config.apn,
 						config.username,
 						config.password,
@@ -1226,50 +1257,86 @@ function profileSettings(modem: Modem | undefined): string | undefined {
 		: undefined;
 }
 
+/** Whose evidence it is: a stable key names a port, not the modem on it. */
+function evidenceOwner(id: ModemId): string | symbol | undefined {
+	return deps.identity(id) ?? modemRegistrationToken(id);
+}
+
 /**
  * Did a probe get through on the settings the profile has now, or data of the
  * stream that is running? Having carried a stream says nothing about probes:
  * once that stream is over, a network that answers none would read as dead.
  */
 function workedOnSettings(
+	id: ModemId,
 	key: string,
 	modem: Modem,
 	stream: DeadBearerInput["stream"],
 	streamCycle: number,
 ): boolean {
 	const seen = settingsSeen.get(key);
-	if (seen === undefined || seen.settings !== profileSettings(modem))
+	if (
+		seen === undefined ||
+		seen.owner !== evidenceOwner(id) ||
+		seen.settings !== profileSettings(modem)
+	)
 		return false;
 	return seen.answered || (stream !== "idle" && seen.carriedIn === streamCycle);
 }
 
 /**
  * Remember the profile settings of a path that answers probes or carries the
- * stream. After a Save the evidence may still speak of the bearer before it,
- * so the new settings count only once they have been there for a while.
+ * stream. What the interface shows counts for them only while this profile is
+ * the one that is up on it, on an activation made since they were saved: a Save
+ * alone leaves the old bearer running. And only once that activation has been
+ * there for a while, for the evidence may still speak of the one before it.
  */
-function noteWorked(id: ModemId, key: string, input: DeadBearerInput): void {
+function noteWorked(
+	id: ModemId,
+	key: string,
+	input: DeadBearerInput,
+	activation: string | undefined,
+): void {
+	const owner = evidenceOwner(id);
 	const settings = profileSettings(getModem(id));
-	if (settings === undefined) return;
+	if (owner === undefined || settings === undefined) return;
 	const seen = settingsSeen.get(key);
-	if (seen?.settings !== settings) {
-		settingsSeen.set(key, { settings, since: input.now, answered: false });
+	// A modem that has only just registered may not name itself yet: what is
+	// known of the one before is kept until it does, and not used.
+	if (typeof owner === "symbol" && typeof seen?.owner === "string") return;
+	if (seen?.settings !== settings || seen.owner !== owner) {
+		const outdated =
+			seen?.owner === owner ? (seen.activation ?? seen.outdated) : undefined;
+		settingsSeen.set(key, {
+			owner,
+			settings,
+			...(activation !== undefined ? { activation } : {}),
+			...(outdated !== undefined ? { outdated } : {}),
+			since: input.now,
+			answered: false,
+		});
 		return;
 	}
-	if (input.now - seen.since < DATA_CHECK_SETTLE_MS) return;
-	if (input.stream === "carrying") {
-		settingsSeen.set(key, { ...seen, carriedIn: input.streamCycle });
+	// Not up there, or still on the old settings: the wait starts after that.
+	if (activation === undefined || activation === seen.outdated) {
+		settingsSeen.set(key, { ...seen, since: input.now });
 		return;
 	}
-	if (
-		!seen.answered &&
+	const settled = input.now - seen.since >= DATA_CHECK_SETTLE_MS;
+	const carried = settled && input.stream === "carrying";
+	const answered =
+		settled &&
 		input.stream === "idle" &&
 		idleSince !== undefined &&
 		input.streamCycle === idleSince.cycle &&
 		input.now - idleSince.at >= DATA_CHECK_SETTLE_MS &&
-		pathAnswers(input)
-	)
-		settingsSeen.set(key, { ...seen, answered: true });
+		pathAnswers(input);
+	settingsSeen.set(key, {
+		...seen,
+		activation,
+		...(carried ? { carriedIn: input.streamCycle } : {}),
+		answered: seen.answered || answered,
+	});
 }
 
 function armCheck(key: string, cause: DataPathCheckCause): void {
@@ -1858,6 +1925,11 @@ export async function runDeadBearerRecovery(
 			}
 			const check = checkForModem(id, key);
 			const before = memories.get(key) ?? { reconnects: 0 };
+			// Read before the evidence it is to vouch for.
+			const activation =
+				modem?.config?.conn && modem.ifname
+					? await deps.activation(modem.config.conn, modem.ifname)
+					: undefined;
 			const first = await readInput(id, key, before, check);
 			if (!first) {
 				if (dropDataPathLostWithoutProfile(id, key)) lostChanged.push(id);
@@ -1873,7 +1945,7 @@ export async function runDeadBearerRecovery(
 			};
 			if (!currentSample()) continue;
 			const input = inputAtDecision(key, first.iface, first.input);
-			noteWorked(id, key, input);
+			noteWorked(id, key, input, activation);
 			if (noteDataPathLost(id, key, input)) lostChanged.push(id);
 			const decision = decideDeadBearer(input);
 			if (check !== undefined && decision.verdict !== undefined)

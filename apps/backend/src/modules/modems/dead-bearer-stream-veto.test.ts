@@ -219,6 +219,7 @@ beforeEach(() => {
 		},
 		resolveDevice: async () => "cdc-wdm0",
 		deviceState: async () => nmDevice,
+		activation: async () => undefined,
 		sleep: async (ms) => {
 			now += ms;
 		},
@@ -276,6 +277,20 @@ describe("while a stream runs, the dead-bearer veto follows the link's own traff
 		// Not carrying from 65 s (5 s of a still counter); first seen at the
 		// 75 s poll, so the hold ends at 135 s.
 		expect(at).toEqual([75_000 + DEAD_BEARER_HOLD_MS]);
+	});
+
+	test("a link whose data moves again in the snapshot before the reconnect is left up", async () => {
+		startStream([MODEM, ETH]);
+		const due = POLL_MS + DEAD_BEARER_HOLD_MS;
+		const rows = (t: number): Conn[] => [
+			{ link_id: MODEM.linkId, bytes_sent_total: t < due ? 0 : 1_400 },
+			{ link_id: ETH.linkId, bytes_sent_total: t * 500 },
+		];
+		expect(await streamUntil(due, rows)).toEqual([]);
+		// That was all it sent: the hold starts over at the next poll.
+		expect(await streamUntil(due + 120_000, rows)).toEqual([
+			due + POLL_MS + DEAD_BEARER_HOLD_MS,
+		]);
 	});
 
 	test("no sender snapshot yet is unknown, and unknown never reconnects", async () => {

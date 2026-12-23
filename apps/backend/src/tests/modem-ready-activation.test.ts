@@ -283,6 +283,8 @@ modem.generic.ports.value[1] : wwan0 (net)`;
 				return `CONNECTIONS.AVAILABLE-CONNECTIONS[1]:${UUID} | profile-a`;
 			}
 			if (args.includes("GENERAL.IP-IFACE")) return "";
+			if (args.includes("GENERAL.STATE,GENERAL.IP-IFACE,GENERAL.DBUS-PATH"))
+				return "";
 			if (args[0] === "con" && args[1] === "modify") {
 				expect(isModemMutationHeld(KEY)).toBe(true);
 				modifies.push(args.slice(2));
@@ -2186,6 +2188,52 @@ for (const kept of ["yes", "no"]) {
 		expect(activations()).toHaveLength(kept === "yes" ? 2 : 1);
 	});
 }
+
+test("a second scan that cannot tell does not forget that the profile was up", async () => {
+	await runModemStatusPoll();
+	nmState = "100 (connected)";
+	mmState = "connected";
+	await runModemStatusPoll();
+	expect(activations()).toHaveLength(1);
+	autoconnect = "no";
+	now = 60_000;
+	nmState = "30 (disconnected)";
+	oweModemDial(KEY, UUID);
+	oweModemDial(KEY, UUID, false);
+	mmState = "registered";
+	await pollUntil(600_000);
+	expect(activations()).toHaveLength(2);
+});
+
+test("a dial owed to a modem that registered anew is made though its profile does not autoconnect", async () => {
+	await runModemStatusPoll();
+	nmState = "100 (connected)";
+	mmState = "connected";
+	await runModemStatusPoll();
+	expect(activations()).toHaveLength(1);
+	autoconnect = "no";
+	now = 60_000;
+	nmState = "30 (disconnected)";
+	oweModemDial(KEY, UUID);
+	removeModem(2);
+	await discoverModems();
+	mmState = "registered";
+	await pollUntil(600_000);
+	expect(activations()).toHaveLength(2);
+});
+
+test("a profile that came up during the first activation's last reads is left alone", async () => {
+	let cameUp = false;
+	onModemRead = async () => {
+		if (!isModemMutationHeld(KEY)) return;
+		cameUp = true;
+		nmState = "100 (connected)";
+		activeUuid = OTHER_UUID;
+	};
+	await runModemStatusPoll();
+	expect(cameUp).toBe(true);
+	expect(activations()).toEqual([]);
+});
 
 test("a Stream Start admitted during a redial's last read goes first", async () => {
 	await runModemStatusPoll();

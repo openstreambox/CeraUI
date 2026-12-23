@@ -702,13 +702,18 @@ export function buildLinkTelemetry(): LinkTelemetryMessage | null {
  * every consumer that must not treat a listed link as a working one (a modem
  * recovery veto, a UI line). `unknown` whenever there is no live, fresh
  * telemetry: callers that act on a dead link must treat it as "do not act".
+ * Also from the first snapshot on in which a link that carried nothing moves
+ * data again: a view waits for that to last, a teardown must not.
  * `iface` is the kernel interface of the device; a CLAT translator's traffic
  * counts for its modem.
  */
 export function linkCarryingState(iface: string): LinkCarryingState {
 	if (!isLinkTelemetryActive() || !lastSnapshot || snapshotStale(lastSnapshot))
 		return "unknown";
-	return carrying.stateForIface(iface, carryingNowFn());
+	const state = carrying.stateForIface(iface, carryingNowFn());
+	return state === "not_carrying" && carrying.movedInLastSnapshot(iface)
+		? "unknown"
+		: state;
 }
 
 /** One status projection for initial, pulled and heartbeat delivery. */
