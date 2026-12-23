@@ -283,17 +283,43 @@
           window.navigator.standalone ||
           document.referrer.includes('android-app://');
 
+        const preloader = document.getElementById('pwa-preloader');
+
+        // The first load can take longer than a deadline on a slow link. While files
+        // keep arriving, wait another period; give up once a whole period brought none.
+        // The offline probe also repeats requests here, so fetches don't count.
+        const filesLoaded = () =>
+          performance
+            .getEntriesByType('resource')
+            .filter((entry) => entry.initiatorType !== 'fetch').length;
+        const whenStalled = (ms, onStalled, onProgress) => {
+          let seen = filesLoaded();
+          const check = () => {
+            if (window.__ceraAppMounted) return;
+            const loaded = filesLoaded();
+            if (loaded <= seen) return onStalled();
+            seen = loaded;
+            onProgress?.();
+            setTimeout(check, ms);
+          };
+          setTimeout(check, ms);
+        };
+
         // Offline launches already have a retry screen. Don't cover it on reconnect.
         if (!isPWA || navigator.onLine) {
-          setTimeout(() => {
-            if (!window.__ceraAppMounted) {
+          whenStalled(
+            5000,
+            () => {
               document.getElementById('js-failed').style.display = 'flex';
-            }
-          }, 5000);
+            },
+            () => {
+              // A browser tab is still blank here: say that it is loading.
+              if (!isPWA) preloader.style.display = 'flex';
+            },
+          );
         }
 
         if (isPWA) {
-          const preloader = document.getElementById('pwa-preloader');
           preloader.style.display = 'flex';
           const fallback = document.getElementById('offline-fallback');
           const showOfflineFallback = () => {
@@ -315,7 +341,8 @@
 
           // Keep the former online deadline (50 ms + 19 checks at 100 ms).
           // main.ts clears both startup screens on mount, even after this deadline.
-          setTimeout(showOfflineFallback, navigator.onLine ? 1950 : 500);
+          if (navigator.onLine) whenStalled(1950, showOfflineFallback);
+          else setTimeout(showOfflineFallback, 500);
         }
       })();
     </script>

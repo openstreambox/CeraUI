@@ -44,7 +44,8 @@ for (const persistent of [false, true]) {
 					timeout: 10_000,
 					message: "Boot should retry the document once before giving up",
 				}).toBe(2);
-				await expect(watchdog).toBeVisible({ timeout: 10_000 });
+				// Files arrived in the first period, so the watchdog waits for a second one.
+				await expect(watchdog).toBeVisible({ timeout: 20_000 });
 				await expect(watchdog.getByRole("button", { name: "Reload", exact: true })).toBeEnabled();
 				expect(
 					await page.evaluate(() => "__ceraAppMounted" in window && window.__ceraAppMounted === true),

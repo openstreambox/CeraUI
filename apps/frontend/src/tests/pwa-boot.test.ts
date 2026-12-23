@@ -25,12 +25,20 @@ function launch(standalone: boolean, onLine: boolean) {
 		navigator,
 		matchMedia: () => ({ matches: false }),
 	});
-	const context = { document, window, navigator, setTimeout };
+	const entries: { initiatorType: string }[] = [];
+	const performance = { getEntriesByType: () => entries };
+	const context = { document, window, navigator, performance, setTimeout };
 	for (const script of document.querySelectorAll("script:not([src])")) {
 		runInNewContext(script.textContent, context);
 	}
 	return {
 		navigator,
+		fileArrives() {
+			entries.push({ initiatorType: "script" });
+		},
+		probeEnds() {
+			entries.push({ initiatorType: "fetch" });
+		},
 		visible: () =>
 			["pwa-preloader", "offline-fallback", "js-failed"].filter(
 				(id) => document.getElementById(id)?.style.display === "flex",
@@ -102,4 +110,52 @@ it("leaves an offline browser tab on the regular watchdog", () => {
 	expect(boot.visible()).toEqual(["js-failed"]);
 	boot.mount();
 	expect(boot.visible()).toEqual([]);
+});
+
+it("waits while files keep arriving and reports the load once they stop", () => {
+	const boot = launch(false, true);
+	for (let period = 0; period < 6; period++) {
+		vi.advanceTimersByTime(4000);
+		boot.fileArrives();
+		vi.advanceTimersByTime(1000);
+		expect(boot.visible()).toEqual(["pwa-preloader"]);
+	}
+	vi.advanceTimersByTime(4999);
+	expect(boot.visible()).toEqual(["pwa-preloader"]);
+	vi.advanceTimersByTime(1);
+	expect(boot.visible()).toContain("js-failed");
+	boot.mount();
+	expect(boot.visible()).toEqual([]);
+});
+
+it("does not take the repeated offline probe for progress", () => {
+	const boot = launch(false, true);
+	boot.fileArrives();
+	vi.advanceTimersByTime(5000);
+	expect(boot.visible()).toEqual(["pwa-preloader"]);
+	boot.probeEnds();
+	vi.advanceTimersByTime(5000);
+	expect(boot.visible()).toContain("js-failed");
+});
+
+it("leaves no startup screen when a slow browser load mounts", () => {
+	const boot = launch(false, true);
+	boot.fileArrives();
+	vi.advanceTimersByTime(5000);
+	expect(boot.visible()).toEqual(["pwa-preloader"]);
+	boot.mount();
+	boot.fileArrives();
+	vi.advanceTimersByTime(20_000);
+	expect(boot.visible()).toEqual([]);
+});
+
+it("keeps the online standalone preloader while files keep arriving", () => {
+	const boot = launch(true, true);
+	for (let period = 0; period < 4; period++) {
+		boot.fileArrives();
+		vi.advanceTimersByTime(1950);
+		expect(boot.visible()).toEqual(["pwa-preloader"]);
+	}
+	vi.advanceTimersByTime(1950);
+	expect(boot.visible()).toEqual(["offline-fallback"]);
 });

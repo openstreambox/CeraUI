@@ -7,7 +7,11 @@
 `index.html` shows the offline retry screen if a standalone launch starts
 offline and the bundle has not mounted after 500 ms. The generic five-second
 watchdog must not cover that offline screen. Browser tabs keep their regular
-watchdog. `src/main.ts` clears all startup overlays at mount, however late.
+watchdog. Online, a deadline (five seconds, or 1.95 s for the standalone retry
+screen) starts again as long as another file has arrived since the last one (`fetch` requests, such as
+the offline probe, do not count), and
+a browser tab then shows the loading screen: the first load over a slow hotspot
+outlasts a single deadline. `src/main.ts` clears all startup overlays at mount, however late.
 Timers and script errors must respect `window.__ceraAppMounted`: after mount,
 the app owns connection recovery. See `src/tests/pwa-boot.test.ts`.
 

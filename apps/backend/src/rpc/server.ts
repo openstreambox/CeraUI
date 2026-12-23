@@ -132,7 +132,7 @@ async function handleRequest(
 	}
 
 	// In production, serve static files
-	const staticResponse = await serveStatic(url.pathname);
+	const staticResponse = await serveStatic(url.pathname, req.headers);
 	if (staticResponse) {
 		return staticResponse;
 	}
