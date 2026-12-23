@@ -227,3 +227,15 @@ test.each([
 	);
 	expect(f.stages()).toBe(0);
 });
+
+test("the summary says a check found only the version the device went back from", async () => {
+	const f = await fixture();
+	await f.quarantine.recordOsRollback(manifest.version, context.bootedVersion);
+	await checkUpdatesNow();
+	expect(getOsUpdateSummary().checkFoundSetAside).toBeTrue();
+	// A later check that fails for another reason is a failed check again.
+	f.signed.context.now = Date.parse("2100-01-01T00:00:00Z");
+	await checkUpdatesNow();
+	expect(getOrchestratorState().failureReason).toBe("expired");
+	expect(getOsUpdateSummary()).not.toHaveProperty("checkFoundSetAside");
+});

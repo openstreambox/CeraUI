@@ -663,6 +663,7 @@ const startupReadiness = new UpdateStartupReadiness(
 let osCandidate: OsChannelManifest | undefined;
 let osBoardNotOffered = false;
 let osChannelUnpublished = false;
+let osCheckFoundSetAside = false;
 let packageCheckGeneration = 0;
 // Counts image checks, so a late result beside a package offer can tell it was superseded.
 let osCheckGeneration = 0;
@@ -879,6 +880,7 @@ export function resetOrchestratorRuntimeForTest(): void {
 	osCandidate = undefined;
 	osBoardNotOffered = false;
 	osChannelUnpublished = false;
+	osCheckFoundSetAside = false;
 	packageCheckGeneration++;
 	osCheckGeneration++;
 	packageCheckDeferral = null;
@@ -997,6 +999,8 @@ export function startAwaitsRestart(): boolean {
 export type OsUpdateSummary = {
 	readonly boardNotOffered?: boolean;
 	readonly channelUnpublished?: boolean;
+	/** The last check found only a version the device went back from. */
+	readonly checkFoundSetAside?: true;
 	readonly candidate: {
 		readonly version: string;
 		readonly sizeBytes: number;
@@ -1014,6 +1018,7 @@ export function getOsUpdateSummary(): OsUpdateSummary {
 	return {
 		...(osBoardNotOffered ? { boardNotOffered: true } : {}),
 		channelUnpublished: osChannelUnpublished,
+		...(osCheckFoundSetAside ? { checkFoundSetAside: true } : {}),
 		candidate: osCandidate
 			? { version: osCandidate.version, sizeBytes: osCandidate.bundle.size }
 			: null,
@@ -4290,6 +4295,7 @@ async function runOsCheckAfterCellularGate(
 			return attempt;
 	}
 	const now = deps.now();
+	osCheckFoundSetAside = false;
 	dispatch({ type: "OS_CHECK_STARTED", now });
 	const result = await deps.checkOsManifest(settings.channel);
 	// A package install that started meanwhile owns the device: drop this
@@ -4297,6 +4303,7 @@ async function runOsCheckAfterCellularGate(
 	if (packagesMovedOn()) return attempt;
 	osBoardNotOffered = result.boardNotOffered === true;
 	osChannelUnpublished = result.channelUnpublished === true;
+	osCheckFoundSetAside = result.suppressNotice === true;
 	const outcomeNow = deps.now();
 	if (result.failed) {
 		if (!result.suppressNotice)

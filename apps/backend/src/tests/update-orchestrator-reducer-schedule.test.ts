@@ -55,6 +55,42 @@ describe("update-orchestrator reducer — pure state machine", () => {
 		expect(state.phase).toBe("idle");
 	});
 
+	test("a verified new system does not inherit the old one's failed checks", () => {
+		const failed = {
+			lastAttemptAt: 50,
+			lastSuccessAt: 20,
+			consecutiveFailures: 2,
+			lastFailureWasRateLimited: true,
+			nextAttemptAt: 900,
+		};
+		const verifying: OrchestratorState = {
+			...initialOrchestratorState(0),
+			phase: "os-verifying",
+			osCheck: failed,
+			packageCheck: failed,
+		};
+		const settled = {
+			...failed,
+			consecutiveFailures: 0,
+			lastFailureWasRateLimited: false,
+		};
+		const verified = reduceOrchestrator(verifying, {
+			type: "OS_VERIFIED",
+			now: 100,
+		});
+		expect(verified.osCheck).toEqual(settled);
+		expect(verified.packageCheck).toEqual(settled);
+
+		// Back on the old system, its own record still stands.
+		const rolledBack = reduceOrchestrator(verifying, {
+			type: "OS_ROLLBACK_DETECTED",
+			now: 100,
+			reason: "os_version_mismatch",
+		});
+		expect(rolledBack.osCheck).toEqual(failed);
+		expect(rolledBack.packageCheck).toEqual(failed);
+	});
+
 	test("a recorded OS rollback returns verification to idle, not failed", () => {
 		let state: OrchestratorState = {
 			...initialOrchestratorState(0),

@@ -37,6 +37,12 @@ export const updateCheckClockSummarySchema = z.object({
 		.object({ reason: z.literal('metered_only') })
 		.nullable()
 		.optional(),
+	/**
+	 * The last check did reach the channel and found only a version the device
+	 * went back from, so its recorded failure is not an unfinished check.
+	 * Absent on older backends, and after a backend restart until the next check.
+	 */
+	foundSetAside: z.literal(true).optional(),
 });
 export type UpdateCheckClockSummary = z.infer<typeof updateCheckClockSummarySchema>;
 
@@ -120,6 +126,11 @@ export const updateDetailsSchema = z.object({
 		candidate: z.object({ version: z.string(), sizeBytes: z.number() }).nullable(),
 		boardNotOffered: z.boolean().optional(),
 		channelUnpublished: z.boolean().optional(),
+		/**
+		 * The version above the running one that the device last went back from and
+		 * no longer offers. Absent on older backends and when none is on record.
+		 */
+		setAside: z.object({ version: z.string() }).optional(),
 	}),
 	checks: z.object({
 		packages: updateCheckClockSummarySchema,

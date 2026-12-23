@@ -187,3 +187,53 @@ describe("SystemSection — unknown is never a fact (C-M3)", () => {
 		expect(screen.queryByTestId("update-system-candidate-unknown")).toBeNull();
 	});
 });
+
+describe("SystemSection: after the device went back from a version", () => {
+	const setAside = { version: "2026.11.1" };
+	const sentence = system.setAside.replace("{version}", setAside.version);
+	const afterCheck = (foundSetAside?: true): UpdateDetails => {
+		const value = details({ os: { setAside } });
+		return {
+			...value,
+			checks: {
+				...value.checks,
+				os: {
+					lastAttemptAt: 2_000,
+					lastSuccessAt: 1_000,
+					nextAttemptAt: null,
+					consecutiveFailures: 1,
+					...(foundSetAside ? { foundSetAside } : {}),
+				},
+			},
+		};
+	};
+
+	it("says so instead of leaving the update an open question", () => {
+		renderSection(details({ os: { setAside } }), "idle");
+		expect(
+			screen.getByTestId("update-system-set-aside").textContent?.trim(),
+		).toBe(sentence);
+		expect(screen.queryByTestId("update-system-candidate-unknown")).toBeNull();
+		expect(screen.queryByTestId("update-system-no-candidate")).toBeNull();
+	});
+
+	it("does not call the check that found that version unfinished", () => {
+		renderSection(afterCheck(true), "idle");
+		expect(screen.queryByTestId("update-system-schedule")).toBeNull();
+	});
+
+	it("still reports a check that did fail", () => {
+		renderSection(afterCheck(), "idle");
+		expect(screen.getByTestId("update-system-schedule").textContent).toContain(
+			"didn't finish",
+		);
+	});
+
+	it.each([
+		["offered", { candidate: { version: "2026.12.1", sizeBytes: 100 } }],
+		["staged", { staged: { version: "2026.12.1", stagedAt: 1 } }],
+	])("steps aside once a newer version is %s", (_, os) => {
+		renderSection(details({ os: { setAside, ...os } }), "idle");
+		expect(screen.queryByTestId("update-system-set-aside")).toBeNull();
+	});
+});

@@ -18,6 +18,11 @@
  * - `os.staged` is reported only while the orchestrator is in a phase where a
  *   staged-but-not-yet-verified image is real; the receipt survives activation,
  *   and presenting it afterwards would call a booted image "pending restart".
+ * - `os.setAside` names a version from the rollback record only while it is
+ *   newer than the running one; an unreadable record or version claims nothing.
+ * - Failed checks recorded before a restart into a new system are the previous
+ *   system's. They are not counted while the new one is being verified, and
+ *   `OS_VERIFIED` clears them.
  * - `transport` is `null` until the selector has run at least once.
  */
 import type { UpdateCapabilities, UpdateDetails } from "@ceraui/rpc/schemas";
@@ -29,8 +34,9 @@ import {
 	getLastTransportSelectionForProfile,
 } from "../update-transport/last-selection.ts";
 import { credentialDetails } from "./credential-notice-observer.ts";
-import { readStagedReceipt } from "./os-agent.ts";
+import { compareVersions, readStagedReceipt } from "./os-agent.ts";
 import { readBootedOsReleaseVersion } from "./os-manifest.ts";
+import { UpdateQuarantine } from "./quarantine.ts";
 import {
 	getKernelUpdateSummary,
 	getOrchestratorState,
@@ -69,6 +75,8 @@ export type UpdateDetailsDeps = {
 	readonly credentials?: typeof credentialDetails;
 	readonly kernelSummary?: typeof getKernelUpdateSummary;
 	readonly packageDeferral?: typeof getPackageCheckDeferral;
+	readonly readSetAsideVersions?: () => Promise<readonly string[]>;
+	readonly compareVersions?: typeof compareVersions;
 };
 
 export const defaultUpdateDetailsDeps: UpdateDetailsDeps = {
@@ -83,6 +91,8 @@ export const defaultUpdateDetailsDeps: UpdateDetailsDeps = {
 	credentials: credentialDetails,
 	kernelSummary: getKernelUpdateSummary,
 	packageDeferral: getPackageCheckDeferral,
+	readSetAsideVersions: () => new UpdateQuarantine().readOsVersions(),
+	compareVersions,
 };
 
 async function settle<T>(
@@ -107,6 +117,19 @@ function readCredentials(
 	}
 }
 
+/** The version most recently gone back from that is newer than the running one. */
+async function readSetAside(
+	deps: UpdateDetailsDeps,
+	bootedVersion: string | undefined,
+): Promise<string | undefined> {
+	const newer = deps.compareVersions;
+	if (!bootedVersion || !newer) return undefined;
+	const versions = (await deps.readSetAsideVersions?.()) ?? [];
+	for (const version of [...versions].reverse())
+		if (await newer(version, bootedVersion)) return version;
+	return undefined;
+}
+
 export async function readUpdateDetails(
 	deps: UpdateDetailsDeps = defaultUpdateDetailsDeps,
 ): Promise<UpdateDetails> {
@@ -128,6 +151,13 @@ export async function readUpdateDetails(
 	);
 	const earlierSystem =
 		slots && !standbyWritten ? earlierSystemSlotName(slots) : undefined;
+	const setAside = await settle("set-aside", () =>
+		readSetAside(deps, bootedVersion),
+	);
+	const newSystemVerifying =
+		state.phase === "os-verifying" &&
+		receipt !== undefined &&
+		receipt.version === bootedVersion;
 	const os = deps.osSummary();
 	const kernel =
 		capabilities?.features.includes("kernel-apt-stage") && deps.kernelSummary
@@ -137,7 +167,7 @@ export async function readUpdateDetails(
 		lastAttemptAt: c.lastAttemptAt,
 		lastSuccessAt: c.lastSuccessAt,
 		nextAttemptAt: c.nextAttemptAt,
-		consecutiveFailures: c.consecutiveFailures,
+		consecutiveFailures: newSystemVerifying ? 0 : c.consecutiveFailures,
 	});
 	return {
 		...(kernel ? { kernel } : {}),
@@ -161,13 +191,18 @@ export async function readUpdateDetails(
 				? { boardNotOffered: true }
 				: {}),
 			channelUnpublished: os.channelUnpublished ?? false,
+			...(setAside ? { setAside: { version: setAside } } : {}),
 		},
 		checks: {
 			packages: {
 				...clock(state.packageCheck),
 				deferred: deps.packageDeferral?.() ?? null,
 			},
-			os: { ...clock(state.osCheck), deferred: null },
+			os: {
+				...clock(state.osCheck),
+				deferred: null,
+				...(os.checkFoundSetAside ? { foundSetAside: true } : {}),
+			},
 		},
 		pendingCellular: os.pendingCellular,
 		transport: deps.lastTransport() ?? null,

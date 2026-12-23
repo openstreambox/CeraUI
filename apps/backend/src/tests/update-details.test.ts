@@ -267,3 +267,99 @@ const candidate = osChannelManifestSchema.parse({
 	lock_url:
 		"https://images.ceralive.tv/releases/rock-5b-plus/2026.10.0/packages.lock.json",
 });
+
+describe("readUpdateDetails: a version the device went back from", () => {
+	const setAside = (versions: string[], booted: string | undefined) =>
+		detailsDeps({
+			readBootedVersion: async () => booted,
+			readSetAsideVersions: async () => versions,
+			compareVersions: async (left, right) =>
+				left.localeCompare(right, "en", { numeric: true }) > 0,
+		}).deps;
+
+	test.each([
+		[
+			"the newest entry above the running version",
+			["2026.10.0", "2026.11.0"],
+			"2026.9.0",
+			"2026.11.0",
+		],
+		[
+			"an entry the device has moved past is skipped",
+			["2026.11.0", "2026.8.0"],
+			"2026.9.0",
+			"2026.11.0",
+		],
+		["the running version itself", ["2026.9.0"], "2026.9.0", undefined],
+		["only older entries", ["2026.8.0"], "2026.9.0", undefined],
+		["no entries", [], "2026.9.0", undefined],
+		["an unknown running version", ["2026.11.0"], undefined, undefined],
+	] as const)("%s", async (_, versions, booted, expected) => {
+		const details = await readUpdateDetails(setAside([...versions], booted));
+		expect(details.os.setAside).toEqual(
+			expected ? { version: expected } : undefined,
+		);
+	});
+
+	test("an unreadable record claims nothing", async () => {
+		const { deps } = detailsDeps({
+			readSetAsideVersions: async () => {
+				throw new Error("corrupt");
+			},
+		});
+		expect((await readUpdateDetails(deps)).os).not.toHaveProperty("setAside");
+	});
+
+	test("only a check that found that version is marked as such", async () => {
+		const found = detailsDeps({
+			osSummary: () => ({
+				candidate: null,
+				pendingCellular: null,
+				checkFoundSetAside: true,
+			}),
+		});
+		expect(
+			(await readUpdateDetails(found.deps)).checks.os.foundSetAside,
+		).toBeTrue();
+		expect(
+			(await readUpdateDetails(detailsDeps().deps)).checks.os,
+		).not.toHaveProperty("foundSetAside");
+	});
+});
+
+describe("readUpdateDetails: checks the previous system ran", () => {
+	const failed = {
+		lastAttemptAt: 50,
+		lastSuccessAt: 20,
+		consecutiveFailures: 1,
+		lastFailureWasRateLimited: false,
+		nextAttemptAt: 900,
+	};
+	test.each([
+		["the new system being verified", "os-verifying", "2026.10.0", 0],
+		[
+			"the old system, back before its rollback is settled",
+			"os-verifying",
+			"2026.9.0",
+			1,
+		],
+		["an unknown running version", "os-verifying", undefined, 1],
+		[
+			"the old system still waiting for its restart",
+			"os-staged",
+			"2026.9.0",
+			1,
+		],
+	] as const)("%s", async (_, phase, booted, failures) => {
+		const { deps } = detailsDeps(
+			{ readBootedVersion: async () => booted },
+			{ phase, osCheck: failed, packageCheck: failed },
+		);
+		const { checks } = await readUpdateDetails(deps);
+		expect(checks.os).toMatchObject({
+			lastAttemptAt: 50,
+			consecutiveFailures: failures,
+		});
+		expect(checks.packages.consecutiveFailures).toBe(failures);
+	});
+});

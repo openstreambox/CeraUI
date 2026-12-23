@@ -20,7 +20,8 @@
   with nothing offered on the link it is reading over (`nothingNewer`, from
   the surface's `osNothingNewer`): the candidate lives in the device's memory
   and a restart loses it while the clock survives (round-3 review C, C3-2).
-  Otherwise whether a newer image exists is an open question.
+  Otherwise whether a newer image exists is an open question. After a fallback
+  the device names the version it went back from (`setAside`) in place of both.
 -->
 <script lang="ts">
 import { formatBytes, formatPercent } from '@ceraui/i18n/formatters';
@@ -165,6 +166,10 @@ const installable = $derived(activation === 'os-available' && !os?.boardNotOffer
 		{:else if os?.channelUnpublished}
 			<p class="text-muted-foreground" data-testid="update-system-channel-empty">
 				{m['settings.updates.system.channelEmpty']()}
+			</p>
+		{:else if !os?.staged && os?.setAside}
+			<p data-testid="update-system-set-aside">
+				{m['settings.updates.system.setAside']({ version: os.setAside.version })}
 			</p>
 		{:else if !os?.staged && nothingNewer}
 			<p class="text-muted-foreground" data-testid="update-system-no-candidate">

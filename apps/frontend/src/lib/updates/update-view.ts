@@ -10,6 +10,7 @@ import type {
 	UpdateOrchestratorPhase,
 	UpdateOrchestratorWireState,
 	UpdateSettings,
+	UpdateSlotStatus,
 	UpdateTransportProbeState,
 	UpdateTransportUplinkKind,
 } from "@ceraui/rpc/schemas";
@@ -317,6 +318,28 @@ export function slotHealthKey(bootStatus: string | null): string | undefined {
 	return undefined;
 }
 
+/**
+ * Whether a restart would bring the previous system back: the bootloader skips
+ * a running slot marked bad, and the other slot is good and holds an earlier
+ * system. While a new system is being verified, the other slot always does.
+ */
+export function fallsBackOnRestart(
+	slots: readonly UpdateSlotStatus[],
+	verifying: boolean,
+): boolean {
+	const running = slots.find((slot) => slot.state === "booted");
+	const other = slots.find((slot) => slot !== running);
+	if (slots.length !== 2 || running?.bootStatus !== "bad") return false;
+	if (other?.bootStatus !== "good") return false;
+	return (
+		verifying ||
+		other.holdsEarlierSystem === true ||
+		(other.version !== null &&
+			running.version !== null &&
+			other.version !== running.version)
+	);
+}
+
 /** A slot's display letter: RAUC's bootname (`A`/`B`) when it reported one. */
 export function slotLetter(slot: {
 	name: string;
@@ -366,6 +389,7 @@ export function checkScheduleLines(
 	const lines: CheckScheduleLine[] = [];
 	if (
 		!checking &&
+		!clock.foundSetAside &&
 		clock.lastAttemptAt !== null &&
 		(clock.consecutiveFailures ?? 0) > 0 &&
 		(clock.lastSuccessAt === null || clock.lastSuccessAt < clock.lastAttemptAt)

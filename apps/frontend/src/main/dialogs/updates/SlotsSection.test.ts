@@ -107,4 +107,77 @@ describe("SlotsSection", () => {
 		expect(bootedText).toContain("Mirrored");
 		expect(bootedText).not.toContain(slotsCopy.neverSynced);
 	});
+
+	describe("a new system that is still being checked", () => {
+		const running = slot({ name: "rootfs.1", bootname: "B" });
+		const standby = slot({
+			state: "inactive",
+			version: null,
+			holdsEarlierSystem: true,
+		});
+
+		it("is not called healthy before its check has passed", async () => {
+			const view = render(SlotsSection, {
+				slots: [standby, running],
+				verifying: true,
+			});
+			const row = within(screen.getByTestId("update-slot-B"));
+			expect(row.getByText(slotsCopy.verifying)).not.toBeNull();
+			expect(row.queryByText(slotsCopy.healthy)).toBeNull();
+			expect(row.getByText(slotsCopy.verifyingNote)).not.toBeNull();
+			const other = within(screen.getByTestId("update-slot-A"));
+			expect(other.getByText(slotsCopy.healthy)).not.toBeNull();
+			expect(other.queryByText(slotsCopy.verifyingNote)).toBeNull();
+
+			await view.rerender({ slots: [standby, running], verifying: false });
+			expect(row.getByText(slotsCopy.healthy)).not.toBeNull();
+			expect(row.queryByText(slotsCopy.verifying)).toBeNull();
+			expect(row.queryByText(slotsCopy.verifyingNote)).toBeNull();
+		});
+
+		it("says that a slot marked bad gives way to the previous version", () => {
+			render(SlotsSection, {
+				slots: [standby, { ...running, bootStatus: "bad" }],
+				verifying: true,
+			});
+			const row = within(screen.getByTestId("update-slot-B"));
+			expect(row.getByText(slotsCopy.bad)).not.toBeNull();
+			expect(row.getByText(slotsCopy.badNote)).not.toBeNull();
+			expect(row.queryByText(slotsCopy.verifyingNote)).toBeNull();
+		});
+	});
+
+	it.each([
+		["the other slot is bad too", { bootStatus: "bad", version: "2026.9.1" }],
+		[
+			"the other slot's health is unknown",
+			{ bootStatus: null, version: "2026.9.1" },
+		],
+		["the other slot mirrors the same version", {}],
+		["the other slot's version is unknown", { version: null }],
+	])("promises no way back when %s", (_, other) => {
+		render(SlotsSection, {
+			slots: [
+				slot({ bootStatus: "bad" }),
+				slot({ name: "rootfs.1", bootname: "B", state: "inactive", ...other }),
+			],
+		});
+		expect(screen.queryByText(slotsCopy.badNote)).toBeNull();
+	});
+
+	it("says nothing about going back beside a bad standby slot", () => {
+		render(SlotsSection, {
+			slots: [
+				slot({}),
+				slot({
+					name: "rootfs.1",
+					bootname: "B",
+					state: "inactive",
+					bootStatus: "bad",
+					version: "2026.9.1",
+				}),
+			],
+		});
+		expect(screen.queryByText(slotsCopy.badNote)).toBeNull();
+	});
 });

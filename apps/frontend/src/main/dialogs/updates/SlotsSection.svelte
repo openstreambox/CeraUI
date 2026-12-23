@@ -12,6 +12,9 @@
   it has no mirror line until a mirror timestamp exists. A standby slot that
   still holds a flashed system after the first update has neither a version nor
   a mirror on record, so it says what it holds instead of two missing records.
+  A new system that is still being verified is "being checked", not "healthy":
+  RAUC calls its slot good from the first start on. A running slot marked bad
+  says that a restart brings the previous version back when the other slot has it.
 -->
 <script lang="ts">
 import { getLocale, m, resolveMessageKey } from '@ceraui/i18n/svelte';
@@ -19,6 +22,7 @@ import type { UpdateSlotStatus } from '@ceraui/rpc/schemas';
 
 import Badge from '$lib/components/custom/Badge.svelte';
 import {
+	fallsBackOnRestart,
 	formatUpdateTime,
 	slotHealthKey,
 	slotLetter,
@@ -33,9 +37,17 @@ interface Props {
 	standbyWriting?: boolean;
 	/** A system image is being installed: the device cannot read its slots until it is done. */
 	installing?: boolean;
+	/** The running system is new and has not passed its check yet. */
+	verifying?: boolean;
 }
 
-let { slots, unavailable, standbyWriting = false, installing = false }: Props = $props();
+let {
+	slots,
+	unavailable,
+	standbyWriting = false,
+	installing = false,
+	verifying = false,
+}: Props = $props();
 
 const locale = $derived(getLocale());
 </script>
@@ -64,6 +76,8 @@ const locale = $derived(getLocale());
 			{#each slots as slot (slot.name)}
 				{const letter = $derived(slotLetter(slot))}
 				{const healthKey = $derived(slotHealthKey(slot.bootStatus))}
+				{const beingChecked = $derived(verifying && slot.state === 'booted' && slot.bootStatus !== 'bad')}
+				{const fallsBack = $derived(slot.state === 'booted' && fallsBackOnRestart(slots, verifying))}
 				{const mirrored = $derived(formatUpdateTime(slot.lastSyncedAt, locale))}
 				<li
 					class="space-y-1.5 px-4 py-3"
@@ -77,13 +91,22 @@ const locale = $derived(getLocale());
 							label={resolveMessageKey(slotStateKey(slot.state))}
 							variant={slot.state === 'booted' ? 'success' : 'neutral'}
 						/>
-						{#if healthKey}
+						{#if beingChecked}
+							<Badge label={m['settings.updates.slots.verifying']()} variant="info" />
+						{:else if healthKey}
 							<Badge
 								label={resolveMessageKey(healthKey)}
 								variant={slot.bootStatus === 'bad' ? 'error' : 'success'}
 							/>
 						{/if}
 					</div>
+					{#if beingChecked || fallsBack}
+						<p class="text-xs" data-testid="update-slot-fallback-note">
+							{fallsBack
+								? m['settings.updates.slots.badNote']()
+								: m['settings.updates.slots.verifyingNote']()}
+						</p>
+					{/if}
 					{#if slot.holdsEarlierSystem && !standbyWriting}
 						<p class="text-muted-foreground text-xs">
 							{m['settings.updates.slots.earlierSystem']()}

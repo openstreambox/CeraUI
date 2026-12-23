@@ -180,6 +180,11 @@ export class UpdateQuarantine {
 		});
 	}
 
+	/** Every system version the device went back from, oldest record first. */
+	async readOsVersions(): Promise<readonly string[]> {
+		return (await this.read()).os.map((item) => item.version);
+	}
+
 	async isOsVersionQuarantined(candidate: string): Promise<boolean> {
 		return (await this.read()).os.some(({ version: bad }) => bad === candidate);
 	}

@@ -290,7 +290,11 @@ export async function cmsSigner(
 	}
 }
 
-async function compareVersions(left: string, right: string): Promise<boolean> {
+/** Whether `left` is a newer version than `right`. */
+export async function compareVersions(
+	left: string,
+	right: string,
+): Promise<boolean> {
 	const result = await spawnWithTimeout(
 		["dpkg", "--compare-versions", left, "gt", right],
 		{ timeoutMs: 10_000 },

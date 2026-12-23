@@ -80,6 +80,17 @@ function clockAfterFailure(
 	};
 }
 
+/** Another system's failed checks say nothing about this one; its times stay. */
+function clockWithoutFailures(
+	clock: OrchestratorScheduleClock,
+): OrchestratorScheduleClock {
+	return {
+		...clock,
+		consecutiveFailures: 0,
+		lastFailureWasRateLimited: false,
+	};
+}
+
 function clockAtAttemptStart(
 	clock: OrchestratorScheduleClock,
 	now: number,
@@ -683,6 +694,8 @@ function reduceOsVerifying(
 			return enter(state, event.now, {
 				phase: "sync-eligible",
 				inactiveSlotFailure: undefined,
+				osCheck: clockWithoutFailures(state.osCheck),
+				packageCheck: clockWithoutFailures(state.packageCheck),
 			});
 		case "OS_ROLLBACK_DETECTED":
 			return enter(state, event.now, {

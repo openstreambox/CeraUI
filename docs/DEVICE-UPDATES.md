@@ -1453,7 +1453,11 @@ cross-process serialization proof.
 
 Package checks held by the cellular policy record an in-memory deferral.
 `getUpdateDetails` exposes optional `checks.*.deferred` and
-`checks.*.consecutiveFailures`; OS deferral is always null. A due deferred
+`checks.*.consecutiveFailures`; OS deferral is always null. `/data` is shared by
+both slots, so a new system inherits the failure counts of the old one. While it
+verifies, `readUpdateDetails()` reports them as 0, and `OS_VERIFIED` clears
+them. The check times and the next attempt stay, and a rollback keeps
+the counts. A due deferred
 package check falls through to the due OS check in the same idle tick; a
 package check that actually ran retains priority for that tick.
 
@@ -1729,6 +1733,17 @@ was never updated keep the plain wording. So does every slot while `syncing` or
 read earlier, too), and while a receipt exists that is invalid or names neither
 slot: a mirror may then have replaced the earlier system.
 
+While the phase is `os-verifying`, the running slot has booted but its
+healthcheck has not passed yet. The Slots section then shows "Being checked" on
+that slot instead of "Healthy", and one sentence says that the device goes back
+to the previous version if this one does not start properly
+(`settings.updates.slots.verifyingNote`). RAUC reports the running slot as bad
+once its boot attempts are used up. The next restart then starts the other slot,
+so `settings.updates.slots.badNote` says that a restart now goes back to the
+previous version. `fallsBackOnRestart()` (`update-view.ts`) shows it only when
+the running slot is bad, the other slot is good, and the new version is still
+being verified or the other slot holds a different one.
+
 RAUC does not answer `rauc status` while it installs, so `details.slots` is
 `null` for most of the `os-staging` phase. The Slots section then says that slot
 details are not available while a new version is being prepared
@@ -1810,6 +1825,18 @@ installed through `systemd-run`. A newer candidate lifts the pin. The OS agent
 refuses a manifest whose version `isOsVersionQuarantined()` reports. The planned
 package set survives a backend restart in `pending-packages.json`. Full schema:
 [UPDATE-RECOVERY.md](./UPDATE-RECOVERY.md).
+
+The page names a version that was set aside. `os.setAside.version` is the most
+recently recorded quarantined version, and only while it is newer than the
+running one; nothing is sent when either cannot be read. The System image section
+then says that the device went back from that version, does not offer it again
+and needs nothing from the operator (`settings.updates.system.setAside`), in
+place of "No newer system image". A check that found only that version still
+counts as a failure for the schedule and the log. The device adds
+`checks.os.foundSetAside` for it, so the page leaves out "The last check didn't
+finish". That flag lives in memory: after a backend restart it is absent until
+the next check. The page offers no retry; a build with a new version and serial
+is offered as usual.
 
 ## Stale services after a commit
 
