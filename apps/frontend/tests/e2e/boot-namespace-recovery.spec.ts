@@ -4,7 +4,7 @@ import { ensureAuthenticated, navigateTo } from "./helpers/index.js";
 test.use({ serviceWorkers: "block", backendScenario: "caps-full" });
 
 const navigationChunk =
-	/\/(?:assets\/navigation-[^/]+|generated\/namespaces\/navigation)\.js$/;
+	/\/(?:assets\/shared-namespaces-[^/]+|generated\/namespaces\/navigation)\.js$/;
 
 for (const persistent of [false, true]) {
 	test(

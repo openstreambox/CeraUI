@@ -1,7 +1,8 @@
 /**
  * Which i18n namespaces each part of the app needs, and WHEN.
  *
- * Every namespace is its own lazily-imported chunk (`EAGER_NAMESPACES` in the
+ * Every namespace is imported lazily, the large ones as a chunk each and the small
+ * boot ones as one shared chunk (`EAGER_NAMESPACES` in the
  * registry generator is empty, and must stay empty — an eager namespace is fused
  * back into the entry chunk, a measured regression). What this module owns is the
  * second half of that design: WHICH chunks are awaited before the app mounts, and

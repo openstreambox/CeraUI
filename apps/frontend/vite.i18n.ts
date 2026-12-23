@@ -27,8 +27,16 @@ const NAMESPACE_BARREL =
 	/packages[/\\]i18n[/\\]generated[/\\]namespaces[/\\]([^/\\]+)\.js$/;
 const PER_MESSAGE_MODULE =
 	/packages[/\\]i18n[/\\]src[/\\]paraglide[/\\]messages[/\\]([^/\\]+)\.js$/;
-const SHARED_I18N_RUNTIME =
-	/packages[/\\]i18n[/\\](src[/\\]paraglide[/\\](runtime|registry)\.js|generated[/\\](registry|runtime|namespace-map|loader-config)\.js)$/;
+const MESSAGE_RUNTIME =
+	/packages[/\\]i18n[/\\]src[/\\]paraglide[/\\](runtime|registry)\.js$/;
+
+/**
+ * What every compiled message module imports, and nothing else. A chunk's hash
+ * covers the names of the chunks it imports, so anything added here changes the
+ * file name of every namespace with it. The generated registry stays out: it
+ * holds the namespace file names and would tie them all to each other.
+ */
+export const MESSAGE_RUNTIME_CHUNK = "i18n-runtime";
 
 const CHUNK_PLAN_PATH = path.join(I18N_PACKAGE, "generated", "chunk-plan.json");
 
@@ -75,10 +83,12 @@ function chunkForNamespace(namespace: string | undefined): string | null {
  * mitigation available for the initial-payload budget.
  *
  * Returns `undefined` when the id is not part of the i18n graph, so the caller
- * falls through to the rest of its `manualChunks` rules.
+ * falls through to the rest of its chunk rules.
  */
 export function i18nManualChunk(id: string): string | null | undefined {
-	if (SHARED_I18N_RUNTIME.test(id)) return "vendor-i18n";
+	if (id === PLAIN_MESSAGE_RUNTIME || MESSAGE_RUNTIME.test(id)) {
+		return MESSAGE_RUNTIME_CHUNK;
+	}
 
 	const barrel = NAMESPACE_BARREL.exec(id);
 	if (barrel !== null) return chunkForNamespace(barrel[1]);

@@ -168,12 +168,18 @@ synchronous `m["ns.key"]()` call, proven end to end by
 `apps/frontend/src/tests/i18n-lazy-namespace.test.ts`.
 
 Under Vite 8 / rolldown this is the **only** lever that splits the i18n bundle: a
-`manualChunks` name is advisory, and anything statically reachable from the entry
+chunk name is advisory, and anything statically reachable from the entry
 is fused into one initial chunk regardless of how it is named. A compiled Paraglide
 message inlines all ten locales, so the all-eager catalog was one ~400 KB gzip blob
 in the entry chunk; splitting it took the entry chunk below its own pre-migration
 size and cut the emitted total too (per-namespace chunks compress better than one
 fused megachunk).
+
+The small namespaces of the boot set are the exception to one chunk per namespace.
+All of them are awaited before mount, and most are under 5 kB, so on a weak link
+their round trips took longer than their bytes. `SHARED_NAMESPACES` in
+`scripts/generate-registry.ts` lists them; their loaders import one generated module,
+`generated/shared-namespaces.js`. A namespace that is not listed keeps its own chunk.
 
 The dev-only `devtools` namespace is additionally emptied in PRODUCTION builds
 (`devOnlyI18nNamespacePlugin`, `apps/frontend/vite.i18n.ts`): its only consumers sit

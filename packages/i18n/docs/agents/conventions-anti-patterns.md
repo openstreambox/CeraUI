@@ -49,7 +49,10 @@
   remainder is claimed by the destination that reads it. Moving a namespace into
   `EAGER_NAMESPACES` to make it load at boot would fuse it into the entry chunk —
   the measured regression above — where adding it to the boot set costs nothing
-  extra in bytes, only one more parallel chunk fetch.
+  extra in bytes, only one more chunk fetch.
+- **A small namespace of the boot set belongs in `SHARED_NAMESPACES`** (same file).
+  Those load as one module, so they cost one request together instead of one each.
+  Leave out large namespaces and everything the app does not await before mount.
 - **`ensureAllNamespaces()` is not a boot path.** It stays for harnesses and
   full-catalog consumers; calling it before mount re-serialises first paint behind
   all 31 namespaces, which is exactly what the boot/destination split removed.

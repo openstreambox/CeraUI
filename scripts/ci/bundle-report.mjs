@@ -132,6 +132,15 @@ const SPA_BASELINE = {
 	precacheGzip: 1_809_184,
 };
 
+// Requests, not bytes: browsers that fetch the files of a page one after the
+// other pay a round trip for each, so a route within its byte budget can still
+// take many seconds on a weak link. 70 files were 10 after grouping
+// (`chunkGroups` in apps/frontend/vite.config.ts); the limit leaves room for a
+// few more named chunks, not for the small shared ones to come back.
+// Only scripts named in index.html are counted. The translation files awaited
+// before mount are limited in apps/frontend/src/tests/vite-chunk-groups.test.ts.
+const INITIAL_ROUTE_FILES = 16;
+
 // The aggregate's binding constraint. A ratio applied to a freshly re-derived
 // baseline would release ~118 KiB of unearned headroom — 27x the growth that
 // forced the re-derivation — so the total is capped absolutely instead. Sized
@@ -376,6 +385,7 @@ function measureSpa(dist) {
 	return {
 		rows,
 		totalGzip: rows.reduce((total, row) => total + row.gzip, 0),
+		initialRouteFiles: initialSet.length,
 		initialRouteGzip: initialSet.reduce((total, ref) => total + gzipBytes(dist, ref), 0),
 		largestChunkGzip: rows[0].gzip,
 		precacheGzip: precacheUrls(dist)
@@ -451,6 +461,15 @@ if (!federationOnly) {
 		budget(SPA_BASELINE.initialRouteGzip, 1.1, 200 * KIB),
 		SPA_BASELINE.initialRouteGzip,
 	);
+	const filesVerdict = spa.initialRouteFiles > INITIAL_ROUTE_FILES ? 'FAIL' : 'ok';
+	process.stdout.write(
+		`${filesVerdict.padEnd(5)} ${'initial-route JS files'.padEnd(34)} ${String(spa.initialRouteFiles).padStart(11)} of ${String(INITIAL_ROUTE_FILES).padStart(11)}\n`,
+	);
+	if (spa.initialRouteFiles > INITIAL_ROUTE_FILES) {
+		failures.push(
+			`initial-route JS files: ${spa.initialRouteFiles} exceeds the limit of ${INITIAL_ROUTE_FILES}`,
+		);
+	}
 
 	for (const [metric, displaced] of Object.entries(SPA_DISPLACED_BASELINES)) {
 		const actual = spa[metric];

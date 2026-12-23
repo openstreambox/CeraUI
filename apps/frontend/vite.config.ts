@@ -17,6 +17,7 @@ import {
 	compactPlainMessages,
 	devOnlyI18nNamespacePlugin,
 	i18nManualChunk,
+	MESSAGE_RUNTIME_CHUNK,
 	PARAGLIDE_OUTDIR,
 	PARAGLIDE_STRATEGY,
 } from "./vite.i18n.ts";
@@ -63,6 +64,109 @@ function buildDeviceServer(env: Record<string, string>) {
 		proxy,
 	};
 }
+
+/** Chunk name for modules with a fixed home; `null` leaves the module to the next group. */
+export function namedChunk(id: string): string | null {
+	// i18n first: the workspace package resolves to a real path
+	// OUTSIDE node_modules, so it would never reach the vendor
+	// branch below.
+	const i18nChunk = i18nManualChunk(id);
+	if (i18nChunk !== undefined) {
+		return i18nChunk;
+	}
+
+	if (id.endsWith("/packages/rpc/src/schemas/logs.schema.ts")) {
+		return "device-log-contract";
+	}
+
+	// Vendor chunks for external dependencies
+	if (id.includes("node_modules")) {
+		// The eSIM image decoder is requested only after choosing a QR image.
+		// Keep it out of the vendor group loaded during startup.
+		if (id.includes("/jsqr/")) return "vendor-qr-reader";
+
+		// Only the lazy Raw logs list uses the virtualizer; matching "svelte" below would put it on the initial route.
+		if (
+			/\/node_modules\/@tanstack\/(?:svelte-virtual|virtual-core)\//.test(id)
+		) {
+			return "raw-logs-virtualizer";
+		}
+
+		// Core Svelte framework (largest)
+		if (id.includes("svelte") || id.includes("@internationalized/date")) {
+			return "vendor-core";
+		}
+
+		// UI component libraries
+		if (
+			id.includes("bits-ui") ||
+			id.includes("svelte-sonner") ||
+			id.includes("vaul-svelte") ||
+			id.includes("mode-watcher")
+		) {
+			return "vendor-ui";
+		}
+
+		// Utility libraries
+		if (
+			id.includes("clsx") ||
+			id.includes("tailwind-merge") ||
+			id.includes("tailwind-variants") ||
+			id.includes("qrcode") ||
+			id.includes("svelte-persistent-runes")
+		) {
+			return "vendor-utils";
+		}
+
+		// Image and file processing
+		if (id.includes("html-to-image") || id.includes("@zip.js/zip.js")) {
+			return "vendor-media";
+		}
+
+		// Other vendor dependencies
+		return "vendor-misc";
+	}
+
+	// Feature-based chunks for our code
+	if (id.includes("/components/streaming/")) {
+		return "streaming";
+	}
+
+	// Dev-only components are already pruned by import.meta.env.DEV.
+	// Naming a manual chunk for them also captures their shared
+	// dependencies, fusing production views into one large chunk.
+	// Keep natural boundaries for the remaining application code.
+
+	// TEMPORARILY DISABLED: Testing if this causes the "Cannot access 'ye' before initialization" error
+	// if (id.includes('/components/ui/')) {
+	// 	return 'ui-components';
+	// }
+
+	// Default: the `app` group below, or natural chunk boundaries
+	return null;
+}
+
+const onlyChunk = (chunk: string) => (id: string) =>
+	namedChunk(id) === chunk ? chunk : null;
+
+/**
+ * The first matching group takes a module together with everything it imports,
+ * so what many chunks share comes first. Behind another group it would end up
+ * inside that chunk, and every chunk importing it would get a new file name
+ * whenever unrelated code in there changes.
+ *
+ * `app` collects what the entry reaches and at least one lazy dialog or view
+ * imports as well. Without it each such set of importers gets a chunk of its
+ * own, about 60 files of a few kB. A browser that fetches them one after the
+ * other needs a round trip for each, which on a weak link takes far longer than
+ * the bytes.
+ */
+export const chunkGroups = [
+	{ name: onlyChunk(MESSAGE_RUNTIME_CHUNK) },
+	{ name: onlyChunk("vendor-core") },
+	{ name: namedChunk },
+	{ name: "app", tags: ["$initial" as const], minShareCount: 2 },
+];
 
 // https://vitejs.dev/config/
 export default defineConfig(({ mode }) => {
@@ -141,92 +245,8 @@ export default defineConfig(({ mode }) => {
 			// Bundle splitting optimization to reduce main chunk size
 			rollupOptions: {
 				output: {
-					manualChunks: (id) => {
-						// i18n first: the workspace package resolves to a real path
-						// OUTSIDE node_modules, so it would never reach the vendor
-						// branch below.
-						const i18nChunk = i18nManualChunk(id);
-						if (i18nChunk !== undefined) {
-							return i18nChunk;
-						}
-
-						if (id.endsWith("/packages/rpc/src/schemas/logs.schema.ts")) {
-							return "device-log-contract";
-						}
-
-						// Vendor chunks for external dependencies
-						if (id.includes("node_modules")) {
-							// The eSIM image decoder is requested only after choosing a QR image.
-							// Keep it out of the vendor group loaded during startup.
-							if (id.includes("/jsqr/")) return "vendor-qr-reader";
-
-							// Only the lazy Raw logs list uses the virtualizer; matching "svelte" below would put it on the initial route.
-							if (
-								/\/node_modules\/@tanstack\/(?:svelte-virtual|virtual-core)\//.test(
-									id,
-								)
-							) {
-								return "raw-logs-virtualizer";
-							}
-
-							// Core Svelte framework (largest)
-							if (
-								id.includes("svelte") ||
-								id.includes("@internationalized/date")
-							) {
-								return "vendor-core";
-							}
-
-							// UI component libraries
-							if (
-								id.includes("bits-ui") ||
-								id.includes("svelte-sonner") ||
-								id.includes("vaul-svelte") ||
-								id.includes("mode-watcher")
-							) {
-								return "vendor-ui";
-							}
-
-							// Utility libraries
-							if (
-								id.includes("clsx") ||
-								id.includes("tailwind-merge") ||
-								id.includes("tailwind-variants") ||
-								id.includes("qrcode") ||
-								id.includes("svelte-persistent-runes")
-							) {
-								return "vendor-utils";
-							}
-
-							// Image and file processing
-							if (
-								id.includes("html-to-image") ||
-								id.includes("@zip.js/zip.js")
-							) {
-								return "vendor-media";
-							}
-
-							// Other vendor dependencies
-							return "vendor-misc";
-						}
-
-						// Feature-based chunks for our code
-						if (id.includes("/components/streaming/")) {
-							return "streaming";
-						}
-
-						// Dev-only components are already pruned by import.meta.env.DEV.
-						// Naming a manual chunk for them also captures their shared
-						// dependencies, fusing production views into one large chunk.
-						// Keep natural boundaries for the remaining application code.
-
-						// TEMPORARILY DISABLED: Testing if this causes the "Cannot access 'ye' before initialization" error
-						// if (id.includes('/components/ui/')) {
-						// 	return 'ui-components';
-						// }
-
-						// Default: let Vite decide natural chunk boundaries
-						return null;
+					codeSplitting: {
+						groups: chunkGroups,
 					},
 				},
 			},

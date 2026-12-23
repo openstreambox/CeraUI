@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { namespaceOf } from "../scripts/generate-registry.js";
+import { namespaceOf, SHARED_NAMESPACES } from "../scripts/generate-registry.js";
 import { toSafeModuleId } from "../scripts/module-id.js";
 
 // ---------------------------------------------------------------------------
@@ -45,6 +45,25 @@ describe("generated namespace map", () => {
 			expect(source).not.toMatch(/import\s+\*\s+as/);
 			expect(source).toMatch(/import\s*\{/);
 		}
+	});
+
+	it("loads the shared namespaces through one module and every other one through its own", () => {
+		const source = readFileSync(join(GENERATED, "registry.js"), "utf8");
+		for (const namespace of new Set(catalogKeys.map(namespaceOf))) {
+			const loader = source
+				.split("\n")
+				.find((line) => line.startsWith(`\t["${namespace}"]: () => import(`));
+			expect(loader).toContain(
+				SHARED_NAMESPACES.includes(namespace)
+					? `import("./shared-namespaces.js").then((shared) => shared.${namespace})`
+					: `import("./namespaces/${namespace}.js")`,
+			);
+		}
+	});
+
+	it("shares only namespaces the catalog declares", () => {
+		const declared = new Set(catalogKeys.map(namespaceOf));
+		expect(SHARED_NAMESPACES.filter((ns) => !declared.has(ns))).toEqual([]);
 	});
 
 	it("covers every catalog key exactly once", () => {

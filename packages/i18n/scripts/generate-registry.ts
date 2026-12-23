@@ -13,6 +13,7 @@
  *   generated/types.d.ts             `MessageFn`, `Namespace`, `MessageKey`
  *   generated/namespaces/<ns>.js     one barrel per top-level key segment
  *   generated/namespaces/<ns>.d.ts   its declaration (so TS never opens paraglide's JS)
+ *   generated/shared-namespaces.js   the small namespaces that load as one module
  *   generated/namespace-map.js|.d.ts dotted key -> { namespace, moduleId }
  *   generated/loader-config.js|.d.ts eager/lazy per namespace
  *   generated/registry.js|.d.ts      the mutable synchronous registry + `m` + `ensureNamespace`
@@ -69,6 +70,45 @@ export const GENERATED_DIR = join(PACKAGE_ROOT, "generated");
  * loaded registry.
  */
 export const EAGER_NAMESPACES: readonly string[] = [];
+
+/**
+ * Lazy namespaces that are fetched as ONE module. The app awaits all of them
+ * before it mounts and each is small (most compile to under 5 kB for ten
+ * locales), so separate modules cost one request each and save nothing: a
+ * browser that fetches the files of a page one after the other waits a round
+ * trip per namespace.
+ *
+ * Listed, not derived: a namespace that is not named here keeps its own module.
+ * Leave out large namespaces, which should stay cached on their own when other
+ * copy changes, and namespaces the app does not await before mount
+ * (`DESTINATION_NAMESPACES` and `DIALOG_NAMESPACES` in the frontend).
+ */
+export const SHARED_NAMESPACES: readonly string[] = [
+	"a11y",
+	"audio",
+	"auth",
+	"carrying",
+	"common",
+	"connection",
+	"dialog",
+	"dialogs",
+	"errorBoundary",
+	"general",
+	"hotspotConfirm",
+	"hud",
+	"locale",
+	"navigation",
+	"networking",
+	"offline",
+	"osActions",
+	"pwa",
+	"theme",
+	"units",
+	"updatingOverlay",
+	"validation",
+	"wifiBands",
+	"wifiStatus",
+];
 
 export interface GenerateOptions {
 	/** Where to write the generated modules. Defaults to `generated/`. */
@@ -198,6 +238,15 @@ export declare const EAGER_NAMESPACES: readonly Namespace[];
 export declare const LAZY_NAMESPACES: readonly Namespace[];
 `;
 
+/** The one module behind every lazy namespace in {@link SHARED_NAMESPACES}. */
+function sharedNamespacesSource(lazy: readonly string[]): string {
+	const exports = lazy
+		.filter((ns) => SHARED_NAMESPACES.includes(ns))
+		.map((ns) => `export * as ${ns} from "./namespaces/${ns}.js";`)
+		.join("\n");
+	return `${BANNER}${exports}\n`;
+}
+
 function registrySource(namespaces: string[], lazy: readonly string[]): string {
 	const lazySet = new Set(lazy);
 	const eager = namespaces.filter((ns) => !lazySet.has(ns));
@@ -215,7 +264,11 @@ function registrySource(namespaces: string[], lazy: readonly string[]): string {
 	// literal specifier makes the bundler emit every namespace as a candidate
 	// chunk of one glob, which is exactly the eager collapse we are avoiding.
 	const lazyLoaders = lazyOnly
-		.map((ns) => `\t[${quote(ns)}]: () => import("./namespaces/${ns}.js"),`)
+		.map((ns) =>
+			SHARED_NAMESPACES.includes(ns)
+				? `\t[${quote(ns)}]: () => import("./shared-namespaces.js").then((shared) => shared.${ns}),`
+				: `\t[${quote(ns)}]: () => import("./namespaces/${ns}.js"),`,
+		)
 		.join("\n");
 
 	return `${BANNER}import { LOADER_CONFIG } from "./loader-config.js";
@@ -488,12 +541,16 @@ export function generateRegistry(
 		loaderConfigSource(namespaces, lazy),
 	);
 	writeFileSync(join(outDir, "loader-config.d.ts"), LOADER_CONFIG_DECLARATION);
+	writeFileSync(
+		join(outDir, "shared-namespaces.js"),
+		sharedNamespacesSource(lazy),
+	);
 	writeFileSync(join(outDir, "registry.js"), registrySource(namespaces, lazy));
 	writeFileSync(join(outDir, "registry.d.ts"), REGISTRY_DECLARATION);
 	writeFileSync(join(outDir, "eager.js"), eagerEntrySource(namespaces));
 	writeFileSync(join(outDir, "eager.d.ts"), eagerEntryDeclaration(namespaces));
 
-	// Bundler-facing sidecar. `manualChunks` is synchronous and runs in the Vite
+	// Bundler-facing sidecar. Chunk naming is synchronous and runs in the Vite
 	// config's own module scope, so it cannot `await import()` the ESM loader
 	// config — it reads this instead to answer "which namespace owns this
 	// compiled message module, and is that namespace eager?".
