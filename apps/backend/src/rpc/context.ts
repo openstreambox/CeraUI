@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 
 import { UI_BUILD_PARAM } from "@ceraui/rpc/schemas";
 
+import { getms } from "../helpers/time.ts";
 import type { AppWebSocket, RPCContext } from "./types.ts";
 
 const closedSockets = new WeakSet<AppWebSocket>();
@@ -61,7 +62,7 @@ export function createContext(ws: AppWebSocket): RPCContext {
 			if (token) {
 				ws.data.authToken = token;
 			}
-			ws.data.lastActive = Date.now();
+			ws.data.lastActive = getms();
 		},
 
 		deauthenticate: () => {
@@ -72,7 +73,7 @@ export function createContext(ws: AppWebSocket): RPCContext {
 		},
 
 		markActive: () => {
-			ws.data.lastActive = Date.now();
+			ws.data.lastActive = getms();
 		},
 
 		getLastActive: () => ws.data.lastActive,
@@ -94,12 +95,11 @@ export function createContext(ws: AppWebSocket): RPCContext {
  * URL, so the socket records the build its page named.
  */
 export function initSocketData(url?: URL): import("./types.ts").SocketData {
-	const now = Date.now();
 	return {
 		isAuthenticated: false,
-		lastActive: now,
+		lastActive: getms(),
 		sessionId: randomUUID(),
-		openedAt: now,
+		openedAt: Date.now(),
 		...(url === undefined
 			? {}
 			: { uiBuild: url.searchParams.get(UI_BUILD_PARAM) }),

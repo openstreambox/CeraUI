@@ -11,7 +11,7 @@ export interface SocketData {
 	isAuthenticated: boolean;
 	/** Auth token if using persistent authentication */
 	authToken?: string;
-	/** Last activity timestamp for keepalive */
+	/** Last inbound activity, on the monotonic clock (`getms()`), not the wall clock. */
 	lastActive: number;
 	/** Per-socket id; a reconnect is a new socket and so a new session. */
 	sessionId?: string;

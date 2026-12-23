@@ -8,6 +8,7 @@ import {
 	publicLocalConfig,
 } from "../helpers/local-config-projection.ts";
 import { logger } from "../helpers/logger.ts";
+import { getms } from "../helpers/time.ts";
 import { isDevelopment } from "../mocks/mock-config.ts";
 import { ADDON_EVENT } from "../modules/addons/manager.ts";
 import {
@@ -161,13 +162,15 @@ export function getActiveClients(minLastActive: number = 0): AppWebSocket[] {
  * `send`. Healthy clients refresh `lastActive` via their own keepalive, so a
  * stale timestamp means the link is gone. Pruning closes the socket (best
  * effort) and removes it; the `close` handler's `removeClient` is then a no-op.
+ * Both sides read the monotonic clock: with the wall clock, a device that set
+ * its time from the network closed every open page at once.
  *
  * Returns the number of clients pruned. Pure over the injected clock so the
  * staleness boundary is unit-testable.
  */
 export function pruneStaleClients(
 	thresholdMs: number,
-	now: number = Date.now(),
+	now: number = getms(),
 ): number {
 	let pruned = 0;
 	for (const ws of [...clients]) {

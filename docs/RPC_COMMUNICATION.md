@@ -449,6 +449,12 @@ export function startHeartbeat(intervalMs = HEARTBEAT_INTERVAL_MS): void { ... }
 
 `startHeartbeat` is idempotent — a second call while running is a no-op.
 
+After each ping the server closes a page it has heard nothing from for more than
+`HEARTBEAT_STALE_THRESHOLD_MS` (`pruneStaleClients()`). `SocketData.lastActive`
+and this check read the monotonic clock (`getms()`). With the wall clock, a
+device that set its time from the network closed every open page at the next
+ping; the pages reconnected, but showed an interruption.
+
 ### Client half-open detection
 
 `apps/frontend/src/lib/rpc/heartbeat.ts` and `apps/frontend/src/lib/rpc/half-open.ts` implement the client side:
@@ -456,6 +462,7 @@ export function startHeartbeat(intervalMs = HEARTBEAT_INTERVAL_MS): void { ... }
 - Every inbound frame (including `ping`) calls `heartbeatTracker.recordTraffic(Date.now())`.
 - The client's 10s keepalive tick also calls `shouldForceCloseHalfOpen(tracker, now, socket.readyState)`.
 - If no inbound traffic has been seen for more than **15 000 ms** (`HEARTBEAT_THRESHOLD_MS`) and the socket still reports `OPEN`, the socket is force-closed.
+- The browser uses its own wall clock on purpose: after a laptop sleeps, the time asleep has to count, and `performance.now()` can stand still meanwhile.
 - Force-closing triggers `onclose`, which enters the normal infinite-retry reconnect path.
 
 The staleness threshold is strictly greater: a gap of exactly 15 000 ms is still considered alive. This makes the boundary deterministic in tests.

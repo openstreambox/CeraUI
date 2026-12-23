@@ -14,6 +14,7 @@ import {
 import type { ServerWebSocket, WebSocketHandler } from "bun";
 
 import { logger, logRedact } from "../helpers/logger.ts";
+import { getms } from "../helpers/time.ts";
 import { isRuntimeConfigAvailable } from "../modules/config.ts";
 import { stopFollow } from "../modules/device-logs/follow.ts";
 import { replayAuthenticatedUsbDevices } from "../modules/devices/usb-devices-wire.ts";
@@ -336,7 +337,7 @@ export function createWebSocketHandler(): WebSocketHandler<SocketData> {
 			// the client's keepalive/pong (which parseMessage discards) MUST refresh
 			// lastActive here — otherwise an idle authed client making no RPC calls
 			// is pruned every ~15s and reconnect-loops.
-			ws.data.lastActive = Date.now();
+			ws.data.lastActive = getms();
 
 			const messageStr = typeof data === "string" ? data : data.toString();
 			const message = parseMessage(messageStr, ws);
