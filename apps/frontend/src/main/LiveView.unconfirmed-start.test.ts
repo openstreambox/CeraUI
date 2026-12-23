@@ -40,6 +40,8 @@ vi.mock("$lib/rpc/subscriptions.svelte", async () => ({
 	getCapabilities: () => ({ encoder: {} }),
 	getConfigChange: () => undefined,
 	getNetif: () => ({ eth0: { enabled: true, ip: "10.0.0.2" } }),
+	getModems: () => undefined,
+	getWifi: () => undefined,
 	getRelays: () => undefined,
 	getManagedIngestAccounts: () => [],
 	getStatus: (await import("../tests/fixtures/live-status.svelte.ts"))

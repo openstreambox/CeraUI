@@ -116,6 +116,9 @@ async function startWithReply(
 		mutateInbound: (frame) => {
 			const status = frame.status as Frame | undefined;
 			if (status && 'is_streaming' in status) status.is_streaming = false;
+			// The mock's dongles never connect, and would add lines of their own.
+			if (status?.modems) status.modems = {};
+			if (frame.modems) frame.modems = {};
 			const config = frame.config as Frame | undefined;
 			if (config) {
 				config.pipeline = KNOWN_PIPELINE;

@@ -9,6 +9,10 @@ type Scenario = {
 	destination?: "manual" | "missing" | "slot" | "revoked";
 	engineOffline?: boolean;
 	noLinks?: boolean;
+	/** The sole camera is plugged in and reports that no picture arrives. */
+	noPicture?: boolean;
+	/** An interface that has left the device. */
+	unplugged?: string;
 	omit?: "capabilities" | "sources" | "netif" | "lifecycle";
 	lifecycle?: "idle" | "starting" | "reconciling" | "stopping";
 };
@@ -45,7 +49,8 @@ export async function seedStart(page: Page, initial: Scenario = {}) {
 				selected_ingest_endpoint: scenario.destination === "slot" || scenario.destination === "revoked" ? "test-slot" : "",
 			};
 		} else if (kind === "status") {
-			const { stream_lifecycle: _, ...rest } = data;
+			// The mock's dongles never connect, and would add a line of their own.
+			const { stream_lifecycle: _, ...rest } = { ...data, modems: {} };
 			data = scenario.omit === "lifecycle"
 				? rest
 				: { ...rest, stream_lifecycle: scenario.lifecycle ?? "idle" };
@@ -61,7 +66,11 @@ export async function seedStart(page: Page, initial: Scenario = {}) {
 				devicePath: "/dev/video0",
 				modes: [],
 				available: true,
+				...(scenario.noPicture && { signal: "absent" }),
 			}] };
+		} else if (kind === "netif" && scenario.unplugged) {
+			const { [scenario.unplugged]: _, ...rest } = data;
+			data = rest;
 		} else if (kind === "netif" && scenario.noLinks) {
 			data = Object.fromEntries(Object.keys(data).map((key) => [key, { tp: 0, enabled: false }]));
 		}
@@ -81,6 +90,7 @@ export async function seedStart(page: Page, initial: Scenario = {}) {
 		});
 		server.onMessage((raw) => {
 			const message = frame(JSON.parse(raw.toString()));
+			if (message && "modems" in message) return;
 			const kind = ["config", "status", "netif", "capabilities", "sources"]
 				.find((key) => message && key in message);
 			const data = kind && frame(message?.[kind]);
@@ -271,7 +281,7 @@ test("blocked Start is native disabled, described, and cannot shift focus", asyn
 	const fix = bar.getByRole("button", { name: "Choose source" });
 	await expect(start).toHaveJSProperty("disabled", true);
 	await expect(start).not.toHaveAttribute("aria-disabled", "true");
-	await expect(start).toHaveAccessibleDescription("Select a video source before starting the stream");
+	await expect(start).toHaveAccessibleDescription("The chosen video source isn't connected. Plug it back in or choose another one.");
 	await fix.focus();
 	await start.evaluate((node: HTMLButtonElement) => node.click());
 	await expect(fix).toBeFocused();
@@ -345,6 +355,40 @@ test("Escape from the checklist returns focus to Show all", async ({ page }) => 
 	await expect(list).toHaveCount(0);
 	await expect(show).toBeFocused();
 });
+
+for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 800 }]) {
+	test(`what is missing is named and Start stays available at ${viewport.width}×${viewport.height}`, async ({ page }) => {
+		await page.setViewportSize(viewport);
+		const fixture = await seedStart(page, { soleCamera: "HDMI In" });
+		await fixture.open();
+		const { bar, list, show, start } = ui(page);
+		await expect(start).toBeEnabled();
+		await expect(bar.getByText("Ready to go live", { exact: true }).first()).toBeVisible();
+		await expect(show).toHaveCount(0);
+
+		fixture.update({ noPicture: true, unplugged: "eth0" });
+		await expect(show).toHaveAccessibleDescription("Things to check: 2");
+		await expect(start).toBeEnabled();
+		await show.click();
+		const reasons = list.getByRole("paragraph");
+		await expect(reasons).toHaveCount(2);
+		await expect(reasons.first()).toHaveText("HDMI In has no picture. Check that the camera is on and the cable is plugged in.");
+		await expect(reasons.last()).toContainText("is no longer connected. Reconnect it, or go without it.");
+		for (const reason of await reasons.all()) expect(await isPaintedWhole(reason)).toBe(true);
+
+		await list.getByRole("button", { name: "Go without it", exact: true }).click();
+		await expect(list).toHaveCount(0);
+		// The last note needs three lines beside its fix on a phone: the list keeps both.
+		const phone = viewport.width < 640;
+		await expect(phone ? show : bar.getByRole("button", { name: "Choose source" })).toBeFocused();
+		await expect(show).toHaveCount(phone ? 1 : 0);
+		fixture.update({ noPicture: false });
+		await expect(bar.getByText("Ready to go live", { exact: true }).first()).toBeVisible();
+		await expect(show).toHaveCount(0);
+		await expect(start).toBeEnabled();
+		expect(fixture.starts).toEqual([]);
+	});
+}
 
 for (const { locale, show, dual, plural } of [
 	{ locale: "en", show: "Show all", dual: "2 things to fix", plural: "3 things to fix" },

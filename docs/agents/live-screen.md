@@ -53,7 +53,7 @@ tokens, motion, copy tone and states.
 | `output-card` | The encoder row and the destination row of the stream setup, with the bitrate-ceiling chip (the bitrate in the encoder summary, tappable) and the destination traffic light. | Idle, when those rows render. |
 | `connections-card` | The network row. | Idle. |
 | `telemetry-card` | `StreamTelemetryStrip` and `IngestStats`. | Live, and in the post-stream summary window. |
-| `live-bar` | Idle: compact readiness, actionable disclosure when needed, and Start. Live: `BitrateAdjuster` and Stop. Summary window: Done, its primary action. | In both cockpits. |
+| `live-bar` | Idle: compact readiness, what is missing (camera, microphone, networks), actionable disclosure when needed, and Start. Live: `BitrateAdjuster` and Stop. Summary window: Done, its primary action. | In both cockpits. |
 
 These test ids must keep their names and meaning: `idle-cockpit`,
 `live-cockpit`, `source-section`, `source-audio`, `open-audio-dialog`,
@@ -278,12 +278,47 @@ rollup visible after Stop even if Details was never opened.
   superseded attempt, or failed admission cancels it before any Start request.
   A fresh idle receipt alone does not cancel it. A cancelled attempt clears
   without reporting a device failure.
-- One blocker shows its reason and fix side by side. Several show a localized
-  count, the first available fix and “Show all”. The disclosure above the bar
-  lists every known reason (Source, Audio, Network, Destination, Engine, then
-  an update refusal) and provides an action when there is one. An offline
-  engine and a refusing update have no fix. Start is natively disabled and neutral
-  when unavailable, described by the first fix's reason or current status.
+- One item shows its reason and fix side by side. A blocker's reason wraps
+  whole. A note that needs more than two lines there is cut, and “Show all”
+  takes the fix's place: the list has the whole text with its fix. Several
+  show a localized count, the first available fix and “Show all”. The
+  disclosure above the bar lists every known reason (Source, Audio, Network,
+  Destination, Engine, then an update refusal) and provides an action when
+  there is one. An offline engine and a refusing update have no fix. Start is
+  natively disabled and neutral when unavailable, described by the first fix's
+  reason or current status.
+- The same line and list also carry notes: what is missing although Start
+  works. A note never disables Start. Notes follow the blockers, in the order
+  Source, Audio, networks. While Start is blocked the line counts only the
+  blockers; otherwise several notes read “Things to check: 2”. Nothing to say
+  means “Ready to go live” and no list.
+  - Source: the chosen input reports `signal: "absent"`. `unknown` says nothing,
+    because nobody looked.
+  - Audio: the chosen device has left the typed list and Start may go on
+    without it, also while the source is missing too; and each further input of
+    a mix that the device reports as unplugged (`audio_mix_excluded`) and no
+    longer lists; one that is listed but not usable yet is not missing. “No
+    audio”, automatic and embedded sound say nothing.
+  - Networks (`link-notes.ts`): a plugged-in modem without a SIM, with a locked
+    SIM or without a connection, and a link that was ready while this page was
+    open and is gone. A link that is switched off, a hotspot, an unused radio
+    or port, and an address conflict say nothing here. While the Network gate
+    blocks Start, links that are gone are not listed as well: its line already
+    says that none is left. Modems are told apart
+    by port and SIM where they report one, otherwise by name. After a
+    reconnect nothing is said until links, modems and Wi-Fi have all been
+    reported again.
+  - “Go without it” drops the note for a link that is gone. It counts again
+    once it has been ready again.
+- A chosen source, microphone or link that is gone is named from what this page
+  saw earlier (`pre-live.svelte.ts`, which watches from app start). The device
+  keeps no record of an unplugged link, so a link that was gone before the page
+  loaded cannot be listed. A chosen source is then reported without its name.
+- While an automatic start waits, its message keeps the line, and notes are
+  behind “Show all”. Starting, stopping, checking and unconfirmed show no notes.
+- Power is not in the list. The device publishes no power reading with a verdict,
+  and a bare voltage does not tell the operator what to do. Do not add a
+  threshold in the frontend.
 - “Before you go live” stays below the sticky chrome with one bounded scroll
   region and a visible scroll cue. Only touches that start inside the list
   are excluded from page pull-to-refresh. Opening focuses the heading;

@@ -817,6 +817,16 @@
 			}
 		}
 	],
+	"live.check.count": "Zu prüfen: {count}",
+	"live.check.sourceNoPicture": "{name} liefert kein Bild. Prüfe, ob die Kamera an ist und das Kabel steckt.",
+	"live.check.sourceMissing": "{name} ist nicht angeschlossen. Schließ das Gerät wieder an oder wähle eine andere Quelle.",
+	"live.check.sourceMissingUnnamed": "Die gewählte Videoquelle ist nicht angeschlossen. Schließ sie wieder an oder wähle eine andere.",
+	"live.check.audioMissing": "{name} ist nicht angeschlossen. Schließ das Gerät an oder wähle eine andere Audioquelle.",
+	"live.check.modemNoSim": "{name} hat keine SIM. Leg eine ein, um dieses Modem zu nutzen.",
+	"live.check.modemSimLocked": "Die SIM in {name} ist gesperrt. Entsperre sie unter Netzwerk.",
+	"live.check.modemNotConnected": "{name} ist noch nicht verbunden. Sieh unter Netzwerk nach.",
+	"live.check.linkLost": "{name} ist nicht mehr verbunden. Verbinde es wieder oder geh ohne live.",
+	"live.check.goWithout": "Ohne weiter",
 	"live.source.activeConfigured": "Konfiguriert",
 	"live.source.activeLive": "Live",
 	"live.source.audioAmbiguousBody": "Diese Kamera meldet mehr als ein eigenes Audiogerät, deshalb raten wir nicht, welches du möchtest. Wähle unten das richtige aus.",

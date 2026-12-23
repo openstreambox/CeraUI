@@ -44,6 +44,8 @@ vi.mock("$lib/rpc/subscriptions.svelte", async () => ({
 	getCapabilities: () => ({ encoder: {} }),
 	getConfigChange: () => undefined,
 	getNetif: () => ({ eth0: { enabled: true, ip: "10.0.0.2" } }),
+	getModems: () => undefined,
+	getWifi: () => undefined,
 	getRelays: () => undefined,
 	getManagedIngestAccounts: () => [],
 	// A Start carries the config generation it read, for its refusal's retry.

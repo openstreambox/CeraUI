@@ -224,7 +224,7 @@ test.describe('disabled-reason hints + loading/empty distinction (T15)', () => {
 		await expect(start).toBeDisabled();
 		await expect(start).toHaveAttribute(
 			'title',
-			'Select a video source before starting the stream',
+			"The chosen video source isn't connected. Plug it back in or choose another one.",
 		);
 	});
 

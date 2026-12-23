@@ -65,11 +65,14 @@ export type GateState =
 	| {
 			readonly state: "ok" | "unknown";
 			readonly reasonKey?: never;
+			readonly name?: never;
 			readonly fix?: never;
 	  }
 	| {
 			readonly state: "warn" | "blocked";
 			readonly reasonKey: string;
+			/** The device `reasonKey` names, when that string takes a `{name}`. */
+			readonly name?: string;
 			readonly fix: GateFix;
 	  };
 
@@ -142,6 +145,9 @@ export interface GoLiveReadinessInput {
  */
 /** No source chosen / a stale-unresolvable id — the legacy `cannotStartNoPipeline` block. */
 export const READINESS_SOURCE_REASON = "live.cannotStartNoPipeline" as const;
+/** The selected input reports that no picture arrives. Advisory, never blocks. */
+export const READINESS_SOURCE_NO_PICTURE_REASON =
+	"live.check.sourceNoPicture" as const;
 /** An observed interface map has no enabled interface with an IP. */
 export const READINESS_NETWORK_REASON = "network.view.noLinks" as const;
 /** No usable server target — the legacy `cannotStartNoServer` block. */
@@ -197,6 +203,9 @@ function warn(reasonKey: string, fix: GateFix): GateState {
  *   3. the accepted `gatewayStatus` verdict says the rtmp/srt gateway is not
  *      usable → blocked with THAT reason (consumed, never re-derived — Task 19).
  *   4. any other unavailability the sources builder already resolved → blocked.
+ *   5. a usable entry whose engine-confirmed `signal` is `absent` → warn: Start
+ *      still works, the picture follows once the camera sends one. `unknown`
+ *      stays quiet, because nobody looked.
  */
 function deriveSourceGate(
 	observed: boolean,
@@ -228,7 +237,15 @@ function deriveSourceGate(
 	}
 
 	if (gatewayStatus === undefined) return UNKNOWN;
-	return rejectedPipeline ? blocked(READINESS_SOURCE_REASON, "openSource") : OK;
+	if (rejectedPipeline) return blocked(READINESS_SOURCE_REASON, "openSource");
+	return entry.origin === "capture" && entry.signal === "absent"
+		? {
+				state: "warn",
+				reasonKey: READINESS_SOURCE_NO_PICTURE_REASON,
+				name: entry.displayName,
+				fix: "openSource",
+			}
+		: OK;
 }
 
 /**

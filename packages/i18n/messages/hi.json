@@ -817,6 +817,16 @@
 			}
 		}
 	],
+	"live.check.count": "जाँचने के लिए: {count}",
+	"live.check.sourceNoPicture": "{name} से कोई तस्वीर नहीं आ रही है। देखें कि कैमरा चालू है और केबल लगी है।",
+	"live.check.sourceMissing": "{name} कनेक्ट नहीं है। इसे फिर से लगाएँ या कोई दूसरा स्रोत चुनें।",
+	"live.check.sourceMissingUnnamed": "चुना गया वीडियो स्रोत कनेक्ट नहीं है। इसे फिर से लगाएँ या कोई दूसरा चुनें।",
+	"live.check.audioMissing": "{name} कनेक्ट नहीं है। इसे लगाएँ या कोई दूसरा ऑडियो स्रोत चुनें।",
+	"live.check.modemNoSim": "{name} में SIM नहीं है। इस मॉडेम का उपयोग करने के लिए SIM लगाएँ।",
+	"live.check.modemSimLocked": "{name} की SIM लॉक है। इसे नेटवर्क में अनलॉक करें।",
+	"live.check.modemNotConnected": "{name} अभी कनेक्ट नहीं हुआ है। इसे नेटवर्क में देखें।",
+	"live.check.linkLost": "{name} अब कनेक्ट नहीं है। इसे फिर से कनेक्ट करें या इसके बिना आगे बढ़ें।",
+	"live.check.goWithout": "इसके बिना आगे बढ़ें",
 	"live.source.activeConfigured": "कॉन्फ़िगर किया गया",
 	"live.source.activeLive": "लाइव",
 	"live.source.audioAmbiguousBody": "यह कैमरा अपने एक से अधिक ऑडियो डिवाइस बताता है, इसलिए हम अनुमान नहीं लगाएंगे कि आपको कौन सा चाहिए। नीचे सही डिवाइस चुनें।",

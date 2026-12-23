@@ -67,6 +67,7 @@ import { deriveBitrateReading, deriveMeasuredBitrateKbps } from '$lib/stores/hud
 import { getLinks } from '$lib/stores/hud.svelte';
 import { getLinkNames } from '$lib/stores/link-names.svelte';
 import { requestMutationBlockReveal } from '$lib/stores/mutation-block-reveal';
+import { getKnownNames, getLinkNotes, goWithoutLink } from '$lib/stores/pre-live.svelte';
 import { getStreamHealthRollup, isVideoSignalLost } from '$lib/stores/stream-health.svelte';
 import { assessStart } from '$lib/streaming/assess-start';
 import { isSelectedAudioLost } from '$lib/streaming/audioLost';
@@ -891,6 +892,7 @@ function readStartInputs() {
 		networkIngest: statusFieldIsCurrent('network_ingest') ? status?.network_ingest : undefined,
 		audioOverride,
 		audioSources: statusFieldIsCurrent('audio_sources') ? status?.audio_sources : undefined,
+		audioExcluded: statusFieldIsCurrent('audio_mix_excluded') ? status?.audio_mix_excluded : undefined,
 		audioIds: statusFieldIsCurrent('asrcs') ? status?.asrcs : undefined,
 		updateRefused: updateRefusal?.source === 'live',
 		updateRestartRequired: updateRefusal?.restartRequired === true,
@@ -898,6 +900,7 @@ function readStartInputs() {
 		optimism: startWaitingForAudioPick ? 'starting' : streamingOptimismState,
 		streaming: isStreaming,
 		outcomeUnknown: streamOutcomeUnknown,
+		knownNames: getKnownNames(),
 	};
 }
 const startAssessment = $derived(assessStart(readStartInputs()));
@@ -1639,6 +1642,7 @@ const configRows = $derived<ConfigRow[]>([
 			sources={getSources()}
 			{netif}
 			assessment={startAssessment}
+			linkNotes={getLinkNotes()}
 			{pipelines}
 			{configRows}
 			{isStreaming}
@@ -1646,6 +1650,7 @@ const configRows = $derived<ConfigRow[]>([
 			onStart={handleStart}
 			onOpenSource={handleOpenSource}
 			onGoNetwork={handleManageLinks}
+			onGoWithout={goWithoutLink}
 			{activeInput}
 			{switchingInput}
 			onSwitch={handleSwitchInput}

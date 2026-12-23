@@ -1,9 +1,12 @@
 import {
+	type AudioMixExcludedInput,
 	type AudioSource,
 	audioCodecAllowedForTransport,
 	type ConfigMessage,
 	type LifecycleState,
 	type NetworkIngest,
+	type Pipeline,
+	type StreamSource,
 } from "@ceraui/rpc/schemas";
 import type { StreamingOptimismState } from "$lib/rpc/streaming-optimism.svelte";
 import { isSelectedAudioLost } from "./audioLost";
@@ -15,8 +18,10 @@ import {
 	type GateState,
 	type GoLiveGateKey,
 	type GoLiveReadinessInput,
+	READINESS_SOURCE_REASON,
 } from "./go-live-readiness";
 import { pipelineAvailability } from "./pipelineAvailability";
+import { AUDIO_SOURCE_NO_AUDIO } from "./sourceSummary";
 import { pipelinesFromSources } from "./sources-view-model";
 import {
 	type AudioOverride,
@@ -28,6 +33,8 @@ type Input = Omit<GoLiveReadinessInput, "gatewayStatus" | "audio"> & {
 	audioOverride: AudioOverride;
 	audioSources: AudioSource[] | undefined;
 	audioIds: string[] | undefined;
+	/** Saved mix inputs the device leaves out of the mix. */
+	audioExcluded?: readonly AudioMixExcludedInput[] | undefined;
 	networkIngest: NetworkIngest | null | undefined;
 	lifecycle: LifecycleState | undefined;
 	optimism: StreamingOptimismState;
@@ -36,12 +43,28 @@ type Input = Omit<GoLiveReadinessInput, "gatewayStatus" | "audio"> & {
 	updateRefused?: boolean;
 	/** The update's refusal ends only with a restart of the device. */
 	updateRestartRequired?: boolean;
+	/** Names of devices listed earlier, for one whose row is gone by now. */
+	knownNames?: {
+		source: (id: string) => string | undefined;
+		audio: (id: string) => string | undefined;
+	};
 };
 
 export interface StartBlocker {
 	readonly id: GoLiveGateKey | "update";
 	readonly reasonKey: string;
+	/** Fills `{name}` in the reason. */
+	readonly name?: string | undefined;
 	readonly fix: GateFix;
+}
+
+/** Worth knowing before going live; Start works regardless. */
+export interface StartNote {
+	readonly id: string;
+	readonly reasonKey: string;
+	readonly name?: string | undefined;
+	/** `goWithout` drops the note: the device it names is gone on purpose. */
+	readonly fix: GateFix | "goWithout";
 }
 
 type StartDecision =
@@ -75,7 +98,14 @@ function audioGate(
 			selected.unavailable_reason !== undefined) ||
 		(!selected && isSelectedAudioLost(config.asrc, input.audioIds))
 	) {
+		const missing = {
+			reasonKey: "live.check.audioMissing",
+			name:
+				config.asrc && (input.knownNames?.audio(config.asrc) ?? config.asrc),
+			fix: "chooseAudioSource",
+		} as const;
 		// A current typed roster can distinguish unplugged from listed but unusable.
+		// Unplugged never blocks: the stream runs and the sound joins on return.
 		const savedMix = config.audio_inputs;
 		if (
 			selected === undefined &&
@@ -84,7 +114,8 @@ function audioGate(
 			(savedMix === undefined ||
 				(savedMix.length === 1 && savedMix[0]?.id === config.asrc))
 		)
-			return { state: "ok" };
+			return { state: "warn", ...missing };
+		if (selected === undefined) return { state: "blocked", ...missing };
 		return {
 			state: "blocked",
 			reasonKey: "live.inputPicker.audioSourceLost",
@@ -92,6 +123,64 @@ function audioGate(
 		};
 	}
 	return { state: "ok" };
+}
+
+/**
+ * Unplugged microphones the audio gate does not speak for: the other inputs of
+ * a mix, and the chosen one while the source is missing too (without a source
+ * there is no audio gate).
+ */
+function microphoneNotes(
+	input: Input,
+	config: ConfigMessage,
+	pipeline: Pipeline | undefined,
+): StartNote[] {
+	const { asrc } = config;
+	if (pipeline?.supportsAudio === false || asrc === AUDIO_SOURCE_NO_AUDIO)
+		return [];
+	const note = (key: string, id: string, label: string): StartNote => ({
+		id: key,
+		reasonKey: "live.check.audioMissing",
+		name: input.knownNames?.audio(id) ?? label,
+		fix: "chooseAudioSource",
+	});
+	// A listed row is there, even one this device cannot use yet.
+	const unlisted = (id: string) =>
+		input.audioSources?.some((row) => row.id === id) === false;
+	const chosenLost =
+		pipeline === undefined &&
+		asrc !== undefined &&
+		unlisted(asrc) &&
+		isSelectedAudioLost(asrc, input.audioIds);
+	return [
+		...(chosenLost ? [note("audio", asrc, asrc)] : []),
+		...((input.caps?.audio_mix && config.audio_inputs) || []).flatMap(
+			({ id }, index) => {
+				const lost = input.audioExcluded?.find(
+					(row) => row.id === id && row.reason === "unplugged",
+				);
+				return lost && id !== asrc && unlisted(id)
+					? [note(`audio-${index}`, id, lost.label)]
+					: [];
+			},
+		),
+	];
+}
+
+/** A chosen source that is gone is named, not described as never chosen. */
+function missingSource(
+	input: Input,
+	id: string | undefined,
+	entry: StreamSource | undefined,
+): Pick<StartBlocker, "reasonKey" | "name"> | undefined {
+	if (id === undefined || (entry !== undefined && entry.lost !== true)) return;
+	const name =
+		entry?.origin === "capture"
+			? entry.displayName
+			: input.knownNames?.source(id);
+	return name
+		? { reasonKey: "live.check.sourceMissing", name }
+		: { reasonKey: "live.check.sourceMissingUnnamed" };
 }
 
 /** Derive the card rows, checklist and dispatchable payload from the same evidence. */
@@ -137,11 +226,30 @@ export function assessStart(input: Input) {
 		},
 	);
 	const blockers: StartBlocker[] = [];
+	const notes: StartNote[] = [];
 	for (const id of GATE_FIX_ORDER) {
 		const gate = gates[id];
-		if (gate.state === "blocked")
-			blockers.push({ id, reasonKey: gate.reasonKey, fix: gate.fix });
+		if (gate.fix === undefined) continue;
+		const { state, ...item } = gate;
+		if (state === "blocked")
+			blockers.push({
+				id,
+				...item,
+				...(id === "source" &&
+					item.reasonKey === READINESS_SOURCE_REASON &&
+					missingSource(input, effective.effectiveSourceId, entry)),
+			});
+		// The other advisory gates already say so on their own row.
+		else if (id === "source" || id === "audio") notes.push({ id, ...item });
 	}
+	if (base)
+		notes.push(
+			...microphoneNotes(
+				input,
+				withStartAudio(base, input.audioOverride),
+				pipeline,
+			),
+		);
 	if (input.updateRefused)
 		blockers.push({
 			id: "update",
@@ -181,7 +289,7 @@ export function assessStart(input: Input) {
 	} else {
 		decision = { state: "ready", config: result.config };
 	}
-	return { gates, decision, ...effective };
+	return { gates, decision, notes, ...effective };
 }
 
 export type StartAssessment = ReturnType<typeof assessStart>;

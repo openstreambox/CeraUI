@@ -1,25 +1,39 @@
 <script lang="ts">
 import { m, resolveMessageKey } from '@ceraui/i18n/svelte';
 import { ChevronDown, Loader2, Play } from '@lucide/svelte';
-import { tick } from 'svelte';
+import { tick, untrack } from 'svelte';
+import { innerWidth } from 'svelte/reactivity/window';
 
 import { Button } from '$lib/components/ui/button';
 import { publishHeight } from '$lib/layout';
-import type { StartAssessment } from '$lib/streaming/assess-start';
+import type { StartAssessment, StartNote } from '$lib/streaming/assess-start';
 import type { GateFix } from '$lib/streaming/go-live-readiness';
 import LiveBar from './LiveBar.svelte';
 
 interface Props {
 	decision: StartAssessment['decision'];
+	/** Advisory lines: listed after what blocks Start, and never blocking it. */
+	notes?: readonly StartNote[];
 	onStart: () => void;
 	onOpenSource: () => void;
 	onGoNetwork: () => void;
 	onOpenAudio: () => void;
 	onOpenAudioSource: () => void;
 	onOpenServer: (() => void) | undefined;
+	onGoWithout?: ((noteId: string) => void) | undefined;
 }
 
-const { decision, onStart, onOpenSource, onGoNetwork, onOpenAudio, onOpenAudioSource, onOpenServer }: Props = $props();
+const {
+	decision,
+	notes = [],
+	onStart,
+	onOpenSource,
+	onGoNetwork,
+	onOpenAudio,
+	onOpenAudioSource,
+	onOpenServer,
+	onGoWithout,
+}: Props = $props();
 const id = $props.id();
 const statusId = `${id}-status`;
 const panelId = `${id}-panel`;
@@ -38,17 +52,36 @@ const fixActions = $derived({
 
 const blockers = $derived(decision.state === 'blocked' ? decision.blockers.map((blocker) => ({
 	id: blocker.id,
-	reason: resolveMessageKey(blocker.reasonKey),
+	reason: resolveMessageKey(blocker.reasonKey, { name: blocker.name }),
 	action: fixActions[blocker.fix],
 })) : []);
-const firstFix = $derived(blockers.find((blocker) => blocker.action));
-const multiple = $derived(blockers.length > 1);
 const ready = $derived(decision.state === 'ready');
+// While the outcome is still open or already under way, advice is only noise.
+const advice = $derived(ready || decision.state === 'blocked' ? notes.map((note) => ({
+	id: `note-${note.id}`,
+	reason: resolveMessageKey(note.reasonKey, { name: note.name }),
+	action: note.fix === 'goWithout'
+		? onGoWithout && { label: m['live.check.goWithout'](), run: () => onGoWithout(note.id) }
+		: fixActions[note.fix],
+})) : []);
+const items = $derived([...blockers, ...advice]);
+// One note keeps to two lines, so advice never grows the bar; a blocker wraps.
+const single = $derived(ready && items.length === 1);
+// A single note that does not fit those two lines.
+let cut = $state(false);
+// A line that was cut needs the list too: it shows the note whole, with its fix.
+const multiple = $derived(items.length > 1 || (items.length > 0 && cut));
+const firstFix = $derived(cut ? undefined : (ready ? advice : blockers).find((item) => item.action));
 const summary = $derived.by(() => {
 	switch (decision.state) {
-		case 'blocked': return multiple ? m['live.bar.blockerCount']({ count: blockers.length }) : blockers[0]?.reason;
+		case 'blocked':
+			// The line speaks for Start; the notes wait in the list.
+			if (items.length === 1) return items[0]?.reason;
+			return m['live.bar.blockerCount']({ count: blockers.length });
 		case 'checking': return m['live.bar.checking']();
-		case 'ready': return m['live.goLive.readyTitle']();
+		case 'ready':
+			if (advice.length > 1) return m['live.check.count']({ count: advice.length });
+			return advice[0]?.reason ?? m['live.goLive.readyTitle']();
 		case 'starting': return m['live.starting']();
 		case 'stopping': return m['live.stopping']();
 		case 'unconfirmed': return m['live.unconfirmedStream.stopFirst']();
@@ -66,6 +99,22 @@ let heading: HTMLHeadingElement | undefined = $state();
 let list: HTMLUListElement | undefined = $state();
 let visibleHeight = $state(0);
 let listHeight = $state(0);
+
+// Measured beside the fix button; “Show all” then takes that button's place.
+$effect(() => {
+	void innerWidth.current;
+	const measured = summary;
+	const measure = single;
+	// An open list stays: its line is not measured under the reader's hands.
+	if (untrack(() => open)) return;
+	cut = false;
+	if (!measure) return;
+	void tick().then(() => {
+		if (!status?.isConnected || summary !== measured) return;
+		// Glyphs reach a pixel or two past the tight last line; a cut line is 16 px.
+		cut = status.scrollHeight > status.clientHeight + 8;
+	});
+});
 
 $effect(() => (panel ? publishHeight(panel, '--live-checklist-height') : undefined));
 
@@ -93,6 +142,7 @@ export function focusStartOrPreflight(): boolean {
 // Capture ownership before the DOM update; don't steal valid focus afterward.
 $effect.pre(() => {
 	const ready = decision.state === 'ready';
+	void items; // a line can leave the list while its button has focus
 	const ui = region;
 	if (!ui) return;
 	const active = document.activeElement;
@@ -145,11 +195,11 @@ function handleKeydown(event: KeyboardEvent) {
 					</h3>
 					<div bind:clientHeight={visibleHeight} class="min-h-0 overflow-y-auto overscroll-contain px-1" data-no-pull-to-refresh>
 						<ul bind:this={list} bind:offsetHeight={listHeight} aria-labelledby={titleId} class="divide-y">
-							{#each blockers as blocker (blocker.id)}
+							{#each items as item (item.id)}
 								<li class="flex items-center justify-between gap-2 py-1.5">
-									<p id={`${id}-${blocker.id}`} class="min-w-0 text-sm break-words text-muted-foreground">{blocker.reason}</p>
-									{#if blocker.action}
-										{@render fixButton(blocker.id, `${id}-${blocker.id}`, blocker.action, 'max-w-[48%]')}
+									<p id={`${id}-${item.id}`} class="min-w-0 text-sm break-words text-muted-foreground">{item.reason}</p>
+									{#if item.action}
+										{@render fixButton(item.id, `${id}-${item.id}`, item.action, 'max-w-[48%]')}
 									{/if}
 								</li>
 							{/each}
@@ -164,12 +214,12 @@ function handleKeydown(event: KeyboardEvent) {
 			{/if}
 		{/snippet}
 		<div class="flex min-h-11 min-w-0 items-center gap-2 sm:min-h-0 sm:flex-1">
-			<span aria-hidden="true" class="size-2 shrink-0 rounded-full {decision.state === 'blocked' ? 'bg-destructive' : decision.state === 'ready' ? 'bg-status-success' : 'bg-muted-foreground'}"></span>
-			<p id={statusId} tabindex="-1" bind:this={status} class="min-w-0 flex-1 break-words text-sm leading-4 focus-visible:underline">
+			<span aria-hidden="true" class="size-2 shrink-0 rounded-full {decision.state === 'blocked' ? 'bg-destructive' : ready && advice.length > 0 ? 'bg-status-warning' : ready ? 'bg-status-success' : 'bg-muted-foreground'}"></span>
+			<p id={statusId} tabindex="-1" bind:this={status} class="{ready ? 'line-clamp-2' : ''} min-w-0 flex-1 break-words text-sm leading-4 focus-visible:underline">
 				{summary}
 			</p>
 			<span role="status" class="sr-only">
-				{summary}{#if multiple}: {blockers.map(({ reason }) => reason).join('; ')}{/if}
+				{summary}{#if items.length > 1}: {items.map(({ reason }) => reason).join('; ')}{/if}
 			</span>
 			{#if firstFix?.action}
 				<span class="sr-only" id={primaryReasonId}>{firstFix.reason}</span>
@@ -198,7 +248,7 @@ function handleKeydown(event: KeyboardEvent) {
 			<Button
 				bind:ref={start}
 				class="group min-h-11 w-full gap-3 py-6 text-base font-semibold disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100 [@media(max-height:640px)]:py-3"
-				aria-describedby={ready ? undefined : multiple && firstFix ? primaryReasonId : statusId}
+				aria-describedby={ready && advice.length === 0 ? undefined : multiple && firstFix ? primaryReasonId : statusId}
 				disabled={!ready}
 				onclick={() => { if (ready) onStart(); }}
 				size="lg"

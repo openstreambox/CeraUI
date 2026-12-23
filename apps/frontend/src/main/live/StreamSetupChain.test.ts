@@ -38,7 +38,7 @@ import { fireEvent, render, within } from "@testing-library/svelte";
 import { tick } from "svelte";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { StreamingOptimismState } from "$lib/rpc/streaming-optimism.svelte";
-import { assessStart } from "$lib/streaming/assess-start";
+import { assessStart, type StartNote } from "$lib/streaming/assess-start";
 import type { ManagedIngestAccount } from "$lib/streaming/receiver-experience";
 import { installJsdomShims } from "../../tests/fixtures/real-cockpit-harness";
 import type { ConfigRow } from "./StreamSettingsCard.svelte";
@@ -166,6 +166,8 @@ interface Overrides {
 	destinationValidated?: boolean;
 	lifecycle?: Parameters<typeof assessStart>[0]["lifecycle"];
 	rowOptions?: RowOptions;
+	linkNotes?: readonly StartNote[];
+	automaticStartWaiting?: boolean;
 }
 
 function renderChain(over: Overrides = {}) {
@@ -200,15 +202,19 @@ function renderChain(over: Overrides = {}) {
 		audioSources: undefined,
 		audioIds: undefined,
 	});
+	const onGoWithout = vi.fn();
 	const view = render(StreamSetupChain, {
 		props: {
 			...props,
 			assessment,
+			linkNotes: over.linkNotes ?? [],
+			automaticStartWaiting: over.automaticStartWaiting ?? false,
+			onGoWithout,
 			onOpenAudio: vi.fn(),
 			onOpenAudioSource: vi.fn(),
 		},
 	});
-	return { ...view, ...h };
+	return { ...view, ...h, onGoWithout };
 }
 
 function rowKeys(container: HTMLElement): string[] {
@@ -1006,5 +1012,168 @@ describe("StreamSetupChain — Start preflight", () => {
 			true,
 		);
 		expect(ui.getByRole("status").textContent?.trim()).toBe("Starting...");
+	});
+
+	const READY = { source: "cam-1", relay_server: "fra" };
+	const MODEM: StartNote = {
+		id: "link-wwan0",
+		reasonKey: "live.check.modemNoSim",
+		name: "Modem A",
+		fix: "goNetwork",
+	};
+	const LOST: StartNote = {
+		id: "link-eth0",
+		reasonKey: "live.check.linkLost",
+		name: "Ethernet",
+		fix: "goWithout",
+	};
+	const MODEM_TEXT = "Modem A has no SIM. Insert one to use this modem.";
+	const LOST_TEXT =
+		"Ethernet is no longer connected. Reconnect it, or go without it.";
+
+	it("one note: named in the line with its fix, and Start still works", async () => {
+		const { container, onGoNetwork, onStart } = renderChain({
+			config: READY,
+			linkNotes: [MODEM],
+		});
+		const ui = bar(container);
+		expect(ui.getByRole("status").textContent?.trim()).toBe(MODEM_TEXT);
+		expect(ui.queryByRole("button", { name: "Show all" })).toBeNull();
+		await fireEvent.click(
+			ui.getByRole("button", {
+				name: "Set up network",
+				description: MODEM_TEXT,
+			}),
+		);
+		expect(onGoNetwork).toHaveBeenCalledTimes(1);
+		const start = ui.getByRole("button", {
+			name: "Start Stream",
+			description: MODEM_TEXT,
+		});
+		expect(start).toHaveProperty("disabled", false);
+		await fireEvent.click(start);
+		expect(onStart).toHaveBeenCalledTimes(1);
+	});
+
+	it("one note too long for the line: the list has it whole, with its fix", async () => {
+		const height = vi
+			.spyOn(HTMLElement.prototype, "scrollHeight", "get")
+			.mockReturnValue(48);
+		try {
+			const { container, rerender } = renderChain({
+				config: READY,
+				linkNotes: [MODEM],
+			});
+			const ui = bar(container);
+			await fireEvent.click(
+				await ui.findByRole("button", { name: "Show all" }),
+			);
+			const row = within(ui.getByRole("list")).getByRole("listitem");
+			expect(row.textContent).toContain(MODEM_TEXT);
+			expect(ui.getByRole("status").textContent?.trim()).toBe(MODEM_TEXT);
+			// The fix is in the list only; the line keeps its room for the text.
+			expect(
+				ui.getAllByRole("button", { name: "Set up network" }),
+			).toHaveLength(1);
+			const fix = within(row).getByRole("button");
+			// Every network reading rebuilds the notes; the reader keeps the list.
+			fix.focus();
+			await rerender({ linkNotes: [{ ...MODEM }] });
+			await tick();
+			expect(ui.getByRole("list")).toBeDefined();
+			expect(document.activeElement).toBe(fix);
+		} finally {
+			height.mockRestore();
+		}
+	});
+
+	it("several notes: one list, camera first, and going without a link keeps it open", async () => {
+		const { container, onGoWithout } = renderChain({
+			config: READY,
+			sources: makeSources({
+				...capture("cam-1", "Main camera"),
+				signal: "absent",
+			}),
+			linkNotes: [MODEM, LOST],
+		});
+		const ui = bar(container);
+		await fireEvent.click(
+			ui.getByRole("button", {
+				name: "Show all",
+				description: "Things to check: 3",
+			}),
+		);
+		const list = within(ui.getByRole("list", { name: "Before you go live" }));
+		const rows = list.getAllByRole("listitem");
+		for (const [index, text] of [
+			"Main camera has no picture. Check that the camera is on and the cable is plugged in.",
+			MODEM_TEXT,
+			LOST_TEXT,
+		].entries())
+			expect(rows[index]?.textContent).toContain(text);
+		await fireEvent.click(
+			list.getByRole("button", {
+				name: "Go without it",
+				description: LOST_TEXT,
+			}),
+		);
+		expect(onGoWithout).toHaveBeenCalledExactlyOnceWith("link-eth0");
+		expect(ui.queryByRole("list")).not.toBeNull();
+		expect(ui.getByRole("button", { name: "Start Stream" })).toHaveProperty(
+			"disabled",
+			false,
+		);
+		// The bar says it; the encoder's own settings are fine.
+		expect(rowFor(container, "encoder")?.getAttribute("data-state")).toBe("ok");
+	});
+
+	it("a blocker comes first and keeps its fix, with the notes behind it", async () => {
+		const { container } = renderChain({
+			config: { relay_server: "fra" },
+			sources: makeSources(),
+			linkNotes: [LOST],
+		});
+		const ui = bar(container);
+		expect(ui.getByRole("button", { name: "Choose source" })).toBeDefined();
+		expect(ui.getByRole("button", { name: "Start Stream" })).toHaveProperty(
+			"disabled",
+			true,
+		);
+		await fireEvent.click(
+			ui.getByRole("button", {
+				name: "Show all",
+				description: "1 thing to fix",
+			}),
+		);
+		expect(
+			within(ui.getByRole("list")).getAllByRole("listitem")[0]?.textContent,
+		).toContain("Select a video source before starting the stream");
+	});
+
+	it("no link left: the blocker speaks for the links that are gone, not for a modem", async () => {
+		const { container, rerender } = renderChain({
+			config: READY,
+			netif: {},
+			linkNotes: [LOST],
+		});
+		const ui = bar(container);
+		expect(ui.getByRole("status").textContent?.trim()).toBe(
+			"No active links yet",
+		);
+		expect(ui.queryByRole("button", { name: "Show all" })).toBeNull();
+		await rerender({ linkNotes: [MODEM, LOST] });
+		await fireEvent.click(ui.getByRole("button", { name: "Show all" }));
+		const rows = within(ui.getByRole("list")).getAllByRole("listitem");
+		expect(rows).toHaveLength(2);
+		expect(rows[1]?.textContent).toContain(MODEM_TEXT);
+	});
+
+	it("nobody is told about notes while the stream is starting", () => {
+		const { container } = renderChain({
+			config: READY,
+			linkNotes: [LOST],
+			optimismState: "starting",
+		});
+		expect(bar(container).getAllByRole("button")).toHaveLength(1);
 	});
 });

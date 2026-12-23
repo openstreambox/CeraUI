@@ -27,6 +27,10 @@ async function blockSourceAndServer(page: Page, blockNetworkAndEngine = false) {
 					config.srtla_addr = "";
 					delete config.selected_ingest_endpoint;
 				}
+				// The mock's dongles never connect, and would add a line of their own.
+				if (frame.modems) frame.modems = {};
+				const { modems } = (frame.status ?? {}) as Frame;
+				if (modems) (frame.status as Frame).modems = {};
 				if (blockNetworkAndEngine) {
 					if (frame.netif) frame.netif = {};
 					const status = frame.status as Frame | undefined;
@@ -64,7 +68,7 @@ test.describe("A blocked Start lists what to fix", () => {
 		const start = bar.getByRole("button", { name: /start stream/i });
 		await expect(start).toBeDisabled();
 		await expect(start).toHaveJSProperty("disabled", true);
-		await expect(start).toHaveAccessibleDescription("Select a video source before starting the stream");
+		await expect(start).toHaveAccessibleDescription("The chosen video source isn't connected. Plug it back in or choose another one.");
 
 		await expect(fixes.nth(1)).toHaveAccessibleDescription("Configure a server before starting the stream");
 		await fixes.nth(1).click();
@@ -167,7 +171,7 @@ test.describe("A blocked Start lists what to fix", () => {
 			await expect.poll(() => heading.evaluate(hitTest)).toBe(true);
 			const reasons = bar.getByRole("list", { name: "Before you go live" }).getByRole("paragraph");
 			await expect(reasons).toHaveText([
-				"Select a video source before starting the stream",
+				"The chosen video source isn't connected. Plug it back in or choose another one.",
 				"No active links yet",
 				"Configure a server before starting the stream",
 				"Streaming engine offline",

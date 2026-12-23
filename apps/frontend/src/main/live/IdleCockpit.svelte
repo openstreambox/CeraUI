@@ -43,7 +43,7 @@ import type {
 import { Shuffle, TriangleAlert, Volume2 } from '@lucide/svelte';
 import ComingSoon from '$lib/components/custom/ComingSoon.svelte';
 import SourceSection from '$lib/components/custom/SourceSection.svelte';
-import type { StartAssessment } from '$lib/streaming/assess-start';
+import type { StartAssessment, StartNote } from '$lib/streaming/assess-start';
 import { compositionGeometrySupported, compositionSupported } from '$lib/streaming/compositionSupport';
 import type { ResolvedAudioStatus } from '$lib/streaming/sourceSummary';
 
@@ -58,6 +58,7 @@ interface Props {
 	sources: SourcesMessage | undefined;
 	netif: NetifMessage | undefined;
 	assessment: StartAssessment;
+	linkNotes?: readonly StartNote[];
 	pipelines: Pipelines | undefined;
 	configRows: ConfigRow[];
 	isStreaming: boolean;
@@ -67,6 +68,7 @@ interface Props {
 	/** Source-gate fix + sole-camera "Change" — LiveView scrolls/focuses the list. */
 	onOpenSource: () => void;
 	onGoNetwork: () => void;
+	onGoWithout?: ((noteId: string) => void) | undefined;
 	// ── SourceSection: unified device-first source list + audio (Task 13) ──────
 	// The live input switch (streaming-only capture-row affordance) still routes
 	// through LiveView; SourceSection forwards it on its capture rows.
@@ -95,6 +97,7 @@ const {
 	sources,
 	netif,
 	assessment,
+	linkNotes = [],
 	pipelines,
 	configRows,
 	isStreaming,
@@ -102,6 +105,7 @@ const {
 	onStart,
 	onOpenSource,
 	onGoNetwork,
+	onGoWithout,
 	activeInput,
 	switchingInput,
 	onSwitch,
@@ -219,6 +223,7 @@ const audioEmbeddedComingSoon = $derived(
 			bind:this={setup}
 			{netif}
 			{assessment}
+			{linkNotes}
 			{configRows}
 			{isStreaming}
 			{destinationValidated}
@@ -227,6 +232,7 @@ const audioEmbeddedComingSoon = $derived(
 			{onGoNetwork}
 			onOpenAudio={onOpenAudioDialog}
 			{onOpenAudioSource}
+			{onGoWithout}
 		/>
 	</div>
 

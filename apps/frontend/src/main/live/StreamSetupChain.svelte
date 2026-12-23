@@ -51,7 +51,7 @@ import { ChevronRight, Lock } from '@lucide/svelte';
 
 import { Button } from '$lib/components/ui/button';
 import * as Card from '$lib/components/ui/card';
-import type { StartAssessment } from '$lib/streaming/assess-start';
+import type { StartAssessment, StartNote } from '$lib/streaming/assess-start';
 import {
 	type GateStatus,
 	READINESS_SOURCE_REASON,
@@ -63,6 +63,8 @@ import type { ConfigRow } from './StreamSettingsCard.svelte';
 
 interface Props {
 	assessment: StartAssessment;
+	/** Networks worth a line before going live; the assessment brings its own notes. */
+	linkNotes?: readonly StartNote[];
 	netif: NetifMessage | undefined;
 	// ── Config rows (migrated from StreamSettingsCard — same testids + locks) ───
 	configRows: ConfigRow[];
@@ -77,10 +79,12 @@ interface Props {
 	onGoNetwork: () => void;
 	onOpenAudio: () => void;
 	onOpenAudioSource: () => void;
+	onGoWithout?: ((noteId: string) => void) | undefined;
 }
 
 const {
 	assessment,
+	linkNotes = [],
 	netif,
 	configRows,
 	isStreaming,
@@ -90,9 +94,15 @@ const {
 	onGoNetwork,
 	onOpenAudio,
 	onOpenAudioSource,
+	onGoWithout,
 }: Props = $props();
 
 const { gates, soleCamera, effectiveSourceId } = $derived(assessment);
+// With no link left the Network blocker speaks for the links that are gone,
+// and there is no going without the last one.
+const startLinkNotes = $derived(gates.network.state === 'blocked'
+	? linkNotes.filter(({ fix }) => fix !== 'goWithout')
+	: linkNotes);
 let preflight: StartPreflight | undefined = $state();
 
 export function focusStartOrPreflight(): boolean {
@@ -139,7 +149,11 @@ function rowState(
 }
 
 const encoderState = $derived(
-	rowState(gates.source.state, encoderRow?.warn),
+	// A source without a picture is said by the bar; the encoder settings are fine.
+	rowState(
+		gates.source.state === 'warn' ? 'ok' : gates.source.state,
+		encoderRow?.warn,
+	),
 );
 const destinationState = $derived(
 	rowState(gates.destination.state, serverRow?.warn),
@@ -408,12 +422,14 @@ const networkView = $derived<SetupRowView>({
 		<StartPreflight
 			bind:this={preflight}
 			decision={assessment.decision}
+			notes={[...assessment.notes, ...startLinkNotes]}
 			{onStart}
 			{onOpenSource}
 			{onGoNetwork}
 			{onOpenAudio}
 			{onOpenAudioSource}
 			onOpenServer={serverRow?.onEdit}
+			{onGoWithout}
 		/>
 	</Card.Content>
 </Card.Root>

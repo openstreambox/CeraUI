@@ -841,6 +841,16 @@
 			}
 		}
 	],
+	"live.check.count": "للتحقق: {count}",
+	"live.check.sourceNoPicture": "لا تصل صورة من {name}. تأكد من أن الكاميرا قيد التشغيل وأن الكابل موصول.",
+	"live.check.sourceMissing": "{name} غير متصل. أعد توصيله أو اختر مصدرًا آخر.",
+	"live.check.sourceMissingUnnamed": "مصدر الفيديو المختار غير متصل. أعد توصيله أو اختر مصدرًا آخر.",
+	"live.check.audioMissing": "{name} غير متصل. وصّله أو اختر مصدر صوت آخر.",
+	"live.check.modemNoSim": "لا توجد شريحة SIM في {name}. أدخل شريحة لاستخدام هذا المودم.",
+	"live.check.modemSimLocked": "شريحة SIM في {name} مقفلة. افتح قفلها في الشبكة.",
+	"live.check.modemNotConnected": "{name} لم يتصل بعد. تحقق منه في الشبكة.",
+	"live.check.linkLost": "{name} لم يعد متصلًا. أعد توصيله أو تابع بدونه.",
+	"live.check.goWithout": "المتابعة بدونه",
 	"live.source.activeConfigured": "مُهيأ",
 	"live.source.activeLive": "مباشر",
 	"live.source.audioAmbiguousBody": "تُبلّغ هذه الكاميرا عن أكثر من جهاز صوت خاص بها، لذلك لن نخمّن أيها تريد. اختر الجهاز الصحيح أدناه.",

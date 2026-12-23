@@ -823,6 +823,16 @@
 			}
 		}
 	],
+	"live.check.count": "À vérifier : {count}",
+	"live.check.sourceNoPicture": "{name} n'envoie pas d'image. Vérifiez que la caméra est allumée et le câble branché.",
+	"live.check.sourceMissing": "{name} n'est pas connecté. Rebranchez-le ou choisissez une autre source.",
+	"live.check.sourceMissingUnnamed": "La source vidéo choisie n'est pas connectée. Rebranchez-la ou choisissez-en une autre.",
+	"live.check.audioMissing": "{name} n'est pas connecté. Branchez-le ou choisissez une autre source audio.",
+	"live.check.modemNoSim": "{name} n'a pas de SIM. Insérez-en une pour utiliser ce modem.",
+	"live.check.modemSimLocked": "La SIM de {name} est verrouillée. Déverrouillez-la dans Réseau.",
+	"live.check.modemNotConnected": "{name} n'est pas encore connecté. Vérifiez-le dans Réseau.",
+	"live.check.linkLost": "{name} n'est plus connecté. Reconnectez-le ou continuez sans lui.",
+	"live.check.goWithout": "Continuer sans",
 	"live.source.activeConfigured": "Configuré",
 	"live.source.activeLive": "En direct",
 	"live.source.audioAmbiguousBody": "Cette caméra signale plus d'un périphérique audio qui lui appartient : nous ne devinerons pas lequel vous voulez. Choisissez le bon ci-dessous.",
