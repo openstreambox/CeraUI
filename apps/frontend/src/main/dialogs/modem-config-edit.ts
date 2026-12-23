@@ -119,3 +119,20 @@ export function rebaseModemConfigSeed<T extends ModemConfigRadioForm>(
 		password: sent.password,
 	};
 }
+
+/**
+ * The form once the stored settings arrive in a dialog that opened without
+ * them. A modem that was just plugged in is listed before the device has read
+ * its settings, so the dialog can open on a form that holds only defaults. A
+ * field nobody touched takes the stored value. A field the operator changed
+ * stays as they left it and counts as an edit of the stored value.
+ */
+export function adoptStoredModemConfig<
+	T extends Record<keyof T, string | boolean>,
+>(seed: Readonly<T>, form: Readonly<T>, stored: Readonly<T>): T {
+	const next: T = { ...stored };
+	for (const key of Object.keys(stored) as (keyof T)[]) {
+		if (form[key] !== seed[key]) next[key] = form[key];
+	}
+	return next;
+}

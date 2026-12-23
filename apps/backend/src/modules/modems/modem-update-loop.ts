@@ -114,6 +114,10 @@ import {
 } from "./modem-status.ts";
 import { modemListReadStarts, nameModemLinks } from "./modem-unit-key.ts";
 import {
+	createUnlistedModemRead,
+	type UnlistedModemRead,
+} from "./modem-unlisted-read.ts";
+import {
 	getModemIdPath,
 	installLostModemRows,
 	noteAuthoritativeModemCycle,
@@ -689,17 +693,18 @@ let initialized = false;
 let monitorRef: IMonitorEmitter | null = null;
 /**
  * A read of the modem list for a link that waits for it
- * (`network/modem-listing-hold.ts`): the status read without the steps after
- * it, so a modem that came up since the last tick is named within seconds.
+ * (`network/modem-listing-hold.ts`) or for a row that has no modem yet
+ * (`modem-unlisted-read.ts`): the status read without the steps after it, so a
+ * modem that came up since the last tick is named within seconds.
  *
  * Skipped while a status read runs, for the reason {@link runStatusPollTick}
- * gives. That read reports the list too, and the wait asks again later.
+ * gives. That read reports the list too, and whoever asked asks again later.
  *
  * Skipped also while other modem work already waits for its turn: the lock
  * keeps one follow-up, and this read would take the place of a save or a SIM
  * operation that waits there.
  */
-async function readModemListForWaitingLinks(
+async function readModemListBetweenPolls(
 	inFlight: PollInFlight,
 ): Promise<void> {
 	if (inFlight.reconcile || modemUpdateFollowUpQueued()) return;
@@ -716,6 +721,7 @@ let statusPollTimer: ReturnType<typeof setTimeout> | null = null;
 let unsubModemsChange: (() => void) | null = null;
 let unsubGsmReset: (() => void) | null = null;
 let unsubDbusViews: (() => void) | null = null;
+let unlistedRead: UnlistedModemRead | null = null;
 let unsubProvisional: (() => void) | null = null;
 let unsubLostModems: (() => void) | null = null;
 let unsubDataPath: (() => void) | null = null;
@@ -811,6 +817,8 @@ export async function initModemUpdateLoop(
 		} catch (error) {
 			logger.warn("dbus modem broadcast failed", { error });
 		}
+		// The row alone has no saved settings: the modem list has to be read.
+		unlistedRead?.check();
 	});
 
 	// Same seam, same reason, for the optimistic udev rows (todo 18): the whole
@@ -882,15 +890,25 @@ export async function initModemUpdateLoop(
 	const inFlight: PollInFlight = { reconcile: false, followUps: false };
 	// Not for a loop that was stopped during the reads above: the stop took the
 	// reader back, and a start after it sets its own.
-	if (startedIn === stops)
-		setModemListReader(() => {
-			const read = readModemListForWaitingLinks(inFlight).catch(
+	if (startedIn === stops) {
+		const readList = (): Promise<void> => {
+			const read = readModemListBetweenPolls(inFlight).catch(
 				(error: unknown) => {
 					logger.error("Modem status poll failed", { error });
 				},
 			);
 			trackWork(read);
+			return read;
+		};
+		setModemListReader(() => void readList());
+		unlistedRead = createUnlistedModemRead({
+			views: () => getDbusModemCache().readViews(),
+			isListed: (id) => getModem(id) !== undefined,
+			read: readList,
 		});
+		// A modem announced while the reads above ran.
+		unlistedRead.check();
+	}
 
 	if (autoUnlock) {
 		await maybeAutoUnlockSimPins();
@@ -920,6 +938,8 @@ export async function initModemUpdateLoop(
 export function stopModemUpdateLoop(): void {
 	stops++;
 	setModemListReader(undefined);
+	unlistedRead?.stop();
+	unlistedRead = null;
 	setModeChoiceKeyCreationGate(undefined);
 	clearedOtherKeys = false;
 	heldByOtherKeys = { settings: 0, withoutPortEntry: 0 };

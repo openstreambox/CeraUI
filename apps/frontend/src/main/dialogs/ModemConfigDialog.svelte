@@ -144,7 +144,7 @@ import {
 	Wrench,
 	Zap,
 } from '@lucide/svelte';
-import { onDestroy } from 'svelte';
+import { onDestroy, untrack } from 'svelte';
 import { toast } from 'svelte-sonner';
 import Badge from '$lib/components/custom/Badge.svelte';
 import CollapsibleSection from '$lib/components/custom/CollapsibleSection.svelte';
@@ -247,6 +247,7 @@ import {
 	toggleBand,
 } from './modem-bands';
 import {
+	adoptStoredModemConfig,
 	type ModemConfigEditState,
 	modemConfigEditState,
 	modemConfigFormEdited,
@@ -456,6 +457,15 @@ const scanFailureKey = $derived(
 );
 const savePending = $derived(isOperationPending(configKey));
 
+// A modem that was just plugged in is listed before the device has read its
+// stored settings and registered it. A dialog opened then holds defaults, and
+// nothing in it names a registration. This is true until the settings arrive.
+let settingsAwaited = $state(false);
+// The registration those late settings came with. A save then names it, the way
+// a dialog opened a moment later would.
+let adoptedRegistrationId = $state<string | undefined>(undefined);
+const saveRegistrationId = $derived(openedRegistrationId ?? adoptedRegistrationId);
+
 // The secondary surface is COLLAPSED on every open, never remembered. An
 // operator who expanded it once to read a cell metric is not asking to reopen
 // every future modem on the diagnostics panel.
@@ -477,6 +487,8 @@ $effect(() => {
 	formData = readModemConfig();
 	formSeed = readModemConfig();
 	usagePolicySeed = usagePolicyOf(formData);
+	settingsAwaited = modem.config === undefined;
+	adoptedRegistrationId = undefined;
 	saveExpected = undefined;
 	policySent = {};
 	scanGenerationBaseline = modem.network_scan?.generation ?? 0;
@@ -494,6 +506,27 @@ $effect(() => {
 	bandReconciliation = undefined;
 	void loadBands(generation);
 	void loadFccUnlock(generation);
+});
+
+// The stored settings arrive in a dialog that opened without them: untouched
+// fields take them over, an edit stays. Without this a save would write the
+// defaults the form opened with over the settings the modem still has. It waits
+// for a save that is still out, which compares the live row with what it sent.
+$effect(() => {
+	if (!open || !settingsAwaited || modem.config === undefined) return;
+	if (savePending || saveCallOpen || showSaveUnconfirmed) return;
+	untrack(() => {
+		const stored = readModemConfig();
+		formData = adoptStoredModemConfig(formSeed, $state.snapshot(formData), stored);
+		formSeed = stored;
+		usagePolicySeed = usagePolicyOf(stored);
+		adoptedRegistrationId = modem.registration_id;
+		settingsAwaited = false;
+		// These asked a modem the device could not answer for yet.
+		if (!usbOptions?.certified.length) void loadUsbModeOptions(dialogLoadGeneration);
+		if (!bandResult?.success) void loadBands(dialogLoadGeneration);
+		if (fccState === undefined) void loadFccUnlock(dialogLoadGeneration);
+	});
 });
 
 function isCurrentDialogLoad(generation: number | undefined): boolean {
@@ -795,9 +828,9 @@ async function handleSave() {
 	// dialog when it sees that, and this covers a click that lands first.
 	// Nothing is sent, and the refusal reads as the device's own would.
 	if (
-		openedRegistrationId !== undefined &&
+		saveRegistrationId !== undefined &&
 		modem.registration_id !== undefined &&
-		modem.registration_id !== openedRegistrationId
+		modem.registration_id !== saveRegistrationId
 	) {
 		saveCallOpen = false;
 		saveRefusal = 'modem_replaced';
@@ -809,8 +842,8 @@ async function handleSave() {
 		: {};
 	const input = {
 		device: String(deviceId),
-		...(openedRegistrationId !== undefined
-			? { registration_id: openedRegistrationId }
+		...(saveRegistrationId !== undefined
+			? { registration_id: saveRegistrationId }
 			: {}),
 		...(openedStableKey !== undefined ? { stable_key: openedStableKey } : {}),
 		network_type: formData.selectedNetwork,

@@ -956,6 +956,20 @@ describe("a save queued behind the poll that renumbered its index", () => {
 		expect(modifies()).toEqual([]);
 	});
 
+	test("Given a dialog opened before the modem was registered, When its save arrives after, Then it is refused with nothing written", async () => {
+		const { stable_key } = openedFor(1);
+		expect(stable_key).toEqual(expect.any(String));
+
+		const result = await call(
+			configureModemProcedure,
+			{ ...SAVE, stable_key },
+			{ context: makeRpcContext() },
+		);
+
+		expect(result).toEqual({ success: false, error: "unconfigured_modem" });
+		expect(modifies()).toEqual([]);
+	});
+
 	test("Given a save admitted for its modem, When another modem registers before it runs, Then it is refused as replaced", async () => {
 		const opened = openedFor(1);
 		const withLock = deviceLock.withModemUpdateLock;

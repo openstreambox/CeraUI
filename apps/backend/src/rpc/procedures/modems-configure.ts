@@ -51,6 +51,12 @@ export async function configureModem(
 		return { success: false, error: "modem_replaced" };
 	}
 
+	// The dialog was opened before this modem was registered, so its form was
+	// filled without the stored settings and would write defaults over them.
+	if (openedBeforeRegistration(input, modemId)) {
+		return { success: false, error: "unconfigured_modem" };
+	}
+
 	// AWAITED, and its outcome is REPORTED. This used to dispatch the apply
 	// fire-and-forget through `handleModems` and answer `{success: true}` no
 	// matter what happened, so a refusal reached the operator as a save.
@@ -278,6 +284,22 @@ function namesAnotherModem(input: ModemConfigInput, modemId: number): boolean {
 	if (input.stable_key === undefined) return false;
 	const current = modemStableKeyForId(modemId);
 	return current !== undefined && current !== input.stable_key;
+}
+
+/**
+ * Whether the save comes from a row that was not registered yet. Such a row
+ * already names the modem's port path but no registration, and carries no
+ * stored settings. A client that names neither is not judged by this.
+ */
+function openedBeforeRegistration(
+	input: ModemConfigInput,
+	modemId: number,
+): boolean {
+	return (
+		input.stable_key !== undefined &&
+		input.registration_id === undefined &&
+		modemRegistrationId(modemId) !== undefined
+	);
 }
 
 type UsagePolicyOwner = {
