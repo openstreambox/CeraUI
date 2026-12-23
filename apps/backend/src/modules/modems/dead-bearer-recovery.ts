@@ -1254,6 +1254,8 @@ function profileSettings(modem: Modem | undefined): string | undefined {
 						config.apn,
 						config.username,
 						config.password,
+						config.roaming === true,
+						config.network ?? "",
 					]),
 				)
 				.digest("hex")
@@ -1297,7 +1299,8 @@ function workedOnSettings(
  * stream. What the interface shows counts for them only while this profile is
  * the one that is up on it, on an activation made since they were saved: a Save
  * alone leaves the old bearer running. And only once that activation has been
- * there for a while, for the evidence may still speak of the one before it.
+ * there for a while, for the evidence may still speak of the one before it,
+ * or of another profile that was up in between. What was proven stays proven.
  */
 function noteWorked(
 	id: ModemId,
@@ -1334,7 +1337,8 @@ function noteWorked(
 		evidence.set(key, waiting);
 		return;
 	}
-	const since = seen.since ?? input.now;
+	const since =
+		seen.activation === activation ? (seen.since ?? input.now) : input.now;
 	const settled = input.now - since >= DATA_CHECK_SETTLE_MS;
 	const carried = settled && input.stream === "carrying";
 	const answered =

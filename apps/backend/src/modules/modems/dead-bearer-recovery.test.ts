@@ -2386,8 +2386,10 @@ describe("runDeadBearerRecovery", () => {
 			await pollUntil(60_000 + DATA_CHECK_SETTLE_MS);
 			expect(runningDataPathCheck(KEY)).toBeUndefined();
 
-			// The check is over and the profile has answered: a later outage gets
-			// the ordinary reconnects, never a ModemManager restart.
+			// The check is over. Once the profile has answered on the connection it
+			// has now, a later outage gets the ordinary reconnects, never a
+			// ModemManager restart.
+			await pollUntil(now + 15_000);
 			calls = [];
 			onConnect = undefined;
 			health = dead();
@@ -3308,14 +3310,19 @@ describe("runDeadBearerRecovery", () => {
 		expect(await pollUntil(3_600_000)).toEqual([]);
 	});
 
-	for (const changed of ["apn", "password"] as const) {
+	for (const [changed, value] of [
+		["apn", "synthetic.example"],
+		["password", "synthetic.example"],
+		["network", "00101"],
+		["roaming", true],
+	] as const) {
 		test(`an answer says nothing about a new ${changed} saved on the same profile`, async () => {
 			others = [eth()];
 			autoconnect = "yes";
 			health = record({ state: "up" }, wall);
 			await pollUntil(120_000);
 			const row = modem();
-			if (row.config) row.config[changed] = "synthetic.example";
+			if (row.config) row.config = { ...row.config, [changed]: value };
 			setModem(2, row);
 			// Health still holds the old bearer's last answer for a moment.
 			await pollUntil(135_000);
@@ -3447,6 +3454,30 @@ describe("runDeadBearerRecovery", () => {
 			carrying = { wwan0: "not_carrying" };
 			health = dead();
 			expect(await pollUntil(now + 3_600_000)).toEqual([]);
+		});
+
+		test("is left alone when another profile carried between two looks at this one", async () => {
+			others = [eth()];
+			autoconnect = "yes";
+			streaming = true;
+			carrying = { wwan0: "not_carrying" };
+			health = record({ state: "up" }, wall);
+			await pollUntil(45_000);
+			// Back on a new activation, with the other profile's evidence left over.
+			activation = 2;
+			carrying = { wwan0: "carrying" };
+			await pollUntil(60_000);
+			carrying = { wwan0: "not_carrying" };
+			health = dead();
+			expect(await pollUntil(now + 3_600_000)).toEqual([]);
+		});
+
+		test("is still reconnected when its connection was made anew since it carried", async () => {
+			await carriesFromTheStart();
+			activation = 2;
+			carrying = { wwan0: "not_carrying" };
+			health = dead();
+			expect(await pollUntil(now + 240_000)).not.toEqual([]);
 		});
 
 		test("is left alone when another modem carried on that port", async () => {
