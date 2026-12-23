@@ -39,11 +39,16 @@ for (const persistent of [false, true]) {
 
 			const initial = await page.goto("/", { waitUntil: "commit" });
 			const watchdog = page.locator("#js-failed");
+			// The retry clock starts at the failure, not at a page load of unknown length.
+			await expect.poll(() => namespaceRequests.length, {
+				timeout: 60_000,
+				message: "Boot should request the translations it needs before mount",
+			}).toBeGreaterThan(0);
+			await expect.poll(() => documents.length, {
+				timeout: 10_000,
+				message: "Boot should retry the document once before giving up",
+			}).toBe(2);
 			if (persistent) {
-				await expect.poll(() => documents.length, {
-					timeout: 10_000,
-					message: "Boot should retry the document once before giving up",
-				}).toBe(2);
 				// Files arrived in the first period, so the watchdog waits for a second one.
 				await expect(watchdog).toBeVisible({ timeout: 20_000 });
 				await expect(watchdog.getByRole("button", { name: "Reload", exact: true })).toBeEnabled();
@@ -51,15 +56,11 @@ for (const persistent of [false, true]) {
 					await page.evaluate(() => "__ceraAppMounted" in window && window.__ceraAppMounted === true),
 				).toBe(false);
 			} else {
-				await test.step("Mount CeraUI after the aborted namespace request", async () => {
-					await page.waitForFunction(
-						() => "__ceraAppMounted" in window && window.__ceraAppMounted === true,
-						undefined,
-						{ timeout: 10_000 },
-					);
-				});
-				await expect(watchdog).toBeHidden();
+				// The retry is timed above. From here it is one ordinary page load, so the
+				// mount gets the limit every spec uses: the dev server sends thousands of
+				// module files per load and needs 5 s or more for each.
 				await ensureAuthenticated(page);
+				await expect(watchdog).toBeHidden();
 				await navigateTo(page, "live");
 			}
 
