@@ -54,6 +54,7 @@ import {
 import { refreshMutationBlocks } from "../modules/modems/mutation-blocks.ts";
 import {
 	defaultMutationJournalFs,
+	type MutationJournalFs,
 	resetMutationJournalDeps,
 	setMutationJournalDeps,
 } from "../modules/modems/mutation-journal.ts";
@@ -106,6 +107,13 @@ const baseDeps = {
 	sleep: async (ms: number) => {
 		now += ms;
 	},
+};
+// These tests read the journal but never lose power. Waiting for a busy disk
+// can outlast a test's time limit, and its late polls then break the next test.
+const journalFs: MutationJournalFs = {
+	...defaultMutationJournalFs,
+	fsyncFile: async () => {},
+	fsyncDir: async () => {},
 };
 let dir: string;
 let now = 0;
@@ -209,7 +217,7 @@ beforeEach(async () => {
 	resetGsmAutoconfigProbe();
 	setModemReadyActivationDepsForTest(baseDeps);
 	dir = await mkdtemp(join(tmpdir(), "modem-ready-"));
-	setMutationJournalDeps({ dir });
+	setMutationJournalDeps({ dir, fs: journalFs });
 	for (const id of getModemIds()) removeModem(id);
 	setModemsState({});
 	setModemIdPathReader(async () => new Map([["wwan0", KEY]]));
@@ -1336,7 +1344,7 @@ test("late config writes stay pending under lease refusal and journal failure", 
 	setMutationJournalDeps({
 		dir,
 		fs: {
-			...defaultMutationJournalFs,
+			...journalFs,
 			writeTemp: async () => {
 				throw new Error("journal fault");
 			},
@@ -1346,7 +1354,7 @@ test("late config writes stay pending under lease refusal and journal failure", 
 	expect(profileWrites()).toEqual([]);
 	expect(getModem(2)?.config).toBeUndefined();
 	expect(isRecoveryPending()).toBe(true);
-	setMutationJournalDeps({ dir, fs: defaultMutationJournalFs });
+	setMutationJournalDeps({ dir, fs: journalFs });
 	await settlePendingMutationRemovals();
 	await refreshMutationBlocks();
 	expect(completeRecoveryBarrier()).toBe(true);
