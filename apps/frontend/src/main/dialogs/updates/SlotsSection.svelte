@@ -13,8 +13,9 @@
   still holds a flashed system after the first update has neither a version nor
   a mirror on record, so it says what it holds instead of two missing records.
   A new system that is still being verified is "being checked", not "healthy":
-  RAUC calls its slot good from the first start on. A running slot marked bad
-  says that a restart brings the previous version back when the other slot has it.
+  RAUC calls its slot good from the first start on. That it goes back to the
+  previous version, now or if its check fails, is said only while the other slot
+  is known to hold that version and nothing is writing it.
 -->
 <script lang="ts">
 import { getLocale, m, resolveMessageKey } from '@ceraui/i18n/svelte';
@@ -22,8 +23,8 @@ import type { UpdateSlotStatus } from '@ceraui/rpc/schemas';
 
 import Badge from '$lib/components/custom/Badge.svelte';
 import {
-	fallsBackOnRestart,
 	formatUpdateTime,
+	previousVersionReady,
 	slotHealthKey,
 	slotLetter,
 	slotStateKey,
@@ -50,6 +51,9 @@ let {
 }: Props = $props();
 
 const locale = $derived(getLocale());
+const canGoBack = $derived(
+	!unavailable && !standbyWriting && previousVersionReady(slots ?? []),
+);
 </script>
 
 <section aria-labelledby="updates-slots-heading" class="space-y-2.5" data-testid="updates-slots">
@@ -77,7 +81,7 @@ const locale = $derived(getLocale());
 				{const letter = $derived(slotLetter(slot))}
 				{const healthKey = $derived(slotHealthKey(slot.bootStatus))}
 				{const beingChecked = $derived(verifying && slot.state === 'booted' && slot.bootStatus !== 'bad')}
-				{const fallsBack = $derived(slot.state === 'booted' && fallsBackOnRestart(slots, verifying))}
+				{const fallsBack = $derived(slot.state === 'booted' && slot.bootStatus === 'bad')}
 				{const mirrored = $derived(formatUpdateTime(slot.lastSyncedAt, locale))}
 				<li
 					class="space-y-1.5 px-4 py-3"
@@ -100,7 +104,7 @@ const locale = $derived(getLocale());
 							/>
 						{/if}
 					</div>
-					{#if beingChecked || fallsBack}
+					{#if canGoBack && (beingChecked || fallsBack)}
 						<p class="text-xs" data-testid="update-slot-fallback-note">
 							{fallsBack
 								? m['settings.updates.slots.badNote']()

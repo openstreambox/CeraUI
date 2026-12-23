@@ -1733,16 +1733,22 @@ was never updated keep the plain wording. So does every slot while `syncing` or
 read earlier, too), and while a receipt exists that is invalid or names neither
 slot: a mirror may then have replaced the earlier system.
 
-While the phase is `os-verifying`, the running slot has booted but its
-healthcheck has not passed yet. The Slots section then shows "Being checked" on
-that slot instead of "Healthy", and one sentence says that the device goes back
-to the previous version if this one does not start properly
-(`settings.updates.slots.verifyingNote`). RAUC reports the running slot as bad
-once its boot attempts are used up. The next restart then starts the other slot,
-so `settings.updates.slots.badNote` says that a restart now goes back to the
-previous version. `fallsBackOnRestart()` (`update-view.ts`) shows it only when
-the running slot is bad, the other slot is good, and the new version is still
-being verified or the other slot holds a different one.
+While the phase is `os-verifying` and the device runs the version it installed
+(`os.staged.version` equals `os.bootedVersion`), the healthcheck of the running
+slot has not passed yet. The Slots section then shows "Being checked" on that
+slot instead of "Healthy". After a fallback boot the versions differ, so the old
+system is not shown as being checked. RAUC reports the running slot as bad once
+its boot attempts are used up. The next restart then starts the other slot.
+
+One sentence on the running slot says where that leads: the device goes back to
+the previous version if this one does not start properly
+(`settings.updates.slots.verifyingNote`), or on the next restart when the slot is
+already bad (`settings.updates.slots.badNote`). It is shown only while the way
+back is known to exist. `previousVersionReady()` (`update-view.ts`) wants a good
+other slot that holds an older version, by its number or by
+`holdsEarlierSystem`; a mirror of the running version, a newer version and an
+unknown one don't count. The sentence is also left out while the standby slot is
+being written or is reported as unavailable.
 
 RAUC does not answer `rauc status` while it installs, so `details.slots` is
 `null` for most of the `os-staging` phase. The Slots section then says that slot
@@ -1829,14 +1835,17 @@ package set survives a backend restart in `pending-packages.json`. Full schema:
 The page names a version that was set aside. `os.setAside.version` is the most
 recently recorded quarantined version, and only while it is newer than the
 running one; nothing is sent when either cannot be read. The System image section
-then says that the device went back from that version, does not offer it again
-and needs nothing from the operator (`settings.updates.system.setAside`), in
-place of "No newer system image". A check that found only that version still
+then says that the device went back from that version and does not offer it again
+(`settings.updates.system.setAside`). A second sentence depends on the automatic
+checks: with them a newer version shows up by itself (`setAsideAuto`), without
+them the operator has to check (`setAsideManual`). It is left out while the
+settings are not known. What the last check says about newer versions stays on
+the page beside it. A check that found only the version set aside still
 counts as a failure for the schedule and the log. The device adds
 `checks.os.foundSetAside` for it, so the page leaves out "The last check didn't
-finish". That flag lives in memory: after a backend restart it is absent until
-the next check. The page offers no retry; a build with a new version and serial
-is offered as usual.
+finish" and the sentence that it doesn't know of a newer version. That flag lives
+in memory: after a backend restart it is absent until the next check. The page
+offers no retry; a build with a new version and serial is offered as usual.
 
 ## Stale services after a commit
 

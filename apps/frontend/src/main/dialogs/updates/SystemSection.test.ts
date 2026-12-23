@@ -12,7 +12,7 @@ import type {
 	UpdateDetails,
 	UpdateOrchestratorPhase,
 } from "@ceraui/rpc/schemas";
-import { cleanup, render, screen } from "@testing-library/svelte";
+import { cleanup, render, screen, waitFor } from "@testing-library/svelte";
 import { afterEach, describe, expect, it } from "vitest";
 import { osCheckFoundNothing } from "$lib/updates/update-dialog-view";
 import { en } from "../../../tests/helpers/catalog";
@@ -53,6 +53,7 @@ function details(
 function renderSection(
 	value: UpdateDetails | undefined,
 	phase: UpdateOrchestratorPhase = "os-available",
+	autoEnabled: boolean | undefined = true,
 ) {
 	return render(SystemSection, {
 		wire: {
@@ -66,6 +67,7 @@ function renderSection(
 		channel: "stable",
 		checking: false,
 		installing: false,
+		autoEnabled,
 		// The clock/phase half of the verdict; the same-link witness half is the
 		// surface's (`update-conclusions.test.ts`), granted here.
 		nothingNewer: osCheckFoundNothing(value, phase),
@@ -190,7 +192,13 @@ describe("SystemSection — unknown is never a fact (C-M3)", () => {
 
 describe("SystemSection: after the device went back from a version", () => {
 	const setAside = { version: "2026.11.1" };
-	const sentence = system.setAside.replace("{version}", setAside.version);
+	const sentence = (next: string) =>
+		`${system.setAside.replace("{version}", setAside.version)} ${next}`;
+	const shown = () =>
+		screen
+			.getByTestId("update-system-set-aside")
+			.textContent?.replace(/\s+/g, " ")
+			.trim();
 	const afterCheck = (foundSetAside?: true): UpdateDetails => {
 		const value = details({ os: { setAside } });
 		return {
@@ -208,13 +216,37 @@ describe("SystemSection: after the device went back from a version", () => {
 		};
 	};
 
-	it("says so instead of leaving the update an open question", () => {
-		renderSection(details({ os: { setAside } }), "idle");
-		expect(
-			screen.getByTestId("update-system-set-aside").textContent?.trim(),
-		).toBe(sentence);
+	it("says so and that a newer version shows up by itself", () => {
+		renderSection(afterCheck(true), "idle");
+		expect(shown()).toBe(sentence(system.setAsideAuto));
+		// The check found that version and no other: nothing is left open.
 		expect(screen.queryByTestId("update-system-candidate-unknown")).toBeNull();
 		expect(screen.queryByTestId("update-system-no-candidate")).toBeNull();
+	});
+
+	it("points to the check button when the device doesn't check by itself", () => {
+		renderSection(afterCheck(true), "idle", false);
+		expect(shown()).toBe(sentence(system.setAsideManual));
+	});
+
+	it("promises nothing while the settings are not known", () => {
+		const { rerender } = renderSection(afterCheck(true), "idle");
+		rerender({ autoEnabled: undefined });
+		return waitFor(() => expect(shown()).toBe(sentence("").trim()));
+	});
+
+	it("still says that the device doesn't know of a newer version", () => {
+		renderSection(afterCheck(), "idle");
+		expect(shown()).toBe(sentence(system.setAsideAuto));
+		expect(
+			screen.getByTestId("update-system-candidate-unknown"),
+		).not.toBeNull();
+	});
+
+	it("still says that a completed check found nothing newer", () => {
+		renderSection(details({ os: { setAside } }), "idle");
+		expect(shown()).toBe(sentence(system.setAsideAuto));
+		expect(screen.getByTestId("update-system-no-candidate")).not.toBeNull();
 	});
 
 	it("does not call the check that found that version unfinished", () => {

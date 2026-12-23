@@ -258,7 +258,9 @@ const activityEta = $derived(activityPhase ? etaMinutes(orchestrator?.progress?.
 								slots={details?.slots}
 								standbyWriting={orchestrator?.phase === 'syncing' || orchestrator?.phase === 'os-staging'}
 								unavailable={orchestrator?.inactiveSlotUnavailable}
-								verifying={orchestrator?.phase === 'os-verifying'}
+								verifying={orchestrator?.phase === 'os-verifying' &&
+									details?.os.bootedVersion != null &&
+									details.os.staged?.version === details.os.bootedVersion}
 							/>
 						{/if}
 						{#if details}

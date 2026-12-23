@@ -318,25 +318,34 @@ export function slotHealthKey(bootStatus: string | null): string | undefined {
 	return undefined;
 }
 
+/** Whether `left` is an older `YYYY.M.build` version than `right`. */
+function isOlderVersion(left: string | null, right: string | null): boolean {
+	const parts = (version: string | null) =>
+		version && /^\d+\.\d+\.\d+$/.test(version)
+			? version.split(".").map(Number)
+			: undefined;
+	const [a, b] = [parts(left), parts(right)];
+	if (!a || !b) return false;
+	const at = a.findIndex((part, index) => part !== b[index]);
+	return at !== -1 && (a[at] ?? 0) < (b[at] ?? 0);
+}
+
 /**
- * Whether a restart would bring the previous system back: the bootloader skips
- * a running slot marked bad, and the other slot is good and holds an earlier
- * system. While a new system is being verified, the other slot always does.
+ * Whether the other slot is known to be a way back to the previous version: it
+ * is good and holds an earlier system than the running one. A mirror of the
+ * running version, a newer version or an unknown one is not.
  */
-export function fallsBackOnRestart(
+export function previousVersionReady(
 	slots: readonly UpdateSlotStatus[],
-	verifying: boolean,
 ): boolean {
 	const running = slots.find((slot) => slot.state === "booted");
 	const other = slots.find((slot) => slot !== running);
-	if (slots.length !== 2 || running?.bootStatus !== "bad") return false;
-	if (other?.bootStatus !== "good") return false;
+	if (slots.length !== 2 || !running || !other) return false;
 	return (
-		verifying ||
-		other.holdsEarlierSystem === true ||
-		(other.version !== null &&
-			running.version !== null &&
-			other.version !== running.version)
+		other.state !== "booted" &&
+		other.bootStatus === "good" &&
+		(other.holdsEarlierSystem === true ||
+			isOlderVersion(other.version, running.version))
 	);
 }
 

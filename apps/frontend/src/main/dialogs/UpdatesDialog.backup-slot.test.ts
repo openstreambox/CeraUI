@@ -4,10 +4,13 @@
  * "Connection" fold. The fold opens by itself while there is such a warning,
  * and stays closed on a healthy device.
  */
-import { render, screen, waitFor } from "@testing-library/svelte";
+import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { en } from "../../tests/helpers/catalog";
 import UpdatesDialog from "./UpdatesDialog.svelte";
+
+const { slots } = en.settings.updates;
 
 beforeAll(() => {
 	if (!window.matchMedia) {
@@ -30,12 +33,12 @@ vi.mock("$lib/rpc/client", () => {
 		lastSuccessAt: 1_000,
 		nextAttemptAt: null,
 	};
-	const slot = (name: string, state: string) => ({
+	const slot = (name: string, state: string, version = "2026.12.1") => ({
 		name,
 		bootname: name === "rootfs.0" ? "A" : "B",
 		state,
 		bootStatus: "good",
-		version: "2026.12.1",
+		version,
 		lastSyncedAt: null,
 	});
 	return {
@@ -54,8 +57,15 @@ vi.mock("$lib/rpc/client", () => {
 					allowSystemOverCellular: false,
 				})),
 				getUpdateDetails: vi.fn(async () => ({
-					slots: [slot("rootfs.0", "booted"), slot("rootfs.1", "inactive")],
-					os: { bootedVersion: "2026.12.1", staged: null, candidate: null },
+					slots: [
+						slot("rootfs.0", "booted"),
+						slot("rootfs.1", "inactive", details.otherVersion),
+					],
+					os: {
+						bootedVersion: "2026.12.1",
+						staged: details.staged,
+						candidate: null,
+					},
 					checks: { packages: clock, os: clock },
 					pendingCellular: null,
 					transport: null,
@@ -67,6 +77,10 @@ vi.mock("$lib/rpc/client", () => {
 
 const orchestrator = vi.hoisted(() => ({
 	value: {} as Record<string, unknown>,
+}));
+const details = vi.hoisted(() => ({
+	staged: null as { version: string; stagedAt: number } | null,
+	otherVersion: "2026.12.1",
 }));
 vi.mock("$lib/rpc/subscriptions.svelte", () => ({
 	getUpdateState: () => ({ kind: "idle", checked_at: 1_000 }),
@@ -81,6 +95,8 @@ vi.mock("$lib/rpc/async-operation.svelte", () => ({
 
 afterEach(() => {
 	document.body.innerHTML = "";
+	details.staged = null;
+	details.otherVersion = "2026.12.1";
 	vi.clearAllMocks();
 });
 
@@ -108,5 +124,34 @@ describe("the backup slot warning", () => {
 		await new Promise((resolve) => setTimeout(resolve, 50));
 		expect(toggle.getAttribute("aria-expanded")).toBe("false");
 		expect(screen.queryByTestId("inactive-slot-unavailable")).toBeNull();
+	});
+});
+
+describe("the running slot during the check of a new version", () => {
+	async function openSlots() {
+		orchestrator.value = { phase: "os-verifying", can_check_now: false };
+		render(UpdatesDialog, { open: true });
+		const toggle = await foldToggle();
+		if (toggle.getAttribute("aria-expanded") !== "true")
+			await fireEvent.click(toggle);
+		return screen.findByTestId("update-slot-A");
+	}
+
+	it("is being checked when it runs the installed version", async () => {
+		details.staged = { version: "2026.12.1", stagedAt: 1_000 };
+		details.otherVersion = "2026.11.1";
+		const running = await openSlots();
+		expect(running.textContent).toContain(slots.verifying);
+		expect(screen.getByTestId("update-slot-fallback-note").textContent).toBe(
+			slots.verifyingNote,
+		);
+	});
+
+	it("is not being checked when the device came back to the old version", async () => {
+		details.staged = { version: "2026.12.2", stagedAt: 1_000 };
+		details.otherVersion = "2026.12.2";
+		const running = await openSlots();
+		expect(running.textContent).not.toContain(slots.verifying);
+		expect(screen.queryByTestId("update-slot-fallback-note")).toBeNull();
 	});
 });

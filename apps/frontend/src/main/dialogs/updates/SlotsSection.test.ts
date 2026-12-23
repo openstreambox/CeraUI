@@ -147,7 +147,8 @@ describe("SlotsSection", () => {
 		});
 	});
 
-	it.each([
+	const NO_WAY_BACK: [string, Partial<UpdateSlotStatus> | undefined][] = [
+		["there is no other slot", undefined],
 		["the other slot is bad too", { bootStatus: "bad", version: "2026.9.1" }],
 		[
 			"the other slot's health is unknown",
@@ -155,15 +156,61 @@ describe("SlotsSection", () => {
 		],
 		["the other slot mirrors the same version", {}],
 		["the other slot's version is unknown", { version: null }],
-	])("promises no way back when %s", (_, other) => {
-		render(SlotsSection, {
-			slots: [
-				slot({ bootStatus: "bad" }),
-				slot({ name: "rootfs.1", bootname: "B", state: "inactive", ...other }),
-			],
+		["the other slot holds a newer version", { version: "2026.11.1" }],
+	];
+	const beside = (
+		bootStatus: string,
+		other: Partial<UpdateSlotStatus> | undefined,
+	) => [
+		slot({ bootStatus }),
+		...(other
+			? [slot({ name: "rootfs.1", bootname: "B", state: "inactive", ...other })]
+			: []),
+	];
+
+	describe.each(NO_WAY_BACK)("promises no way back when %s", (_, other) => {
+		it.each([true, false])(
+			"for a bad running slot, verifying %s",
+			(verifying) => {
+				render(SlotsSection, { slots: beside("bad", other), verifying });
+				expect(screen.queryByTestId("update-slot-fallback-note")).toBeNull();
+			},
+		);
+
+		it("while a new system is being checked", () => {
+			render(SlotsSection, { slots: beside("good", other), verifying: true });
+			expect(screen.queryByTestId("update-slot-fallback-note")).toBeNull();
+			const row = within(screen.getByTestId("update-slot-A"));
+			expect(row.getByText(slotsCopy.verifying)).not.toBeNull();
 		});
-		expect(screen.queryByText(slotsCopy.badNote)).toBeNull();
 	});
+
+	describe.each([
+		["is marked unavailable", { unavailable: true }],
+		["is being written", { standbyWriting: true }],
+	])("promises no way back while the other slot %s", (_, state) => {
+		it.each(["good", "bad"])("beside a %s running slot", (bootStatus) => {
+			const slots = beside(bootStatus, { version: "2026.9.1" });
+			render(SlotsSection, { slots, verifying: true, ...state });
+			expect(screen.queryByTestId("update-slot-fallback-note")).toBeNull();
+		});
+	});
+
+	it.each([
+		["good", slotsCopy.verifyingNote],
+		["bad", slotsCopy.badNote],
+	])(
+		"names the way back to an older version beside a %s slot",
+		(health, note) => {
+			render(SlotsSection, {
+				slots: beside(health, { version: "2026.9.120" }),
+				verifying: true,
+			});
+			expect(
+				screen.getByTestId("update-slot-fallback-note").textContent,
+			).toContain(note);
+		},
+	);
 
 	it("says nothing about going back beside a bad standby slot", () => {
 		render(SlotsSection, {

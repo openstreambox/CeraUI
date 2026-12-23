@@ -21,7 +21,9 @@
   the surface's `osNothingNewer`): the candidate lives in the device's memory
   and a restart loses it while the clock survives (round-3 review C, C3-2).
   Otherwise whether a newer image exists is an open question. After a fallback
-  the device names the version it went back from (`setAside`) in place of both.
+  the device names the version it went back from (`setAside`) beside that answer,
+  which is left out only when the last check found that version and no other.
+  Whether a newer one shows up by itself depends on the automatic checks.
 -->
 <script lang="ts">
 import { formatBytes, formatPercent } from '@ceraui/i18n/formatters';
@@ -64,7 +66,7 @@ let {
 	channel,
 	checking,
 	installing,
-	autoEnabled = true,
+	autoEnabled,
 	nothingNewer = false,
 	onInstall,
 }: Props = $props();
@@ -76,10 +78,12 @@ const staging = $derived(activation === 'os-staging');
 const percent = $derived(staging ? progressPercent(wire) : undefined);
 const eta = $derived(staging ? etaMinutes(wire?.progress?.etaSeconds) : undefined);
 const lastChecked = $derived(formatUpdateTime(details?.checks.os.lastSuccessAt, locale));
+// Settings that were not read say nothing about the automatic checks.
+const autoChecks = $derived(autoEnabled ?? true);
 const scheduleClock = createDeadlineClock(() =>
-	autoEnabled && !details?.checks.os.deferred ? details?.checks.os.nextAttemptAt : null,
+	autoChecks && !details?.checks.os.deferred ? details?.checks.os.nextAttemptAt : null,
 );
-const scheduleLines = $derived(checkScheduleLines(details?.checks.os, { autoEnabled, checking, now: scheduleClock.now }));
+const scheduleLines = $derived(checkScheduleLines(details?.checks.os, { autoEnabled: autoChecks, checking, now: scheduleClock.now }));
 // Only a candidate the channel offered and the orchestrator is holding can be
 // installed by hand; anywhere else the device would refuse the request.
 const installable = $derived(activation === 'os-available' && !os?.boardNotOffered && os?.candidate != null);
@@ -167,18 +171,26 @@ const installable = $derived(activation === 'os-available' && !os?.boardNotOffer
 			<p class="text-muted-foreground" data-testid="update-system-channel-empty">
 				{m['settings.updates.system.channelEmpty']()}
 			</p>
-		{:else if !os?.staged && os?.setAside}
-			<p data-testid="update-system-set-aside">
-				{m['settings.updates.system.setAside']({ version: os.setAside.version })}
-			</p>
-		{:else if !os?.staged && nothingNewer}
-			<p class="text-muted-foreground" data-testid="update-system-no-candidate">
-				{m['settings.updates.system.noCandidate']()}
-			</p>
 		{:else if !os?.staged}
-			<p class="text-muted-foreground" data-testid="update-system-candidate-unknown">
-				{m['settings.updates.system.candidateUnknown']()}
-			</p>
+			{#if os?.setAside}
+				<p data-testid="update-system-set-aside">
+					{m['settings.updates.system.setAside']({ version: os.setAside.version })}
+					{#if autoEnabled}
+						{m['settings.updates.system.setAsideAuto']()}
+					{:else if autoEnabled === false}
+						{m['settings.updates.system.setAsideManual']()}
+					{/if}
+				</p>
+			{/if}
+			{#if nothingNewer}
+				<p class="text-muted-foreground" data-testid="update-system-no-candidate">
+					{m['settings.updates.system.noCandidate']()}
+				</p>
+			{:else if !(os?.setAside && details?.checks.os.foundSetAside)}
+				<p class="text-muted-foreground" data-testid="update-system-candidate-unknown">
+					{m['settings.updates.system.candidateUnknown']()}
+				</p>
+			{/if}
 		{/if}
 		{#if lastChecked}
 			<p class="text-muted-foreground text-xs">{m['settings.updates.lastCompleted']({ time: lastChecked })}</p>
