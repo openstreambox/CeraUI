@@ -2285,6 +2285,52 @@ test("a stale connected bearer must rest before the first activation dials", asy
 	expect(activations()).toHaveLength(1);
 });
 
+test("a stale connected bearer starts its wait again when the device is lost or starts connecting", async () => {
+	mmState = "connected";
+	let present = true;
+	setModemReadyActivationDepsForTest({
+		...baseDeps,
+		resolveDevice: async () => (present ? "wwan0" : undefined),
+	});
+	await runModemStatusPoll();
+	now = 10_000;
+	present = false;
+	await runModemStatusPoll();
+	now = 20_000;
+	present = true;
+	await runModemStatusPoll();
+	expect(activations()).toEqual([]);
+	// NetworkManager starts its own retry during the last reads before the dial.
+	onModemRead = async () => {
+		if (isModemMutationHeld(KEY)) nmState = "50 (connecting)";
+	};
+	now = 40_000;
+	await runModemStatusPoll();
+	expect(nmState).toBe("50 (connecting)");
+	onModemRead = undefined;
+	nmState = "30 (disconnected)";
+	now = 41_000;
+	await runModemStatusPoll();
+	now = 60_999;
+	await runModemStatusPoll();
+	expect(activations()).toEqual([]);
+	now = 61_000;
+	await runModemStatusPoll();
+	expect(activations()).toHaveLength(1);
+});
+
+for (const outcome of ["connects", "fails"] as const) {
+	test(`a first activation that ${outcome} settles the dial owed to an autoconnecting profile`, async () => {
+		oweModemDial(KEY, UUID);
+		activationFails = outcome === "fails";
+		await runModemStatusPoll();
+		expect(activations()).toHaveLength(1);
+		// Disconnected by the operator, or never up: not CeraUI's to dial again.
+		await pollUntil(600_000);
+		expect(activations()).toHaveLength(1);
+	});
+}
+
 test("a profile that came up during the first activation's last reads is left alone", async () => {
 	let cameUp = false;
 	onModemRead = async () => {

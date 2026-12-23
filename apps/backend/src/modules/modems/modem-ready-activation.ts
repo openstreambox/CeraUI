@@ -400,6 +400,7 @@ async function readReadiness(
 	const device = await deps.resolveDevice(uuid);
 	if (device === undefined) {
 		delete intent.restingSince;
+		delete intent.stuck;
 		return undefined;
 	}
 	const fields = await deps.readDevice(device, "GENERAL.STATE");
@@ -981,9 +982,16 @@ export async function runModemReadyActivations(
 				if ((await readReadiness(id, intent, uuid)) !== "ready" || !current())
 					return;
 				// Last: a profile may have come up during those reads.
-				if ((await readDeviceState(uuid)) !== "30" || !current()) return;
+				if ((await readDeviceState(uuid)) !== "30") {
+					delete intent.restingSince;
+					delete intent.stuck;
+					return;
+				}
+				if (!current()) return;
 				// No await between consumption and dispatch; failure never rearms it.
 				consumeActivation(id, intent);
+				// This is the dial CeraUI owed the profile, if it took it down.
+				if (owedDials.get(key)?.uuid === uuid) owedDials.delete(key);
 				const stamp = stampDial(key, intent.armedAt);
 				const result = await deps.connect(uuid, 45);
 				if (result === true) stamp.connected = true;
