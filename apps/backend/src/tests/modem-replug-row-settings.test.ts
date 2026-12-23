@@ -219,7 +219,7 @@ describe("the read a row without its modem asks for", () => {
 	let rows: Row[] = [];
 	let known: number[] = [];
 	let asked = 0;
-	let answer: () => void | Promise<void> = () => {};
+	let answer: () => void | boolean | Promise<void> = () => {};
 	let unlisted: UnlistedModemRead;
 
 	const advance = async (ms: number): Promise<void> => {
@@ -238,7 +238,7 @@ describe("the read a row without its modem asks for", () => {
 			isListed: (id) => known.includes(id),
 			read: async () => {
 				asked += 1;
-				await answer();
+				return (await answer()) !== false;
 			},
 		});
 	});
@@ -270,6 +270,41 @@ describe("the read a row without its modem asks for", () => {
 			unlisted.check();
 		}
 		expect(asked).toBe(UNLISTED_MODEM_READS);
+	});
+
+	test("does not count a read that was skipped because another one ran", async () => {
+		answer = () => false;
+		unlisted.check();
+		await advance(0);
+		for (let n = 0; n < 5; n += 1) await advance(UNLISTED_MODEM_REREAD_MS);
+		expect(asked).toBe(6);
+
+		answer = () => {};
+		for (let n = 0; n < 20; n += 1) await advance(UNLISTED_MODEM_REREAD_MS);
+		expect(asked).toBe(6 + UNLISTED_MODEM_READS);
+	});
+
+	test("is asked again for an index that left and came back during a read", async () => {
+		unlisted.check();
+		await advance(0);
+		for (let n = 1; n < UNLISTED_MODEM_READS - 1; n += 1)
+			await advance(UNLISTED_MODEM_REREAD_MS);
+		const last = Promise.withResolvers<void>();
+		answer = () => last.promise;
+		await advance(UNLISTED_MODEM_REREAD_MS);
+		expect(asked).toBe(UNLISTED_MODEM_READS);
+
+		rows = [];
+		unlisted.check();
+		rows = [{ runtimeId: 7 }];
+		unlisted.check();
+		answer = () => {
+			known = [7];
+		};
+		last.resolve();
+		await advance(0);
+		await advance(0);
+		expect(asked).toBe(UNLISTED_MODEM_READS + 1);
 	});
 
 	test("is asked again for an index that left and came back", async () => {

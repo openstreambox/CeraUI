@@ -522,6 +522,7 @@ $effect(() => {
 		usagePolicySeed = usagePolicyOf(stored);
 		adoptedRegistrationId = modem.registration_id;
 		settingsAwaited = false;
+		saveRefusal = undefined;
 		// These asked a modem the device could not answer for yet.
 		if (!usbOptions?.certified.length) void loadUsbModeOptions(dialogLoadGeneration);
 		if (!bandResult?.success) void loadBands(dialogLoadGeneration);
@@ -532,6 +533,10 @@ $effect(() => {
 function isCurrentDialogLoad(generation: number | undefined): boolean {
 	return generation === undefined || (open && generation === dialogLoadGeneration);
 }
+
+// The newest read of each kind. The same open can ask twice, and an answer that
+// a later read overtook must not replace the newer one.
+const latestRead = { usb: 0, fcc: 0, bands: 0 };
 
 // APN required when Automatic APN is disabled (mirrors backend zod refine).
 const apnError = $derived(!formData.autoconfig && formData.apn.trim().length === 0);
@@ -837,6 +842,14 @@ async function handleSave() {
 		saveRefusedAt = Date.now();
 		return;
 	}
+	// The form still holds defaults, not this modem's settings. The device may
+	// have read them by now and would accept the defaults in their place.
+	if (settingsAwaited) {
+		saveCallOpen = false;
+		saveRefusal = 'unconfigured_modem';
+		saveRefusedAt = Date.now();
+		return;
+	}
 	const sentPolicy: UsagePolicyWireFields = usagePolicyWritable
 		? (diffUsagePolicyWireFields(usagePolicySeed, formData) ?? {})
 		: {};
@@ -1043,6 +1056,7 @@ async function loadUsbModeOptions(generation?: number): Promise<void> {
 	usbOptions = undefined;
 	usbSelected = undefined;
 	const requested = deviceId;
+	const read = ++latestRead.usb;
 	// A read that outruns its bound leaves `usbOptions` undefined, which
 	// `deriveUsbModeOffer` already reports as the `unknown` phase — "we could not
 	// establish the set", which is a terminal state and NOT `uncertified`.
@@ -1051,7 +1065,12 @@ async function loadUsbModeOptions(generation?: number): Promise<void> {
 	);
 	// A close/reopen onto another modem while this was in flight must not adopt
 	// the previous device's certified set.
-	if (!isCurrentDialogLoad(generation) || requested !== deviceId) return;
+	if (
+		!isCurrentDialogLoad(generation) ||
+		requested !== deviceId ||
+		read !== latestRead.usb
+	)
+		return;
 	usbOptions = outcome.phase === 'loaded' ? outcome.value : undefined;
 }
 
@@ -1075,12 +1094,18 @@ async function loadFccUnlock(generation?: number): Promise<void> {
 	fccOutcome = undefined;
 	fccDetail = undefined;
 	const requested = deviceId;
+	const read = ++latestRead.fcc;
 	const outcome = await loadWithinBound('getFccUnlock', () =>
 		rpc.modems.getFccUnlock({ device: String(deviceId) }),
 	);
 	// A close/reopen onto another modem while this was in flight must not adopt
 	// the previous device's answer.
-	if (!isCurrentDialogLoad(generation) || requested !== deviceId) return;
+	if (
+		!isCurrentDialogLoad(generation) ||
+		requested !== deviceId ||
+		read !== latestRead.fcc
+	)
+		return;
 	fccState =
 		outcome.phase === 'loaded' && outcome.value.success ? outcome.value.state : undefined;
 }
@@ -1204,10 +1229,16 @@ const bandDiagnostics = $derived(
 async function loadBands(generation?: number): Promise<void> {
 	bandResult = undefined;
 	const requested = deviceId;
+	const read = ++latestRead.bands;
 	const outcome = await loadWithinBound('getBands', () =>
 		rpc.modems.getBands({ device: String(deviceId) }),
 	);
-	if (!isCurrentDialogLoad(generation) || requested !== deviceId) return;
+	if (
+		!isCurrentDialogLoad(generation) ||
+		requested !== deviceId ||
+		read !== latestRead.bands
+	)
+		return;
 	if (outcome.phase !== 'loaded') {
 		// Neither a failed nor an expired read has established a catalog, and the
 		// band card's absent state is what says so. Seeding a selection from a

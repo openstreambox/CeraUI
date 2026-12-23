@@ -14,7 +14,8 @@
  * The fixture carries NO `config` block on purpose. The dialog seeds its form
  * from the modem, so a fixture whose stored config already equals what Save
  * dispatches satisfies the echo on the first flush, closes the dialog, and
- * unmounts everything under test.
+ * unmounts everything under test. The dialog still opens on a stored profile,
+ * because one that opened without settings sends nothing.
  */
 
 import type { Modem } from "@ceraui/rpc/schemas";
@@ -86,11 +87,20 @@ function modem(policy?: Modem["data_usage_policy"]): Modem {
 	} as Modem;
 }
 
-function mount(value: Modem) {
+async function mount(value: Modem) {
 	publishModems({ [DEVICE_ID]: value });
-	return render(ModemConfigDialog, {
-		props: { open: true, modem: value, deviceId: DEVICE_ID },
+	const config = {
+		apn: "",
+		username: "",
+		password: "",
+		roaming: false,
+		network: "",
+		autoconfig: true,
+	};
+	const view = render(ModemConfigDialog, {
+		props: { open: true, modem: { ...value, config }, deviceId: DEVICE_ID },
 	});
+	await view.rerender({ modem: value });
 }
 
 const save = () =>
@@ -134,7 +144,9 @@ vi.setConfig({ testTimeout: 15000 });
 
 describe("ModemConfigDialog — the usage policy is a tri-state write", () => {
 	it("a threshold-only save PRESERVES the persisted cycle day by omitting it", async () => {
-		mount(modem({ supported: true, cycle_day: 17, threshold_bytes: 10 * GB }));
+		await mount(
+			modem({ supported: true, cycle_day: 17, threshold_bytes: 10 * GB }),
+		);
 
 		await fireEvent.input(screen.getByTestId("modem-usage-threshold-input"), {
 			target: { value: "20" },
@@ -147,7 +159,9 @@ describe("ModemConfigDialog — the usage policy is a tri-state write", () => {
 	});
 
 	it("an explicit clear REMOVES the persisted cycle day", async () => {
-		mount(modem({ supported: true, cycle_day: 17, threshold_bytes: 10 * GB }));
+		await mount(
+			modem({ supported: true, cycle_day: 17, threshold_bytes: 10 * GB }),
+		);
 
 		await fireEvent.change(screen.getByTestId("modem-usage-cycle-day-select"), {
 			target: { value: "" },
@@ -163,7 +177,7 @@ describe("ModemConfigDialog — the usage policy is a tri-state write", () => {
 	// field for a modem that has one. This is the case the old call site got
 	// wrong: it stated that empty field as a clear.
 	it("a bound the operator never saw is not cleared by a save about another", async () => {
-		mount(modem({ supported: true }));
+		await mount(modem({ supported: true }));
 
 		await fireEvent.input(screen.getByTestId("modem-usage-threshold-input"), {
 			target: { value: "5" },
@@ -176,7 +190,9 @@ describe("ModemConfigDialog — the usage policy is a tri-state write", () => {
 	});
 
 	it("a save that touched neither bound mentions neither", async () => {
-		mount(modem({ supported: true, cycle_day: 17, threshold_bytes: 10 * GB }));
+		await mount(
+			modem({ supported: true, cycle_day: 17, threshold_bytes: 10 * GB }),
+		);
 		await save();
 
 		const input = await dispatched();
@@ -187,7 +203,7 @@ describe("ModemConfigDialog — the usage policy is a tri-state write", () => {
 	// NON-VACUITY: the omissions above must come from the diff, not from the
 	// dialog having stopped sending policy fields at all.
 	it("still writes both bounds when the operator answered both", async () => {
-		mount(modem({ supported: true }));
+		await mount(modem({ supported: true }));
 
 		await fireEvent.change(screen.getByTestId("modem-usage-cycle-day-select"), {
 			target: { value: "3" },
@@ -203,7 +219,7 @@ describe("ModemConfigDialog — the usage policy is a tri-state write", () => {
 	});
 
 	it("a device whose build cannot apply a policy is sent no policy field", async () => {
-		mount(modem({ supported: false, cycle_day: 17 }));
+		await mount(modem({ supported: false, cycle_day: 17 }));
 		await save();
 
 		const input = await dispatched();

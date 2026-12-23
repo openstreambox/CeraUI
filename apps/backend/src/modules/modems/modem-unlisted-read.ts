@@ -28,7 +28,7 @@
   and again every `UNLISTED_MODEM_REREAD_MS` while the index stays unknown:
   another read may already have been running when the modem came, or the modem
   did not answer yet. After `UNLISTED_MODEM_READS` reads for one index the
-  status poll is left to find it.
+  status poll is left to find it. A read that was skipped does not count.
 
   A row kept from a ModemManager that stopped or restarted names an old index
   and asks for nothing.
@@ -49,8 +49,11 @@ type RowView = Pick<DbusModemView, "runtimeId" | "availabilityReason">;
 export interface UnlistedModemReadDeps {
 	readonly views: () => readonly RowView[];
 	readonly isListed: (id: number) => boolean;
-	/** Reads the modem list. Resolves once that read is over, or was skipped. */
-	readonly read: () => Promise<void>;
+	/**
+	 * Reads the modem list. Resolves once that read is over, with `false` when it
+	 * was skipped because other modem work was running.
+	 */
+	readonly read: () => Promise<boolean>;
 }
 
 export interface UnlistedModemRead {
@@ -62,7 +65,7 @@ export interface UnlistedModemRead {
 export function createUnlistedModemRead(
 	deps: UnlistedModemReadDeps,
 ): UnlistedModemRead {
-	/** Reads asked for so far, for each index that is not listed. */
+	/** Reads made or running so far, for each index that is not listed. */
 	const asked = new Map<number, number>();
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let reading = false;
@@ -90,14 +93,21 @@ export function createUnlistedModemRead(
 		if (ids.length === 0) return;
 		for (const id of ids) asked.set(id, (asked.get(id) ?? 0) + 1);
 		reading = true;
+		let skipped = false;
 		try {
-			await deps.read();
+			skipped = !(await deps.read());
 		} catch (error) {
 			logger.error("Modem list read for a new modem failed", { error });
 		} finally {
 			reading = false;
 		}
 		if (stopped) return;
+		if (skipped) {
+			for (const id of ids) {
+				const count = asked.get(id);
+				if (count !== undefined) asked.set(id, count - 1);
+			}
+		}
 		const left = waiting();
 		if (left.length === 0) return;
 		// A modem that came during this read gets its own at once.
@@ -113,10 +123,11 @@ export function createUnlistedModemRead(
 
 	return {
 		check() {
-			if (stopped || reading) return;
+			if (stopped) return;
+			// Also during a read: an index that left starts over when it returns.
 			// A modem nobody asked for yet does not wait behind another's reread.
 			const isNew = waiting().some((id) => !asked.has(id));
-			if (!isNew) return;
+			if (!isNew || reading) return;
 			if (timer !== undefined) clearTimeout(timer);
 			timer = undefined;
 			void readNow();

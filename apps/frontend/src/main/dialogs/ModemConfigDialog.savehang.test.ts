@@ -110,6 +110,16 @@ function mount(value: Modem) {
 	});
 }
 
+/**
+ * Opens on a stored profile, then the row stops carrying one: a dialog that
+ * opened without settings sends nothing, and a row without them echoes nothing.
+ */
+async function mountUnconfigured(value: Modem) {
+	const { device: _device, network_type: _type, ...config } = APPLIED;
+	const view = mount({ ...value, config });
+	await view.rerender({ modem: value });
+}
+
 function saveButton(): HTMLButtonElement {
 	return screen.getByRole("button", { name: /save/i }) as HTMLButtonElement;
 }
@@ -171,7 +181,7 @@ describe("a save that the device never echoes", () => {
 		configure.mockResolvedValue({ success: true, applied: APPLIED });
 		const rejected = carrierRejectedModem();
 		publishModems({ [DEVICE_ID]: rejected });
-		mount(rejected);
+		await mountUnconfigured(rejected);
 
 		expect(unconfirmedBand()).toBeNull();
 		await fireEvent.click(saveButton());
@@ -194,7 +204,7 @@ describe("a save that the device never echoes", () => {
 		configure.mockResolvedValue({ success: true, applied: APPLIED });
 		const rejected = carrierRejectedModem();
 		publishModems({ [DEVICE_ID]: rejected });
-		mount(rejected);
+		await mountUnconfigured(rejected);
 
 		await fireEvent.click(saveButton());
 		await waitFor(() => expect(unconfirmedBand()).not.toBeNull(), {
@@ -250,7 +260,7 @@ describe("an explicit refusal outranks the unconfirmed band", () => {
 		});
 		const rejected = carrierRejectedModem();
 		publishModems({ [DEVICE_ID]: rejected });
-		mount(rejected);
+		await mountUnconfigured(rejected);
 
 		await fireEvent.click(saveButton());
 

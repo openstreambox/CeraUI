@@ -142,6 +142,16 @@ function mount(modem: Modem) {
 	});
 }
 
+/**
+ * Opens on a stored profile, then the row stops carrying one: a dialog that
+ * opened without settings sends nothing, and a row without them echoes nothing.
+ */
+async function mountUnconfigured(modem: Modem) {
+	const view = mount({ ...modem, config: { ...UNCONFIGURED_ECHO } });
+	await view.rerender({ modem });
+	return view;
+}
+
 function saveButton(): HTMLButtonElement {
 	return screen.getByRole("button", { name: /save/i }) as HTMLButtonElement;
 }
@@ -354,7 +364,7 @@ describe("a recovery attempted while streaming is REFUSED, visibly", () => {
 		});
 		const modem = unconfiguredModem();
 		publishModems({ [DEVICE_ID]: modem });
-		mount(modem);
+		await mountUnconfigured(modem);
 
 		await fireEvent.click(saveButton());
 
@@ -373,7 +383,7 @@ describe("a recovery attempted while streaming is REFUSED, visibly", () => {
 		});
 		const modem = unconfiguredModem();
 		publishModems({ [DEVICE_ID]: modem });
-		mount(modem);
+		await mountUnconfigured(modem);
 
 		await fireEvent.click(saveButton());
 		await screen.findByTestId("modem-save-refused");
@@ -384,15 +394,15 @@ describe("a recovery attempted while streaming is REFUSED, visibly", () => {
 
 describe("an unconfirmed outcome renders the RECONCILE state", () => {
 	/** A dispatch that throws: `osCommand` swallows it and the phase goes terminal. */
-	function mountUnconfirmed() {
+	async function mountUnconfirmed() {
 		configure.mockRejectedValue(new Error("socket closed"));
 		const modem = unconfiguredModem();
 		publishModems({ [DEVICE_ID]: modem });
-		return { ...mount(modem), modem };
+		return { ...(await mountUnconfigured(modem)), modem };
 	}
 
 	it("says the write is unknown, and never that it succeeded", async () => {
-		mountUnconfirmed();
+		await mountUnconfirmed();
 
 		await fireEvent.click(saveButton());
 
@@ -402,7 +412,7 @@ describe("an unconfirmed outcome renders the RECONCILE state", () => {
 	});
 
 	it("offers a re-check, which is the reconcile affordance", async () => {
-		mountUnconfirmed();
+		await mountUnconfirmed();
 
 		await fireEvent.click(saveButton());
 		await screen.findByTestId("modem-save-unconfirmed");
@@ -413,7 +423,7 @@ describe("an unconfirmed outcome renders the RECONCILE state", () => {
 	});
 
 	it("a re-check against a device that STILL has not spoken says so", async () => {
-		mountUnconfirmed();
+		await mountUnconfirmed();
 
 		await fireEvent.click(saveButton());
 		await screen.findByTestId("modem-save-unconfirmed");
@@ -427,7 +437,7 @@ describe("an unconfirmed outcome renders the RECONCILE state", () => {
 	});
 
 	it("dispatches NOTHING — a re-check must not re-mutate an unknown bearer", async () => {
-		mountUnconfirmed();
+		await mountUnconfirmed();
 
 		await fireEvent.click(saveButton());
 		await screen.findByTestId("modem-save-unconfirmed");
@@ -443,7 +453,7 @@ describe("an unconfirmed outcome renders the RECONCILE state", () => {
 		configure.mockRejectedValue(new Error("socket closed"));
 		const modem = unconfiguredModem();
 		publishModems({ [DEVICE_ID]: modem });
-		const { rerender } = mount(modem);
+		const { rerender } = await mountUnconfigured(modem);
 
 		await fireEvent.click(saveButton());
 		await screen.findByTestId("modem-save-unconfirmed");

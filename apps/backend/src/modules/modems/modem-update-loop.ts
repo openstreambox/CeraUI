@@ -703,17 +703,20 @@ let monitorRef: IMonitorEmitter | null = null;
  * Skipped also while other modem work already waits for its turn: the lock
  * keeps one follow-up, and this read would take the place of a save or a SIM
  * operation that waits there.
+ *
+ * Resolves with `false` when it was skipped.
  */
 async function readModemListBetweenPolls(
 	inFlight: PollInFlight,
-): Promise<void> {
-	if (inFlight.reconcile || modemUpdateFollowUpQueued()) return;
+): Promise<boolean> {
+	if (inFlight.reconcile || modemUpdateFollowUpQueued()) return false;
 	inFlight.reconcile = true;
 	try {
 		await withModemUpdateLock(() => reconcileModemPresenceLocked(false));
 	} finally {
 		inFlight.reconcile = false;
 	}
+	return true;
 }
 
 let monitorListener: ((event: MonitorEvent) => void) | null = null;
@@ -891,10 +894,11 @@ export async function initModemUpdateLoop(
 	// Not for a loop that was stopped during the reads above: the stop took the
 	// reader back, and a start after it sets its own.
 	if (startedIn === stops) {
-		const readList = (): Promise<void> => {
+		const readList = (): Promise<boolean> => {
 			const read = readModemListBetweenPolls(inFlight).catch(
 				(error: unknown) => {
 					logger.error("Modem status poll failed", { error });
+					return true;
 				},
 			);
 			trackWork(read);
