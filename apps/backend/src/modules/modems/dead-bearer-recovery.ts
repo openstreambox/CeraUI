@@ -1053,14 +1053,16 @@ interface SettingsSeen {
 	readonly activation?: string;
 	/** The activation that was up before they were saved: it runs on the old. */
 	readonly outdated?: string;
-	/** Since when these settings and this activation are seen, monotonic. */
-	readonly since: number;
+	/** First look at which an activation of these settings was up, monotonic. */
+	readonly since?: number;
 	/** A probe got through on them. */
 	readonly answered: boolean;
 	/** The last stream (its admission count) whose data went out on them. */
 	readonly carriedIn?: number;
 }
 const settingsSeen = new Map<string, SettingsSeen>();
+/** The same for a modem that cannot be named: it never replaces a named one. */
+const unnamedSettingsSeen = new Map<string, SettingsSeen>();
 /** The first look that saw no stream since the last one that did, monotonic. */
 let idleSince: { readonly at: number; readonly cycle: number } | undefined;
 
@@ -1082,6 +1084,7 @@ export function setDeadBearerDepsForTest(
 	lostIdentity.clear();
 	noAddressSeen.clear();
 	settingsSeen.clear();
+	unnamedSettingsSeen.clear();
 	idleSince = undefined;
 	pendingSeeded = false;
 	teardownsInFlight.clear();
@@ -1262,6 +1265,10 @@ function evidenceOwner(id: ModemId): string | symbol | undefined {
 	return deps.identity(id) ?? modemRegistrationToken(id);
 }
 
+function evidenceOf(owner: string | symbol): Map<string, SettingsSeen> {
+	return typeof owner === "symbol" ? unnamedSettingsSeen : settingsSeen;
+}
+
 /**
  * Did a probe get through on the settings the profile has now, or data of the
  * stream that is running? Having carried a stream says nothing about probes:
@@ -1274,10 +1281,11 @@ function workedOnSettings(
 	stream: DeadBearerInput["stream"],
 	streamCycle: number,
 ): boolean {
-	const seen = settingsSeen.get(key);
+	const owner = evidenceOwner(id);
+	const seen = owner === undefined ? owner : evidenceOf(owner).get(key);
 	if (
 		seen === undefined ||
-		seen.owner !== evidenceOwner(id) ||
+		seen.owner !== owner ||
 		seen.settings !== profileSettings(modem)
 	)
 		return false;
@@ -1300,29 +1308,34 @@ function noteWorked(
 	const owner = evidenceOwner(id);
 	const settings = profileSettings(getModem(id));
 	if (owner === undefined || settings === undefined) return;
-	const seen = settingsSeen.get(key);
 	// A modem that has only just registered may not name itself yet: what is
 	// known of the one before is kept until it does, and not used.
-	if (typeof owner === "symbol" && typeof seen?.owner === "string") return;
+	const evidence = evidenceOf(owner);
+	const seen = evidence.get(key);
 	if (seen?.settings !== settings || seen.owner !== owner) {
 		const outdated =
 			seen?.owner === owner ? (seen.activation ?? seen.outdated) : undefined;
-		settingsSeen.set(key, {
+		evidence.set(key, {
 			owner,
 			settings,
 			...(activation !== undefined ? { activation } : {}),
 			...(outdated !== undefined ? { outdated } : {}),
-			since: input.now,
+			...(activation !== undefined && activation !== outdated
+				? { since: input.now }
+				: {}),
 			answered: false,
 		});
 		return;
 	}
-	// Not up there, or still on the old settings: the wait starts after that.
+	// Not up there, or still on the old settings: the wait starts at the first
+	// look that finds it up.
 	if (activation === undefined || activation === seen.outdated) {
-		settingsSeen.set(key, { ...seen, since: input.now });
+		const { since: _, ...waiting } = seen;
+		evidence.set(key, waiting);
 		return;
 	}
-	const settled = input.now - seen.since >= DATA_CHECK_SETTLE_MS;
+	const since = seen.since ?? input.now;
+	const settled = input.now - since >= DATA_CHECK_SETTLE_MS;
 	const carried = settled && input.stream === "carrying";
 	const answered =
 		settled &&
@@ -1331,8 +1344,9 @@ function noteWorked(
 		input.streamCycle === idleSince.cycle &&
 		input.now - idleSince.at >= DATA_CHECK_SETTLE_MS &&
 		pathAnswers(input);
-	settingsSeen.set(key, {
+	evidence.set(key, {
 		...seen,
+		since,
 		activation,
 		...(carried ? { carriedIn: input.streamCycle } : {}),
 		answered: seen.answered || answered,

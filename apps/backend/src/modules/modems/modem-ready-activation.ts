@@ -366,6 +366,25 @@ async function resolveMissingConfig(
 }
 
 /**
+ * Never this activation's to dial. Where CeraUI took the profile down and the
+ * modem registered anew since, waiting on would hold up the redial that owes it.
+ */
+async function leaveOwedDial(
+	id: ModemId,
+	intent: ActivationIntent,
+	uuid: string,
+): Promise<void> {
+	const key = deps.stableKey(id);
+	if (
+		key !== undefined &&
+		(await redialReason(id, key, uuid)) === "owed" &&
+		isPending(id, intent) &&
+		getModem(id)?.config?.conn === uuid
+	)
+		consumeActivation(id, intent);
+}
+
+/**
  * NM success is terminal even while MM still reports connected/searching.
  * Accept only a whole numeric state, optionally followed by nmcli's label.
  */
@@ -425,23 +444,17 @@ async function readReadiness(
 		registration !== "registered" &&
 		!leftDisabled &&
 		!(takeover && registration === "connected")
-	)
+	) {
+		// ModemManager may still hold the bearer CeraUI took down in
+		// NetworkManager, and then never says registered.
+		if (registration === "connected") await leaveOwedDial(id, intent, uuid);
 		return undefined;
+	}
 	if (
 		(await deps.readAutoconnect(uuid))?.trim() !== "yes" &&
 		!(await deps.automaticReady(uuid))
 	) {
-		// Never this activation's to dial. Where CeraUI took it down and the modem
-		// registered anew since, waiting on would hold up the redial that owes it.
-		const key = deps.stableKey(id);
-		if (
-			!takeover &&
-			key !== undefined &&
-			(await redialReason(id, key, uuid)) === "owed" &&
-			isPending(id, intent) &&
-			getModem(id)?.config?.conn === uuid
-		)
-			consumeActivation(id, intent);
+		if (!takeover) await leaveOwedDial(id, intent, uuid);
 		return undefined;
 	}
 	const modem = getModem(id);

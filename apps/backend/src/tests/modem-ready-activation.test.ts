@@ -2222,6 +2222,22 @@ test("a dial owed to a modem that registered anew is made though its profile doe
 	expect(activations()).toHaveLength(2);
 });
 
+test("a dial owed to a modem that registered anew is made though ModemManager still calls it connected", async () => {
+	await runModemStatusPoll();
+	nmState = "100 (connected)";
+	mmState = "connected";
+	await runModemStatusPoll();
+	expect(activations()).toHaveLength(1);
+	autoconnect = "no";
+	now = 60_000;
+	nmState = "30 (disconnected)";
+	oweModemDial(KEY, UUID);
+	removeModem(2);
+	await discoverModems();
+	await pollUntil(600_000);
+	expect(activations()).toHaveLength(2);
+});
+
 test("a profile that came up during the first activation's last reads is left alone", async () => {
 	let cameUp = false;
 	onModemRead = async () => {

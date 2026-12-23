@@ -3480,6 +3480,34 @@ describe("runDeadBearerRecovery", () => {
 			expect(await pollUntil(now + 120_000)).toHaveLength(1);
 		});
 
+		test("is left alone when it came up between two polls and only the last sign of the bearer before it was seen", async () => {
+			activation = undefined;
+			await carriesFromTheStart();
+			// One poll was skipped: up for the first time now, on a leftover.
+			activation = 1;
+			now += DATA_CHECK_SETTLE_MS + 15_000;
+			wall += DATA_CHECK_SETTLE_MS + 15_000;
+			await runDeadBearerRecovery();
+			carrying = { wwan0: "not_carrying" };
+			health = dead();
+			expect(await pollUntil(now + 3_600_000)).toEqual([]);
+		});
+
+		test("is reconnected when it carried for a modem that cannot be named and took the port of one that can", async () => {
+			identityTag = "first";
+			await carriesFromTheStart();
+			removeModem(2);
+			identityTag = undefined;
+			const row = modem();
+			if (row.config) row.config.apn = "synthetic.example";
+			setModem(2, row);
+			activation = 2;
+			await pollUntil(now + 180_000);
+			carrying = { wwan0: "not_carrying" };
+			health = dead();
+			expect(await pollUntil(now + 120_000)).toHaveLength(1);
+		});
+
 		test("still counts as proven right after another dial of the same settings", async () => {
 			await carriesFromTheStart();
 			activation = 2;
