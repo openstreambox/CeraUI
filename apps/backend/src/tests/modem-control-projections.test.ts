@@ -75,6 +75,10 @@ const TRANSPORT_KEEP_ALLOWLIST = new Set([
 	// checks the verified owner on that connection and addresses Reset to it.
 	"modules/modems/modem-restart-device.ts",
 	"modules/modems/modem-status.ts",
+	// KEEP, not MIGRATE: it reads the row view and its reason names from the modem
+	// cache, and the token this gate matches on is that import path. It opens no
+	// transport and issues no call; the caller hands it the read.
+	"modules/modems/modem-unlisted-read.ts",
 	"modules/modems/modem-update-loop.ts",
 	"modules/modems/modem-wire-adapters.ts",
 	"modules/modems/modem-wire-producer.ts",

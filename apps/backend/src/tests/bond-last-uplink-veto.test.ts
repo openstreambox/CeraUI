@@ -488,6 +488,7 @@ async function replay(
 				: undefined;
 		try {
 			let monotonic = requestMs;
+			let reads = 0;
 			addClient(observer);
 			broadcastMsg("netif", netif.netIfBuildMsg());
 			const anchor: unknown = JSON.parse(trace.pop()?.frame ?? "{}");
@@ -517,17 +518,21 @@ async function replay(
 			let afterRegistry = beforeRegistry;
 			let flushStart = 0;
 			try {
+				// Socket activity is stamped from the same clock. The socket exists before
+				// the reads are counted, then the request stamps its activity (read 1) and
+				// takes its interface decision (read 2). The cutoff passes right after that.
+				const socket = requester("requester");
 				deadlineClock?.mockImplementation(
 					Object.assign(
 						(): [number, number] => {
 							const ms = monotonic;
-							if (label === "deadline-crossing") monotonic = 25_000;
+							if (label === "deadline-crossing" && ++reads === 2)
+								monotonic = 25_000;
 							return timeTuple(ms);
 						},
 						{ bigint: process.hrtime.bigint },
 					),
 				);
-				const socket = requester("requester");
 				if (roleOverlap) {
 					await Promise.all([
 						(async () => {
@@ -565,6 +570,7 @@ async function replay(
 					broadcastMsg("netif", netif.netIfBuildMsg());
 					broadcastMsg("netif", netif.netIfBuildMsg());
 				}
+				if (label === "deadline-crossing") expect(monotonic).toBe(25_000);
 			} finally {
 				deadlineClock?.mockReturnValue(timeTuple(monotonic));
 				stopEdges();
