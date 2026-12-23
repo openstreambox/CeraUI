@@ -259,6 +259,21 @@ describe("a dialog opened before the modem's settings arrived", () => {
 		});
 	});
 
+	it("saves for the registered modem when the settings beat the dialog", async () => {
+		configure.mockResolvedValue(STORED);
+		// Tapped before the registration, mounted after it: the page passes none.
+		openUnread(registered());
+
+		await fireEvent.click(saveButton());
+
+		await waitFor(() => expect(configure).toHaveBeenCalledTimes(1));
+		expect(configure.mock.calls[0]?.[0]).toMatchObject({
+			apn: "internet",
+			registration_id: "reg-a",
+			stable_key: modem().stable_key,
+		});
+	});
+
 	it("asks again for what the device could not answer yet", async () => {
 		const { rerender } = openUnread();
 		await waitFor(() => expect(getBands).toHaveBeenCalledTimes(1));

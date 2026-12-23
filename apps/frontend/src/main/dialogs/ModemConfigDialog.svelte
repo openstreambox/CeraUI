@@ -488,7 +488,9 @@ $effect(() => {
 	formSeed = readModemConfig();
 	usagePolicySeed = usagePolicyOf(formData);
 	settingsAwaited = modem.config === undefined;
-	adoptedRegistrationId = undefined;
+	// Settings that are there already come with their registration: the row can
+	// have been completed between the tap and the dialog appearing.
+	adoptedRegistrationId = settingsAwaited ? undefined : modem.registration_id;
 	saveExpected = undefined;
 	policySent = {};
 	scanGenerationBaseline = modem.network_scan?.generation ?? 0;
