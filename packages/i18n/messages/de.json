@@ -825,6 +825,7 @@
 	"live.check.modemNoSim": "{name} hat keine SIM. Leg eine ein, um dieses Modem zu nutzen.",
 	"live.check.modemSimLocked": "Die SIM in {name} ist gesperrt. Entsperre sie unter Netzwerk.",
 	"live.check.modemNotConnected": "{name} ist noch nicht verbunden. Sieh unter Netzwerk nach.",
+	"live.check.modemNoData": "{name} bekommt keine Daten. Sieh unter Netzwerk nach.",
 	"live.check.linkLost": "{name} ist nicht mehr verbunden. Verbinde es wieder oder geh ohne live.",
 	"live.check.goWithout": "Ohne weiter",
 	"live.source.activeConfigured": "Konfiguriert",

@@ -825,6 +825,7 @@
 	"live.check.modemNoSim": "{name} has no SIM. Insert one to use this modem.",
 	"live.check.modemSimLocked": "The SIM in {name} is locked. Unlock it in Network.",
 	"live.check.modemNotConnected": "{name} isn't connected yet. Check it in Network.",
+	"live.check.modemNoData": "{name} isn't getting any data. Check it in Network.",
 	"live.check.linkLost": "{name} is no longer connected. Reconnect it, or go without it.",
 	"live.check.goWithout": "Go without it",
 	"live.source.activeConfigured": "Configured",

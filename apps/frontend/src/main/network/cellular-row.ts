@@ -208,7 +208,7 @@ const AVAILABILITY_REASON_KEYS: Readonly<Record<string, string>> = {
 const PROVISIONAL_REASON = "modem_initializing";
 const UNDRIVEABLE_REASON = "undriveable";
 const NOT_RESPONDING_REASON = "modem_not_responding";
-const RESTARTING_REASON = "modem_restarting";
+export const RESTARTING_REASON = "modem_restarting";
 const NO_DATA_REASON = "modem_no_data";
 const DATA_NOT_STARTED_REASON = "modem_data_not_started";
 

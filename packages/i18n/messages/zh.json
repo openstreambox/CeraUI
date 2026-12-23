@@ -740,6 +740,7 @@
 	"live.check.modemNoSim": "{name} 中没有 SIM 卡。请插入 SIM 卡以使用此调制解调器。",
 	"live.check.modemSimLocked": "{name} 中的 SIM 卡已锁定。请在“网络”中解锁。",
 	"live.check.modemNotConnected": "{name} 尚未连接。请在“网络”中查看。",
+	"live.check.modemNoData": "{name} 收不到数据。请在“网络”中查看。",
 	"live.check.linkLost": "{name} 已断开。请重新连接，或不使用它继续。",
 	"live.check.goWithout": "不使用它继续",
 	"live.source.activeConfigured": "已配置",

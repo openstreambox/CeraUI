@@ -5,14 +5,15 @@
  * says nothing where that proves nothing. Two cases are worth a line:
  *
  *   • a modem that is plugged in but cannot carry the stream (no SIM, a locked
- *     SIM, no connection);
+ *     SIM, no connection, or one that gets no data);
  *   • a link that was ready earlier while this page was open and no longer is.
  *     The device keeps no record of an unplugged link, so this memory is the
  *     page's own and only for display. A link that was gone before the page
  *     opened is unknown here.
  *
  * Quiet: a link the operator switched off, a hotspot, an unused Wi-Fi radio or
- * LAN port, and an address conflict (the Network view explains that one).
+ * LAN port, a modem the device is restarting, and an address conflict (the
+ * Network view explains that one).
  */
 import type {
 	ModemList,
@@ -22,7 +23,11 @@ import type {
 } from "@ceraui/rpc/schemas";
 import { isLoopbackIpv4 } from "$lib/helpers/ip-classification";
 import { isBondExcluded, isBondMember } from "$lib/stores/hud/link-status";
-import { isSimlessModem } from "$main/network/cellular-row";
+import {
+	carriesNoData,
+	isSimlessModem,
+	RESTARTING_REASON,
+} from "$main/network/cellular-row";
 import type { StartNote } from "./assess-start";
 
 export interface LinkNotesInput {
@@ -104,11 +109,14 @@ export function createLinkNotes() {
 				});
 			const lock = modem.sim_lock?.required;
 			if (isSimlessModem(modem)) note("live.check.modemNoSim");
-			else if (isBondMember(entry)) remember(link);
-			else if (switchedOff(entry)) drop(link);
+			else if (isBondMember(entry)) {
+				remember(link);
+				if (carriesNoData(modem)) note("live.check.modemNoData");
+			} else if (switchedOff(entry)) drop(link);
 			else if (lock === "sim-pin" || lock === "sim-puk")
 				note("live.check.modemSimLocked");
-			else if (!entry?.ip) note("live.check.modemNotConnected");
+			else if (!entry?.ip && modem.availability_reason !== RESTARTING_REASON)
+				note("live.check.modemNotConnected");
 		}
 
 		const modemIfnames = new Set(listed.map(({ ifname }) => ifname));

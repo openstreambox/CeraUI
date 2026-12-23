@@ -740,6 +740,7 @@
 	"live.check.modemNoSim": "{name} に SIM がありません。このモデムを使うには SIM を挿入してください。",
 	"live.check.modemSimLocked": "{name} の SIM がロックされています。「ネットワーク」でロックを解除してください。",
 	"live.check.modemNotConnected": "{name} はまだ接続されていません。「ネットワーク」で確認してください。",
+	"live.check.modemNoData": "{name} はデータを受信できていません。「ネットワーク」で確認してください。",
 	"live.check.linkLost": "{name} の接続が切れました。再接続するか、これなしで続けてください。",
 	"live.check.goWithout": "これなしで続ける",
 	"live.source.activeConfigured": "設定済み",

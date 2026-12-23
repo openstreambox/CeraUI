@@ -831,6 +831,7 @@
 	"live.check.modemNoSim": "{name} no tiene SIM. Inserta una para usar este módem.",
 	"live.check.modemSimLocked": "La SIM de {name} está bloqueada. Desbloquéala en Red.",
 	"live.check.modemNotConnected": "{name} aún no está conectado. Revísalo en Red.",
+	"live.check.modemNoData": "{name} no recibe datos. Revísalo en Red.",
 	"live.check.linkLost": "{name} ya no está conectado. Vuelve a conectarlo o sigue sin él.",
 	"live.check.goWithout": "Seguir sin él",
 	"live.source.activeConfigured": "Configurado",

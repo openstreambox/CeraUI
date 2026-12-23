@@ -849,6 +849,7 @@
 	"live.check.modemNoSim": "لا توجد شريحة SIM في {name}. أدخل شريحة لاستخدام هذا المودم.",
 	"live.check.modemSimLocked": "شريحة SIM في {name} مقفلة. افتح قفلها في الشبكة.",
 	"live.check.modemNotConnected": "{name} لم يتصل بعد. تحقق منه في الشبكة.",
+	"live.check.modemNoData": "لا تصل بيانات إلى {name}. تحقق منه في الشبكة.",
 	"live.check.linkLost": "{name} لم يعد متصلًا. أعد توصيله أو تابع بدونه.",
 	"live.check.goWithout": "المتابعة بدونه",
 	"live.source.activeConfigured": "مُهيأ",

@@ -825,6 +825,7 @@
 	"live.check.modemNoSim": "{name} में SIM नहीं है। इस मॉडेम का उपयोग करने के लिए SIM लगाएँ।",
 	"live.check.modemSimLocked": "{name} की SIM लॉक है। इसे नेटवर्क में अनलॉक करें।",
 	"live.check.modemNotConnected": "{name} अभी कनेक्ट नहीं हुआ है। इसे नेटवर्क में देखें।",
+	"live.check.modemNoData": "{name} को डेटा नहीं मिल रहा है। इसे नेटवर्क में देखें।",
 	"live.check.linkLost": "{name} अब कनेक्ट नहीं है। इसे फिर से कनेक्ट करें या इसके बिना आगे बढ़ें।",
 	"live.check.goWithout": "इसके बिना आगे बढ़ें",
 	"live.source.activeConfigured": "कॉन्फ़िगर किया गया",

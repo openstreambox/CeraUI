@@ -740,6 +740,7 @@
 	"live.check.modemNoSim": "{name}에 SIM이 없습니다. 이 모뎀을 사용하려면 SIM을 넣으세요.",
 	"live.check.modemSimLocked": "{name}의 SIM이 잠겨 있습니다. 네트워크에서 잠금을 해제하세요.",
 	"live.check.modemNotConnected": "{name}이(가) 아직 연결되지 않았습니다. 네트워크에서 확인하세요.",
+	"live.check.modemNoData": "{name}이(가) 데이터를 받지 못하고 있습니다. 네트워크에서 확인하세요.",
 	"live.check.linkLost": "{name}의 연결이 끊어졌습니다. 다시 연결하거나 이 연결 없이 계속하세요.",
 	"live.check.goWithout": "이 연결 없이 계속",
 	"live.source.activeConfigured": "구성됨",
