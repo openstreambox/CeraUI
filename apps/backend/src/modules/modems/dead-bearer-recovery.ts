@@ -12,15 +12,18 @@
   The probe is HTTP to one address, so its failure is weaker evidence than the
   link's own stream traffic. A reconnect is due only when all of these hold:
 
-  - somebody keeps the profile up, and its path is known to answer probes.
+  - somebody keeps the profile up, and its path is known to work.
     Cellular preparation owns it (autoconnect `no` and a live preparation
     grant), or NetworkManager autoconnects it and it is either an automatic
-    profile or one that has passed a probe with the settings it has now
-    since the backend started (`settingsSeen`). NetworkManager redials a
-    bearer the network drops, but one that stays connected and empty looks
-    fine to it, so such a modem was lost until somebody stepped in. A
-    hand-entered APN that has never passed a probe may lead into a network
-    that answers none, and is left alone. If the reconnect's `up` fails or
+    profile or one that has worked with the settings it has now since the
+    backend started (`settingsSeen`): it passed a probe while no stream ran,
+    or it carried data of the stream that is running. A box that streams from
+    boot on never probes such a link by itself, so that second proof is the
+    only one it can give; it counts for that stream alone. NetworkManager
+    redials a bearer the network drops, but one that stays connected and
+    empty looks fine to it, so such a modem was lost until somebody stepped
+    in. A hand-entered APN that has shown neither may lead into a network
+    that answers no probe, and is left alone. If the reconnect's `up` fails or
     never goes out, the redial in `modem-ready-activation.ts` or
     NetworkManager brings the profile back;
   - the modem's health record is `down`, its latest evidence is a failed
@@ -129,8 +132,8 @@
     with a warning when the path is still dead after both steps.
 
   While a stream runs a check takes no step of its own, whatever the sender
-  reports about the link: an owned profile is recovered by the rules above,
-  a manual profile is left alone, and the check's hold starts again when the
+  reports about the link: a profile the rules above cover is recovered by
+  them, any other is left alone, and the check's hold starts again when the
   stream has ended. Nor does a check end while a stream runs. It does not
   pass: health takes the sender's row for its probe then, so an `up` record
   with counted successes is no proof that a probe got through, and for up to
@@ -379,8 +382,8 @@ export interface DeadBearerInput {
 	/** The profile is preparation-owned (autoconnect no + live grant). */
 	readonly owned: boolean;
 	/**
-	 * NetworkManager keeps the profile up (autoconnect yes), and probes are
-	 * known or expected to get through on it.
+	 * NetworkManager keeps the profile up (autoconnect yes), and it is known or
+	 * expected to carry data.
 	 */
 	readonly recoverable?: boolean;
 	/** Translated, and the modem's own native IPv6 reads `up`, not stale. */
@@ -597,8 +600,8 @@ export function decideDeadBearer(input: DeadBearerInput): DeadBearerDecision {
 	}
 	memory = without(memory, "upSince");
 	// While a stream runs a check takes no step of its own. Recovery is then
-	// what it is without one: only for the profiles CeraUI set up, on a link
-	// the sender reports idle, after the longer holds.
+	// what it is without one: only for a profile that is owned or recoverable,
+	// on a link the sender reports idle, after the longer holds.
 	const check = input.stream === "idle" ? input.check : undefined;
 	// No outage now: the next one starts with a fresh restart count.
 	const none = (reason: string): DeadBearerDecision => {
@@ -620,7 +623,9 @@ export function decideDeadBearer(input: DeadBearerInput): DeadBearerDecision {
 				reason: "a stream runs",
 				memory: { ...memory, downSince: now, cycle: input.streamCycle },
 			};
-		return none("nobody keeps the profile up, or it never answered a probe");
+		return none(
+			"nobody keeps the profile up, or it is not known to have worked",
+		);
 	}
 	if (input.nativeAnswers) return none("native path answers");
 	// After a change of ours, a registered modem whose profile never came back
@@ -1017,7 +1022,8 @@ const lostIdentity = new Map<string, string>();
 const noAddressSeen = new Map<string, number>();
 /**
  * The profile settings each modem was last seen with (a digest), since when,
- * monotonic, and whether a probe got through on them.
+ * monotonic, whether a probe got through on them, and the last stream (its
+ * admission count) whose data went out on them.
  */
 const settingsSeen = new Map<
 	string,
@@ -1025,6 +1031,7 @@ const settingsSeen = new Map<
 		readonly settings: string;
 		readonly since: number;
 		readonly answered: boolean;
+		readonly carriedIn?: number;
 	}
 >();
 /** Since when no stream has run, as far as the polls saw, monotonic. */
@@ -1162,7 +1169,8 @@ async function readInput(
 			owned,
 			recoverable:
 				autoconnect === "yes" &&
-				(modem.config?.autoconfig === true || answeredOnSettings(key, modem)),
+				(modem.config?.autoconfig === true ||
+					workedOnSettings(key, modem, base.stream, base.streamCycle)),
 			keptUp: owned || autoconnect === "yes",
 			...(reason !== undefined
 				? { downOnRequest: reason === NM_REASON_USER_REQUESTED }
@@ -1218,18 +1226,29 @@ function profileSettings(modem: Modem | undefined): string | undefined {
 		: undefined;
 }
 
-/** Did a probe get through on the settings the profile has now? */
-function answeredOnSettings(key: string, modem: Modem): boolean {
+/**
+ * Did a probe get through on the settings the profile has now, or data of the
+ * stream that is running? Having carried a stream says nothing about probes:
+ * once that stream is over, a network that answers none would read as dead.
+ */
+function workedOnSettings(
+	key: string,
+	modem: Modem,
+	stream: DeadBearerInput["stream"],
+	streamCycle: number,
+): boolean {
 	const seen = settingsSeen.get(key);
-	return seen?.answered === true && seen.settings === profileSettings(modem);
+	if (seen === undefined || seen.settings !== profileSettings(modem))
+		return false;
+	return seen.answered || (stream !== "idle" && seen.carriedIn === streamCycle);
 }
 
 /**
- * Remember the profile settings of a path that answers probes. After a Save
- * the health record may still speak of the bearer before it, so the new
- * settings count only once they have been there for a while.
+ * Remember the profile settings of a path that answers probes or carries the
+ * stream. After a Save the evidence may still speak of the bearer before it,
+ * so the new settings count only once they have been there for a while.
  */
-function noteAnswered(id: ModemId, key: string, input: DeadBearerInput): void {
+function noteWorked(id: ModemId, key: string, input: DeadBearerInput): void {
 	const settings = profileSettings(getModem(id));
 	if (settings === undefined) return;
 	const seen = settingsSeen.get(key);
@@ -1237,9 +1256,13 @@ function noteAnswered(id: ModemId, key: string, input: DeadBearerInput): void {
 		settingsSeen.set(key, { settings, since: input.now, answered: false });
 		return;
 	}
+	if (input.now - seen.since < DATA_CHECK_SETTLE_MS) return;
+	if (input.stream === "carrying") {
+		settingsSeen.set(key, { ...seen, carriedIn: input.streamCycle });
+		return;
+	}
 	if (
 		!seen.answered &&
-		input.now - seen.since >= DATA_CHECK_SETTLE_MS &&
 		input.stream === "idle" &&
 		idleSince !== undefined &&
 		input.streamCycle === idleSince.cycle &&
@@ -1850,7 +1873,7 @@ export async function runDeadBearerRecovery(
 			};
 			if (!currentSample()) continue;
 			const input = inputAtDecision(key, first.iface, first.input);
-			noteAnswered(id, key, input);
+			noteWorked(id, key, input);
 			if (noteDataPathLost(id, key, input)) lostChanged.push(id);
 			const decision = decideDeadBearer(input);
 			if (check !== undefined && decision.verdict !== undefined)

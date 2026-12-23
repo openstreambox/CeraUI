@@ -312,7 +312,7 @@ describe("the data-path check after a change this backend made", () => {
 
 	test("a manual profile is left alone without a check, and recovered under one", () => {
 		expect(decideDeadBearer(input(600_000, { owned: false })).reason).toBe(
-			"nobody keeps the profile up, or it never answered a probe",
+			"nobody keeps the profile up, or it is not known to have worked",
 		);
 		expect(steps(60_000)).toEqual(["reconnect 50000"]);
 	});
@@ -3333,6 +3333,106 @@ describe("runDeadBearerRecovery", () => {
 		await pollUntil(now + 15_000);
 		health = dead();
 		expect(await pollUntil(now + 3_600_000)).toEqual([]);
+	});
+
+	describe("a hand-entered APN on a box that has streamed since it started", () => {
+		/** Streams from the first poll on, so no idle probe ever answers. */
+		async function carriesFromTheStart(): Promise<void> {
+			others = [eth()];
+			autoconnect = "yes";
+			streaming = true;
+			carrying = { wwan0: "carrying" };
+			health = record({ state: "up" }, wall);
+			await pollUntil(120_000);
+		}
+
+		test("is reconnected during the stream once it carries nothing", async () => {
+			await carriesFromTheStart();
+			carrying = { wwan0: "not_carrying" };
+			health = dead();
+			expect(await pollUntil(240_000)).toEqual([195_000]);
+			expect(calls).toEqual([`down ${UUID}`, `up ${UUID} 45`]);
+		});
+
+		test("is left alone while the sender's evidence is missing", async () => {
+			await carriesFromTheStart();
+			carrying = {};
+			health = dead();
+			expect(await pollUntil(3_600_000)).toEqual([]);
+		});
+
+		test("is tried again with growing gaps, and ModemManager is never restarted", async () => {
+			await carriesFromTheStart();
+			carrying = { wwan0: "not_carrying" };
+			health = dead();
+			requests.set(KEY, "network-type");
+			const at = await pollUntil(120_000 + 3_600_000);
+			const gaps = at.slice(1).map((time, i) => time - (at[i] ?? 0));
+			expect(gaps.slice(0, 5)).toEqual([
+				75_000, 120_000, 240_000, 480_000, 900_000,
+			]);
+			for (const gap of gaps.slice(5)) expect(gap).toBe(900_000);
+			expect(calls).not.toContain("restart ModemManager");
+		});
+
+		test("waits for the longer hold when it is the only link", async () => {
+			await carriesFromTheStart();
+			others = [];
+			carrying = { wwan0: "not_carrying" };
+			health = dead();
+			const [first] = await pollUntil(600_000);
+			expect(first).toBe(135_000 + DEAD_BEARER_ALONE_HOLD_MS);
+		});
+
+		test("is left alone after the stream, and in the next one until it has carried there", async () => {
+			let cycle = 1;
+			setDeadBearerDepsForTest({ ...deps(), streamCycle: () => cycle });
+			await carriesFromTheStart();
+			streaming = false;
+			health = dead();
+			expect(await pollUntil(now + 3_600_000)).toEqual([]);
+
+			cycle = 2;
+			streaming = true;
+			carrying = { wwan0: "not_carrying" };
+			expect(await pollUntil(now + 3_600_000)).toEqual([]);
+
+			carrying = { wwan0: "carrying" };
+			await pollUntil(now + 60_000);
+			carrying = { wwan0: "not_carrying" };
+			expect(await pollUntil(now + 120_000)).toHaveLength(1);
+		});
+
+		test("is left alone after a new APN was saved, until that one has carried", async () => {
+			await carriesFromTheStart();
+			const row = modem();
+			if (row.config) row.config.apn = "synthetic.example";
+			setModem(2, row);
+			// The old bearer may still carry for a moment.
+			await pollUntil(135_000);
+			carrying = { wwan0: "not_carrying" };
+			health = dead();
+			expect(await pollUntil(3_600_000)).toEqual([]);
+			carrying = { wwan0: "carrying" };
+			await pollUntil(now + 60_000);
+			carrying = { wwan0: "not_carrying" };
+			expect(await pollUntil(now + 120_000)).toHaveLength(1);
+		});
+	});
+
+	test("a network-type write during a stream does not hold back the reconnect of a profile that worked before", async () => {
+		others = [eth()];
+		autoconnect = "yes";
+		health = record({ state: "up" }, wall);
+		await pollUntil(120_000);
+		streaming = true;
+		carrying = { wwan0: "not_carrying" };
+		health = dead();
+		requests.set(KEY, "network-type");
+		expect(await pollUntil(240_000)).toEqual([195_000]);
+		expect(calls).toEqual([`down ${UUID}`, `up ${UUID} 45`]);
+		// The check itself is still open: its own steps wait for the stream's end.
+		expect(runningDataPathCheck(KEY)).toBeDefined();
 	});
 
 	test("a hand-entered APN NetworkManager does not keep up is left alone, also after it worked", async () => {
