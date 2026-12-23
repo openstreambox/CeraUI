@@ -280,8 +280,12 @@ There are no stale lockfiles to delete. Local allocation requires Linux; CI keep
 its fixed parallel-index ports on isolated runners and its existing proxy policy.
 Explicit `port` requests are never silently relocated.
 
-Every acquisition uses a fresh `mkdtemp` state directory under
-`test-results/worker-backends/`; it never deletes another acquisition's files.
+Every acquisition uses a fresh `mkdtemp` state directory under the system temp
+directory and removes it on stop; it never deletes another acquisition's files.
+State stays out of the checkout because the backend refuses to start a stream
+when its OTA marker sits below a group-writable directory, which is what a
+checkout made with umask 0002 is. Only `backend.log` is kept, in
+`test-results/worker-backends/<state directory name>/`.
 The shared CI `config.json` seed is published by sibling-file rename: worker
 configuration modules may initialize it concurrently while fixtures copy it.
 `backend-config-seed.spec.ts` reads the shared seed at the write's truncation

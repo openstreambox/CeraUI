@@ -71,8 +71,12 @@ function passwordHash(): string {
 	return cachedPasswordHash;
 }
 
-/** State root lives under the gitignored repo-local test-results dir (Rule D). */
-const STATE_ROOT = path.resolve(
+/**
+ * The backend refuses to start a stream when its OTA marker sits below a
+ * directory other accounts can write to. A checkout made with umask 0002 is one,
+ * so state lives in the temp directory and only the log stays with the results.
+ */
+const LOG_ROOT = path.resolve(
 	import.meta.dirname,
 	"../../../test-results/worker-backends",
 );
@@ -297,14 +301,20 @@ async function spawnWorkerBackend(
 	const scenario = options.scenario ?? DEFAULT_SCENARIO;
 	const port = options.port;
 	const proxySecret = randomBytes(32).toString("hex");
-	fs.mkdirSync(STATE_ROOT, { recursive: true });
-	const stateDir = fs.mkdtempSync(path.join(STATE_ROOT, `${port}-`));
-	seedStateDir(stateDir);
+	const stateDir = fs.mkdtempSync(path.join(privateRoot, `ceraui-e2e-${port}-`));
+	try {
+		seedStateDir(stateDir);
+	} catch (error) {
+		fs.rmSync(stateDir, { recursive: true, force: true });
+		throw error;
+	}
 	const streamingMarkerPath = path.join(stateDir, "streaming");
 	// Durable authority uses the same ancestry check as the runner root above.
 	const dataDir = fs.mkdtempSync(path.join(privateRoot, "ceraui-e2e-data-"));
 
-	const logPath = path.join(stateDir, "backend.log");
+	const logDir = path.join(LOG_ROOT, path.basename(stateDir));
+	fs.mkdirSync(logDir, { recursive: true });
+	const logPath = path.join(logDir, "backend.log");
 	const logFd = fs.openSync(logPath, "w");
 	const childEnv: NodeJS.ProcessEnv = {
 		...process.env,
@@ -342,6 +352,7 @@ async function spawnWorkerBackend(
 			await stopChild(child);
 		} finally {
 			fs.rmSync(dataDir, { recursive: true, force: true });
+			fs.rmSync(stateDir, { recursive: true, force: true });
 		}
 	};
 
