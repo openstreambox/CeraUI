@@ -41,7 +41,7 @@ import {
 	START_MODEM_ADMISSION_WAIT_MS,
 	STREAMING_ACTIVE,
 	setMutationBlocks,
-	streamingAdmissionCount,
+	startedStreamCount,
 	tryAcquireLifecycle,
 	tryAcquireLinkTeardown,
 	tryAcquireModemJournalKey,
@@ -745,11 +745,33 @@ describe("lifecycle interlock — streaming admission (both race orders)", () =>
 		teardown?.release();
 	});
 
-	test("every streaming admission counts as a stream cycle", () => {
-		const before = streamingAdmissionCount();
-		expectAdmitted(tryAcquireLifecycle("streaming")).release();
+	test("a stream counts as started once it is live, a Start that fails does not", async () => {
+		const orchestrator = interlockedOrchestrator({
+			onStreamCommitted: () =>
+				streamSessionProductionDeps.onStreamCommitted?.(() => false),
+		});
+		const before = startedStreamCount();
 		expectAdmitted(tryAcquireLifecycle("modem-transition")).release();
-		expect(streamingAdmissionCount()).toBe(before + 1);
+		expect(
+			await orchestrator.start({
+				origin: "restoration",
+				launch: async () => {
+					expect(currentLifecycleHolder()).toBe("streaming");
+					throw new Error("relay unreachable");
+				},
+			}),
+		).toMatchObject({ result: "failed" });
+		expect(startedStreamCount()).toBe(before);
+		await orchestrator.reconcile();
+		expect(
+			await orchestrator.start({
+				origin: "restoration",
+				launch: async () => {
+					expect(startedStreamCount()).toBe(before);
+				},
+			}),
+		).toMatchObject({ result: "started" });
+		expect(startedStreamCount()).toBe(before + 1);
 	});
 
 	test("race order B: a transition attempted DURING an admitted start is refused until it settles", async () => {
