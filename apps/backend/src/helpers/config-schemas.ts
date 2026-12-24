@@ -252,6 +252,10 @@ export const runtimeConfigSchema = z.object({
 
 	// Audio settings
 	asrc: z.string().optional(),
+	// USB vendor:product of the card `asrc` named when it was chosen. Card names
+	// follow the plug order ("USB audio" is whichever USB card came first), so a
+	// reboot can give the saved name to another device.
+	asrc_usb_model: z.string().optional(),
 	audio_inputs: z.array(audioInputSettingSchema).optional(),
 	acodec: legacyTolerantAudioCodecSchema.optional(),
 	// Which audio backend the engine builds its audio legs with. Additive-optional

@@ -18,6 +18,7 @@
 
 import type { AudioSource } from "@ceraui/rpc/schemas";
 import { AUDIO_SOURCE_AUTO } from "@ceraui/rpc/schemas";
+import type { RuntimeConfig } from "../../helpers/config-schemas.ts";
 import { logger } from "../../helpers/logger.ts";
 import { readTextFile } from "../../helpers/text-files.ts";
 import { AUDIO_SOURCE_POLL_DELAY } from "../../helpers/timing-constants.ts";
@@ -83,6 +84,7 @@ import {
 	getObservedEngineAudioDevices,
 	refreshEngineAudioDevices,
 } from "./sources.ts";
+import { startAudioInFlight } from "./start-audio.ts";
 import { getStreamLifecycleState } from "./stream-lifecycle-status.ts";
 import { getIsStreaming } from "./streaming.ts";
 import { getStreamingProcesses } from "./streamloop/process-runner.ts";
@@ -415,6 +417,8 @@ function getAudioSrcReverseAliases(): Record<string, string> {
 let scannedAudioCards: Record<string, string> = {};
 let scannedCaptureCardIds: ReadonlySet<string> = new Set();
 let scannedUsbModels: ReadonlyMap<string, string> = new Map();
+// `scannedUsbModels` as of the last look while nothing streamed.
+let idleUsbModels: ReadonlyMap<string, string> = new Map();
 
 let audioDevices: Record<string, string> = {};
 addAudioCardById(audioDevices, NO_AUDIO_ID);
@@ -547,6 +551,7 @@ function rememberAudioIdentities(): void {
 /** Drop the remembered audio identities (test isolation). */
 export function resetRememberedAudioIdentities(): void {
 	rememberedAudioIdentities.clear();
+	idleUsbModels = new Map();
 }
 
 export type AudioIdentityEvidence =
@@ -689,6 +694,81 @@ export function audioIdentitySuccessor(
 		successor = id;
 	}
 	return successor;
+}
+
+function usbModelOf(asrc: string): string | undefined {
+	return scannedUsbModels.get(scannedAudioCards[asrc] ?? "");
+}
+
+/** A sound choice as it is saved: the card name alone does not say which device it was. */
+export function savedAudioChoice(
+	asrc: string,
+): Pick<RuntimeConfig, "asrc" | "asrc_usb_model"> {
+	return { asrc, asrc_usb_model: usbModelOf(asrc) };
+}
+
+// A card scan and a Stop both have to end when the config cannot be written.
+function saveFollowedAudioChoice(): void {
+	try {
+		saveConfig();
+	} catch (err) {
+		logger.warn(
+			"audio: could not save which device the sound choice means; the next save writes it",
+			{ err },
+		);
+	}
+}
+
+/**
+ * Point the saved sound choice at the name the chosen USB device has now, after
+ * the plug order gave its old name to another device or to none.
+ *
+ * Only the one card of the chosen model counts, and only under a name that did
+ * not have this model at the last idle look: a second receiver of the same model
+ * that stays plugged in is not the chosen one coming back. Never while a Start or
+ * a stream runs: the engine keeps the card that one was pressed with.
+ */
+export function followMovedUsbChoice(): void {
+	if (startAudioInFlight() || getStreamingProcesses().length > 0) return;
+	const before = idleUsbModels;
+	idleUsbModels = scannedUsbModels;
+
+	const config = getConfig();
+	const { asrc, asrc_usb_model: model } = config;
+	if (asrc === undefined) return;
+	const present = usbModelOf(asrc);
+	if (model === undefined) {
+		// Picked before the model was saved with it: the device that has the name
+		// now is the one this box plays.
+		if (present === undefined) return;
+		config.asrc_usb_model = present;
+		saveFollowedAudioChoice();
+		return;
+	}
+	if (present === model) return;
+
+	const [found, ...others] = Object.keys(scannedAudioCards).filter(
+		(name) => usbModelOf(name) === model,
+	);
+	if (found === undefined || others.length > 0) return;
+	if (before.get(scannedAudioCards[found] ?? "") === model) return;
+	const mix = config.audio_inputs;
+	// Two strips cannot share a name, and nobody knows whose level the other is.
+	if (mix?.some(({ id }) => id === found)) return;
+
+	config.asrc = found;
+	// Its level, mute and delay in the mix belong to the device, not to the name.
+	if (mix !== undefined)
+		config.audio_inputs = mix.map((input) =>
+			input.id === asrc ? { ...input, id: found } : input,
+		);
+	saveFollowedAudioChoice();
+	broadcastConfig(config);
+	logger.info("audio: the chosen USB device has another card name now", {
+		from: asrc,
+		to: found,
+		model,
+	});
 }
 
 /**
@@ -896,18 +976,11 @@ export async function reresolveAudioForEngineChange(
 	pendingProbe?.wake?.();
 }
 
-/**
- * Rebuild the audio-source list from the board's ALSA cards.
- *
- * `dir` is the TEST SEAM and is honoured verbatim; only the omitted (production)
- * argument is reconciled against the kernel by `resolveConfiguredAlsaCards`. The
- * drift that reconciliation exists for is between `setup.sound_device_dir` and
- * the kernel, so a caller that names a directory has already stated the answer —
- * second-guessing it would make every sysfs-shaped fixture report the HOST's own
- * sound cards instead.
- */
-export async function updateAudioDevices(dir?: string) {
-	const completeScan = beginAudioCardScan();
+/** Read the cards and commit them. False when a newer scan has taken over. */
+async function scanAudioCards(
+	completeScan: () => boolean,
+	dir: string | undefined,
+): Promise<boolean> {
 	// Ignore the onboard audio cards
 	const exclude = [
 		"tegrahda",
@@ -970,15 +1043,52 @@ export async function updateAudioDevices(dir?: string) {
 		cards,
 		parseProcAsoundPcm(await readTextFile(PROC_ASOUND_PCM)),
 	);
-	if (!completeScan()) return;
+	if (!completeScan()) return false;
 	cardAliases = aliases;
 
 	scannedAudioCards = sortedList;
 	scannedCaptureCardIds = captureCards;
 	scannedUsbModels = usbModels;
 	composeAudioDevices();
-	if (dir === undefined) await refreshEngineAudioDevices();
-	if (!completeScan()) return;
+	// Before the engine is asked: a newer scan ends this one there.
+	followMovedUsbChoice();
+	return true;
+}
+
+let cardScanInFlight: Promise<void> | undefined;
+
+/**
+ * The card scan under way: resolves once its cards, the sound choice that follows
+ * them and the engine's answer about them are in, and never rejects. `undefined`
+ * when none is running.
+ */
+export function audioCardScanInFlight(): Promise<void> | undefined {
+	return cardScanInFlight;
+}
+
+/**
+ * Rebuild the audio-source list from the board's ALSA cards.
+ *
+ * `dir` is the TEST SEAM and is honoured verbatim; only the omitted (production)
+ * argument is reconciled against the kernel by `resolveConfiguredAlsaCards`. The
+ * drift that reconciliation exists for is between `setup.sound_device_dir` and
+ * the kernel, so a caller that names a directory has already stated the answer —
+ * second-guessing it would make every sysfs-shaped fixture report the HOST's own
+ * sound cards instead.
+ */
+export async function updateAudioDevices(dir?: string) {
+	const completeScan = beginAudioCardScan();
+	const scan = (async () => {
+		if (!(await scanAudioCards(completeScan, dir))) return false;
+		if (dir === undefined) await refreshEngineAudioDevices();
+		return completeScan();
+	})();
+	const settle = () => {
+		if (cardScanInFlight === settled) cardScanInFlight = undefined;
+	};
+	const settled: Promise<void> = scan.then(settle, settle);
+	cardScanInFlight = settled;
+	if (!(await scan)) return;
 	logger.debug("audio devices:", audioDevices);
 
 	// Migrate BEFORE the lost verdict below: a card that only changed ALSA id is

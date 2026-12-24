@@ -52,7 +52,7 @@ import {
 	setSocketSenderId,
 } from "../ui/websocket-server.ts";
 import { notifyWifiAdapterModeEdge } from "../wifi/wifi-adapter-mode-events.ts";
-import { getAudioDevices } from "./audio.ts";
+import { getAudioDevices, savedAudioChoice } from "./audio.ts";
 import { getAudioMixActive, getAudioOffActive } from "./audio-mix-status.ts";
 import { getLastCapabilities, getSupportedTransports } from "./capabilities.ts";
 import { isCompositionSupported } from "./composition.ts";
@@ -373,7 +373,8 @@ export async function updateConfig(
 	const { asrc, acodec, ...audio } = startAudio.unsaved();
 	Object.assign(config, audio);
 	if (pipeline.supportsAudio && acodec) config.acodec = acodec;
-	if (pipeline.supportsAudio && asrc) config.asrc = asrc;
+	if (pipeline.supportsAudio && asrc)
+		Object.assign(config, savedAudioChoice(asrc));
 
 	// A destination saved since this Start read the settings is the next Start's
 	// and stays, unless this Start's request names its own.

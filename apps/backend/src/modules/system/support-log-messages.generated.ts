@@ -710,8 +710,12 @@ export const SUPPORT_LOG_TEMPLATES: readonly (readonly string[])[] = [
 		"audio: configured card re-enumerated under a new ALSA id — migrated by stable identity",
 	],
 	[
+		"audio: could not save which device the sound choice means; the next save writes it",
+	],
+	[
 		"audio: setup.sound_device_dir names no ALSA card — falling back to the kernel's card directory",
 	],
+	["audio: the chosen USB device has another card name now"],
 	["authority stop: local sweep failed"],
 	["authority stop: operator upgrade failed"],
 	["automatic carrier intent is unreadable"],
