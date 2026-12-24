@@ -44,7 +44,6 @@ import { canStartManualCheck } from "../modules/system/update-orchestrator/sched
 import { normalizeStartupDiscovery } from "../modules/system/update-orchestrator/startup-discovery.ts";
 import {
 	initialOrchestratorState,
-	PACKAGE_DOWNLOAD_FAILED,
 	PACKAGE_INSTALL_REFUSED,
 } from "../modules/system/update-orchestrator/types.ts";
 import { selectUpdateTransport } from "../modules/system/update-transport/executor.ts";
@@ -383,13 +382,13 @@ describe("an install that never launched is one failure origin", () => {
 		},
 	);
 
-	it("a manual check may start from it, and from no failure it does not know", () => {
+	it("a manual check may start from it, and from no other failure", () => {
 		expect(canStartManualCheck("failed", PACKAGE_INSTALL_REFUSED)).toBe(true);
 		expect(canStartManualCheck("failed", "discovery_failed")).toBe(false);
 		expect(canStartManualCheck("failed")).toBe(false);
 	});
 
-	it("without the record, an install failure is not taken for one that never launched", async () => {
+	it("without the record, an install failure keeps its own reason", async () => {
 		withoutImageSource();
 		orchestrator(() => ({ kind: "failed", reason: "discovery_failed" }), true);
 		setOrchestratorStateForTest({
@@ -399,7 +398,7 @@ describe("an install that never launched is one failure origin", () => {
 		await runOrchestratorTick();
 		expect(getOrchestratorState()).toMatchObject({
 			phase: "failed",
-			failureReason: PACKAGE_DOWNLOAD_FAILED,
+			failureReason: "discovery_failed",
 		});
 	});
 });

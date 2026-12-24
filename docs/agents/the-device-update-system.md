@@ -212,9 +212,7 @@ Known gaps, recorded rather than smoothed over:
   failures return to `os-available` under a bounded retry budget, and an
   `unsafe` one (or an older build's exact `rauc_install_failed`) leaves
   `failed` only on positive OS evidence that the RAUC recovery adapter must
-  supply through the guarded job's positive quiescence proof. A package install
-  that failed (`packageInstallFailed`) is left by the next check, and the
-  versions it pinned stay pinned. Every other sticky failure still has no product clearance path. The
+  supply through the guarded job's positive quiescence proof. Every other sticky failure still has no product clearance path. The
   tool's root/systemd/APT end-to-end board proof is owed; see
   `docs/UPDATE-RECOVERY.md`.
 - **D8 stream/update admission: what it does NOT cover.** This is the one
@@ -715,7 +713,7 @@ background discovery brings an offer back behind the orchestrator ("the legacy
 periodic loop does not run on such a box"). A check that was already running
 when an install was refused may still finish and show the offer again; the
 orchestrator follows at its next check. The scheduled tick decides on the
-phase it finds after its own waits, with only a failed package install
+phase it finds after its own waits, with only `package_install_refused`
 counted as `idle`, so it never starts a check over an install that began
 meanwhile.
 

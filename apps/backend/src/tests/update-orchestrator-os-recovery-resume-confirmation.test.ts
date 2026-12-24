@@ -414,7 +414,7 @@ describe("a manual recovery check of an unsafe OS record", () => {
 		expect(getOrchestratorState().phase).toBe("failed");
 	});
 
-	test("never clears X6, an unknown failure or a failed system image", async () => {
+	test("never clears X6, a package failure or a quarantine", async () => {
 		for (const state of [
 			{
 				...initialOrchestratorState(0),
@@ -433,7 +433,7 @@ describe("a manual recovery check of an unsafe OS record", () => {
 			{
 				...initialOrchestratorState(0),
 				phase: "quarantined" as const,
-				failureReason: "os_version_mismatch",
+				failureReason: "rauc_recovery_unproven",
 				osStageRecovery: identifiedUnsafeRecord(),
 			},
 		]) {

@@ -30,9 +30,7 @@ import {
 	type OrchestratorEvent,
 	type OrchestratorScheduleClock,
 	type OrchestratorState,
-	PACKAGE_DOWNLOAD_FAILED,
 	PACKAGE_INSTALL_REFUSED,
-	packageInstallFailed,
 } from "./types.ts";
 
 function withoutOsStageRecovery(state: OrchestratorState): OrchestratorState {
@@ -397,17 +395,12 @@ function reduceDownloading(
 				progress: state.progress,
 			});
 		// A failure while the phase is still `downloading` goes to `failed`, not
-		// `quarantined`: the wire has not established a failed dpkg commit. The
-		// saved reason is fixed, so that a check can tell this failure from one
-		// it must not leave; apt's own words are in the recorded event.
+		// `quarantined`: the wire has not established a failed dpkg commit.
 		case "DOWNLOAD_FAILED":
 			return enter(state, event.now, {
 				phase: "failed",
 				progress: null,
-				failureReason:
-					event.reason === PACKAGE_INSTALL_REFUSED
-						? PACKAGE_INSTALL_REFUSED
-						: PACKAGE_DOWNLOAD_FAILED,
+				failureReason: event.reason,
 				// Nothing reached dpkg: the next package check is due now.
 				...(event.reason === PACKAGE_INSTALL_REFUSED
 					? {
@@ -793,26 +786,11 @@ function reduceSynced(
 	}
 }
 
-/** A fresh check (package or image) leaves a failed install as it leaves `idle`. */
-function checkAfterFailedInstall(
-	state: OrchestratorState,
-	event: OrchestratorEvent,
-): OrchestratorState {
-	if (!packageInstallFailed(state)) return state;
-	return reduceIdle(
-		{ ...state, phase: "idle", progress: null, failureReason: null },
-		event,
-	);
-}
-
 function reduceQuarantined(
 	state: OrchestratorState,
 	event: OrchestratorEvent,
 ): OrchestratorState {
 	switch (event.type) {
-		case "PACKAGE_CHECK_STARTED":
-		case "OS_CHECK_STARTED":
-			return checkAfterFailedInstall(state, event);
 		case "OS_ROLLBACK_RECORDED":
 			if (state.failureReason !== "os_version_mismatch") return state;
 			return enter(state, event.now, {
@@ -832,9 +810,15 @@ function reduceFailed(
 	event: OrchestratorEvent,
 ): OrchestratorState {
 	switch (event.type) {
+		// An install that never launched: a fresh check (package or image)
+		// leaves it exactly as one leaves `idle`.
 		case "PACKAGE_CHECK_STARTED":
 		case "OS_CHECK_STARTED":
-			return checkAfterFailedInstall(state, event);
+			if (state.failureReason !== PACKAGE_INSTALL_REFUSED) return state;
+			return reduceIdle(
+				{ ...state, phase: "idle", progress: null, failureReason: null },
+				event,
+			);
 		case "LEGACY_INACTIVE_SLOT_FAILURE": {
 			const reason = state.failureReason;
 			if (

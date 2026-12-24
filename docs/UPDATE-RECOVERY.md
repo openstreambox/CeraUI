@@ -196,9 +196,8 @@ Unreadable/invalid receipt or quarantine reads are logged and defer clearance,
 leaving `quarantined` and its evidence intact while allowing startup to finish.
 Subsequent ticks retry the strict readers; Check remains busy in that phase.
 Absent/unreadable/invalid or unrelated protection grants no clearance. No `RESET`
-is dispatched. A package `COMMIT_FAILED` phase is left by the next check, never its
-pins; unresolved-commit maintenance policy is unchanged. Never delete state or
-protection to bypass them.
+is dispatched. Package `COMMIT_FAILED` quarantine and unresolved-commit maintenance
+policy are unchanged; never delete state or protection to bypass them.
 
 An authenticated replay refusal for an exact OS-quarantined manifest version now
 clears `update:refused:os-check:serial_replayed` and logs at debug instead of
