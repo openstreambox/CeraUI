@@ -295,6 +295,7 @@ function boxWith(model: Model) {
 	for (const spy of reads) restore.push(() => spy.mockRestore());
 	replace("now", () => WALL + now);
 	replace("present", present);
+	replace("state", async () => modem.mm);
 	replace("raw", async () => modem.rawIp);
 	replace("writeRaw", async (_target: unknown, value: "N" | "Y") => {
 		log.push("raw-ip");
