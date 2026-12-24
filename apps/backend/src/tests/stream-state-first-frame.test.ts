@@ -360,7 +360,9 @@ describe("the first frame after a sign-in", () => {
 			...(snapshot.capabilities ? ["capabilities"] : []),
 			"health",
 			// What is shown now, the Start at boot and the power notice of an earlier
-			// process taken away in both forms, and the out-of-date notice.
+			// process taken away in both forms, the network camera's in one, and the
+			// out-of-date notice.
+			"notification",
 			"notification",
 			"notification",
 			"notification",
