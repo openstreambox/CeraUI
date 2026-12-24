@@ -17,20 +17,20 @@ import { reloadOnceAfterFetchFailure } from "./reload-once";
 const FALLBACK = "en";
 
 /**
- * Load the saved language. `main.ts` awaits this before it mounts, so no string
- * can render as its own key and no other language flashes first.
+ * Load the saved language, or the browser's own while nobody picked one.
+ * `main.ts` awaits this before it mounts, so no string can render as its own key
+ * and no other language flashes first.
  *
  * A failed fetch gets one reload. If the file is still missing after that, this
  * visit runs in English and the saved choice stays for the next one. A rejection
  * leaves the page to the boot watchdog in index.html.
  */
 export async function loadBootLanguage(): Promise<void> {
-	const saved = getLocale()?.code;
 	try {
-		await initLocale({ saved });
+		await initLocale({ saved: getLocale()?.code });
 	} catch (error) {
-		if (reloadOnceAfterFetchFailure(error) || saved === FALLBACK) throw error;
-		console.error(`Language file "${saved}" could not be loaded:`, error);
+		if (reloadOnceAfterFetchFailure(error)) throw error;
+		console.error("The language file could not be loaded:", error);
 		await switchLocale(FALLBACK);
 	}
 }

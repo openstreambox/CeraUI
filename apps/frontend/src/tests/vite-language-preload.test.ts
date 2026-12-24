@@ -1,4 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { LOCALES } from "@ceraui/i18n";
+import { initLocale } from "@ceraui/i18n/svelte";
+import { describe, expect, it, vi } from "vitest";
 
 import {
 	languagePreloadPlugin,
@@ -11,9 +13,18 @@ const files = {
 };
 
 /** Runs the script as the page would and returns what it asked for. */
-function preloaded(getItem: () => string | null): Record<string, unknown> {
+function preloaded(
+	getItem: () => string | null,
+	language: string | undefined = "en-US",
+	shipped: Record<string, string> = files,
+): Record<string, unknown> {
 	const links: Record<string, unknown>[] = [];
-	new Function("document", "localStorage", languagePreloadScript(files))(
+	new Function(
+		"document",
+		"localStorage",
+		"navigator",
+		languagePreloadScript(shipped),
+	)(
 		{
 			createElement: () => ({}),
 			head: {
@@ -21,6 +32,7 @@ function preloaded(getItem: () => string | null): Record<string, unknown> {
 			},
 		},
 		{ getItem },
+		{ language },
 	);
 	expect(links).toHaveLength(1);
 	return links[0] ?? {};
@@ -49,6 +61,39 @@ describe("language preload script", () => {
 			href: files.en,
 		});
 	});
+});
+
+describe("language preload script and the app", () => {
+	const shipped = Object.fromEntries(
+		LOCALES.map(({ code }) => [code, `/assets/language-${code}-11111111.js`]),
+	);
+
+	it.each([
+		[undefined, "de-DE", "de"],
+		[undefined, "de", "de"],
+		[undefined, "pt-BR", "pt-BR"],
+		[undefined, "pt-PT", "en"],
+		[undefined, "es-US", "es"],
+		[undefined, "sv-SE", "en"],
+		[undefined, undefined, "en"],
+		["en", "de-DE", "en"],
+		["fr", "de-DE", "fr"],
+		["xx", "de-DE", "de"],
+	])(
+		"pick the same file: saved %s on a phone set to %s is %s",
+		async (saved, language, code) => {
+			vi.spyOn(console, "warn").mockImplementation(() => {});
+			const stored =
+				saved === undefined ? null : JSON.stringify({ code: saved });
+			expect(preloaded(() => stored, language ?? "", shipped).href).toBe(
+				shipped[code],
+			);
+			expect(
+				await initLocale({ saved, navigatorLanguage: language ?? "" }),
+			).toBe(code);
+			vi.restoreAllMocks();
+		},
+	);
 });
 
 describe("language preload plugin", () => {
