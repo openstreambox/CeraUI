@@ -9,6 +9,7 @@ import {
 } from "../modules/system/update-orchestrator/kernel-state.ts";
 import {
 	admitAndPrepareStreamStart,
+	checkUpdatesNow,
 	getOrchestratorState,
 	getOrchestratorWireState,
 	installUpdatesNow,
@@ -104,6 +105,38 @@ test("real runtime routes scoped kernel install, continues local staging during 
 	expect(getOrchestratorState().phase).toBe("kernel-staged");
 	expect(arms).toEqual([false]);
 	expect(mirrors).toBe(0);
+});
+test("Check for updates asks for the system image although the kernel cannot be read", async () => {
+	let manifestReads = 0;
+	setOrchestratorRuntimeDepsForTest(
+		fakeDeps({
+			loadCapabilities: async () => ({
+				...kernelCapabilities,
+				features: [...kernelCapabilities.features, "rauc-verity-streaming"],
+			}),
+			isUpdateAdmissionReady: async () => true,
+			checkOsManifest: async () => {
+				manifestReads++;
+				return {
+					available: false,
+					rateLimited: false,
+					failed: false,
+					reason: "",
+				};
+			},
+			kernel: {
+				...defaultKernelEffects,
+				discover: async () => {
+					throw new KernelUpdateError("kernel_identity_mismatch");
+				},
+				readState: async () => null,
+				ensureHealthyState: async () => {},
+			},
+		}),
+	);
+	setOrchestratorStateForTest(initialOrchestratorState(0));
+	expect(await checkUpdatesNow()).toEqual({ started: true });
+	expect(manifestReads).toBe(1);
 });
 /** A kernel staged more than seven days ago, so the next tick forces its arm. */
 async function stagedLongAgo(arm: (now: boolean) => Promise<void>) {
