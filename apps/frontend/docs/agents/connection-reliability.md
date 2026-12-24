@@ -19,7 +19,11 @@ because the app repeats them.
 A connection that drops and returns while files load is no failure, so whether a
 launch started offline is read in the head, before the stylesheets. Neither is
 the one automatic reload after a lost language file: `reload-once.ts` announces it
-with `window.__ceraReloadPending`, then waits until the device itself answers. An
+with `window.__ceraReloadPending`, then waits until the device itself answers. A lost
+main script or stylesheet does the same from the head of `index.html`, because without
+a main script no app code runs. Without a stylesheet it would, so `main.ts` does not
+mount while a reload is pending. All share one reservation, so a tab reloads itself
+once at most. An
 installed app that only stalls shows the retry screen; the generic failure screen
 covers it only after an error.
 

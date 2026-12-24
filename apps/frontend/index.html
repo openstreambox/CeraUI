@@ -38,6 +38,28 @@
     <!-- Read this before the stylesheets: on a slow link they hold back later scripts for seconds. -->
     <script>
       window.__ceraStartedOffline = !navigator.onLine;
+
+      // Without a main script no app code runs, and without a stylesheet the app is
+      // unusable. So the page itself does here what src/lib/i18n/reload-once.ts does for the
+      // language file: wait for the device, then reload. One key, one reload per tab for both.
+      window.addEventListener(
+        'error',
+        ({ target }) => {
+          if (window.__ceraAppMounted || window.__ceraReloadPending) return;
+          if (target.tagName !== 'SCRIPT' && target.rel !== 'stylesheet') return;
+          try {
+            if (sessionStorage.getItem('ceraui:boot-language-reload')) return;
+            sessionStorage.setItem('ceraui:boot-language-reload', '1');
+          } catch {
+            return;
+          }
+          window.__ceraReloadPending = true;
+          const ask = () => fetch('/?reachable', { cache: 'no-store', signal: AbortSignal.timeout(5000) });
+          const wait = () => setTimeout(() => ask().then(({ ok }) => (ok ? location.reload() : wait()), wait), 500);
+          wait();
+        },
+        true,
+      );
     </script>
     <!-- PWA Preloader Styles -->
     <style>
@@ -294,7 +316,7 @@
         const preloader = document.getElementById('pwa-preloader');
 
         // Before the app mounts, an uncaught error or a script that cannot load is final,
-        // unless the page is about to reload itself (src/lib/i18n/reload-once.ts).
+        // unless the page is about to reload itself (in the head, or reload-once.ts).
         let broken = false;
         const failed = () => broken && !window.__ceraReloadPending;
         window.addEventListener(
