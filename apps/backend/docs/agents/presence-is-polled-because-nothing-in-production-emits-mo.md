@@ -73,7 +73,11 @@ resolves it once per readable SIM edge outside the update lock, using the same
 profile selection and duplicate enforcement as registration. It never creates a
 profile when a matching UUID exists. Late profile effects use the journaled
 `modem-config` path and its identity lease; refusal or journal failure leaves
-the work pending without profile writes. Successful resolution publishes the
+the work pending without profile writes. For a new automatic profile the
+journal captures the USB descriptors under that lease when available. After
+an interruption, replay can verify the unchanged modem and registration
+can find or recreate the profile. Existing profiles and missing descriptors
+keep the conservative settings record. Successful resolution publishes the
 full config. Coverage: `tests/modem-ready-activation.test.ts`, with an injected
 clock and no sleeps. Late-MBIM cold-boot hardware evidence remains unavailable.
 Status refresh merges against the current row after its modem read, preserving
