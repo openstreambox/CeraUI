@@ -135,6 +135,16 @@ export async function readModemRegistrationState(
 	return (await mmGetModem(id))?.["modem.generic.state"];
 }
 
+/**
+ * Whether the modem has a network. Its generic state does not say so while a
+ * data session is up: that stays "connected" while the modem searches.
+ */
+export async function readModemNetworkRegistration(
+	id: ModemId,
+): Promise<string | undefined> {
+	return (await mmGetModem(id))?.["modem.3gpp.registration-state"];
+}
+
 export type ModemStatus = {
 	connection: string;
 	network?: string;

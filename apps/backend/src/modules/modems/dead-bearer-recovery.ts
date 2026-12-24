@@ -46,7 +46,10 @@
     for every uplink in its IP list. When the evidence is missing, stale or
     too short ("unknown"), nothing happens;
   - NetworkManager reports the device connected (state 100) and ModemManager
-    the modem registered or connected;
+    the modem registered or connected, and the modem is not searching for a
+    network. ModemManager keeps a session, and "connected", while the modem
+    searches: in a tunnel a reconnect can only fail, and the session it takes
+    down would have carried data again right after it;
   - this module has seen the outage continuously for 60 s while an
     independent uplink (another physical link, not a translator, tunnel or this
     modem) is up, or for 300 s when none is; time is monotonic, never wall
@@ -222,6 +225,7 @@ import {
 } from "./modem-ready-activation.ts";
 import {
 	type ModemId,
+	readModemNetworkRegistration,
 	readModemRegistrationState,
 } from "./modem-registration.ts";
 import { broadcastModems } from "./modem-status.ts";
@@ -400,6 +404,8 @@ export interface DeadBearerInput {
 	readonly nmState: string | undefined;
 	/** ModemManager `modem.generic.state`. */
 	readonly mmState: string | undefined;
+	/** ModemManager's 3GPP registration, read only while it says connected. */
+	readonly registration?: string | undefined;
 	/** Monotonic time of the last dial or reconnect of this modem. */
 	readonly lastDial: number | undefined;
 	/** Stream admissions so far (`streamingAdmissionCount`). */
@@ -681,6 +687,8 @@ export function decideDeadBearer(input: DeadBearerInput): DeadBearerDecision {
 	}
 	if (!inactive && input.nmState !== "100") return none("bearer not connected");
 	if (!modemRegistered(input.mmState)) return none("modem not registered");
+	// The hold counts from when the network is back.
+	if (input.registration === "searching") return none("no coverage");
 	// A stream admitted since the outage began (one that came and went between
 	// two polls included) makes the time before it no evidence about the link.
 	let heldAgain = false;
@@ -805,6 +813,7 @@ export interface DeadBearerDeps {
 	readonly automaticReady: typeof automaticActivationReady;
 	readonly nmState: (uuid: string) => Promise<string | undefined>;
 	readonly mmState: typeof readModemRegistrationState;
+	readonly registration: typeof readModemNetworkRegistration;
 	readonly lastDial: (key: string) => number | undefined;
 	readonly noteDial: (key: string, uuid?: string) => void;
 	/** This module took the profile down and sent no `up`. */
@@ -1004,6 +1013,7 @@ const defaultDeps: DeadBearerDeps = {
 	automaticReady: automaticActivationReady,
 	nmState: readNmState,
 	mmState: readModemRegistrationState,
+	registration: readModemNetworkRegistration,
 	lastDial: lastModemDialAt,
 	noteDial: noteModemDial,
 	oweDial: oweModemDial,
@@ -1184,6 +1194,8 @@ async function readInput(
 	// Read for every dead path, owned or not: the row must not say connected.
 	const nmState = await deps.nmState(uuid);
 	const mmState = await deps.mmState(id);
+	const registration =
+		mmState === "connected" ? await deps.registration(id) : undefined;
 	// Why a profile is down matters only where a check may bring it up.
 	const reason =
 		check !== undefined && nmState === "30"
@@ -1205,6 +1217,7 @@ async function readInput(
 				: {}),
 			nmState,
 			mmState,
+			registration,
 		},
 	};
 }
