@@ -314,7 +314,24 @@ function lastSeen(ts: number | null): string | null {
 
 // Relative "last seen" for the streaming signal — reused by the offline verdict
 // ("No signal · last seen …") and the live/idle subtitle ("Last updated …").
-const streamingLastSeen = $derived(lastSeen(hud.lastUpdatedAt.streaming));
+// Under e-ink, freeze both relative ages when the sheet opens (and on manual
+// display refresh) so a still-running live staleness clock cannot repaint them.
+let frozenStreamingLastSeen = $state<string | null>(null);
+let frozenSensorsLastSeen = $state<string | null>(null);
+$effect(() => {
+	void getDisplayRefreshNonce();
+	if (!open || !isEink) return;
+	untrack(() => {
+		frozenStreamingLastSeen = lastSeen(hud.lastUpdatedAt.streaming);
+		frozenSensorsLastSeen = lastSeen(hud.lastUpdatedAt.sensors);
+	});
+});
+const streamingLastSeen = $derived(
+	isEink && open ? frozenStreamingLastSeen : lastSeen(hud.lastUpdatedAt.streaming),
+);
+const sensorsLastSeen = $derived(
+	isEink && open ? frozenSensorsLastSeen : lastSeen(hud.lastUpdatedAt.sensors),
+);
 
 $effect(() => {
 	if (!open) return;
@@ -1036,8 +1053,8 @@ $effect(() => () => clearTimeout(pendingTransition));
 						{hud.current != null ? formatCurrent(loc)(hud.current) : '—'}
 					</span>
 				</div>
-				{#if lastSeen(hud.lastUpdatedAt.sensors)}
-					<p class="text-muted-foreground/70 mt-1 text-xs">{m["hud.lastUpdated"]()} {lastSeen(hud.lastUpdatedAt.sensors)}</p>
+				{#if sensorsLastSeen}
+					<p class="text-muted-foreground/70 mt-1 text-xs" data-testid="hud-sensors-last-updated">{m["hud.lastUpdated"]()} {sensorsLastSeen}</p>
 				{/if}
 			</section>
 		</div>

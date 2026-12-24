@@ -237,4 +237,25 @@ describe("the age in the Status sheet", () => {
 		expect(sheetText("hud-last-seen")).toBe("Last seen 40 seconds ago");
 		expect(facts.derived).toBe(before);
 	});
+
+	it("keeps both ages still on e-ink even when the connection dropped while live", async () => {
+		const { setDisplayProfile } = await import(
+			"$lib/stores/display-profile.svelte"
+		);
+		setDisplayProfile("eink");
+		const box = await pageWithBar(true);
+		box.close();
+		await vi.advanceTimersByTimeAsync(40_000);
+		await openStatusSheet();
+		expect(sheetText("hud-last-seen")).toBe("Last seen 40 seconds ago");
+		expect(sheetText("hud-sensors-last-updated")).toBe(
+			"Last updated 40 seconds ago",
+		);
+
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(sheetText("hud-last-seen")).toBe("Last seen 40 seconds ago");
+		expect(sheetText("hud-sensors-last-updated")).toBe(
+			"Last updated 40 seconds ago",
+		);
+	});
 });
