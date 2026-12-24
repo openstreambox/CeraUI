@@ -20,7 +20,7 @@ a Rock 5B+: 6 rows → 5, the phantom `libuvch264` gone, the other five byte-ide
 **A capture row carries every format the device advertises, each with its OWN
 ladder.** `captureDevice.modes[]` (cerastream schema `0.11.0`) is threaded verbatim
 through `fromEngineDevice` — the one engine-authored seam — and projected onto the
-row as `inputModes[]`. Three properties are load-bearing:
+row as `inputModes[]`. Four properties are load-bearing:
 
 - **A family is published only when its pipeline is OFFERED.** `buildInputModes`
   gates on the coarse capability set, exactly the rule `buildSources` already
@@ -29,6 +29,11 @@ row as `inputModes[]`. Three properties are load-bearing:
   `pipeline_not_in_offered_set` AFTER the operator committed to it.
 - **The ladders are never unioned** (ADR-0008 §10). Each family projects its own
   `caps` through the same `groupDeviceCaps` the flat list uses.
+- **The row's `modes` is the flat `caps` plus every family's `caps`.** The engine
+  ends the flat list at 64 entries, uncompressed modes first, and gives each family
+  list that limit for itself. A webcam with a long menu has no MJPEG mode left in
+  the flat list, so a save judged by that list alone refused modes the page offers.
+  Every entry keeps its `media_type`, so the check still scopes to one format.
 - **Parsing is per-FAMILY, not per-device.** An engine that reports an `InputKind`
   this build does not know drops that family; refusing the whole device would lose
   the camera.
@@ -77,7 +82,8 @@ they are not touching would let a device that stopped advertising a mode block
 every unrelated save.
 
 Coverage: `tests/one-row-per-camera.test.ts`, `tests/source-mode-isolation.test.ts`,
-`tests/source-mode-positive-identity.test.ts` (real builder and source-save router).
+`tests/source-mode-positive-identity.test.ts` (real builder and source-save router),
+`tests/webcam-long-mode-list.test.ts` (a flat list that ends before the MJPEG modes).
 Negotiated live clears follow
 [the staged-persistence contract](apply-now-config-change-transaction-staged-persistence.md).
 

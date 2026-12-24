@@ -328,10 +328,18 @@ function buildCaptureEntry(
 ): StreamSource {
 	const inputModes = buildInputModes(device, context.offeredPipelineIds);
 	const selectedInputMode = resolveSelectedInputMode(device, inputModes);
+	// The engine ends its flat list at 64 modes, uncompressed ones first, so a
+	// webcam with a long menu can have no MJPEG mode left in it. The per-format
+	// lists have that limit each for itself, and the page offers from them. All are
+	// modes of this one camera, and every mode keeps its media type.
+	const allCaps = [
+		...(device.caps ?? []),
+		...(device.modes ?? []).flatMap((mode) => mode.caps),
+	];
 	return {
 		id: device.input_id,
 		pipelineId,
-		modes: device.caps !== undefined ? groupDeviceCaps(device.caps) : [],
+		modes: groupDeviceCaps(allCaps),
 		...(inputModes.length > 0 ? { inputModes } : {}),
 		...(selectedInputMode !== undefined ? { selectedInputMode } : {}),
 		...(degradedFor(device, context.degraded) ?? {}),
