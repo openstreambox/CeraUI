@@ -11,6 +11,7 @@ import {
 	getCapabilities,
 	getLastCapabilities,
 } from "../modules/streaming/capabilities.ts";
+import { clampBitrate } from "../modules/streaming/encoder.ts";
 
 const silent: CapabilitiesLogger = {
 	debug: () => {},
@@ -287,6 +288,23 @@ describe("getCapabilities — bitrate unit normalization", () => {
 	test("converts a bps bitrate range to kbps before broadcast", async () => {
 		const result = await getCapabilities({
 			fetchEngineCapabilities: async () => ({
+				caps: makeCaps({ min: 500_000, max: 8_000_000, unit: "bps" }),
+				schemaVersion: SCHEMA_VERSION,
+			}),
+			fetchEngineDevices: noDevices,
+			logger: silent,
+		});
+
+		expect(result.encoder.bitrate_range).toEqual({
+			min: 500,
+			max: 8000,
+			unit: "kbps",
+		});
+	});
+
+	test("offers no more than a save keeps when the encoder can do more", async () => {
+		const result = await getCapabilities({
+			fetchEngineCapabilities: async () => ({
 				caps: makeCaps({ min: 500_000, max: 20_000_000, unit: "bps" }),
 				schemaVersion: SCHEMA_VERSION,
 			}),
@@ -296,7 +314,7 @@ describe("getCapabilities — bitrate unit normalization", () => {
 
 		expect(result.encoder.bitrate_range).toEqual({
 			min: 500,
-			max: 20000,
+			max: clampBitrate(20_000),
 			unit: "kbps",
 		});
 	});

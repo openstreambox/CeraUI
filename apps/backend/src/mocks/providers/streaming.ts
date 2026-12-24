@@ -195,8 +195,8 @@ const FULL_PROFILE_CAPABILITIES: GetCapabilitiesResult = {
 const MOCK_PREVIEW_HW_ELEMENT = "mpph264enc";
 const MOCK_PREVIEW_SW_ELEMENT = "x264enc";
 
-// caps-full advertises its bitrate range in the engine's native bps units so the
-// getCapabilities() normalizer converts 500_000-20_000_000 bps → 500-20000 kbps.
+// caps-full advertises its bitrate range in the engine's native bps units, so
+// getCapabilities() converts it to kbps and offers up to the 12000 a save keeps.
 const FULL_PROFILE_BITRATE_BPS = {
 	min: 500_000,
 	max: 20_000_000,
