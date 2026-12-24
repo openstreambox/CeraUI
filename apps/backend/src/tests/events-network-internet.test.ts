@@ -3,11 +3,13 @@ import type { run } from "../helpers/run.ts";
 import { resetEventEmitterForTest } from "../modules/events/emit.ts";
 import {
 	type GatewayElectionDeps,
+	NO_INTERNET_NOTIFICATION,
 	updateGw,
 } from "../modules/network/gateways.ts";
 import { naturalUplinkRecovery } from "../modules/network/natural-uplink-recovery.ts";
 import { NETIF_ERR_HOTSPOT } from "../modules/network/network-interfaces.ts";
 import { deriveVerdict } from "../modules/system/apt-reachability.ts";
+import { notificationExists } from "../modules/ui/notifications.ts";
 import { networkEventsFixture } from "./events-network-fixture.ts";
 import {
 	backendTestRunner,
@@ -85,6 +87,16 @@ test("internet failure and default-route recovery emit edges, never repeated ver
 		{ code: "internet_lost", params: {} },
 		{ code: "internet_restored", params: {} },
 	]);
+});
+
+test("each offline claim names the page's own text for it", async () => {
+	const g = gatewayFixture();
+	networkEventsFixture();
+	const shown = () => notificationExists(NO_INTERNET_NOTIFICATION)?.key;
+	await g.check(false);
+	expect(shown()).toBe("notifications.noInternetDefault");
+	await g.check(false, { interfaces: () => ({}) });
+	expect(shown()).toBe("notifications.noInternetConnection");
 });
 
 test("an excluded default route withholds the offline claim", async () => {

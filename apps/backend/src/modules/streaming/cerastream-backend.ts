@@ -3580,6 +3580,8 @@ export class CerastreamBackend implements StreamingBackend {
 			resolved.suppressIfSrtlaNotified &&
 			this.deps.bridge.notificationExists("srtla");
 		if (!suppressed && !structuredCaptureError) {
+			const pageText: [authedOnly?: boolean, key?: string] =
+				resolved.key === undefined ? [] : [true, resolved.key];
 			this.deps.bridge.notify(
 				resolved.channel,
 				"error",
@@ -3587,6 +3589,7 @@ export class CerastreamBackend implements StreamingBackend {
 				5,
 				true,
 				true,
+				...pageText,
 			);
 			this.standingEngineError = resolved;
 			this.standingEngineErrorSelected = event.selected === true;

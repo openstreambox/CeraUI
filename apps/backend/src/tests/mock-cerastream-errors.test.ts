@@ -41,13 +41,20 @@ const silentLogger: CerastreamBackendDeps["logger"] = {
 	error() {},
 };
 
+interface ShownNotice {
+	name: string;
+	type: string;
+	msg: string;
+	key: string | undefined;
+}
+
 interface BackendHarness {
 	backend: CerastreamBackend;
-	notifications: Array<{ name: string; type: string; msg: string }>;
+	notifications: ShownNotice[];
 }
 
 function makeBackend(): BackendHarness {
-	const notifications: Array<{ name: string; type: string; msg: string }> = [];
+	const notifications: ShownNotice[] = [];
 	const config: RuntimeConfig = {
 		max_br: 8000,
 		srt_latency: 2000,
@@ -62,8 +69,8 @@ function makeBackend(): BackendHarness {
 		getConfig: () => config,
 		saveConfig: () => {},
 		bridge: {
-			notify: (name, type, msg) => {
-				notifications.push({ name, type, msg });
+			notify: (name, type, msg, ...[, , , , key]) => {
+				notifications.push({ name, type, msg, key });
 			},
 			notificationExists: () => false,
 			removeNotification: () => {},
@@ -109,7 +116,7 @@ const EXPECTED: Record<
 	},
 	srt_connection_lost: {
 		channel: "cerastream",
-		msg: "The SRT connection failed. No automatic reconnect is scheduled.",
+		msg: "The connection to the receiver was lost.",
 	},
 };
 
@@ -173,6 +180,15 @@ describe("mock cerastream Tier-2 error injection → backend mapping", () => {
 		expect(notifications[0]?.msg).toBe(
 			"Failed to connect to the SRT server (Connection timed out). No automatic retry is scheduled.",
 		);
+	});
+
+	test("a lost receiver connection names the page's own text", () => {
+		const { backend, notifications } = makeBackend();
+		backend.handleEvent(
+			injectMockStreamError("srt_connection_lost") as RuntimeErrorEvent,
+		);
+
+		expect(notifications[0]?.key).toBe("notifications.receiverConnectionLost");
 	});
 
 	test("the injected error is wired into resetMockState() scope (Task 4)", () => {

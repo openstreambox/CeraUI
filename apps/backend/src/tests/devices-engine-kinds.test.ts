@@ -267,6 +267,7 @@ describe("device registry — engine-up reconciliation", () => {
 		expect(clearSelectedVideoInput).toHaveBeenCalledTimes(1);
 		expect(notify).toHaveBeenCalledTimes(1);
 		expect(notify.mock.calls[0]?.[1]).toBe("warning");
+		expect(notify.mock.calls[0]?.[7]).toBe("notifications.videoInputReset");
 	});
 
 	test("keeps a still-valid persisted selection on engine-up", async () => {
