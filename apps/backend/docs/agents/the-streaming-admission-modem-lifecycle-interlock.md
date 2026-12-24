@@ -102,6 +102,13 @@ admitted during those reads launched onto a link that went down a moment later.
   per outage, counted afresh when the outage ends: a stream flapping at every
   eligible poll would otherwise keep a dead link dead. Past the cap only the
   checks before the `down` still apply.
+- **No reconnect without a network.** ModemManager keeps a data session, and the
+  modem state `connected`, while the 3GPP registration reads `searching`. A
+  reconnect then can only fail, and it takes down the session that would have
+  carried data again as soon as the network was back. So the reconnect also
+  needs a registration other than `searching`, asked again under the lease, and
+  the outage hold counts from the first look with a network. The row goes on
+  saying that no data gets through.
 - **A waiting Start.** A Stream Start uses a bounded wait for this hold, and no
   new teardown begins while it waits. A release wakes Start to check the holds
   again. Operator Stop and a raised replay barrier also wake the waiter. The
@@ -136,6 +143,7 @@ operator Stop during the wait cancels the Start.
 live, ended, or admitted and ended during the owner reads, restoration during the
 `down`, release after a throwing `down` or failed bookkeeping, the hold until the
 device settles, the bond exclusion for an unsettled or unreadable device and after
-a restart, the free-device check before the `up`, and the capped hold restarts.
+a restart, the free-device check before the `up`, the capped hold restarts, and
+a session left up while the modem searches for a network.
 `modules/network/link-teardown-pending.test.ts` pins the bond refusal.
 

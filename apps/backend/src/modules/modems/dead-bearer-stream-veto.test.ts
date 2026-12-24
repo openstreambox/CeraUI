@@ -206,6 +206,7 @@ beforeEach(() => {
 		automaticReady: async () => true,
 		nmState: async () => "100",
 		mmState: async () => "connected",
+		registration: async () => "home",
 		lastDial: () => undefined,
 		noteDial: () => {},
 		disconnect: async (uuid) => {

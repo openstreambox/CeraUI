@@ -211,6 +211,8 @@ describe("decideDeadBearer", () => {
 		["a bearer activating", { nmState: "50" }],
 		["an unreadable NetworkManager state", { nmState: undefined }],
 		["a modem searching", { mmState: "searching" }],
+		// ModemManager keeps the session, and "connected", while it searches.
+		["a connected modem without a network", { registration: "searching" }],
 	] as const) {
 		test(`${name} never reconnects`, () => {
 			expect(
@@ -218,6 +220,22 @@ describe("decideDeadBearer", () => {
 			).toEqual([]);
 		});
 	}
+
+	test("the hold starts once the modem has a network again", () => {
+		const { times } = run(0, 300_000 + DEAD_BEARER_HOLD_MS, (now) => ({
+			registration: now >= 40_000 && now < 300_000 ? "searching" : "home",
+		}));
+		expect(times).toEqual([300_000 + DEAD_BEARER_HOLD_MS]);
+	});
+
+	test.each(["home", "roaming", "unknown", undefined])(
+		"a registration that reads %s puts nothing off",
+		(registration) => {
+			expect(
+				run(0, DEAD_BEARER_HOLD_MS, () => ({ registration })).times,
+			).toEqual([DEAD_BEARER_HOLD_MS]);
+		},
+	);
 
 	test("no reconnect within a minute of any dial of the same modem", () => {
 		const dialledAt = DEAD_BEARER_HOLD_MS - 10_000;
@@ -1057,6 +1075,8 @@ describe("runDeadBearerRecovery", () => {
 	let lookupFails: boolean;
 	/** Data-path checks asked for since the last poll. */
 	let requests: Map<string, DataPathCheckCause>;
+	/** ModemManager's 3GPP registration, read while it says connected. */
+	let registration: string | undefined;
 	/** When the module was last restarted by this backend, if ever. */
 	let moduleRestartAt: number | undefined;
 	/** The rows published for a changed "No data" state, per broadcast. */
@@ -1126,6 +1146,7 @@ describe("runDeadBearerRecovery", () => {
 				return nmState;
 			},
 			mmState: async () => mmState,
+			registration: async () => registration,
 			lastDial: (key) => dials.get(key),
 			noteDial: (key) => {
 				dials.set(key, now);
@@ -1237,6 +1258,7 @@ describe("runDeadBearerRecovery", () => {
 		grant = true;
 		nmState = "100";
 		mmState = "connected";
+		registration = "home";
 		connectResult = true;
 		dials = new Map();
 		calls = [];
@@ -1499,6 +1521,48 @@ describe("runDeadBearerRecovery", () => {
 			},
 		});
 	}
+
+	describe("a modem that lost its network while ModemManager keeps it connected", () => {
+		beforeEach(() => {
+			others = [eth()];
+			health = dead();
+			registration = "searching";
+		});
+
+		test.each([false, true])(
+			"keeps its session until the network is back (stream running: %s)",
+			async (live) => {
+				streaming = live;
+				carrying = { wwan0: "not_carrying" };
+				expect(await pollUntil(600_000)).toEqual([]);
+				expect(calls).toEqual([]);
+				// The row still says that no data gets through.
+				expect(getModem(2)?.data_path_lost).toBe(true);
+			},
+		);
+
+		test("is reconnected when its session is still dead a hold after the network is back", async () => {
+			await pollUntil(300_000);
+			registration = "home";
+			// Seen with a network at 315 s.
+			expect(await pollUntil(390_000)).toEqual([375_000]);
+			expect(calls).toEqual([`down ${UUID}`, `up ${UUID} 45`]);
+		});
+
+		test("is not taken down when the network goes right before the teardown", async () => {
+			registration = "home";
+			duringLeasedReads(() => {
+				registration = "searching";
+			});
+			expect(await pollUntil(600_000)).toEqual([]);
+			expect(calls).toEqual([]);
+		});
+
+		test("is reconnected as before when its registration cannot be read", async () => {
+			registration = undefined;
+			expect(await pollUntil(120_000)).toEqual([75_000]);
+		});
+	});
 
 	describe("a stream never starts into a teardown", () => {
 		test("a Start admitted during the owner reads is not taken down", async () => {
