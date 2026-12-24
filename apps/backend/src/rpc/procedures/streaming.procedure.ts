@@ -1450,8 +1450,11 @@ export const setConfigProcedure = liveWriteProcedure
 		if (input.delay !== undefined) config.delay = input.delay;
 		if (input.pipeline !== undefined) config.pipeline = input.pipeline;
 		if (input.acodec !== undefined) config.acodec = input.acodec;
-		if (input.asrc !== undefined)
-			Object.assign(config, savedAudioChoice(input.asrc));
+		if (input.asrc !== undefined) {
+			const choice = savedAudioChoice(input.asrc);
+			config.asrc = choice.asrc;
+			config.asrc_usb_model = choice.asrc_usb_model;
+		}
 		if (audioInputs !== undefined)
 			config.audio_inputs = storedAudioInputs(audioInputs, audioConfig);
 		// Never staged behind `apply_now`: the engine fixes its audio backend when
