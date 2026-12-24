@@ -94,6 +94,8 @@ export type RelayProviderMeta = z.infer<typeof relayProviderMetaSchema>;
 // Relay account schema
 export const relayAccountSchema = z.object({
 	name: z.string(),
+	/** Switched off by its provider: the device never picks it by itself. */
+	disabled: z.literal(true).optional(),
 	/** Provider this account belongs to (optional — absent on legacy payloads) */
 	provider: relayProviderMetaSchema.optional(),
 });
