@@ -39,7 +39,10 @@ import {
 	setOrchestratorRuntimeDepsForTest,
 	setOrchestratorStateForTest,
 } from "../modules/system/update-orchestrator/runtime.ts";
-import { initialOrchestratorState } from "../modules/system/update-orchestrator/types.ts";
+import {
+	initialOrchestratorState,
+	PACKAGE_DOWNLOAD_FAILED,
+} from "../modules/system/update-orchestrator/types.ts";
 import {
 	quarantineDirs,
 	testQuarantine,
@@ -141,7 +144,7 @@ describe("admitAndPrepareStreamStart — D8 wired to real abort I/O", () => {
 		} as UpdateState;
 		await runOrchestratorTick();
 		expect(getOrchestratorState().phase).toBe("failed");
-		expect(getOrchestratorState().failureReason).toBe("E: missing archive");
+		expect(getOrchestratorState().failureReason).toBe(PACKAGE_DOWNLOAD_FAILED);
 		expect(recorded).toBe(0);
 	});
 

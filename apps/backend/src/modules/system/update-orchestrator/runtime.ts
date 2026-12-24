@@ -326,6 +326,7 @@ import {
 	type OrchestratorPhase,
 	type OrchestratorState,
 	PACKAGE_INSTALL_REFUSED,
+	packageInstallFailed,
 } from "./types.ts";
 import { armUpdateAdmissionDeadline } from "./update-admission-deadline.ts";
 
@@ -1258,12 +1259,12 @@ export async function checkUpdatesNow(): Promise<ManualCheckOutcome> {
 	manualCheckHold = undefined;
 	await runPackageCheckCycle();
 	// Found packages must not hide a system image either, and neither does an
-	// image-source install that never launched (the package check may not
-	// have run: clock gate shut, updates off).
+	// install that failed (the package check may not have run: clock gate
+	// shut, updates off).
 	if (
 		state.phase === "idle" ||
 		state.phase === "available" ||
-		refusedInstallPending()
+		failedInstallPending()
 	) {
 		const ticket = besideOfferTicket();
 		const capabilities = await deps.loadCapabilities();
@@ -1668,7 +1669,7 @@ async function runPackageCheckCycle(waitsOutStream = false): Promise<boolean> {
 		!imageSourceClockWaits();
 	if (!admitted()) return waitsOutStream;
 	const before = packageCheckGeneration;
-	if (refusedInstallPending()) {
+	if (failedInstallPending()) {
 		try {
 			await deps.quarantine.clearPending();
 		} catch (error) {
@@ -1685,7 +1686,7 @@ async function runPackageCheckCycle(waitsOutStream = false): Promise<boolean> {
 		// dispatch, no event and no backoff for a check that never ran.
 		if (
 			!admitted() ||
-			!refusedInstallPending() ||
+			!failedInstallPending() ||
 			before !== packageCheckGeneration
 		)
 			return waitsOutStream;
@@ -4018,11 +4019,8 @@ export async function runOrchestratorTick(): Promise<void> {
 		await maybeCheckPackagesWhileOsWaits();
 	} else if (state.phase === "os-staging" && !osStageInProcess) {
 		await settleInterruptedOsStage();
-	} else if (
-		state.phase === "failed" &&
-		state.failureReason === PACKAGE_INSTALL_REFUSED
-	) {
-		// Never stranded: the due package check (immediately) and image check run.
+	} else if (failedInstallPending()) {
+		// Never stranded: the due package check and image check run.
 		await runScheduledChecks();
 	} else if (state.phase === "failed") {
 		if (!(await maybeRecoverFailedUpdate())) {
@@ -4050,20 +4048,19 @@ export async function runOrchestratorTick(): Promise<void> {
 }
 
 /**
- * Leaving an install that never launched: nothing reached dpkg,
- * so its pending vector goes (quarantine records only a failed commit). Only
- * then is there an await before the check's own dispatch.
+ * Leaving an install that failed: a failed commit has recorded its versions
+ * and any other failure pins nothing, so the pending vector goes. Only then
+ * is there an await before the check's own dispatch. A saved state that could
+ * not be read whole is never left this way.
  */
-function refusedInstallPending(): boolean {
-	return (
-		state.phase === "failed" && state.failureReason === PACKAGE_INSTALL_REFUSED
-	);
+function failedInstallPending(): boolean {
+	return recoveryPersistenceValid && packageInstallFailed(state);
 }
 
 /**
  * The due scheduled package check, then the due image check, as from `idle`.
- * Also run from an install that never launched (`failed` with
- * PACKAGE_INSTALL_REFUSED), which a check leaves as it would leave `idle`.
+ * Also run from a package install that failed, which a check leaves as it
+ * would leave `idle`.
  */
 async function runScheduledChecks(): Promise<void> {
 	// Taken before the reads below: a check started meanwhile (Check now)
@@ -4075,9 +4072,9 @@ async function runScheduledChecks(): Promise<void> {
 	const now = deps.now();
 	const osClock = osScheduleClock();
 	// The phase as it is now, after the waits above: a manual install may have
-	// started meanwhile. Only an install that never launched counts as idle.
+	// started meanwhile. Only a package install that failed counts as idle.
 	const phase = (): OrchestratorPhase =>
-		refusedInstallPending() ? "idle" : state.phase;
+		failedInstallPending() ? "idle" : state.phase;
 	let packageCheckRan = false;
 	if (
 		aptUpdatesEnabled() &&
@@ -4238,8 +4235,8 @@ async function runOsCheckAfterCellularGate(
 	// The phase this check was admitted from; the uplink read below can outlive it.
 	const startPhase = state.phase;
 	// Only a resting phase starts one; never beside a planned or running install.
-	// An image-source install that never launched rests too: a check leaves it.
-	if (!OS_CHECK_START_PHASES.includes(startPhase) && !refusedInstallPending())
+	// A package install that failed rests too: a check leaves it.
+	if (!OS_CHECK_START_PHASES.includes(startPhase) && !failedInstallPending())
 		return undefined;
 	if (ticket && !ticketCurrent(ticket)) return undefined;
 	const besidePackageOffer = PACKAGES_WAITING.includes(startPhase);
@@ -4278,13 +4275,13 @@ async function runOsCheckAfterCellularGate(
 		candidateId: "",
 	});
 	if (!gate.allowed) return attempt;
-	if (refusedInstallPending()) {
+	if (failedInstallPending()) {
 		try {
 			await deps.quarantine.clearPending();
 		} catch (error) {
 			// Not a condition of reading the manifest: the fault is logged and
 			// the image check goes on. That check moves the plan out of the
-			// refused state, so this cleanup is not tried again on its account.
+			// failed state, so this cleanup is not tried again on its account.
 			logger.warn(
 				"update-orchestrator: clearing a refused install's pending list failed; the image check goes on",
 				{ error },

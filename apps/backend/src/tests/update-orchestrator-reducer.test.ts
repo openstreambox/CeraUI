@@ -23,6 +23,7 @@ import {
 	initialOrchestratorState,
 	initialScheduleClock,
 	type OrchestratorState,
+	PACKAGE_DOWNLOAD_FAILED,
 } from "../modules/system/update-orchestrator/types.ts";
 
 describe("update-orchestrator reducer — pure state machine", () => {
@@ -143,7 +144,7 @@ describe("update-orchestrator reducer — pure state machine", () => {
 			reason: "disk full",
 		});
 		expect(state.phase).toBe("failed");
-		expect(state.failureReason).toBe("disk full");
+		expect(state.failureReason).toBe(PACKAGE_DOWNLOAD_FAILED);
 	});
 
 	test("a commit failure is quarantined, never a bare failed", () => {
