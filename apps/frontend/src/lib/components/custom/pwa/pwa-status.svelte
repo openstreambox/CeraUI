@@ -83,6 +83,8 @@
 </style>
 
 <script lang="ts">
+import 'svelte-persistent-runes';
+
 import { m } from '@ceraui/i18n/svelte';
 import { Download, LoaderCircle, Share, WifiOff } from '@lucide/svelte';
 
@@ -176,8 +178,8 @@ const isMobile = $derived.by(() => {
 	return hasTouchScreen || isMobileUA;
 });
 
-// Track banner state more carefully
-let bannerDismissed = $state(false);
+// "Got it" stands for this browser: no reload or new visit brings the banner back.
+let bannerDismissed = $persist<boolean>(false, 'install-banner-dismissed');
 
 // Detect device type for better install experience
 const isAndroid = $derived.by(() => {
