@@ -49,7 +49,7 @@ describe("buildInitialStatus — network_ingest snapshot completeness", () => {
 			},
 			srt: {
 				service_active: true,
-				url: "srt://192.168.1.100:4001",
+				url: "srt://192.168.1.100:4001?streamid=publish:publish/live",
 				gateway: "srt-live-transmit",
 			},
 		});

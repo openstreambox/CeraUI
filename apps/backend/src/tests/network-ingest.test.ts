@@ -56,8 +56,10 @@ describe("network-ingest — URL derivation (pure)", () => {
 		expect(buildRtmpUrl(LAN)).toBe("rtmp://192.168.1.100:1935/publish/live");
 	});
 
-	test("buildSrtUrl targets the srt-live-transmit listener on :4001", () => {
-		expect(buildSrtUrl(LAN)).toBe("srt://192.168.1.100:4001");
+	test("buildSrtUrl carries the stream ID MediaMTX asks a publisher for on :4001", () => {
+		expect(buildSrtUrl(LAN)).toBe(
+			"srt://192.168.1.100:4001?streamid=publish:publish/live",
+		);
 	});
 
 	test("the exact baked-in unit names are pinned", () => {
@@ -117,7 +119,10 @@ describe("network-ingest — capability filtering (pure)", () => {
 				service_active: true,
 				url: "rtmp://192.168.1.100:1935/publish/live",
 			},
-			srt: { service_active: true, url: "srt://192.168.1.100:4001" },
+			srt: {
+				service_active: true,
+				url: "srt://192.168.1.100:4001?streamid=publish:publish/live",
+			},
 		});
 	});
 
@@ -463,7 +468,7 @@ describe("network-ingest — refresh gate (isRealDevice-gated probe)", () => {
 		});
 		expect(info.srt).toEqual({
 			service_active: false,
-			url: "srt://192.168.1.100:4001",
+			url: "srt://192.168.1.100:4001?streamid=publish:publish/live",
 		});
 	});
 });
@@ -530,7 +535,7 @@ describe("network-ingest — live mock provider + state slot", () => {
 		// Dev default is OLD topology: the srt-live-transmit unit is seeded active.
 		expect(base.srt).toEqual({
 			service_active: true,
-			url: "srt://192.168.1.100:4001",
+			url: "srt://192.168.1.100:4001?streamid=publish:publish/live",
 			gateway: "srt-live-transmit",
 		});
 
@@ -555,7 +560,7 @@ describe("network-ingest — live mock provider + state slot", () => {
 		const info = await refreshNetworkIngestInfo(liveMockDeps);
 		expect(info.srt).toEqual({
 			service_active: true,
-			url: "srt://192.168.1.100:4001",
+			url: "srt://192.168.1.100:4001?streamid=publish:publish/live",
 			gateway: "mediamtx",
 		});
 	});
@@ -716,7 +721,7 @@ describe("network-ingest — real-path dual-topology probe (B2 fleet transition)
 		);
 		expect(info.srt).toEqual({
 			service_active: true,
-			url: "srt://192.168.1.100:4001",
+			url: "srt://192.168.1.100:4001?streamid=publish:publish/live",
 			gateway: "srt-live-transmit",
 		});
 	});
@@ -730,7 +735,7 @@ describe("network-ingest — real-path dual-topology probe (B2 fleet transition)
 		);
 		expect(info.srt).toEqual({
 			service_active: true,
-			url: "srt://192.168.1.100:4001",
+			url: "srt://192.168.1.100:4001?streamid=publish:publish/live",
 			gateway: "mediamtx",
 		});
 	});
@@ -746,7 +751,7 @@ describe("network-ingest — real-path dual-topology probe (B2 fleet transition)
 		expect(buildGatewayProbe().isActive("srt")).toBe(false);
 		expect(info.srt).toEqual({
 			service_active: false,
-			url: "srt://192.168.1.100:4001",
+			url: "srt://192.168.1.100:4001?streamid=publish:publish/live",
 		});
 	});
 

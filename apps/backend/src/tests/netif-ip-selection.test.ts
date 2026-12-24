@@ -129,7 +129,9 @@ describe("netif IP selection end-to-end (the LAN-ingest bug)", () => {
 		expect(buildRtmpUrl(lanIp ?? "")).toBe(
 			"rtmp://192.168.78.131:1935/publish/live",
 		);
-		expect(buildSrtUrl(lanIp ?? "")).toBe("srt://192.168.78.131:4001");
+		expect(buildSrtUrl(lanIp ?? "")).toBe(
+			"srt://192.168.78.131:4001?streamid=publish:publish/live",
+		);
 	});
 
 	test("without an override it degrades to ifconfig's single (link-local) address", () => {
