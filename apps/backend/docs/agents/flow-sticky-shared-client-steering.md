@@ -260,4 +260,4 @@ installed image or of stop/restore behavior on a board. Full contract and
 hardware gate: [`../../docs/UPLINK_STEERING.md`](../../../../docs/UPLINK_STEERING.md).
 
 
-Runtime client selection uses this same owner; see [runtime policy](../../../../docs/UPLINK_STEERING.md#runtime-client-uplink-policy). Policy exclusion retires owned flows while retaining healthy route support. Priority changes retain flows.
+Runtime client selection uses this same owner; see [runtime policy](../../../../docs/UPLINK_STEERING.md#runtime-client-uplink-policy). Policy exclusion retires owned flows while retaining healthy route support. Priority changes retain flows. So does passing over a cellular uplink that keeps answering with a web page (`answersWithPage`); that happens only while another uplink is selectable.

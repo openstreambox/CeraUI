@@ -26,7 +26,10 @@ import {
 	identityDeadlineExpired,
 	usbNetScanCovers,
 } from "../router-cellular-scan.ts";
-import type { UplinkHealthRecord } from "../uplink-health/model.ts";
+import {
+	answersWithPage,
+	type UplinkHealthRecord,
+} from "../uplink-health/model.ts";
 import { getUplinksMessage } from "../uplink-health/state.ts";
 import type { PreparedSteeringState, UplinkRoutePlan } from "./applier.ts";
 import {
@@ -142,9 +145,21 @@ export async function readDesiredSteeringState(
 	const { candidates: rawCandidates, identityPending } = collected;
 	if (!context.hasAppliedState && identityPending)
 		return { pending: true, netifReady: true, reason: "identity" };
-	const candidates = deps.policy
-		? applySharingPolicy(rawCandidates, deps.policy())
-		: rawCandidates;
+	const policy = deps.policy?.();
+	const steer = (links: readonly UplinkCandidate[]) =>
+		policy ? applySharingPolicy(links, policy) : links;
+	// A modem that only gets its carrier's page takes clients when no other link can.
+	const withoutPages = steer(
+		rawCandidates.map((link) => {
+			const record = health.get(link.uplink.ifname);
+			return record?.kind === "cellular" && answersWithPage(record)
+				? { ...link, uplink: { ...link.uplink, selectable: false, weight: 0 } }
+				: link;
+		}),
+	);
+	const candidates = withoutPages.some(({ uplink }) => uplink.selectable)
+		? withoutPages
+		: steer(rawCandidates);
 	assertNoOverlap(zones, rawCandidates);
 	assertDistinctMarks(rawCandidates);
 	// Every candidate has a planned route, also those the sharing policy leaves out.
