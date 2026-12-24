@@ -59,4 +59,8 @@ The TUN suffix accepts a positive kernel ifindex through ten decimal digits.
 Link health keeps a record for each of the two interfaces. The modem's own one is
 checked over IPv6 while its translation is usable. Without a translation it is
 checked over IPv4, fails, and the modem is redialled. The count of ready links and
-client routing go by the translation's record, so one modem never counts twice.
+client routing go by the translation's record, so one modem never counts twice. An
+interface with IPv6 alone is no ready link and no client uplink, also while the
+translation is withdrawn for a poll. The TUN counts as ready only while its
+translation is usable; for client routing its own IPv4 checks decide, so one failed
+read of the lease does not take the clients' route away.

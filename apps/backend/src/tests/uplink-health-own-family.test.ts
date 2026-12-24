@@ -181,6 +181,61 @@ test("a translated modem's own interface stays out of client routing", async () 
 	expect(isUplinkClientSteeringEligible("clat7")).toBe(true);
 });
 
+test("a translation withdrawn for a moment leaves its modem no second ready link", async () => {
+	getNetworkInterfaces().wwan0 = address({ ipv6: "2001:db8:5::2" });
+	translate();
+	await pass(60_000);
+	expect(getPhoneLinkCounts().ready).toBe(1);
+	// One failed read is enough for this; both records are still up.
+	setClatTranslationsForTest(new Map());
+	expect(getPhoneLinkCounts().ready).toBe(0);
+	expect(isUplinkClientSteeringEligible("wwan0")).toBe(false);
+	// The clients' route goes by the translator's own checks, not by one read.
+	expect(isUplinkClientSteeringEligible("clat7")).toBe(true);
+	translate();
+	expect(getPhoneLinkCounts().ready).toBe(1);
+});
+
+test("a modem left with IPv6 alone is no ready link and no client uplink", async () => {
+	getNetworkInterfaces().wwan0 = address({ ipv6: "2001:db8:5::2" });
+	translate();
+	await pass(60_000);
+	setClatTranslationsForTest(new Map());
+	delete getNetworkInterfaces().clat7;
+	await pass(UPLINK_HEALTH_CONFIG.probeRoundCadenceMs);
+	// Its earlier IPv6 checks still hold the record up.
+	expect(stateOf("wwan0")).toBe("up");
+	expect(getPhoneLinkCounts().ready).toBe(0);
+	expect(isUplinkClientSteeringEligible("wwan0")).toBe(false);
+});
+
+test("a link with IPv4 stays ready and a client uplink through a missed read", async () => {
+	const names = ["eth0", "wlan0", "wwan1"];
+	getNetworkInterfaces().eth0 = address({ ip: "192.0.2.20" });
+	getNetworkInterfaces().wlan0 = address({
+		ip: "192.0.2.21",
+		ipv6: "2001:db8:6::3",
+	});
+	getNetworkInterfaces().wwan1 = address({
+		ip: "192.0.2.22",
+		ipv6: "2001:db8:7::4",
+	});
+	await pass(60_000);
+	const expectAll = () => {
+		expect(getPhoneLinkCounts().ready).toBe(names.length);
+		expect(names.filter(isUplinkClientSteeringEligible)).toEqual(names);
+	};
+	expectAll();
+	// A failed address read keeps IPv4 and loses only the IPv6 address.
+	getNetworkInterfaces().wlan0 = address({ ip: "192.0.2.21" });
+	expectAll();
+	// A name that just appeared has no address yet, or is not listed at all.
+	getNetworkInterfaces().wwan1 = address({});
+	expectAll();
+	delete getNetworkInterfaces().wwan1;
+	expectAll();
+});
+
 const modem = (ifname: string, conn: string): Modem => ({
 	ifname,
 	name: ifname,

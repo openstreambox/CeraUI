@@ -1,4 +1,8 @@
-import { clatTunForParent } from "../clat-translation.ts";
+import {
+	clatTranslationForTun,
+	clatTunForParent,
+	isClatTunName,
+} from "../clat-translation.ts";
 import { onNetdevRetired } from "../netdev-lifetime.ts";
 import { UplinkHealthEngine, type UplinkHealthRecord } from "./model.ts";
 
@@ -15,16 +19,27 @@ export function getUplinksMessage(): readonly UplinkHealthRecord[] {
 	return engine.list();
 }
 
+type Addresses = { readonly ip?: string; readonly ipv6?: string };
+let interfaces: () => Record<string, Addresses | undefined> = () => ({});
+
+/** The runtime hands the interface list in; importing it here would cycle. */
+export function setUplinkInterfaceSource(source: typeof interfaces): void {
+	interfaces = source;
+}
+
 /**
  * A translated modem has two records, its own interface's and its
  * translation's. IPv4 runs over the translation only, so that record speaks for
- * the modem as a client uplink and in the link count.
+ * the modem as a client uplink and in the link count, also in a moment without
+ * a translation. An interface with no address at all is left to its own record.
  */
-const translated = (iface: string): boolean =>
-	clatTunForParent(iface) !== undefined;
+function withoutIpv4(iface: string): boolean {
+	const { ip, ipv6 } = interfaces()[iface] ?? {};
+	return clatTunForParent(iface) !== undefined || (!ip && ipv6 !== undefined);
+}
 
 export function isUplinkClientSteeringEligible(iface: string): boolean {
-	return !translated(iface) && engine.isClientSteeringEligible(iface);
+	return !withoutIpv4(iface) && engine.isClientSteeringEligible(iface);
 }
 
 export function onUplinkHealthChange(
@@ -52,7 +67,9 @@ export function getPhoneLinkCounts() {
 			(link) =>
 				link.state === "up" &&
 				link.staleAt > Date.now() &&
-				!translated(link.iface),
+				!withoutIpv4(link.iface) &&
+				(!isClatTunName(link.iface) ||
+					clatTranslationForTun(link.iface) !== undefined),
 		).length,
 		sending: null,
 	};

@@ -35,6 +35,7 @@ import {
 	getPhoneLinkCounts,
 	getUplinkHealthEngine,
 	notifyUplinkHealthChange,
+	setUplinkInterfaceSource,
 } from "./state.ts";
 
 export const UPLINKS_EVENT = "uplinks" as const;
@@ -164,6 +165,7 @@ export class UplinkHealthRuntime extends UplinkHealthRuntimeCore {
 	}
 }
 
+setUplinkInterfaceSource(getNetworkInterfaces);
 let runtime = new UplinkHealthRuntime();
 let interval: ReturnType<typeof setInterval> | undefined;
 
