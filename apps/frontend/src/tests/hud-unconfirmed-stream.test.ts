@@ -142,7 +142,7 @@ describe("the HUD while the stream state is not confirmed", () => {
 
 	it.each([
 		["a live stream", { is_streaming: true }, "Live"],
-		["a lost connection", { offline: true }, "Offline"],
+		["a lost connection", { offline: true }, "Not connected"],
 		["a connection restart", { connection_restarting: true }, undefined],
 	])("leaves %s to its own badge", (_name, facts, word) => {
 		setLiveStatus({

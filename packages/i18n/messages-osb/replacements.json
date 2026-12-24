@@ -5,6 +5,40 @@
 			"text": "عرض سطح المكتب + عرض الأجهزة المحمولة (5 علامات تبويب، موضوعان لكل منها) + غير متصل (موضوعان) = 22 إجمالي"
 		}
 	},
+	"hud.offline": {
+		"en": {
+			"upstream": "Offline",
+			"text": "Not connected"
+		},
+		"de": {
+			"upstream": "Offline",
+			"text": "Nicht verbunden"
+		},
+		"fr": {
+			"upstream": "Hors ligne",
+			"text": "Non connecté"
+		},
+		"hi": {
+			"upstream": "ऑफलाइन",
+			"text": "कनेक्ट नहीं है"
+		},
+		"ja": {
+			"upstream": "オフライン",
+			"text": "未接続"
+		},
+		"ko": {
+			"upstream": "오프라인",
+			"text": "연결 안 됨"
+		},
+		"pt-BR": {
+			"upstream": "Offline",
+			"text": "Não conectado"
+		},
+		"zh": {
+			"upstream": "离线",
+			"text": "未连接"
+		}
+	},
 	"live.ingest.contribution": {
 		"pt-BR": {
 			"upstream": "Contribuição",

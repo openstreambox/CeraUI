@@ -476,6 +476,7 @@
 	"settings.dialogs.powerOverride": "Dérogation d’urgence (root) : exécutez systemctl stop ceralive puis systemctl reboot. Cela arrête les diffusions, déconnecte les clients et ferme cette interface.",
 	"hud.active": "Actif",
 	"hud.checking": "Vérification",
+	"hud.linksDown": "Liens coupés : {down} sur {total}",
 	"carrying.active": "Actif · trafic client via ce boîtier",
 	"carrying.unknown": "Vérification · trafic client via ce boîtier",
 	"carrying.idle": "Aucun trafic client via ce boîtier",

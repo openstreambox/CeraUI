@@ -8,6 +8,7 @@
  * status-wording node (the consolidated verdict line), never the deleted
  * standalone Status row or the old lifecycle wording in the sheet description.
  */
+import { setLocale } from "@ceraui/i18n/svelte";
 import {
 	fireEvent,
 	render,
@@ -209,7 +210,6 @@ describe("HudBar trigger label in name", () => {
 	it.each([
 		{ visible: "Idle", isStreaming: false, isFullyStale: false },
 		{ visible: "Live", isStreaming: true, isFullyStale: false },
-		{ visible: "Offline", isStreaming: true, isFullyStale: true },
 	])(
 		"names only the visible $visible verdict and distinct health",
 		(lifecycle) => {
@@ -225,8 +225,30 @@ describe("HudBar trigger label in name", () => {
 				}),
 			).toBe(compactStrip().querySelector("button"));
 			expect(screen.getByTestId("stream-health-reason").textContent).toBe(
-				"No frames advancing",
+				"No video reaching your stream",
 			);
+		},
+	);
+
+	it.each([
+		{ health: "healthy", rollup: healthyRollup() },
+		{ health: "degraded", rollup: degradedRollup() },
+	] as const)(
+		"phone lost the box: says only that, never the last known $health stream health",
+		({ health, rollup }) => {
+			state.hud = makeHud({ isStreaming: true, isFullyStale: true });
+			state.health = health;
+			state.rollup = rollup;
+			render(HudBar);
+
+			expect(
+				screen.getByRole("button", {
+					name: "Not connected",
+					description: "Expand details",
+				}),
+			).toBe(compactStrip().querySelector("button"));
+			expect(screen.queryByTestId("stream-health")).toBeNull();
+			expect(screen.queryByTestId("stream-health-reason")).toBeNull();
 		},
 	);
 
@@ -648,7 +670,7 @@ describe("HudBar strip — the health reason is visible at EVERY width", () => {
 		render(HudBar);
 
 		const reason = screen.getByTestId("stream-health-reason");
-		expect(reason.textContent).toContain("No frames advancing");
+		expect(reason.textContent).toContain("No video reaching your stream");
 
 		const classes = classesOf(reason);
 		expect(classes).not.toContain("hidden");
@@ -674,6 +696,79 @@ describe("HudBar strip — the health reason is visible at EVERY width", () => {
 			"Your stream isn't reaching the relay server or receiver.",
 		);
 		expect(reason.getAttribute("title")).toBe(reason.textContent?.trim());
+	});
+
+	// The details are the backend's own sentences (`streaming/health.ts`).
+	it.each([
+		{
+			component: "process",
+			detail: "Streaming process not running",
+			bond: { linkCount: 3, activeLinks: 3 },
+			text: "Encoder-Prozess läuft nicht. Der Stream ist ausgefallen.",
+		},
+		{
+			component: "capture",
+			detail: "All cameras lost — stream on standby",
+			bond: { linkCount: 3, activeLinks: 3 },
+			text: "Kein Video erreicht deinen Stream",
+		},
+		{
+			component: "frames",
+			detail: "No frames advancing",
+			bond: { linkCount: 3, activeLinks: 3 },
+			text: "Kein Video erreicht deinen Stream",
+		},
+		{
+			component: "links",
+			detail: "1 of 3 links down",
+			bond: { linkCount: 3, activeLinks: 2 },
+			text: "1 von 3 Verbindungen weg",
+		},
+		{
+			component: "links",
+			detail: "All 3 links down — no data can be sent",
+			bond: { linkCount: 3, activeLinks: 0 },
+			text: "Alle gebündelten Verbindungen ausgefallen",
+		},
+	])(
+		'says "$detail" in the language of the page, in the bar and in Details',
+		async ({ component, detail, bond, text }) => {
+			setLocale("de");
+			try {
+				state.health = "degraded";
+				state.rollup = {
+					...degradedRollup(),
+					reason: { component, detail },
+					bond,
+				};
+				state.hud = makeHud({ isStreaming: true, bitrateKbps: 4100 });
+				render(HudBar);
+
+				expect(
+					screen.getByTestId("stream-health-reason").textContent?.trim(),
+				).toBe(text);
+				await openSheet();
+				expect(
+					screen.getByTestId("stream-health-reason-detail").textContent?.trim(),
+				).toBe(text);
+			} finally {
+				setLocale("en");
+			}
+		},
+	);
+
+	it("keeps the backend's own sentence for a cause this page does not know", () => {
+		state.health = "degraded";
+		state.rollup = {
+			...degradedRollup(),
+			reason: { component: "other", detail: "Something new went wrong" },
+		};
+		state.hud = makeHud({ isStreaming: true, bitrateKbps: 4100 });
+		render(HudBar);
+
+		expect(screen.getByTestId("stream-health-reason").textContent?.trim()).toBe(
+			"Something new went wrong",
+		);
 	});
 
 	it("stacks it UNDER the badge below `sm` and returns it inline from `sm` up", () => {

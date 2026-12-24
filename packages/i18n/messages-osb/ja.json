@@ -476,6 +476,7 @@
 	"settings.dialogs.powerOverride": "緊急時の解除（root）：systemctl stop ceralive、次に systemctl reboot を実行します。配信が停止し、クライアントが切断され、この画面が閉じます。",
 	"hud.active": "アクティブ",
 	"hud.checking": "確認中",
+	"hud.linksDown": "リンク {total} 本中 {down} 本がダウン",
 	"carrying.active": "アクティブ · このボックス経由のクライアント通信",
 	"carrying.unknown": "確認中 · このボックス経由のクライアント通信",
 	"carrying.idle": "このボックス経由のクライアント通信はありません",

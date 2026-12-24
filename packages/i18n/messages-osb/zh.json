@@ -476,6 +476,7 @@
 	"settings.dialogs.powerOverride": "紧急解除（root）：先运行 systemctl stop ceralive，再运行 systemctl reboot。这会停止直播、断开客户端并关闭此界面。",
 	"hud.active": "活跃",
 	"hud.checking": "检查中",
+	"hud.linksDown": "{total} 条链路中有 {down} 条断开",
 	"carrying.active": "活跃 · 客户端流量通过此设备",
 	"carrying.unknown": "检查中 · 客户端流量通过此设备",
 	"carrying.idle": "没有客户端流量通过此设备",

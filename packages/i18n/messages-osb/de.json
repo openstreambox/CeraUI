@@ -528,6 +528,7 @@
 	"settings.dialogs.powerOverride": "Notfallzugriff (root): systemctl stop ceralive und danach systemctl reboot ausführen. Dies beendet Streams, trennt Clients und schließt diese Oberfläche.",
 	"hud.active": "Aktiv",
 	"hud.checking": "Prüfung",
+	"hud.linksDown": "{down} von {total} Verbindungen weg",
 	"carrying.active": "Aktiv · Client-Verkehr über diese Box",
 	"carrying.unknown": "Prüfung · Client-Verkehr über diese Box",
 	"carrying.idle": "Kein Client-Verkehr über diese Box",

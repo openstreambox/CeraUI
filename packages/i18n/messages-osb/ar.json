@@ -476,6 +476,7 @@
 	"settings.dialogs.powerOverride": "تجاوز الطوارئ (root): شغّل systemctl stop ceralive ثم systemctl reboot. سيوقف هذا البث ويفصل العملاء ويغلق هذه الواجهة.",
 	"hud.active": "نشط",
 	"hud.checking": "جارٍ التحقق",
+	"hud.linksDown": "الروابط المعطّلة: {down} من {total}",
 	"carrying.active": "نشط · حركة العملاء عبر هذا الجهاز",
 	"carrying.unknown": "جارٍ التحقق · حركة العملاء عبر هذا الجهاز",
 	"carrying.idle": "لا توجد حركة عملاء عبر هذا الجهاز",

@@ -1,4 +1,5 @@
 {
+	"hud.offline": "Non connecté",
 	"live.networkIngest.infoBody": "Publiez vers cette adresse depuis une app de streaming ou un encodeur comme OBS. L'appareil reçoit le flux via votre réseau local et l'encode pour la diffusion.",
 	"live.networkIngest.instructions": "Pointez votre app de streaming ou votre encodeur vers cette adresse, puis commencez à publier.",
 	"live.networkIngest.subtitle": "Connectez l’émetteur au réseau correspondant à l’adresse de publication affichée dans CeraUI.",

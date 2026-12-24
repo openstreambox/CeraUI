@@ -338,7 +338,7 @@ for (const condition of STRIP_CONDITIONS) {
 					geometry.reasonPainted,
 					`${condition.name}: the reason is in the DOM but not painted — the retired \`hidden sm:inline\` behaviour`,
 				).toBe(true);
-				expect(geometry.reasonText).toContain("No frames advancing");
+				expect(geometry.reasonText).toContain("No video reaching your stream");
 
 				// ── 2. …on its own line below `sm`, inline from `sm` up ──────────────
 				// Asserted in BOTH directions, so the responsive switch cannot silently
