@@ -55,8 +55,9 @@ routes nor the shared-client steering rules/tables (30000–95535, priority 110)
 are changed. The rules are removed and both table families flushed in `finally`
 on **every** exit, including a partial setup or a throwing job. A transfer error
 or timeout marks only that `(interface, family)` unhealthy for 15 minutes and
-retries the next ranked clear pair, at most three attempts. Non-transfer errors
-propagate without failover. Each APT callback receives exactly one per-invocation
+retries the next ranked clear pair, at most three attempts. Until then the pair
+is used only when no other one is left. Non-transfer errors propagate without
+failover. Each APT callback receives exactly one per-invocation
 `-o Acquire::ForceIPv4=true` or `ForceIPv6=true` option; nothing writes apt
 configuration. The step must await the whole network transfer, not merely start
 a detached process, before the pin is released.

@@ -159,18 +159,25 @@ export function createUpdatePinController(overrides: Partial<PinDeps> = {}) {
 				const eligible = (row: RankedTransport) =>
 					row.healthy &&
 					!attempted.has(key(row.candidate.ifname, row.family)) &&
-					!unhealthyUntil(row.candidate.ifname, row.family) &&
 					(row.candidate.metered === false ||
 						!control.approveMetered ||
 						control.approveMetered(row));
-				const candidate = ranking.ranked.find(eligible);
+				// A pair on hold is the last choice, not a refusal: it may be the
+				// only link, and the notice of a cut install asks for a new press.
+				const next = () =>
+					ranking.ranked.find(
+						(row) =>
+							!unhealthyUntil(row.candidate.ifname, row.family) &&
+							eligible(row),
+					) ?? ranking.ranked.find(eligible);
+				const candidate = next();
 				if (!candidate) break;
 				control.checkCancelled?.();
 				attempted.add(key(candidate.candidate.ifname, candidate.family));
 				// Whether a failure of this transport is the transfer's last word.
 				const last =
 					!control.refreshSelection &&
-					(attempted.size >= MAX_ATTEMPTS || !ranking.ranked.some(eligible));
+					(attempted.size >= MAX_ATTEMPTS || !next());
 				try {
 					return await runPinnedStep({
 						job,
