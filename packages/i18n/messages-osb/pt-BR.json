@@ -331,6 +331,7 @@
 	"notifications.modemHeldOut": "Uma alteração nas configurações de {name} aguarda recuperação. Links excluídos da seleção do conjunto: {links}. Se o modem original estiver disponível, reconecte-o à porta USB original. Entre em contato com o suporte se a recuperação continuar pendente.",
 	"notifications.modemHeldOutUnknown": "Uma alteração nas configurações de um modem aguarda recuperação. Links excluídos da seleção do conjunto: {links}. Se o modem original estiver disponível, reconecte-o à porta USB original. Entre em contato com o suporte se a recuperação continuar pendente.",
 	"notifications.audioSourceSilent": "Não está chegando som da sua fonte de áudio. Sua imagem continua sendo transmitida, e o som volta sozinho quando a fonte voltar.",
+	"notifications.cloudKeyRemoved": "Sem conexão com a nuvem: o equipamento não conseguiu verificar a chave remota e a removeu.",
 	"notifications.streamHealthReceiverUnreachable": "Sua transmissão não está chegando ao servidor relay ou ao receptor.",
 	"notifications.noInternetConnection": "O dispositivo está sem internet no momento. Ele continua procurando uma conexão.",
 	"notifications.noInternetDefault": "A conexão principal do dispositivo está sem internet. Todas as conexões estão sendo verificadas de novo.",

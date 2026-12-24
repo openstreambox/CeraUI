@@ -331,6 +331,7 @@
 	"notifications.modemHeldOut": "Eine Einstellungsänderung an {name} wartet auf Wiederherstellung. Von der Bündelauswahl ausgeschlossene Verbindungen: {links}. Schließen Sie das ursprüngliche Modem wieder am ursprünglichen USB-Anschluss an, falls es verfügbar ist. Wenden Sie sich an den Support, wenn die Wiederherstellung weiter aussteht.",
 	"notifications.modemHeldOutUnknown": "Eine Einstellungsänderung an einem Modem wartet auf Wiederherstellung. Von der Bündelauswahl ausgeschlossene Verbindungen: {links}. Schließen Sie das ursprüngliche Modem wieder am ursprünglichen USB-Anschluss an, falls es verfügbar ist. Wenden Sie sich an den Support, wenn die Wiederherstellung weiter aussteht.",
 	"notifications.audioSourceSilent": "Von deiner Audioquelle kommt kein Ton. Dein Bild wird weiter gestreamt, und der Ton kehrt von selbst zurück, sobald die Quelle wieder da ist.",
+	"notifications.cloudKeyRemoved": "Keine Verbindung zur Cloud: Die Box konnte den Remote-Schlüssel nicht prüfen und hat ihn entfernt.",
 	"notifications.streamHealthReceiverUnreachable": "Dein Stream erreicht den Relay-Server oder Empfänger nicht.",
 	"notifications.noInternetConnection": "Das Gerät hat gerade kein Internet. Es sucht weiter nach einer Verbindung.",
 	"notifications.noInternetDefault": "Die Hauptverbindung des Geräts hat kein Internet. Alle Verbindungen werden neu geprüft.",

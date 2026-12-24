@@ -67,6 +67,9 @@ import { addAuthedSocket } from "../ui/auth.ts";
 import {
 	getNotificationRelayRevision,
 	getNotificationRelaySnapshot,
+	notificationBroadcast,
+	notificationExists,
+	notificationRemove,
 } from "../ui/notifications.ts";
 import { type StatusResponseMessage, sendInitialStatus } from "../ui/status.ts";
 import {
@@ -148,6 +151,8 @@ export function buildAuthEncoderPayload(
 
 /** `status.remote` error code telling clients the device must re-pair (D3). */
 export const REMOTE_REPAIR_STATUS = "repair";
+/** The standing notice of the same event: the key can go with no page open. */
+const KEY_REMOVED_NOTIFICATION = "cloud_key_removed";
 
 /**
  * Whether real PASETO Ed25519 verification is live — the D3 trigger. Mirrors the
@@ -415,6 +420,16 @@ export function forceRepairMigration(reason: RemoteRepairReason): void {
 	);
 	broadcastConfig(config);
 	if (clearedRelays) broadcastMsg("relays", buildRelaysMsg());
+	notificationBroadcast(
+		KEY_REMOVED_NOTIFICATION,
+		"warning",
+		"Not connected to the cloud: the box could not verify the remote key and removed it.",
+		0,
+		true,
+		true,
+		true,
+		"notifications.cloudKeyRemoved",
+	);
 }
 
 function isLoopbackHost(host: string | undefined): boolean {
@@ -669,6 +684,8 @@ export async function setRemoteConfig(params: SetRemoteConfigParams) {
 
 	saveConfig();
 	broadcastConfig(config);
+	if (notificationExists(KEY_REMOVED_NOTIFICATION))
+		notificationRemove(KEY_REMOVED_NOTIFICATION);
 
 	// Detach first, so the replaced socket's late close is not taken for the next one's.
 	const replaced = remoteWs;

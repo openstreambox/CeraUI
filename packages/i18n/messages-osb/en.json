@@ -331,6 +331,7 @@
 	"notifications.modemHeldOut": "A setting change on {name} is pending recovery. Links held from bond selection: {links}. Reconnect the original modem to its original USB port if available. Contact support if recovery is still pending.",
 	"notifications.modemHeldOutUnknown": "A modem setting change is pending recovery. Links held from bond selection: {links}. Reconnect the original modem to its original USB port if available. Contact support if recovery is still pending.",
 	"notifications.audioSourceSilent": "No sound is coming from your audio source. Your picture keeps streaming, and the sound returns by itself when the source is back.",
+	"notifications.cloudKeyRemoved": "Not connected to the cloud: the box could not verify the remote key and removed it.",
 	"notifications.streamHealthReceiverUnreachable": "Your stream isn't reaching the relay server or receiver.",
 	"notifications.noInternetConnection": "The device has no internet right now. It keeps looking for a connection.",
 	"notifications.noInternetDefault": "The device's main connection has no internet. It is checking all connections again.",

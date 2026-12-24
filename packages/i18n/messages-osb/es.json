@@ -331,6 +331,7 @@
 	"notifications.modemHeldOut": "Hay un cambio de configuración de {name} pendiente de recuperación. Enlaces excluidos de la selección del conjunto: {links}. Si tiene el módem original, vuelva a conectarlo a su puerto USB original. Si la recuperación sigue pendiente, contacte con soporte.",
 	"notifications.modemHeldOutUnknown": "Hay un cambio de configuración de un módem pendiente de recuperación. Enlaces excluidos de la selección del conjunto: {links}. Si tiene el módem original, vuelva a conectarlo a su puerto USB original. Si la recuperación sigue pendiente, contacte con soporte.",
 	"notifications.audioSourceSilent": "No llega sonido de tu fuente de audio. Tu imagen se sigue transmitiendo y el sonido vuelve solo cuando la fuente se recupera.",
+	"notifications.cloudKeyRemoved": "Sin conexión con la nube: el equipo no pudo verificar la clave remota y la eliminó.",
 	"notifications.streamHealthReceiverUnreachable": "Tu directo no llega al servidor de retransmisión ni al receptor.",
 	"notifications.noInternetConnection": "El dispositivo no tiene internet ahora mismo. Sigue buscando una conexión.",
 	"notifications.noInternetDefault": "La conexión principal del dispositivo no tiene internet. Se están comprobando de nuevo todas las conexiones.",

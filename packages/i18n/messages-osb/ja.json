@@ -331,6 +331,7 @@
 	"notifications.modemHeldOut": "{name} の設定変更は復旧待ちです。 ボンドの選択から除外されているリンク: {links}。元のモデムがある場合は元の USB ポートに再接続してください。復旧待ちが続く場合はサポートへお問い合わせください。",
 	"notifications.modemHeldOutUnknown": "モデムの設定変更は復旧待ちです。 ボンドの選択から除外されているリンク: {links}。元のモデムがある場合は元の USB ポートに再接続してください。復旧待ちが続く場合はサポートへお問い合わせください。",
 	"notifications.audioSourceSilent": "音声ソースから音が届いていません。映像の配信は続いており、ソースが復旧すると音声は自動的に戻ります。",
+	"notifications.cloudKeyRemoved": "クラウドに接続していません。端末がリモートキーを確認できなかったため、キーを削除しました。",
 	"notifications.streamHealthReceiverUnreachable": "配信がリレーサーバーまたは受信側に届いていません。",
 	"notifications.noInternetConnection": "デバイスは現在インターネットに接続されていません。接続先を探し続けています。",
 	"notifications.noInternetDefault": "デバイスのメイン接続がインターネットにつながっていません。すべての接続を確認し直しています。",
