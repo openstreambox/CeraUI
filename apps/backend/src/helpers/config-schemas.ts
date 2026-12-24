@@ -343,7 +343,6 @@ export const runtimeConfigSchema = z.object({
 	// an in-session lost row is served by the uncapped in-memory session map, not
 	// this list. Additive-optional; defaults `[]` so old configs parse.
 	last_seen_devices: z.array(lastSeenDeviceSchema).optional(),
-	captive_portal_enabled: z.boolean().optional(),
 	autostart: z.boolean().optional(),
 	// Reconnect the stream on its own after every link was lost, for up to
 	// `auto_reconnect_max_s` (stream-reconnect.ts). Absent = on, 120 s.

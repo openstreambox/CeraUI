@@ -316,19 +316,11 @@ describe("transports", () => {
 			local: "10.42.0.1",
 		});
 		const start = mock(async () => ({ phase: "signing_in" }));
-		const procedure = createCaptivePortalProcedure({
-			owner: async () => ({
-				start,
-				status: () => ({ phase: "idle" }),
-				finish: async () => ({ phase: "idle" }),
-				refresh: async () => ({ phase: "idle" }),
-			}),
-			settings: async () => ({
-				getConfig: () => ({ captive_portal_enabled: true }),
-				saveConfig: () => undefined,
-				broadcastConfig: () => undefined,
-			}),
-		});
+		const procedure = createCaptivePortalProcedure(async () => ({
+			start,
+			finish: async () => ({ phase: "idle" }),
+			refresh: async () => ({ phase: "idle" }),
+		}));
 		const context = createContext(captured.ws as unknown as AppWebSocket);
 		await expect(
 			call(
@@ -350,6 +342,7 @@ describe("transports", () => {
 			"venue-incarnation",
 			AP,
 			data.ingressLifetime,
+			undefined,
 		);
 	});
 

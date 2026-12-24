@@ -83,5 +83,6 @@
 	"updateRecovery.probe",
 	"updates.transportProbe",
 	"wifi.iwStationEvents",
-	"wifi.nmcliNew"
+	"wifi.nmcliNew",
+	"wifi.signInProxy"
 ]

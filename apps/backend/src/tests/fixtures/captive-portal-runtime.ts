@@ -1,15 +1,30 @@
 import { expect, mock, spyOn, test } from "bun:test";
 
+import type { SignInProxySettings } from "../../modules/wifi/captive-portal-proxy.ts";
+
 const commands: string[] = [];
 const configs: Array<{ action: string; config: Record<string, unknown> }> = [];
 let failOpen = false;
 let unavailable = false;
 let webAvailable = false;
+// What comes back through the venue's Wi-Fi while the web does not.
+let venueAnswer = "captive_portal";
+let tls = () => "204";
+// What the link's own health reads.
+let linkReason: string | undefined = "captive_portal";
+let page = "";
+let relayAnswers = false;
+let proxyRunning = false;
+let proxyEnds = 0;
+let failProxy = false;
+const proxies: SignInProxySettings[] = [];
 let failSweep = false;
 let failCleanupAfterOpen = false;
 let aps = ["ap0"];
 let routeDev = "ap0";
+let boxAddress = "10.42.0.1";
 const binding = {
+	radio: { profileUuid: "venue-profile" },
 	link: {
 		ifname: "venue0",
 		address: "198.51.100.1",
@@ -74,7 +89,7 @@ const realConnections = {
 mock.module("../../helpers/run.ts", () => ({
 	...realRun,
 	run: async (bin: string, args: string[]) => {
-		if (bin === "curl") return "204";
+		if (bin === "curl") return args.includes("%{redirect_url}") ? page : tls();
 		if (bin === "iw") return "Station 02:00:00:00:00:02 (on ap0)";
 		if (args.includes("neigh")) {
 			duringNeigh?.();
@@ -88,7 +103,7 @@ mock.module("../../helpers/run.ts", () => ({
 			return JSON.stringify([{ ifname: args.at(-1), ifindex: apIfindex }]);
 		duringRoute?.();
 		duringRoute = undefined;
-		return JSON.stringify([{ dev: routeDev }]);
+		return JSON.stringify([{ dev: routeDev, prefsrc: boxAddress }]);
 	},
 	runWithStdin: async (_bin: string, args: string[], stdin: string) => {
 		expect(args[0]).toBe("-I");
@@ -105,6 +120,7 @@ mock.module("../../helpers/run.ts", () => ({
 			throw Error("timeout");
 		}
 		if (action === "sweep" && failSweep) throw Error("cleanup failure");
+		if (action === "relay") return JSON.stringify({ answered: relayAnswers });
 		return "{}";
 	},
 }));
@@ -114,19 +130,22 @@ mock.module("../../mocks/mock-service.ts", () => ({
 }));
 mock.module("../../modules/network/device-bound-probe.ts", () => ({
 	...realProbe,
-	checkConnectivityViaDevice: async () => webAvailable,
+	probeConnectivityViaDevice: async () =>
+		webAvailable ? "reachable" : venueAnswer,
 }));
 mock.module(
 	"../../modules/network/uplink-health/connectivity-target.ts",
 	() => ({
 		...realTarget,
-		createConnectivityTargetResolver: () => async () =>
-			webAvailable ? "192.0.2.1" : undefined,
+		createConnectivityTargetResolver: () => async () => "192.0.2.1",
 	}),
 );
 mock.module("../../modules/network/uplink-health/state.ts", () => ({
 	...realHealth,
-	getUplinkHealthEngine: () => ({ get: () => ({ reason: "captive_portal" }) }),
+	getUplinkHealthEngine: () => ({
+		get: (ifname: string) =>
+			ifname === "venue0" ? { reason: linkReason } : undefined,
+	}),
 }));
 mock.module("../../modules/wifi/captive-portal-readers.ts", () => ({
 	...realReaders,
@@ -140,6 +159,21 @@ mock.module("../../modules/wifi/captive-portal-readers.ts", () => ({
 				? { ok: true, binding }
 				: { ok: false, reason: "binding_changed" },
 	createSystemPortalReaderDeps: () => ({}),
+}));
+mock.module("../../modules/wifi/captive-portal-proxy.ts", () => ({
+	startSignInProxy: async (_helper: string, settings: SignInProxySettings) => {
+		proxies.push(settings);
+		if (failProxy) throw Error("no port");
+		proxyRunning = true;
+		return {
+			port: 4321,
+			running: () => proxyRunning,
+			end: async () => {
+				proxyEnds++;
+				proxyRunning = false;
+			},
+		};
+	},
 }));
 mock.module("../../modules/wifi/wifi-connections.ts", () => ({
 	...realConnections,
@@ -170,6 +204,7 @@ spyOn(defaultHotspotSteeringDeps, "readActivation").mockImplementation(
 const { signInWindow, reconcilePortalWindow } = await import(
 	"../../modules/wifi/captive-portal-runtime.ts"
 );
+const { getConfig } = await import("../../modules/config.ts");
 const { portalHealthProbe } = await import(
 	"../../modules/wifi/captive-portal-health.ts"
 );
@@ -203,7 +238,7 @@ test("a failed open with uncertain retirement retains ownership and converges on
 	failCleanupAfterOpen = true;
 	const status = await signInWindow.start("10.42.0.2", "2", VENUE);
 	expect(status.phase).toBe("cleanup_unknown");
-	expect(status.expiresAt).toBeGreaterThan(Date.now());
+	expect(status.secondsLeft).toBeGreaterThan(590);
 	expect(await portalHealthProbe("venue0", async () => "success")).toBe(
 		"captive_portal",
 	);
@@ -513,3 +548,242 @@ for (const [name, change] of Object.entries({
 		expect(signInWindow.status("10.42.0.16", "ap0").phase).toBe("idle");
 		restore();
 	});
+
+test("the phone gets the venue's own page, and the window its port", async () => {
+	page = "https://portal.example:8443/login?id=1";
+	configs.length = 0;
+	expect(await signInWindow.start("10.42.0.20", "2", VENUE)).toMatchObject({
+		phase: "signing_in",
+		conn: "venue-profile",
+		page,
+	});
+	const opened = () =>
+		configs.find((entry) => entry.action === "open")?.config ?? {};
+	expect(opened().page_port).toBe(8443);
+	await signInWindow.finish("10.42.0.20");
+	// Only a web address is ever handed to a phone as a link.
+	for (const answer of [
+		"",
+		"javascript:alert(1)",
+		"intent://login",
+		"https://",
+	]) {
+		page = answer;
+		configs.length = 0;
+		const open = await signInWindow.start("10.42.0.20", "2", VENUE);
+		expect(open.phase).toBe("signing_in");
+		expect(open.page).toBeUndefined();
+		expect(opened()).not.toHaveProperty("page_port");
+		await signInWindow.finish("10.42.0.20");
+	}
+});
+
+const laptop = "192.168.50.10";
+const startProxy = (via?: string) =>
+	signInWindow.start(laptop, "2", VENUE, via, undefined, "proxy");
+const onCable = () => {
+	routeDev = "eth0";
+	boxAddress = "192.168.50.1";
+	proxies.length = 0;
+	commands.length = 0;
+	proxyEnds = 0;
+};
+
+test("a laptop on the box's cable gets a proxy that leaves through the venue's Wi-Fi", async () => {
+	onCable();
+	page = "https://portal.example/login";
+	const open = await startProxy();
+	expect(proxies).toEqual([
+		{
+			via: "eth0",
+			listen: "192.168.50.1",
+			peer: laptop,
+			wan: "venue0",
+			address: "198.51.100.1",
+			dns: "198.51.100.2",
+			token: expect.stringMatching(/^[a-z0-9]{10}$/),
+			seconds: 600,
+		},
+	]);
+	const password = proxies[0]?.token;
+	expect(open).toMatchObject({
+		phase: "signing_in",
+		conn: "venue-profile",
+		page,
+		proxy: { host: "192.168.50.1", port: 4321, username: "box", password },
+	});
+	expect(signInWindow.status("192.168.50.11")).toEqual({ phase: "idle" });
+	expect(await portalHealthProbe("venue0", async () => "success")).toBe(
+		"captive_portal",
+	);
+	expect((await signInWindow.refresh(laptop)).phase).toBe("signing_in");
+	const done = await signInWindow.finish(laptop);
+	expect(done).toEqual({ phase: "needs_sign_in", conn: "venue-profile" });
+	expect(proxyEnds).toBe(1);
+	expect(await portalHealthProbe("venue0", async () => "success")).toBe(
+		"success",
+	);
+	// The firewall has no part in this path.
+	expect(commands).toEqual([]);
+	// Every sign-in has its own password.
+	await startProxy("eth0");
+	expect(proxies[1]?.token).not.toBe(password);
+	await signInWindow.finish(laptop, "eth0");
+});
+
+test("no proxy listens on the venue's network, on loopback or off the proven path", async () => {
+	onCable();
+	for (const [dev, via] of [
+		["venue0", undefined],
+		["venue0", "venue0"],
+		["lo", undefined],
+		["eth0", "eth1"],
+	] as const) {
+		routeDev = dev;
+		await expect(startProxy(via)).rejects.toThrow("not_on_box_wifi");
+	}
+	routeDev = "eth0";
+	venueToken = "venue-incarnation-2";
+	await expect(startProxy()).rejects.toThrow("wifi_changed");
+	venueToken = VENUE;
+	expect(proxies).toEqual([]);
+	failProxy = true;
+	await expect(startProxy()).rejects.toThrow("no port");
+	failProxy = false;
+	expect(signInWindow.status(laptop).phase).toBe("idle");
+	expect(await portalHealthProbe("venue0", async () => "success")).toBe(
+		"success",
+	);
+});
+
+test("where no window can start, a device is told whether a proxy could", async () => {
+	onCable();
+	for (const [dev, via, refusal] of [
+		["eth0", undefined, "proxy_only"],
+		["eth0", "eth0", "proxy_only"],
+		["eth0", "eth1", "not_on_box_wifi"],
+		["venue0", undefined, "not_on_box_wifi"],
+		["lo", undefined, "not_on_box_wifi"],
+		["lo", "lo", "not_on_box_wifi"],
+	] as const) {
+		routeDev = dev;
+		await expect(
+			signInWindow.start(laptop, "2", VENUE, via, via && accepted()),
+		).rejects.toThrow(refusal);
+	}
+	expect(commands).toEqual([]);
+	expect(proxies).toEqual([]);
+});
+
+test("only an answer from the venue's page counts as still signed out", async () => {
+	onCable();
+	const outcome = async () => {
+		await startProxy();
+		return (await signInWindow.finish(laptop)).phase;
+	};
+	expect(await outcome()).toBe("needs_sign_in");
+	venueAnswer = "unreachable";
+	expect(await outcome()).toBe("unconfirmed");
+	venueAnswer = "captive_portal";
+	webAvailable = true;
+	expect(await outcome()).toBe("web_available");
+	for (const answer of [
+		() => "302",
+		() => {
+			throw Error("SSL certificate problem");
+		},
+	]) {
+		tls = answer;
+		expect(await outcome()).toBe("unconfirmed");
+	}
+	tls = () => "204";
+	webAvailable = false;
+});
+
+test("a success is forgotten once the same link asks for a sign-in again", async () => {
+	onCable();
+	let now = Math.ceil(performance.now());
+	const clock = spyOn(performance, "now").mockImplementation(() => now);
+	webAvailable = true;
+	await startProxy();
+	expect((await signInWindow.finish(laptop)).phase).toBe("web_available");
+	now += 15_000;
+	linkReason = undefined;
+	expect(signInWindow.status(laptop).phase).toBe("web_available");
+	linkReason = "captive_portal";
+	expect(signInWindow.status(laptop)).toEqual({ phase: "idle" });
+	webAvailable = false;
+	clock.mockRestore();
+});
+
+test("a proxy sign-in ends with its helper or with the venue's Wi-Fi", async () => {
+	onCable();
+	await startProxy();
+	proxyRunning = false;
+	expect((await signInWindow.refresh(laptop)).phase).toBe("needs_sign_in");
+	await startProxy();
+	venueToken = "venue-incarnation-2";
+	// Nothing was asked through another Wi-Fi than the chosen one.
+	expect((await signInWindow.refresh(laptop)).phase).toBe("unconfirmed");
+	expect(proxyRunning).toBe(false);
+	venueToken = VENUE;
+});
+
+test("a sign-in that got through ends by itself and asks the stream's relay", async () => {
+	onCable();
+	const receiver = { srtla_port: 5000, srt_streamid: "live" };
+	// Whole milliseconds, so that adding and subtracting them stays exact.
+	let now = Math.ceil(performance.now());
+	const clock = spyOn(performance, "now").mockImplementation(() => now);
+	const signIn = async () => {
+		configs.length = 0;
+		webAvailable = false;
+		await startProxy();
+		expect((await signInWindow.refresh(laptop)).phase).toBe("signing_in");
+		webAvailable = true;
+		expect((await signInWindow.refresh(laptop)).phase).toBe("signing_in");
+		now += 4000;
+		return signInWindow.refresh(laptop);
+	};
+	Object.assign(getConfig(), receiver, { srtla_addr: "203.0.113.20" });
+	for (const answers of [false, true]) {
+		relayAnswers = answers;
+		expect(await signIn()).toEqual({
+			phase: "web_available",
+			conn: "venue-profile",
+			relay: answers,
+		});
+		expect(configs).toEqual([
+			{
+				action: "relay",
+				config: {
+					wan: "venue0",
+					address: "198.51.100.1",
+					relay: "203.0.113.20",
+					port: 5000,
+				},
+			},
+		]);
+	}
+	// A receiver at home and one that is not SRTLA say nothing about the venue.
+	for (const settings of [
+		{ srtla_addr: "192.168.1.5" },
+		{ srtla_addr: "203.0.113.20", relay_protocol: "rist" as const },
+	]) {
+		Object.assign(getConfig(), settings);
+		expect(await signIn()).toEqual({
+			phase: "web_available",
+			conn: "venue-profile",
+		});
+		expect(configs).toEqual([]);
+	}
+	for (const field of [
+		"srtla_addr",
+		"srtla_port",
+		"srt_streamid",
+		"relay_protocol",
+	] as const)
+		delete getConfig()[field];
+	webAvailable = false;
+	clock.mockRestore();
+});

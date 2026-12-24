@@ -31,6 +31,7 @@ import {
 	type DeviceBoundProbeDeps,
 	PROBE_STATUS_MARKER,
 	parseCurlProbeResponse,
+	probeConnectivityViaDevice,
 } from "../modules/network/device-bound-probe.ts";
 import {
 	NETIF_ERR_DUPIPV4,
@@ -155,6 +156,22 @@ describe("checkConnectivityViaDevice", () => {
 		expect(await checkConnectivityViaDevice("1.2.3.4", "eth1", bodied)).toBe(
 			false,
 		);
+	});
+
+	test("a gateway's own error page is an outage, not a sign-in page", async () => {
+		for (const [code, verdict] of [
+			[500, "unreachable"],
+			[502, "unreachable"],
+			[503, "unreachable"],
+			[504, "unreachable"],
+			[511, "captive_portal"],
+			[200, "captive_portal"],
+		] as const) {
+			const page = deps(`<html>a page</html>${PROBE_STATUS_MARKER}${code}`);
+			expect(await probeConnectivityViaDevice("1.2.3.4", "eth1", page)).toBe(
+				verdict,
+			);
+		}
 	});
 
 	test("a missing or hung curl resolves false, never throws", async () => {

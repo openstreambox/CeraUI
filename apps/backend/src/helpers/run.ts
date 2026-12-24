@@ -411,7 +411,7 @@ export async function runWithStdin(
 			args.length === 3 &&
 			args[0] === "-I" &&
 			args[1] === resolve("captive-portal-window.py") &&
-			["open", "close", "sweep"].includes(args[2] ?? "")
+			["open", "close", "sweep", "relay"].includes(args[2] ?? "")
 		)
 	) {
 		throw Object.assign(new Error(`binary not allowlisted: ${bin}`), {

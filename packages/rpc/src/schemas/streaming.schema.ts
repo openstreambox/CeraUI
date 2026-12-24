@@ -1064,7 +1064,6 @@ export const configMessageSchema = z.object({
 	pipeline: z.string().optional(),
 	srt_latency: z.number().optional(),
 	bitrate_overlay: z.boolean().optional(),
-	captive_portal_enabled: z.boolean().optional(),
 	autostart: z.boolean().optional(),
 	// Reconnect after every link was lost; absent = on, 120 s.
 	auto_reconnect: z.boolean().optional(),

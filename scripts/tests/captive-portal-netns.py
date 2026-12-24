@@ -263,6 +263,10 @@ for s in sockets:s.close()
     assert 'healthy' in request(phone)
     baseline = run('ip','route','show','table','main')
     p.open_window({**c, 'seconds': 60})
+    # What stands in the hotel's own net is reached directly, everything else through its gateway.
+    towards = lambda host: run('ip','route','get',host,'from',c['phone'],'iif',c['ap'],'mark',p.MARK)
+    assert ' dev wan1 ' in towards('198.51.100.9') and ' via ' not in towards('198.51.100.9')
+    assert ' via 198.51.100.2 dev wan1 ' in towards('203.0.113.10')
     # A v6-preferring phone receives a prompt failure and retries over v4.
     failures = []
     for label, probe in [('local IPv6 DNS', lambda: local_dns6('reject')),

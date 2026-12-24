@@ -46,7 +46,6 @@ export const LOGGABLE_CONFIG_FIELDS: ReadonlySet<keyof RuntimeConfig> = new Set<
 	"failover_rate_policy",
 	"input_mode",
 	"previewEncode",
-	"captive_portal_enabled",
 	"autostart",
 	"remote_provider",
 	"detectionMethod",

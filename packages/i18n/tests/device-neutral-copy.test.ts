@@ -65,7 +65,6 @@ function homeCopy(locale: Locale): [string, string][] {
 // family must stay non-empty so a rename cannot silently drop it from the check.
 const DEVICE_FAMILIES: readonly string[] = [
 	"network.portal.",
-	"settings.portal.",
 	"live.networkIngest.",
 	"settings.networkIngest.",
 	"settings.dialogs.sources.",
@@ -78,14 +77,13 @@ const DEVICE_FAMILIES: readonly string[] = [
 // Keys this rewording touched, so renaming one of them fails here instead of
 // slipping out of its family unnoticed.
 const REWORDED_KEYS: readonly string[] = [
-	"network.portal.intro",
+	"network.portal.needed",
+	"network.portal.neededOffline",
 	"network.portal.waiting",
-	"network.portal.duration",
 	"network.portal.closing",
 	"network.portal.closed",
 	"network.portal.busy_other_phone",
 	"network.portal.privacyHint",
-	"settings.portal.experimentalDescription",
 	"live.networkIngest.infoBody",
 	"live.networkIngest.instructions",
 	"live.networkIngest.subtitle",
@@ -214,14 +212,6 @@ describe("Home copy on a box without an encoder", () => {
 
 describe("Copy about the reader's or the sender's device", () => {
 	for (const locale of ALL_LOCALES) {
-		it(`${locale} quotes the hotel sign-in button exactly in the sign-in intro`, () => {
-			const catalog = readCatalog(locale);
-			const label = normalize(catalog["network.portal.open"] as string);
-			const intro = normalize(catalog["network.portal.intro"] as string);
-			const pairs = QUOTE_PAIRS.filter(([open, close]) => intro.includes(`${open}${label}${close}`));
-			expect(pairs.length).toBe(1);
-		});
-
 		it(`${locale} still has every reworded key, free of phone and viewer words`, () => {
 			const catalog = readCatalog(locale);
 			const missing = REWORDED_KEYS.filter((key) => typeof catalog[key] !== "string");
@@ -264,10 +254,10 @@ describe("English Home and sign-in copy makes no promise about the stream", () =
 		expect(REASSURANCE.test("Restarting the box usually fixes it.")).toBe(false);
 	});
 
-	it("has none in live.phone.*, network.portal.* or the sign-in setting", () => {
+	it("has none in live.phone.* or network.portal.*", () => {
 		const offenders = copyWhere(
 			"en",
-			(key) => key.startsWith("live.phone.") || key.startsWith("network.portal.") || key.startsWith("settings.portal."),
+			(key) => key.startsWith("live.phone.") || key.startsWith("network.portal."),
 		)
 			.filter(([, value]) => REASSURANCE.test(value))
 			.map(([key]) => key);

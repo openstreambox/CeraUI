@@ -1,6 +1,11 @@
 import { describe, expect, test } from 'bun:test';
 
-import { hotspotConfigSchema, portalWindowStatusSchema, wifiNewInputSchema } from './wifi.schema';
+import {
+	hotspotConfigSchema,
+	portalWindowInputSchema,
+	portalWindowStatusSchema,
+	wifiNewInputSchema,
+} from './wifi.schema';
 
 describe('Wi-Fi join BSSID input', () => {
 	const open = { device: '0', ssid: 'Guest', password: '', security: '' };
@@ -94,12 +99,49 @@ describe('hotspot security offering output', () => {
 
 describe('portal expiry status', () => {
 	test('preserves an uncertain window expiry across the wire', () => {
-		const status = { phase: 'cleanup_unknown', expiresAt: 1800000000000 };
+		const status = { phase: 'cleanup_unknown', secondsLeft: 540 };
 		expect(portalWindowStatusSchema.parse(status)).toEqual(status);
 	});
 	test('accepts old statuses without expiry and rejects invalid expiry', () => {
-		expect(portalWindowStatusSchema.parse({ phase: 'idle' })).toEqual({ phase: 'idle' });
-		expect(portalWindowStatusSchema.safeParse({ phase: 'signing_in', expiresAt: -1 }).success).toBe(
+		for (const phase of ['idle', 'unconfirmed'])
+			expect(portalWindowStatusSchema.parse({ phase })).toEqual({ phase });
+		expect(
+			portalWindowStatusSchema.safeParse({ phase: 'signing_in', secondsLeft: -1 }).success,
+		).toBe(false);
+	});
+});
+
+describe('venue sign-in on the wire', () => {
+	const proxy = { host: '10.42.0.1', port: 41234, username: 'box', password: 'k3mq7w9xtz' };
+
+	test('a running sign-in names its Wi-Fi, page and proxy', () => {
+		const status = {
+			phase: 'signing_in',
+			conn: 'venue-profile',
+			page: 'https://portal.hotel.test:8443/?id=1',
+			proxy,
+			secondsLeft: 600,
+		};
+		expect(portalWindowStatusSchema.parse(status)).toEqual(status);
+	});
+
+	test.each([0, 65536, 8080.5])('refuses a proxy on port %p', (port) => {
+		const status = { phase: 'signing_in', proxy: { ...proxy, port } };
+		expect(portalWindowStatusSchema.safeParse(status).success).toBe(false);
+	});
+
+	test('carries what the relay said, and nothing when it was not asked', () => {
+		expect(portalWindowStatusSchema.parse({ phase: 'web_available', relay: false }).relay).toBe(
+			false,
+		);
+		expect(portalWindowStatusSchema.parse({ phase: 'web_available' })).not.toHaveProperty('relay');
+	});
+
+	test('a start may ask for the proxy; the old switch is no action any more', () => {
+		const start = { action: 'start', radio: 2, incarnation: 'venue-2', path: 'proxy' };
+		expect(portalWindowInputSchema.parse(start)).toEqual(start);
+		expect(portalWindowInputSchema.safeParse({ ...start, path: 'tunnel' }).success).toBe(false);
+		expect(portalWindowInputSchema.safeParse({ action: 'configure', enabled: true }).success).toBe(
 			false,
 		);
 	});

@@ -7,4 +7,4 @@ test("the captive portal runtime scenarios pass in a fresh backend process", asy
 		new URL("./fixtures/captive-portal-runtime.ts", import.meta.url),
 	);
 	expect(code, stderr).toBe(0);
-});
+}, 15_000);

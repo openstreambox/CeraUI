@@ -165,6 +165,9 @@ export async function probeConnectivityViaDevice(
 		);
 		const { code, body } = parseCurlProbeResponse(result.stdout);
 		if (code === CONNECTIVITY_CHECK_CODE && body === "") return "reachable";
+		// A gateway that is down answers with an error page of its own. Of the
+		// server errors only 511 asks for a sign-in (RFC 6585).
+		if (code >= 500 && code !== 511) return "unreachable";
 		if ((code >= 300 && code < 400) || body.length > 0) return "captive_portal";
 		return "unreachable";
 	} catch (err) {

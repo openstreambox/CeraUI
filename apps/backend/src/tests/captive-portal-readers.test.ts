@@ -47,9 +47,6 @@ const {
 	createSystemPortalReaderDeps,
 	PORTAL_READER_LIMITS: LIMITS,
 } = await import("../modules/wifi/captive-portal-readers.ts");
-const { createCaptivePortalSession } = await import(
-	"../modules/wifi/captive-portal-session.ts"
-);
 const { addWifiInterface } = await import(
 	"../modules/wifi/wifi-connections.ts"
 );
@@ -415,28 +412,6 @@ describe("explicit bounded system binding reader", () => {
 			ok: false,
 			reason: "identity_unavailable",
 		});
-	});
-	test("adapter completion requires independent portal verification", async () => {
-		const f = fixture();
-		const broker = {
-			open: mock(async () => "portal-completed" as const),
-			stop: mock(async () => true),
-		};
-		const gate = createCaptivePortalSession({
-			capture: f.capture,
-			now: f.deps.now,
-			ttlMs: 1000,
-			armExpiry: () => () => undefined,
-			broker,
-		});
-		const owner = {};
-		expect((await gate.prepare(owner)).phase).toBe("prepared");
-		expect(await gate.dispatch(owner)).toEqual({
-			phase: "verification-required",
-		});
-		expect(broker.open).toHaveBeenCalledTimes(1);
-		expect(f.buses.length).toBeGreaterThan(1);
-		for (const bus of f.buses) expect(bus.disconnect).toHaveBeenCalledTimes(1);
 	});
 	test("overlapping radios remain separate despite identical source/gateway/profile", async () => {
 		const a = fixture(1),

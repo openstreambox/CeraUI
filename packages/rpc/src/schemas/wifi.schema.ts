@@ -688,27 +688,46 @@ export const wifiMessageSchema = z.object({
 });
 export type WifiMessage = z.infer<typeof wifiMessageSchema>;
 
-/** Optional expiry keeps older clients and idle responses compatible. */
+/** Everything beside the phase is told only to the device that is signing in. */
 export const portalWindowStatusSchema = z.object({
 	phase: z.enum([
 		'idle',
 		'signing_in',
 		'checking',
 		'web_available',
+		// Only when the venue's page answered; `unconfirmed` when nothing did.
 		'needs_sign_in',
+		'unconfirmed',
 		'cleanup_unknown',
 	]),
-	expiresAt: z.number().int().nonnegative().optional(),
+	// Time left: a box that is not online yet may not know the time of day.
+	secondsLeft: z.number().int().nonnegative().optional(),
+	// The saved Wi-Fi this is about: the row's `conn`.
+	conn: z.string().optional(),
+	// The venue's own page. It can carry the venue's tokens, so it is never logged.
+	page: z.string().optional(),
+	// For an app or browser that can be told to use a proxy.
+	proxy: z
+		.object({
+			host: z.string(),
+			port: z.number().int().min(1).max(65535),
+			username: z.string(),
+			password: z.string(),
+		})
+		.optional(),
+	// Whether the stream's relay answered through the link; absent when unknown.
+	relay: z.boolean().optional(),
 });
 export type PortalWindowStatus = z.infer<typeof portalWindowStatusSchema>;
 
 export const portalWindowInputSchema = z.object({
-	action: z.enum(['start', 'finish', 'status', 'configure']),
+	action: z.enum(['start', 'finish', 'status']),
 	radio: z.number().int().nonnegative().optional(),
 	// The venue row's published `incarnation` when it was chosen. A start
 	// requires it; a rotated or missing publication refuses instead of binding
 	// whatever radio now holds the numeric id.
 	incarnation: wifiIncarnationSchema.optional(),
-	enabled: z.boolean().optional(),
+	// How this device reaches the venue's page; a phone browser needs `window`.
+	path: z.enum(['window', 'proxy']).optional(),
 });
 export type PortalWindowInput = z.infer<typeof portalWindowInputSchema>;

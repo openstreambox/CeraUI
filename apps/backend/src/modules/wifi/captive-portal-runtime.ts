@@ -1,18 +1,27 @@
 import { isIPv4 } from "node:net";
 import { resolve } from "node:path";
+import { isLocalIp } from "../../helpers/ip-addresses.ts";
 import { run, runWithStdin } from "../../helpers/run.ts";
 import { shouldUseMocks } from "../../mocks/mock-service.ts";
-import { checkConnectivityViaDevice } from "../network/device-bound-probe.ts";
+import { getConfig } from "../config.ts";
+import { probeConnectivityViaDevice } from "../network/device-bound-probe.ts";
+import { dnsCacheResolve } from "../network/dns.ts";
 import { sameNmProfileActivation } from "../network/network-manager-profile-instance.ts";
 import { createConnectivityTargetResolver } from "../network/uplink-health/connectivity-target.ts";
 import { getUplinkHealthEngine } from "../network/uplink-health/state.ts";
+import { getRelays } from "../remote/remote-relays.ts";
+import { resolveStreamEndpoint } from "../streaming/transport/resolve-endpoint.ts";
 import { holdPortalInterface } from "./captive-portal-health.ts";
+import { type SignInProxy, startSignInProxy } from "./captive-portal-proxy.ts";
 import {
 	captureWifiPortalBindingFromSystem,
 	createSystemPortalReaderDeps,
 } from "./captive-portal-readers.ts";
 import type { PortalBinding } from "./captive-portal-session.ts";
-import { createSignInWindow } from "./captive-portal-window.ts";
+import {
+	createSignInWindow,
+	type SignInOffer,
+} from "./captive-portal-window.ts";
 import { getWifiInterfacesByMacAddress } from "./wifi-connections.ts";
 import {
 	captureHotspotSteeringFence,
@@ -37,8 +46,11 @@ interface RouteConfig {
 	gateway: string;
 	dns: string;
 	seconds: number;
+	/** The port of the venue's page, when its redirect named one of its own. */
+	page_port?: number;
 }
 let config: RouteConfig | undefined;
+let proxy: SignInProxy | undefined;
 let binding: PortalBinding | undefined;
 let closedBinding: PortalBinding | undefined;
 let needsSweep = false;
@@ -142,26 +154,45 @@ async function captureApPin(ifname: unknown): Promise<ApPin | undefined> {
 	const pin = { ifname, ifindex, uuid, fence, witness };
 	return (await apPinHolds(pin)) ? pin : undefined;
 }
-/** The interface the kernel routes back to the phone through. */
-async function routeDev(peer: string): Promise<unknown> {
-	return JSON.parse(
+/** The interface the kernel routes back to the device through, and the box's address there. */
+async function routeTo(
+	peer: string,
+): Promise<{ dev?: unknown; prefsrc?: unknown }> {
+	const routes = JSON.parse(
 		await run("ip", ["-j", "-4", "route", "get", peer], {
 			timeout: 2000,
 			maxBuffer: 8192,
 		}),
-	)[0]?.dev;
+	);
+	return routes[0] ?? {};
+}
+/** Binds the sign-in to the exact venue association the person chose. */
+async function captureVenue(
+	id: number,
+	incarnation: string,
+): Promise<PortalBinding> {
+	radioId = id;
+	radioIncarnation = incarnation;
+	const captured = await capture();
+	if (!captured.ok)
+		throw Error(
+			captured.reason === "binding_changed"
+				? "wifi_changed"
+				: "identity_unavailable",
+		);
+	return captured.binding;
+}
+async function venueHolds(
+	expected: PortalBinding | undefined,
+): Promise<boolean> {
+	if (!expected) return false;
+	const now = await capture();
+	return now.ok && JSON.stringify(now.binding) === JSON.stringify(expected);
 }
 /** Fresh observations of both ends; names the end that no longer holds. */
 async function changedEnd(pin: ApPin): Promise<"ap" | "station" | undefined> {
 	if (!(await apPinHolds(pin))) return "ap";
-	const expected = binding;
-	const now = await capture();
-	if (
-		!expected ||
-		!now.ok ||
-		JSON.stringify(now.binding) !== JSON.stringify(expected)
-	)
-		return "station";
+	if (!(await venueHolds(binding))) return "station";
 	return (await apPinHolds(pin)) ? undefined : "ap";
 }
 async function requireBothEnds(pin: ApPin): Promise<void> {
@@ -182,6 +213,109 @@ const effect = async (action: "open" | "close" | "sweep") => {
 	);
 };
 
+/** Whether the link's own health reads a sign-in page there. */
+const readsCaptive = (ifname: string) =>
+	getUplinkHealthEngine().get(ifname)?.reason === "captive_portal";
+/** Asks the check page through exactly this interface, and says which address that was. */
+async function askWeb(ifname: string) {
+	const address = await target();
+	if (!address || !isIPv4(address)) return undefined;
+	return {
+		address,
+		answer: await probeConnectivityViaDevice(address, ifname),
+	};
+}
+/** The page the venue redirects to, when its answer names one. Never logged. */
+async function venuePage(ifname: string): Promise<string | undefined> {
+	const address = await target();
+	if (!address || !isIPv4(address)) return undefined;
+	const page = await run(
+		"curl",
+		[
+			"-q",
+			"--noproxy",
+			"*",
+			"--silent",
+			"--output",
+			"/dev/null",
+			"--interface",
+			`if!${ifname}`,
+			"--max-time",
+			"5",
+			"--resolve",
+			`www.gstatic.com:80:${address}`,
+			"--write-out",
+			"%{redirect_url}",
+			"http://www.gstatic.com/generate_204",
+		],
+		{ timeout: 6000, maxBuffer: 8192 },
+	).catch(() => "");
+	return /^https?:\/\//i.test(page) && URL.canParse(page) ? page : undefined;
+}
+/** Letters and digits without lookalikes: somebody may have to type it. */
+const signInPassword = () =>
+	Array.from(
+		crypto.getRandomValues(new Uint8Array(10)),
+		(byte) => "abcdefghijkmnpqrstuvwxyz23456789"[byte & 31],
+	).join("");
+/**
+ * Where a proxy for this device can listen: on the address where it already
+ * reaches the box, never on the venue's own network and never on loopback.
+ */
+async function proxyListener(
+	peer: string,
+	wan: string,
+	via: string | undefined,
+): Promise<{ via: string; listen: string } | undefined> {
+	const { dev, prefsrc } = await routeTo(peer);
+	return typeof dev === "string" &&
+		typeof prefsrc === "string" &&
+		dev !== "lo" &&
+		dev !== wan &&
+		(via === undefined || dev === via)
+		? { via: dev, listen: prefsrc }
+		: undefined;
+}
+async function openProxy(
+	peer: string,
+	id: number,
+	incarnation: string,
+	via: string | undefined,
+): Promise<SignInOffer> {
+	const venue = await captureVenue(id, incarnation);
+	const { ifname: wan, address, gateway, dnsServers } = venue.link;
+	const listener = await proxyListener(peer, wan, via);
+	if (!listener) throw Error("not_on_box_wifi");
+	const page = await venuePage(wan);
+	const password = signInPassword();
+	binding = venue;
+	proxy = await startSignInProxy(helper, {
+		...listener,
+		peer,
+		wan,
+		address,
+		dns: dnsServers[0] ?? gateway,
+		token: password,
+		seconds: 600,
+	});
+	const release = holdPortalInterface(wan);
+	const deadline = setTimeout(release, 600000);
+	releaseHealth = () => {
+		clearTimeout(deadline);
+		release();
+	};
+	return {
+		conn: venue.radio.profileUuid,
+		page,
+		proxy: {
+			host: listener.listen,
+			port: proxy.port,
+			username: "box",
+			password,
+		},
+	};
+}
+
 let reconciliation: Promise<void> | undefined;
 export async function reconcilePortalWindow() {
 	if (shouldUseMocks()) return;
@@ -194,62 +328,56 @@ export async function reconcilePortalWindow() {
 }
 
 export const signInWindow = createSignInWindow({
-	async open(peer, radio, incarnation, via, viaLifetime) {
+	async open(peer, radio, incarnation, via, viaLifetime, path) {
 		closedBinding = undefined;
 		if (shouldUseMocks()) throw Error("not_on_box_wifi");
 		if (!isIPv4(peer)) throw Error("ipv4_required");
-		// Behind the front door the phone's arrival interface is proven; it must
-		// be the hotspot AP itself, not just any link where this address routes.
-		if (via !== undefined && !hotspotRowFor(via))
-			throw Error("not_on_box_wifi");
 		const candidate = Object.values(getWifiInterfacesByMacAddress()).find(
 			(r) => r.id === Number(radio),
 		);
 		if (candidate?.activeMode !== "infrastructure")
 			throw Error("wifi_unavailable");
-		if (
-			getUplinkHealthEngine().get(candidate.ifname)?.reason !== "captive_portal"
-		)
-			throw Error("not_captive");
+		if (!readsCaptive(candidate.ifname)) throw Error("not_captive");
+		if (path === "proxy")
+			return openProxy(peer, candidate.id, incarnation, via);
 		// The arrival interface (proven by the front door, else the route back
 		// to the phone) says which AP. Its lifetime is pinned now, before any
 		// cleanup or capture, and only that pin is used from here on. A proven
 		// interface is pinned before the first route read and must still be the
 		// lifetime the front door's evidence was accepted on.
-		let pin: ApPin | undefined;
-		if (via !== undefined) {
-			pin = await captureApPin(via);
-			if (
-				!pin ||
-				viaLifetime?.ifindex === undefined ||
-				viaLifetime.incarnation === undefined ||
-				pin.ifindex !== viaLifetime.ifindex ||
-				pin.fence.incarnation !== viaLifetime.incarnation ||
-				(await routeDev(peer)) !== via ||
-				!(await apPinHolds(pin))
-			)
-				throw Error("not_on_box_wifi");
-		} else pin = await captureApPin(await routeDev(peer));
-		if (!pin) throw Error("not_on_box_wifi");
+		const arrival = via ?? (await routeTo(peer)).dev;
+		// A window starts at the box's own hotspot, not at just any link where
+		// this address routes. On another one, such as the cable, a proxy can do.
+		if (!hotspotRowFor(arrival))
+			throw Error(
+				(await proxyListener(peer, candidate.ifname, via))
+					? "proxy_only"
+					: "not_on_box_wifi",
+			);
+		const pin = await captureApPin(arrival);
+		if (
+			!pin ||
+			(via !== undefined &&
+				(viaLifetime?.ifindex === undefined ||
+					viaLifetime.incarnation === undefined ||
+					pin.ifindex !== viaLifetime.ifindex ||
+					pin.fence.incarnation !== viaLifetime.incarnation ||
+					(await routeTo(peer)).dev !== via ||
+					!(await apPinHolds(pin))))
+		)
+			throw Error("not_on_box_wifi");
 		try {
 			await reconcilePortalWindow();
 			await effect("sweep");
 		} catch {
 			throw Error("cleanup_required");
 		}
-		radioId = candidate.id;
-		radioIncarnation = incarnation;
-		const captured = await capture();
-		if (!captured.ok)
-			throw Error(
-				captured.reason === "binding_changed"
-					? "wifi_changed"
-					: "identity_unavailable",
-			);
-		binding = captured.binding;
+		binding = await captureVenue(candidate.id, incarnation);
+		const page = await venuePage(binding.link.ifname);
 		// Association evidence, bracketed by fresh observations of both ends.
 		await requireBothEnds(pin);
-		if ((await routeDev(peer)) !== pin.ifname) throw Error("not_on_box_wifi");
+		if ((await routeTo(peer)).dev !== pin.ifname)
+			throw Error("not_on_box_wifi");
 		const neighbors = JSON.parse(
 			await run(
 				"ip",
@@ -281,6 +409,7 @@ export const signInWindow = createSignInWindow({
 			gateway: binding.link.gateway,
 			dns: binding.link.dnsServers[0] ?? binding.link.gateway,
 			seconds: 600,
+			...(page ? { page_port: Number(new URL(page).port) || 443 } : {}),
 		};
 		// The installation is bracketed the same way: before the helper runs and
 		// after it returns. A failure here closes the installed window.
@@ -300,36 +429,73 @@ export const signInWindow = createSignInWindow({
 			deadline = setTimeout(release, 600000);
 		}
 		await requireBothEnds(pin);
+		return { conn: binding.radio.profileUuid, page };
 	},
 	async close() {
+		await proxy?.end();
 		await effect(needsSweep ? "sweep" : "close");
 		needsSweep = false;
-		closedBinding = config ? binding : undefined;
+		closedBinding = config || proxy ? binding : undefined;
 		config = undefined;
+		proxy = undefined;
 		binding = undefined;
 		apPin = undefined;
 		releaseHealth();
 	},
 	/** Both ends: the venue radio's exact identity and the phone's AP lifetime. */
 	async unchanged() {
+		// A proxy has no AP end: it listens on one interface for one device.
+		if (proxy) return proxy.running() && (await venueHolds(binding));
 		const pin = apPin;
 		if (!pin) return false;
 		return (await changedEnd(pin)) === undefined && apPin === pin;
 	},
+	async letIn() {
+		return (
+			binding !== undefined &&
+			(await askWeb(binding.link.ifname))?.answer === "reachable"
+		);
+	},
+	captive() {
+		return (
+			closedBinding !== undefined && readsCaptive(closedBinding.link.ifname)
+		);
+	},
+	async relay() {
+		const link = closedBinding?.link;
+		const settings = getConfig();
+		// Only an SRTLA receiver answers a stranger without setting anything up.
+		if (!link || (settings.relay_protocol ?? "srtla") !== "srtla")
+			return undefined;
+		const { srtlaAddr, srtlaPort } = resolveStreamEndpoint(
+			settings,
+			getRelays(),
+		);
+		const { addrs } = await dnsCacheResolve(srtlaAddr, "a");
+		const relay = addrs[0];
+		// No venue reaches a receiver on the user's own network.
+		if (!relay || isLocalIp(relay)) return undefined;
+		const { answered } = JSON.parse(
+			await runWithStdin(
+				"python3",
+				["-I", helper, "relay"],
+				JSON.stringify({
+					wan: link.ifname,
+					address: link.address,
+					relay,
+					port: srtlaPort,
+				}),
+				{ timeout: 10000, maxBuffer: 1024 },
+			),
+		);
+		return answered === true;
+	},
 	async check() {
 		const binding = closedBinding;
-		closedBinding = undefined;
-		if (!binding) return false;
-		const now = await capture();
-		if (!now.ok || JSON.stringify(now.binding) !== JSON.stringify(binding))
-			return false;
-		const address = await target();
-		if (
-			!address ||
-			!isIPv4(address) ||
-			!(await checkConnectivityViaDevice(address, binding.link.ifname))
-		)
-			return false;
+		if (!binding || !(await venueHolds(binding))) return undefined;
+		const web = await askWeb(binding.link.ifname);
+		if (web?.answer !== "reachable")
+			return web?.answer === "captive_portal" ? false : undefined;
 		// TLS must validate normally; never follow redirects or accept a portal certificate.
 		const result = await run(
 			"curl",
@@ -343,20 +509,20 @@ export const signInWindow = createSignInWindow({
 				"--max-time",
 				"5",
 				"--resolve",
-				`www.gstatic.com:443:${address}`,
+				`www.gstatic.com:443:${web.address}`,
 				"--write-out",
 				"%{http_code}",
 				"https://www.gstatic.com/generate_204",
 			],
 			{ timeout: 6000, maxBuffer: 1024 },
 		);
-		return result === "204";
+		return result === "204" ? true : undefined;
 	},
 	arm(expire, peer, via) {
 		const timeout = setTimeout(expire, 600000);
 		const interval = setInterval(() => {
 			void signInWindow.refresh(peer, via);
-		}, 10000);
+		}, 4000);
 		return () => {
 			clearTimeout(timeout);
 			clearInterval(interval);

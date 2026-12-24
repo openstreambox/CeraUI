@@ -1463,6 +1463,23 @@ export const SPAWN_POLICY: readonly SpawnSite[] = [
 		mechanism:
 			"spawnWithTimeout reads ActiveState and Job (5s) for the same allowlisted units as devices.helperUnit. A non-empty job is busy. The caller sees only a busy/idle boolean.",
 	},
+	{
+		id: "wifi.signInProxy",
+		file: "modules/wifi/captive-portal-proxy.ts",
+		symbol: "startSignInProxy",
+		command: "[python3, -I, captive-portal-window.py, proxy]",
+		class: "supervised-worker",
+		contract: {
+			timed: false,
+			startupTimeout: true,
+			shutdownCleanup: true,
+			shutdownAbort: false,
+			lifetimeTimeoutExempt: true,
+		},
+		status: "enforced",
+		mechanism:
+			"superviseWorker with the helper's port line as readiness. The helper ends itself after ten minutes, after too many wrong passwords, or when its stdin closes, so it never outlives the backend. Settings go over stdin and the supervised label is constant.",
+	},
 ] as const;
 
 /**
