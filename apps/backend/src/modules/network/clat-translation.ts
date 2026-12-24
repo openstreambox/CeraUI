@@ -440,7 +440,7 @@ export function resetClatTranslationStateForTest(): void {
 	rowLeftOut = false;
 }
 
-/** The bond list was written without a translation that the cache still offers. */
+/** The bond list was written without a translation the next poll may find unchanged. */
 export function noteClatRowLeftOut(): void {
 	rowLeftOut = true;
 }

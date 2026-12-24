@@ -334,6 +334,54 @@ test("a translation that stays unreadable is withdrawn once, not at every poll",
 	expect(await refreshClatTranslations(unanswered)).toBe(false);
 });
 
+/** The same translation once the controller has renewed its lease. */
+function renewedAt(observedAt: number): string {
+	return JSON.stringify({
+		...JSON.parse(SNAPSHOT),
+		observed_at: observedAt,
+		expires_at: observedAt + 30,
+	});
+}
+
+test("a translated link whose known lease runs out during the write is written again after the next poll", async () => {
+	await scanBox();
+	dir = mkdtempSync(join(tmpdir(), "clat-lease-out-"));
+	const ips = join(dir, "ips.txt");
+	let now = OBSERVED_AT + 29.7;
+	const box = { ...clatDeps(now), boottime: () => now };
+	expect(await refreshClatTranslations(box)).toBe(false);
+	expect(await writeList(ips, box)).toBe("10.254.0.2");
+
+	// This read finds the lease renewed, but the one from the last poll is over.
+	const renewed = {
+		...box,
+		read: async () => {
+			now = OBSERVED_AT + 30.2;
+			return renewedAt(OBSERVED_AT + 29);
+		},
+	};
+	expect(await writeList(ips, renewed)).toBe("");
+	expect(await refreshClatTranslations(renewed)).toBe(true);
+	expect(await writeList(ips, renewed)).toBe("10.254.0.2");
+	expect(await refreshClatTranslations(renewed)).toBe(false);
+});
+
+test("an ordinary lease renewal does not publish the list again", async () => {
+	const now = OBSERVED_AT + 12;
+	await scanBox({ now });
+	dir = mkdtempSync(join(tmpdir(), "clat-renewal-"));
+	const ips = join(dir, "ips.txt");
+	const renewed = {
+		...clatDeps(now),
+		read: async () => renewedAt(OBSERVED_AT + 10),
+	};
+	// One write before the poll that reads the renewal, one after it.
+	expect(await writeList(ips, renewed)).toBe("10.254.0.2");
+	expect(await refreshClatTranslations(renewed)).toBe(false);
+	expect(await writeList(ips, renewed)).toBe("10.254.0.2");
+	expect(await refreshClatTranslations(renewed)).toBe(false);
+});
+
 test("the local sender keeps a translated subnet route through write-time revalidation", async () => {
 	await scanBox();
 	const receiver = "10.254.0.2";
