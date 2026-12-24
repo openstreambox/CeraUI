@@ -58,4 +58,46 @@ describe("pull-to-refresh touch ownership", () => {
 			Reflect.deleteProperty(window, "ontouchstart");
 		}
 	});
+
+	it("leaves a drag in a sheet above the page alone, but takes one on the page", async () => {
+		const onRefresh = vi.fn(async () => {});
+		Object.defineProperty(window, "ontouchstart", {
+			configurable: true,
+			value: null,
+		});
+		// Sheets, dialogs and menus are portals: beside the page on the body, not in it.
+		const sheet = document.createElement("div");
+		sheet.setAttribute("role", "dialog");
+		sheet.append(document.createElement("input"));
+		document.body.append(sheet);
+		try {
+			const { getByTestId } = render(PullToRefresh, {
+				onRefresh,
+				children: createRawSnippet(() => ({
+					render: () => '<span data-testid="on-page"></span>',
+				})),
+			});
+			const drag = async (target: Element) => {
+				await fireEvent.touchStart(target, { touches: [point(1, 60)] });
+				const scrollable = await fireEvent.touchMove(target, {
+					touches: [point(1, 180)],
+				});
+				await fireEvent.touchEnd(target, {
+					touches: [],
+					changedTouches: [point(1, 180)],
+				});
+				return scrollable;
+			};
+
+			expect(await drag(sheet)).toBe(true);
+			expect(await drag(sheet.querySelector("input") as Element)).toBe(true);
+			expect(onRefresh).not.toHaveBeenCalled();
+
+			expect(await drag(getByTestId("on-page"))).toBe(false);
+			await waitFor(() => expect(onRefresh).toHaveBeenCalledTimes(1));
+		} finally {
+			sheet.remove();
+			Reflect.deleteProperty(window, "ontouchstart");
+		}
+	});
 });

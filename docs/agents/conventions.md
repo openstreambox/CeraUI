@@ -53,6 +53,9 @@ content geometry, fonts and colors match the earlier surrogate at desktop/mobile
 widths in both themes. The real-browser component test
 `tests/e2e/pull-to-refresh.component.spec.ts` owns the keyboard contract with a
 pending callback; cancellation does not alter that callback's promise lifecycle.
+Only a drag that starts in the page can refresh it. Sheets, dialogs, menus and
+toasts are portals beside the page on the body: a downward drag there closes or
+scrolls them.
 
 | Site | Rule | Specific reason |
 | --- | --- | --- |
