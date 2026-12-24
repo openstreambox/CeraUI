@@ -377,6 +377,8 @@
 	"live.reconnectExpiredBody": "Nada está sendo tentado agora. Continuar tentando espera um link de novo; Parar encerra a transmissão.",
 	"live.reconnectExpiredNoInputBody": "A transmissão volta a iniciar quando sua câmera ou encoder enviar para ela de novo. Continuar tentando tenta agora; Parar encerra a transmissão.",
 	"live.reconnectExpiredNoInputEndedBody": "Nada está sendo tentado agora. Continuar tentando espera o vídeo de novo; Parar encerra a transmissão.",
+	"live.lastKnownLive": "Último estado: ao vivo",
+	"connection.lastKnown": "Esta página mostra o último estado conhecido.",
 	"hud.reconnecting": "Reconectando",
 	"settings.deviceHealth.power.inputTitle": "Tensão de entrada",
 	"settings.thermal.detail": "Veja a tendência em Saúde do dispositivo",

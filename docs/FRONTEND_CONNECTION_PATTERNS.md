@@ -315,7 +315,7 @@ callbacks while confirming that frames on the replacement still flow.
 
 **File:** `apps/frontend/src/lib/stores/connection-ux.svelte.ts`
 
-`MAX_RECONNECT_ATTEMPTS = 5` is a **UI-only threshold**. It controls when the disconnected banner switches from "Reconnecting…" to a hard-failure message with a manual "Retry now" affordance. It does not stop the transport.
+`MAX_RECONNECT_ATTEMPTS = 5` is a **UI-only threshold**. It controls when the disconnected banner switches from its `"reconnecting"` text to a hard-failure message with a manual "Retry now" affordance. It does not stop the transport.
 
 The transport (`client.ts`) retries forever regardless of what the banner shows. Failed-UI state and transport state are independent state machines.
 
@@ -348,7 +348,9 @@ The full-page `OfflinePage` follows the same cause. It also appears while the br
 | `"failed"` | Socket is down, attempt count ≥ `MAX_RECONNECT_ATTEMPTS` |
 | `"rebooting"` | `markRebooting()` was called (an explicit reboot) and the drop is younger than `RESTART_WINDOW_MS` |
 
-The `"failed"` mode shows a "Retry now" button. Clicking it calls `retryConnection()`, which resets the local attempt counter to 0 (so the banner returns to "Reconnecting…") and calls `rpcClient.connect()` to nudge the transport immediately.
+The `"reconnecting"` banner does not repeat the lost device: the band right above it already names it and says that the page keeps trying. It says the other half, "This page shows the last known state." (`connection.lastKnown`), because a stream may well run on without the page. The Live header keeps the same rule: `getConnectionLost()` turns its "Streaming" chip into "Last known: live" and withholds every other chip, so nothing on the page claims a running stream or an ended one.
+
+The `"failed"` mode shows a "Retry now" button. Clicking it calls `retryConnection()`, which resets the local attempt counter to 0 (so the banner returns to `"reconnecting"`) and calls `rpcClient.connect()` to nudge the transport immediately.
 
 ### Precedence in `deriveConnectionUx`
 

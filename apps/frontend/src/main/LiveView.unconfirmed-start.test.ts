@@ -103,6 +103,7 @@ vi.mock("$lib/rpc/streaming-optimism.svelte", async () => ({
 // device reports `stopping`.
 const heldStop = vi.fn(() => new Promise(() => undefined));
 vi.mock("$lib/rpc/client", () => ({
+	rpcClient: { onConnectionChange: () => () => undefined },
 	rpc: { streaming: { stop: () => heldStop() } },
 }));
 

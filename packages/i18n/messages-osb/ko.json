@@ -377,6 +377,8 @@
 	"live.reconnectExpiredBody": "지금은 재시도하지 않습니다. 계속 시도를 누르면 다시 링크를 기다리고, 중지를 누르면 스트림이 끝납니다.",
 	"live.reconnectExpiredNoInputBody": "카메라나 인코더가 다시 보내면 스트림이 다시 시작됩니다. 계속 시도를 누르면 지금 시도하고, 중지를 누르면 스트림이 끝납니다.",
 	"live.reconnectExpiredNoInputEndedBody": "지금은 재시도하지 않습니다. 계속 시도를 누르면 다시 영상을 기다리고, 중지를 누르면 스트림이 끝납니다.",
+	"live.lastKnownLive": "마지막 확인: 스트리밍 중",
+	"connection.lastKnown": "이 페이지는 마지막으로 확인된 상태를 표시합니다.",
 	"hud.reconnecting": "다시 연결 중",
 	"settings.deviceHealth.power.inputTitle": "입력 전압",
 	"settings.thermal.detail": "추이는 장치 상태에서 확인하세요",

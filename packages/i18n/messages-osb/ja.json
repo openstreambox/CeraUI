@@ -377,6 +377,8 @@
 	"live.reconnectExpiredBody": "現在は再試行していません。「再試行を続ける」で再び回線を待ち、「停止」で配信を終了します。",
 	"live.reconnectExpiredNoInputBody": "カメラまたはエンコーダーが再び送信すると配信が再開します。「再試行を続ける」で今すぐ試し、「停止」で配信を終了します。",
 	"live.reconnectExpiredNoInputEndedBody": "現在は再試行していません。「再試行を続ける」で再び映像を待ち、「停止」で配信を終了します。",
+	"live.lastKnownLive": "最終確認時：配信中",
+	"connection.lastKnown": "このページは最後に取得した状態を表示しています。",
 	"hud.reconnecting": "再接続中",
 	"settings.deviceHealth.power.inputTitle": "入力電圧",
 	"settings.thermal.detail": "推移はデバイスの健全性で確認できます",

@@ -377,6 +377,8 @@
 	"live.reconnectExpiredBody": "Nothing is retrying now. Keep trying waits for a link again; Stop ends the stream.",
 	"live.reconnectExpiredNoInputBody": "The stream starts again when your camera or encoder sends to it. Keep trying tries now; Stop ends the stream.",
 	"live.reconnectExpiredNoInputEndedBody": "Nothing is retrying now. Keep trying waits for the video again; Stop ends the stream.",
+	"live.lastKnownLive": "Last known: live",
+	"connection.lastKnown": "This page shows the last known state.",
 	"hud.reconnecting": "Reconnecting",
 	"settings.deviceHealth.power.inputTitle": "Input voltage",
 	"settings.thermal.detail": "See the trend in Device Health",

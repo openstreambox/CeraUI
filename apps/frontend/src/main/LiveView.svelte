@@ -62,6 +62,7 @@ import {
 	getStartConfigGeneration,
 	getStatus,
 } from '$lib/rpc/subscriptions.svelte';
+import { getConnectionLost } from '$lib/stores/connection-ux.svelte';
 import { getEncoderLoad } from '$lib/stores/device-health-history.svelte';
 import { deriveBitrateReading, deriveMeasuredBitrateKbps } from '$lib/stores/hud/derive';
 import { getLinks } from '$lib/stores/hud.svelte';
@@ -278,6 +279,13 @@ const streamOutcomeUnknown = $derived(
 		stopUnresolved: operatorStopUnresolved(),
 		startRecoveryUnknown: startRecoveryUnknown(getStreamingAttemptGeneration()),
 	}),
+);
+// Once the page has lost the device, the last status says nothing about now. A
+// stream that ran then may well run on, so the header names it as the last known
+// state; every other chip is withheld, and the summary strip names the setup.
+const connectionLost = $derived(getConnectionLost());
+const lastKnownLive = $derived(
+	connectionLost && isStreaming === true && streamLifecycle !== 'stopping',
 );
 
 // ── Post-stream summary window ─────────────────────────────────────────────
@@ -1446,10 +1454,11 @@ const configRows = $derived<ConfigRow[]>([
 	class:short-live={isStreaming}
 >
 	<LiveHeader
-		{isStreaming}
+		isStreaming={isStreaming && !connectionLost}
 		stopping={deviceStopping}
-		unconfirmed={streamOutcomeUnknown}
-		restarting={connectionHeld}
+		unconfirmed={streamOutcomeUnknown || connectionLost}
+		{lastKnownLive}
+		restarting={connectionHeld && !connectionLost}
 		reconnect={streamReconnect?.state ?? null}
 		firstStart={streamReconnect?.first_start === true}
 		awaitsInput={streamReconnect?.input !== undefined}
@@ -1589,6 +1598,7 @@ const configRows = $derived<ConfigRow[]>([
 			}}
 			telemetry={linkTelemetry}
 			telemetryConnected={getIsConnected()}
+			{connectionLost}
 			telemetryWaiting={getStatus()?.link_telemetry_waiting === true}
 			bitrateKbps={liveBitrate.primaryKbps ?? undefined}
 			linkNames={getLinkNames()}

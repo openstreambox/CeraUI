@@ -238,7 +238,14 @@ Browser Find and direct changes to the disclosure do not save a choice.
 The header's state chip keeps its whole label on one line. Below 640 px a shown
 chip visually hides the subtitle, and confirmed live also hides the title until
 it has focus; both stay in the accessibility tree and the title in the heading
-outline. With no chip (unconfirmed and not streaming) both stay visible. The
+outline. With no chip (unconfirmed and not streaming) both stay visible. Once
+the page has lost the device for longer than the shared 3 s grace, the last
+status says nothing about now, and a stream may well run on without the page. A
+last known running stream then reads "Last known: live" (`live.lastKnownLive`)
+with the clock of a stale reading, neither in the live colour nor as an ended
+stream. Every other chip is withheld as above, the summary strip names the setup
+instead of "Now streaming", and the bands say what is wrong and that the page
+shows the last known state. The
 preview's title row wraps, and below 640 px the toggle's own box is 44 px tall,
 so it takes no taps from the disclosure summary above. Its height must not
 animate across 640 px: that moves a page already scrolled past the row

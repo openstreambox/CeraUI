@@ -96,6 +96,7 @@ const busyStart = vi.fn(async () => {
 	return reply;
 });
 vi.mock("$lib/rpc/client", () => ({
+	rpcClient: { onConnectionChange: () => () => undefined },
 	rpc: {
 		streaming: {
 			start: () => busyStart(),

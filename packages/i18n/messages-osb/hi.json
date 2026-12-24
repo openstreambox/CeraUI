@@ -377,6 +377,8 @@
 	"live.reconnectExpiredBody": "अब कोई कोशिश नहीं हो रही। कोशिश जारी रखें फिर से लिंक का इंतज़ार करता है; रोकें स्ट्रीम खत्म करता है।",
 	"live.reconnectExpiredNoInputBody": "आपका कैमरा या एनकोडर फिर से भेजेगा तो स्ट्रीम दोबारा शुरू होगी। कोशिश जारी रखें अभी कोशिश करता है; रोकें स्ट्रीम खत्म करता है।",
 	"live.reconnectExpiredNoInputEndedBody": "अब कोई कोशिश नहीं हो रही। कोशिश जारी रखें फिर से वीडियो का इंतज़ार करता है; रोकें स्ट्रीम खत्म करता है।",
+	"live.lastKnownLive": "अंतिम ज्ञात स्थिति: लाइव",
+	"connection.lastKnown": "यह पेज अंतिम ज्ञात स्थिति दिखा रहा है।",
 	"hud.reconnecting": "फिर से जुड़ रहा है",
 	"settings.deviceHealth.power.inputTitle": "इनपुट वोल्टेज",
 	"settings.thermal.detail": "रुझान डिवाइस स्वास्थ्य में देखें",

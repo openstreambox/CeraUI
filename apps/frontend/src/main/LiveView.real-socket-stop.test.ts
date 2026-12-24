@@ -1158,6 +1158,60 @@ describe("Live bar Stop confirmation over the real socket", () => {
 	});
 });
 
+describe("what Live claims once the page lost the device", () => {
+	it("says nothing for a drop that heals, then names a running stream as the last known state until the device answers", async () => {
+		const { container } = render(LiveView);
+		const live = {
+			is_streaming: true,
+			stream_lifecycle: "streaming",
+		};
+		const summary = () =>
+			getByTestId(container, "live-summary-label").textContent?.trim();
+		deliverStatus(live);
+		await settle();
+		expect(header(container)).toContain("Streaming");
+		expect(summary()).toBe("Now streaming");
+
+		dropLink();
+		await vi.advanceTimersByTimeAsync(2_500);
+		expect(header(container)).toContain("Streaming");
+		expect(summary()).toBe("Now streaming");
+
+		await vi.advanceTimersByTimeAsync(1_000);
+		expect(header(container)).toContain("Last known: live");
+		expect(header(container)).not.toMatch(/streaming/i);
+		expect(summary()).toBe("Stream setup");
+
+		// The client has dialled a new socket by now; the device accepts it.
+		socket().readyState = FakeWebSocket.OPEN;
+		socket().onopen?.();
+		await flush();
+		answer("auth.login", { success: true });
+		deliverStatus(live);
+		await settle();
+		expect(header(container)).toContain("Streaming");
+		expect(header(container)).not.toContain("Last known");
+		expect(summary()).toBe("Now streaming");
+	});
+
+	it.each([
+		["no stream", { is_streaming: false, stream_lifecycle: "idle" }],
+		["a stopping stream", { is_streaming: true, stream_lifecycle: "stopping" }],
+	])(
+		"claims neither a stream nor an ended one when it last heard of %s",
+		async (_, status) => {
+			const { container } = render(LiveView);
+			deliverStatus(status);
+			await settle();
+			expect(header(container)).toMatch(/streaming|stopping/i);
+
+			dropLink();
+			await vi.advanceTimersByTimeAsync(3_500);
+			expect(header(container)).not.toMatch(/streaming|stopping|last known/i);
+		},
+	);
+});
+
 describe("the running audio label during sign-in hydration", () => {
 	const audioLine = (container: HTMLElement) =>
 		container

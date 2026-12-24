@@ -377,6 +377,8 @@
 	"live.reconnectExpiredBody": "لا توجد محاولات الآن. «واصل المحاولة» ينتظر رابطًا من جديد، و«إيقاف» ينهي البث.",
 	"live.reconnectExpiredNoInputBody": "يبدأ البث من جديد عندما ترسل الكاميرا أو المُرمِّز إليه مرة أخرى. «واصل المحاولة» يحاول الآن، و«إيقاف» ينهي البث.",
 	"live.reconnectExpiredNoInputEndedBody": "لا توجد محاولات الآن. «واصل المحاولة» ينتظر الفيديو من جديد، و«إيقاف» ينهي البث.",
+	"live.lastKnownLive": "آخر حالة معروفة: بث مباشر",
+	"connection.lastKnown": "تعرض هذه الصفحة آخر حالة معروفة.",
 	"hud.reconnecting": "جارٍ إعادة الاتصال",
 	"settings.deviceHealth.power.inputTitle": "جهد الدخل",
 	"settings.thermal.detail": "اطّلع على الاتجاه في صحة الجهاز",
