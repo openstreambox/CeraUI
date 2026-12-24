@@ -209,6 +209,7 @@ for (const name of suites["uplink-steering-source-kernel.test.ts"]) {
 		) {
 			for (const [iface, address] of [
 				["wlan0", "10.42.0.1/24"],
+				["eth1", "10.42.1.1/24"],
 				["eth0", "192.0.2.50/24"],
 			] as const) {
 				await run("ip", ["link", "add", iface, "type", "dummy"]);
@@ -240,13 +241,16 @@ for (const name of suites["uplink-steering-source-kernel.test.ts"]) {
 			] as const) {
 				for (const [client, iface] of [
 					["10.42.0.51", "wlan0"],
-					["192.0.2.77", "eth0"],
+					["10.42.1.51", "eth1"],
 				] as const) {
 					const answer = await route(client, protocol, port);
 					expect(answer).toContain(`dev ${iface}`);
 					expect(answer).not.toContain("via");
 				}
-				expect(await route("203.0.113.1", protocol, port)).toContain(uplink);
+				// Not a network the device shares. wwan0 holds a second copy of the last
+				// one and comes first in the main table.
+				for (const client of ["203.0.113.1", "192.0.2.77", "100.64.1.77"])
+					expect(await route(client, protocol, port)).toContain(uplink);
 			}
 			// A sender link keeps its uplink, even to a relay in another uplink's network.
 			for (const relay of ["192.0.2.77", "10.42.0.51", "203.0.113.1"])

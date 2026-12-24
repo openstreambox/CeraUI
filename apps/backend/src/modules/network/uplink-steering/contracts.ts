@@ -21,8 +21,10 @@ export const FOREIGN_NFT_TABLES = [
 	},
 ] as const;
 
-/** Before the source rules: answers to the device's own networks stay direct. */
+/** Before the source rules: answers to the networks the device shares stay direct. */
 export const OWN_NETWORKS_RULE_PRIORITY = 99 as const;
+/** NetworkManager takes the subnet of every hotspot and shared port from here. */
+export const OWN_NETWORKS_CIDR = "10.42.0.0/16" as const;
 /** `SRT_INGEST_PORT`, repeated here because the contracts import no ingest code. */
 export const SRT_LISTENER_PORT = 4001 as const;
 /** Existing source-routing rules use priority 100; steering must run later. */

@@ -1,6 +1,7 @@
 import type { UplinkRoutePlan } from "./applier.ts";
 import {
 	FWMARK_RULE_PRIORITY,
+	OWN_NETWORKS_CIDR,
 	OWN_NETWORKS_RULE_PRIORITY,
 	SOURCE_ROUTE_RULE_PRIORITY,
 	SRT_LISTENER_PORT,
@@ -110,11 +111,12 @@ export function assertFwmarkPriorityAvailable(
 
 /**
  * A managed table holds only its uplink's default route, so a source rule alone
- * sends the answer to a hotspot or LAN client out through that uplink's gateway.
- * TCP and the SRT listener therefore use the main table first, except for its
- * default routes. The sender's links are UDP from other ports and must not match:
- * one bound to its address alone would leave through another uplink whose network
- * holds the relay. Protocol names need /etc/protocols, numbers do not.
+ * sends the answer to a hotspot or shared-port client out through that uplink's
+ * gateway. TCP and the SRT listener therefore use the main table first, except for
+ * its default routes. Only clients in the networks the device shares: two uplinks
+ * can hold the same subnet, and there the source rule names the right one. The
+ * sender's links are UDP from other ports and must not match, a relay can sit in a
+ * shared network too. Protocol names need /etc/protocols, numbers do not.
  */
 const OWN_NETWORKS_SELECTORS = [
 	{ argv: ["ipproto", "6"], shown: "ipproto (?:tcp|ipproto-6)" },
@@ -129,7 +131,7 @@ export function missingOwnNetworksRules(output: string): string[][] {
 	return OWN_NETWORKS_SELECTORS.filter(
 		({ shown }) =>
 			!new RegExp(
-				`^${OWN_NETWORKS_RULE_PRIORITY}:\\s+from all iif lo ${shown} lookup main suppress_prefixlength 0\\s*$`,
+				`^${OWN_NETWORKS_RULE_PRIORITY}:\\s+from all to ${OWN_NETWORKS_CIDR} iif lo ${shown} lookup main suppress_prefixlength 0\\s*$`,
 				"m",
 			).test(output),
 	).map(({ argv }) => [
@@ -137,6 +139,8 @@ export function missingOwnNetworksRules(output: string): string[][] {
 		"add",
 		"priority",
 		String(OWN_NETWORKS_RULE_PRIORITY),
+		"to",
+		OWN_NETWORKS_CIDR,
 		"iif",
 		"lo",
 		...argv,

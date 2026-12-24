@@ -48,24 +48,27 @@ describe("missingOwnNetworksRules", () => {
 		["tcp", "udp"],
 		["ipproto-6", "ipproto-17"],
 	])("finds installed rules printed as %s and %s", (tcp, udp) => {
-		const rule = (selector: string) =>
-			`99:\tfrom all iif lo ipproto ${selector} lookup main suppress_prefixlength 0\n`;
+		const rule = (selector: string, clients = "to 10.42.0.0/16 ") =>
+			`99:\tfrom all ${clients}iif lo ipproto ${selector} lookup main suppress_prefixlength 0\n`;
 		const missing = (...installed: string[]) =>
 			missingOwnNetworksRules(
-				IP_RULE_SHOW_COMPLETE + installed.map(rule).join(""),
+				IP_RULE_SHOW_COMPLETE + installed.map((one) => rule(one)).join(""),
 			).map((argv) => argv.join(" "));
 		const addTcp =
-			"rule add priority 99 iif lo ipproto 6 lookup main suppress_prefixlength 0";
+			"rule add priority 99 to 10.42.0.0/16 iif lo ipproto 6 lookup main suppress_prefixlength 0";
 		const addSrt =
-			"rule add priority 99 iif lo ipproto 17 sport 4001 lookup main suppress_prefixlength 0";
+			"rule add priority 99 to 10.42.0.0/16 iif lo ipproto 17 sport 4001 lookup main suppress_prefixlength 0";
 		const srt = `${udp} sport 4001`;
 
 		expect(missing(tcp, srt)).toEqual([]);
 		expect(missing(tcp)).toEqual([addSrt]);
 		expect(missing(srt)).toEqual([addTcp]);
 		expect(missing()).toEqual([addTcp, addSrt]);
-		// Another port or every UDP packet is not this rule.
+		// Another port or every UDP packet is not this rule, nor is one for every client.
 		expect(missing(tcp, `${udp} sport 40010`, udp)).toEqual([addSrt]);
+		expect(missingOwnNetworksRules(rule(tcp, "") + rule(srt, ""))).toHaveLength(
+			2,
+		);
 	});
 });
 
