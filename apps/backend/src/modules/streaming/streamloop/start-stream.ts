@@ -26,6 +26,7 @@ import type { RuntimeConfig } from "../../../helpers/config-schemas.ts";
 import { logger } from "../../../helpers/logger.ts";
 import { getConfig } from "../../config.ts";
 import { InterfaceReplacedError } from "../../network/interface-effect.ts";
+import { getRelays } from "../../remote/remote-relays.ts";
 import { setup } from "../../setup.ts";
 import { notificationBroadcast } from "../../ui/notifications.ts";
 import {
@@ -82,7 +83,9 @@ import { startLinkTelemetry, stopLinkTelemetry } from "../link-telemetry.ts";
 import type { Pipeline } from "../pipelines.ts";
 import { replayPreviewEncodeMode } from "../preview-encode-replay.ts";
 import {
+	type RelayRefusals,
 	recentRelaySession,
+	relayRefusals,
 	relaySessionKey,
 } from "../recent-relay-session.ts";
 import {
@@ -106,7 +109,10 @@ import {
 } from "../stream-launch-ownership.ts";
 import { streamProfileOf } from "../stream-profile.ts";
 import { getStreamingBackend } from "../streaming-engine.ts";
-import type { StreamReceiverSelection } from "../transport/resolve-endpoint.ts";
+import {
+	receiverOf,
+	type StreamReceiverSelection,
+} from "../transport/resolve-endpoint.ts";
 import { srtlaSendExec } from "./exec-paths.ts";
 import { resolveLaunchConfig } from "./launch-config.ts";
 import { resolveProcessError } from "./process-error-patterns.ts";
@@ -144,6 +150,8 @@ export interface StartStreamDeps {
 	readonly startLinkTelemetry: typeof startLinkTelemetry;
 	readonly stopLinkTelemetry: typeof stopLinkTelemetry;
 	readonly stopProcessAndWait: typeof stopProcessAndWait;
+	/** Told every refusal, and asked how long an automatic retry has to wait. */
+	readonly relayRefusals: RelayRefusals;
 }
 
 const defaultStartStreamDeps: StartStreamDeps = {
@@ -153,6 +161,7 @@ const defaultStartStreamDeps: StartStreamDeps = {
 	startLinkTelemetry,
 	stopLinkTelemetry,
 	stopProcessAndWait,
+	relayRefusals,
 };
 
 let startStreamDeps = defaultStartStreamDeps;
@@ -539,6 +548,11 @@ export async function startStream(
 	const transaction = createLaunchTransaction(attemptId, {
 		warn: (message, meta) => logger.warn(message, meta),
 	});
+	// The receiver by the name it was picked with: `srtlaAddr` can be a cached address.
+	const dialled =
+		receiver === undefined
+			? `${srtlaAddr}:${srtlaPort}`
+			: receiverOf(receiver, getRelays());
 	try {
 		if (
 			admittedBond?.receiver !== undefined &&
@@ -684,6 +698,11 @@ export async function startStream(
 					IP_LIST_WRITE_FAILED,
 				),
 			);
+		if (error instanceof StreamStartFailure) {
+			// Whatever failed: a retry would ask the receiver again.
+			startStreamDeps.relayRefusals.note(dialled, error.failure.message);
+			error.retryPauseMs = startStreamDeps.relayRefusals.pauseMs(dialled);
+		}
 		if (
 			error instanceof StreamStartFailure &&
 			(error.liveness === "idle" || error.attemptReleased) &&
@@ -707,6 +726,7 @@ export async function startStream(
 				error.liveness,
 				error.observeRuntime,
 				error.attemptReleased,
+				error.retryPauseMs,
 			);
 		}
 		throw error;

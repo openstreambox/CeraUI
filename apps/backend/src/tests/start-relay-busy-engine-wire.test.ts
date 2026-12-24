@@ -64,6 +64,7 @@ const CAMERA_BUSY: StartRefusal = {
 	data: { capture_causes: [{ device: "/dev/video0", cause: "device_busy" }] },
 };
 const RELAY = { host: "192.0.2.10", port: 5000 };
+const OTHER_RELAY = { host: "192.0.2.30", port: 5000 };
 /** The waits a busy relay gets; the first one of any other retry is as long. */
 const BUSY_WAITS_MS = [2000, 4000, 8000];
 
@@ -156,6 +157,7 @@ async function box() {
 		startLinkTelemetry: () => {},
 		stopLinkTelemetry: () => {},
 		stopProcessAndWait: async () => {},
+		relayRefusals: createRelayRefusals(),
 	});
 	session = createStreamSessionOrchestrator({
 		createAttemptId: () => "att_ui_1",
@@ -173,7 +175,6 @@ async function box() {
 		streamAuthority: () => backend.authorityPeer(),
 		stopTarget: () => backend.stopTarget(),
 		upgradeStop: (deadline) => backend.upgradeBoundStop(deadline),
-		relayRefusals: createRelayRefusals(),
 		scheduleTimeout: (fire, ms) => {
 			if (!BUSY_WAITS_MS.includes(ms)) return setTimeout(fire, ms);
 			waits.push(ms);
@@ -202,14 +203,14 @@ async function box() {
 		beforeRetry: (run: (ms: number) => void) => {
 			onWait = run;
 		},
-		start: (streamid: string) =>
+		start: (streamid: string, relay = RELAY) =>
 			session.start({
 				origin: "ui",
 				launch: async () => {
 					const result = await startStream(
 						pipeline,
-						RELAY.host,
-						RELAY.port,
+						relay.host,
+						relay.port,
 						streamid,
 						{},
 						"att_ui_1",
@@ -232,8 +233,8 @@ async function box() {
 }
 
 /** The stream with this ID was up on the relay until just now. */
-function justEnded(streamid: string) {
-	recentRelaySession.valid(relaySessionKey(RELAY.host, RELAY.port, streamid));
+function justEnded(streamid: string, relay = RELAY) {
+	recentRelaySession.valid(relaySessionKey(relay.host, relay.port, streamid));
 	recentRelaySession.stopped();
 }
 
@@ -266,6 +267,32 @@ test("a relay that keeps refusing ends the Start after four tries, and the box i
 	expect((await b.start("busy-for-good")).result).toBe("failed");
 	expect(b.engine.starts()).toHaveLength(5);
 	expect(b.waits).toEqual(BUSY_WAITS_MS);
+});
+
+test("a retry for a busy camera leaves a relay that just refused four times alone, too", async () => {
+	const b = await box();
+	justEnded("busy-then-camera");
+	b.engine.refuseStarts(...Array<StartRefusal>(4).fill(TURNED_AWAY));
+	expect((await b.start("busy-then-camera")).result).toBe("failed");
+	expect(await b.settled()).toBe("idle");
+
+	b.engine.refuseStarts(CAMERA_BUSY);
+	expect((await b.start("busy-then-camera")).result).toBe("failed");
+	expect(b.engine.starts()).toHaveLength(5);
+	expect(b.waits).toEqual(BUSY_WAITS_MS);
+});
+
+test("the refusals of one relay do not hold back a retry at another", async () => {
+	const b = await box();
+	justEnded("first-relay");
+	b.engine.refuseStarts(...Array<StartRefusal>(4).fill(TURNED_AWAY));
+	expect((await b.start("first-relay")).result).toBe("failed");
+	expect(await b.settled()).toBe("idle");
+
+	justEnded("second-relay", OTHER_RELAY);
+	b.engine.refuseStarts(TURNED_AWAY);
+	expect((await b.start("second-relay", OTHER_RELAY)).result).toBe("started");
+	expect(b.waits).toEqual([...BUSY_WAITS_MS, 2000]);
 });
 
 /**

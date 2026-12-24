@@ -45,25 +45,33 @@ const REFUSALS_COUNT_MS = 62_000;
 /**
  * srtla_rec hears nothing from an address for a minute once it refused it five
  * times within one. An automatic try waits instead of being the fifth, so a
- * Start the operator makes can still connect.
+ * Start the operator makes can still connect. Each receiver (host and port)
+ * counts for itself, whatever the stream ID.
  */
 export function createRelayRefusals(now = () => performance.now()) {
-	let last: number[] = [];
+	let refused: { readonly receiver: string; readonly at: number }[] = [];
 	return {
-		note(message: string | undefined) {
+		note(receiver: string | undefined, message: string | undefined) {
 			const reason = /SRT connect failed \(reason (\d+)\)/.exec(
 				message ?? "",
 			)?.[1];
 			// 16 is no answer at all, which the receiver does not count.
-			if (reason === undefined || reason === "16") return;
-			last = [...last, now()].slice(1 - REFUSALS_BEFORE_SHUT_OUT);
+			if (receiver === undefined || reason === undefined || reason === "16")
+				return;
+			const at = now();
+			refused = [
+				...refused.filter((refusal) => at - refusal.at < REFUSALS_COUNT_MS),
+				{ receiver, at },
+			];
 		},
-		/** How long an automatic try has to wait from now. */
-		pauseMs(): number {
-			const oldest = last[0];
-			if (oldest === undefined || last.length < REFUSALS_BEFORE_SHUT_OUT - 1)
-				return 0;
-			return Math.max(0, Math.ceil(oldest + REFUSALS_COUNT_MS - now()));
+		/** How long an automatic try at `receiver` has to wait from now. */
+		pauseMs(receiver: string | undefined): number {
+			const oldest = refused
+				.filter((refusal) => refusal.receiver === receiver)
+				.at(1 - REFUSALS_BEFORE_SHUT_OUT);
+			return oldest === undefined
+				? 0
+				: Math.max(0, Math.ceil(oldest.at + REFUSALS_COUNT_MS - now()));
 		},
 	};
 }

@@ -102,21 +102,26 @@ test("busy-session retries relaunch the complete session with short bounded back
 	expect(delays).toEqual([2000, 4000, 8000]);
 });
 
+const A = "192.0.2.10:5000";
+const B = "192.0.2.20:5000";
+
+/** `A` refused this box at `times`. */
 const refusedAt = (times: readonly number[]) => {
 	let now = 0;
 	const refusals = createRelayRefusals(() => now);
-	const refuse = (at: number) => {
+	const refuse = (at: number, receiver: string | undefined = A) => {
 		now = at;
 		refusals.note(
+			receiver,
 			"internal engine error: transport connect: SRT connect failed (reason 1000)",
 		);
 	};
 	for (const at of times) refuse(at);
 	return {
 		refuse,
-		pauseMsAt: (at: number) => {
+		pauseMsAt: (at: number, receiver = A) => {
 			now = at;
-			return refusals.pauseMs();
+			return refusals.pauseMs(receiver);
 		},
 	};
 };
@@ -131,6 +136,14 @@ test("a fifth automatic try waits until the first of four refusals is a minute o
 	box.refuse(62_000);
 	expect(box.pauseMsAt(62_000)).toBe(2_000);
 	expect(box.pauseMsAt(64_000)).toBe(0);
+});
+
+test("each receiver counts its own refusals", () => {
+	const box = refusedAt([0, 2_000, 6_000, 14_000]);
+	expect(box.pauseMsAt(14_000, B)).toBe(0);
+	box.refuse(15_000, B);
+	expect(box.pauseMsAt(15_000, B)).toBe(0);
+	expect(box.pauseMsAt(15_000)).toBe(47_000);
 });
 
 test("the pause is whole milliseconds, and never too short", () => {
@@ -148,7 +161,7 @@ test("a receiver that does not answer, and a failure on the box, are no refusals
 		"internal engine error: transport connect: SRT connect failed (reason 16)",
 	]) {
 		now += 1_000;
-		refusals.note(message);
+		refusals.note(A, message);
 	}
-	expect(refusals.pauseMs()).toBe(0);
+	expect(refusals.pauseMs(A)).toBe(0);
 });

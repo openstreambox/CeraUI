@@ -21,6 +21,7 @@ import {
 import * as connection from "../modules/streaming/connection-restart.ts";
 import * as recovery from "../modules/streaming/network-input-recovery.ts";
 import { noteOperatorStopIntent } from "../modules/streaming/operator-stop-intent.ts";
+import { relayRefusals } from "../modules/streaming/recent-relay-session.ts";
 import * as wiring from "../modules/streaming/stream-reconnect-wiring.ts";
 import {
 	armStreamRestoration,
@@ -306,6 +307,42 @@ test("a restoration window keeps its snapshot through saves and Keep trying", as
 
 	expect(original?.config).toMatchObject(ENDPOINT_A);
 	expect(readArmedStreamMarker()).toEqual(original);
+});
+
+test("the wait after refusals is asked for the receiver saved now", async () => {
+	const asked = spyOn(relayRefusals, "pauseMs").mockReturnValue(0);
+	spies.push(asked);
+	save({ auto_reconnect: true });
+	await wiring.reconnectAfterRestartFailure({ totalLoss: true }, () => true);
+	expect(asked.mock.calls.at(-1)).toEqual(["a.ingest.example:5001"]);
+
+	save(ENDPOINT_B);
+
+	expect(asked.mock.calls.at(-1)).toEqual(["b.ingest.example:5002"]);
+});
+
+test("a restoration window asks it for the receiver of its snapshot", async () => {
+	const asked = spyOn(relayRefusals, "pauseMs").mockReturnValue(0);
+	spies.push(asked);
+	save({ auto_reconnect: true });
+	dispatch();
+	const snapshot = captureArmedStreamConfig();
+	save(ENDPOINT_B);
+	await wiring.reconnectAfterRestorationFailure(
+		{
+			start: async () => ({ result: "failed" }),
+			receiver: () => ENDPOINT_A.srtla_addr,
+			rearm: () => {},
+			selection: () => snapshot ?? {},
+		},
+		() => true,
+		{ cause: "no_link" },
+	);
+	expect(asked.mock.calls.at(-1)).toEqual(["a.ingest.example:5001"]);
+
+	save(ENDPOINT_C);
+
+	expect(asked.mock.calls.at(-1)).toEqual(["a.ingest.example:5001"]);
 });
 
 test("operator Stop clears the marker and a later save cannot arm it again", async () => {
