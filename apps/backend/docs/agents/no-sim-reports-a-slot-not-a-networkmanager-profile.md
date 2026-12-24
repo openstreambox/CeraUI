@@ -45,7 +45,9 @@ inference from silence), and `unknown` (neither — the read could not answer).
   work on every modem (never on the FM350-GL). So `absent` can still stand after
   a SIM was put in, until the modem or the device restarts. The texts for a
   missing SIM (`live.check.modemNoSim`, `network.modem.noSimHint`,
-  `network.radio.next.noSim`) therefore also say what to do when one is in.
+  `network.radio.next.noSim`) therefore also say what to do when one is in. The
+  dialog and the radio panel can be open during a stream, so they offer the
+  device restart only for after it.
 - **BOTH backends read the SAME three MM facts.** `dbus-view-fold.ts`
   `readSimPresence` is the D-Bus twin (`Modem.Sim` / `Modem.SimSlots` /
   `Modem.StateFailedReason`), so the mmcli and D-Bus paths cannot disagree about

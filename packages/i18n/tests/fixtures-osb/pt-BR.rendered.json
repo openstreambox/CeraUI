@@ -7,7 +7,7 @@
 	"live.networkIngest.subtitle": "Conecte o emissor à rede do endereço de publicação exibido no CeraUI.",
 	"live.startFailure.notRetriable": "Tentar de novo não vai resolver. Veja Configurações → Logs do sistema para detalhes.",
 	"live.startFailure.retriedThenFailed": "Continuou falhando mesmo após as novas tentativas automáticas. Veja Configurações → Logs do sistema para detalhes.",
-	"network.modem.noSimHint": "Insira um cartão SIM para configurar este modem. Se já houver um, desconecte o modem e conecte-o de novo, ou reinicie o dispositivo.",
+	"network.modem.noSimHint": "Insira um cartão SIM para configurar este modem. Se já houver um, desconecte o modem e conecte-o de novo. Se o SIM ainda não for encontrado, reinicie o dispositivo depois da transmissão.",
 	"network.view.totalBandwidth": "Todo o tráfego",
 	"settings.deviceHealth.cores.headlineEncoding": "Codificador ocupado",
 	"settings.dialogs.rebootConfirm": "O dispositivo será desconectado por cerca de um minuto enquanto reinicia.",
