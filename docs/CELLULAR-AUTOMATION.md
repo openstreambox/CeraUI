@@ -71,7 +71,8 @@ during a stream if this unit, SIM and profile completed preparation before, for
 example after a USB dropout or when the stream started before the modem was up.
 CeraUI sends the module nothing for this and sets only raw-IP again, on the box's
 own interface. A setting that still has to be read back or written waits for the
-end of the stream.
+end of the stream. If CeraUI itself restarts while such a modem is connected, the
+modem is still reconnected when its data session dies later in the stream.
 
 Reading alone never holds the modem, and you can start a stream meanwhile. A modem
 that is still connected or just connecting is the exception: reading it ends its
@@ -331,7 +332,9 @@ módem sin conexión se conecta igualmente si esa unidad, SIM y perfil ya
 completaron la preparación, por ejemplo tras una desconexión USB o cuando la
 transmisión empezó antes de que el módem estuviera listo. Para ello CeraUI no
 envía nada al módulo y solo vuelve a ajustar raw-IP en la interfaz del propio
-equipo. Un ajuste que falte leer o escribir espera al final de la transmisión.
+equipo. Un ajuste que falte leer o escribir espera al final de la transmisión. Si
+el propio CeraUI se reinicia mientras un módem así está conectado, también se
+vuelve a conectar cuando su sesión de datos se corta más tarde en la transmisión.
 
 Una lectura por sí sola nunca retiene el módem, y mientras tanto puedes iniciar
 una transmisión. La excepción es un módem que aún está conectado o se está

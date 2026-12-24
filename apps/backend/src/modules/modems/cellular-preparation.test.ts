@@ -1044,6 +1044,23 @@ function onThePoll(
 			f.setRaw("N");
 			f.calls.length = 0;
 		},
+		/**
+		 * Our service restarts while the modem stays connected: its grant is gone,
+		 * the records are not. The spacing of the looks outlives a test, so each
+		 * one takes a modem number of its own.
+		 */
+		restart: async (value: number) => {
+			await prepareCellularActivation(
+				UUID,
+				f.target(),
+				{ ...policy, qualified: false },
+				f.current,
+				f.deps,
+			);
+			number = value;
+			status.connection = "connected";
+			f.calls.length = 0;
+		},
 		restore: () => {
 			for (const stub of stubs) stub.mockRestore();
 		},
@@ -1095,6 +1112,27 @@ for (const model of ["RM520N-GL", "DW5821e"] as const) {
 			await runCellularPreparation(() => false);
 			expect(f.calls).toEqual([]);
 			expect(await automaticActivationReady(UUID)).toBe(true);
+		} finally {
+			poll.restore();
+		}
+	});
+
+	test(`a prepared ${model} that is connected when our service restarts during a stream may be reconnected`, async () => {
+		const f = fixture("000000000000036");
+		const poll = onThePoll(f, model);
+		try {
+			f.setQmap(0);
+			await poll.prepare();
+			await poll.restart(model === "RM520N-GL" ? 36 : 37);
+			expect(await automaticActivationReady(UUID)).toBe(false);
+			await runCellularPreparation(() => true);
+			expect(await automaticActivationReady(UUID)).toBe(true);
+			// With its grant it is not looked at again, and nothing was written.
+			f.age(3_600_000);
+			const before = poll.reads();
+			await runCellularPreparation(() => true);
+			expect(poll.reads()).toBe(before);
+			expect(f.calls).toEqual([]);
 		} finally {
 			poll.restore();
 		}
@@ -1177,7 +1215,7 @@ test("a modem released with the EPS settings it has is dialled with them during 
 	}
 });
 
-test("a connected modem is not even read while a stream runs", async () => {
+test("a connected modem that was given its grant is not even read while a stream runs", async () => {
 	const f = fixture("000000000000034");
 	const poll = onThePoll(f);
 	try {
@@ -1189,6 +1227,47 @@ test("a connected modem is not even read while a stream runs", async () => {
 		await runCellularPreparation(() => true);
 		expect(poll.reads()).toBe(before);
 		expect(f.calls).toEqual([]);
+	} finally {
+		poll.restore();
+	}
+});
+
+test("raw-IP is not set on a connected modem while a stream runs", async () => {
+	const f = fixture("000000000000038");
+	const poll = onThePoll(f);
+	try {
+		f.setQmap(0);
+		await poll.prepare();
+		await poll.restart(38);
+		f.setRaw("N");
+		await runCellularPreparation(() => true);
+		// Setting it takes the link down that may carry the stream.
+		expect(f.calls).toEqual([]);
+		expect(f.raw()).toBe("N");
+		expect(await automaticActivationReady(UUID)).toBe(false);
+	} finally {
+		poll.restore();
+	}
+});
+
+test("a connected modem without completed records is looked at ever more rarely while a stream runs", async () => {
+	const f = fixture("000000000000039");
+	const poll = onThePoll(f);
+	try {
+		f.setQmap(0);
+		await poll.prepare();
+		await poll.restart(39);
+		forget(f, "qmap");
+		const minutes: number[] = [];
+		for (let i = 0; i <= 120; i++) {
+			f.age(i * 30_000);
+			const before = poll.reads();
+			await runCellularPreparation(() => true);
+			if (poll.reads() > before) minutes.push(i / 2);
+		}
+		expect(minutes).toEqual([0, 0.5, 1.5, 3, 6, 11.5, 22.5, 37.5, 52.5]);
+		expect(f.calls).toEqual([]);
+		expect(await automaticActivationReady(UUID)).toBe(false);
 	} finally {
 		poll.restore();
 	}

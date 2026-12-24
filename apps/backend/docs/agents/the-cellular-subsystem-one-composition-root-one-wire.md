@@ -560,6 +560,14 @@ completed records it waits for the end of the stream. A dial grant is read back 
 ModemManager's number: once that has changed, the next idle poll replaces the grant,
 without opening the port of a verified unit again.
 
+Grants are kept in memory and end with the service. A connected modem without one
+takes it from the same records while a stream runs, since the reconnect of a dead
+session needs it (`dead-bearer-recovery.ts`). The modem may carry the stream, so it is
+only looked at, never written to: raw-IP that is not set stays as it is, because
+setting it takes the link down, and the modem gets no grant then. A look that brings no
+grant is repeated ever more rarely, at most 15 minutes apart. A connected modem that
+has its grant is not looked at.
+
 The private JSON file primitive is shared with carrier intent: anchored directory,
 no-follow bounded reads, strict JSON/UTF-8, private ownership, atomic replacement
 and file/parent fsync. The required real-NM fixture includes disarmed creation and
