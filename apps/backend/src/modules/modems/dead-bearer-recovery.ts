@@ -61,19 +61,21 @@
     identity, or while a stream is being launched), and everything is read
     again under it;
   - right before the `down`, with no await in between: the stream state and
-    the stream admission count are still what the reads began with, and the
+    the count of started streams are still what the reads began with, and the
     lifecycle interlock is free. That background lease is journal-only and does
     not refuse a Stream Start, so a start could otherwise be admitted during
     the owner reads and launch onto a link that goes down a moment later. A
-    skip caused by stream activity, or a stream admitted since the outage
+    skip caused by stream activity, or a stream started since the outage
     began, restarts the outage hold, at most DEAD_BEARER_MAX_HOLD_RESTARTS
     times per outage; a skip because another modem change holds the
-    interlock does neither.
+    interlock does neither. Nor does a Start that failed: nothing went out on
+    any link, and with the only link dead every try to bring the stream back
+    would put off the reconnect it is waiting for.
 
-  The ordinary poll samples stream traffic and admissions again after the
-  owner reads. Carrying traffic seen before the reads ends the old outage
-  even if the stream has stopped by the decision. A hold restarted by a
-  new admission counts from the later sample. Unknown stream traffic vetoes
+  The ordinary poll samples stream traffic and the count of started streams
+  again after the owner reads. Carrying traffic seen before the reads ends the
+  old outage even if the stream has stopped by the decision. A hold restarted
+  by a new stream counts from the later sample. Unknown stream traffic vetoes
   the poll and can restart the hold within the same cap.
 
   The interlock is held from just before the `down` until NetworkManager shows
@@ -190,7 +192,7 @@ import {
 import {
 	LINK_TEARDOWN_MAX_HOLD_MS,
 	linkTeardownRefusal,
-	streamingAdmissionCount,
+	startedStreamCount,
 	tryAcquireLinkTeardown,
 } from "../streaming/lifecycle-admission.ts";
 import type { LinkCarryingState } from "../streaming/link-progress.ts";
@@ -301,18 +303,17 @@ export interface DataPathCheck {
 	 * settle, its holds and its bound count from here.
 	 */
 	readonly streamAt?: number;
-	/** At the last look a stream ran, or one had just been admitted. */
+	/** At the last look a stream ran, or one had just come and gone. */
 	readonly streamRan?: true;
-	/** Stream admissions at the last look (`streamingAdmissionCount`). */
+	/** Streams started at the last look (`startedStreamCount`). */
 	readonly streamCycle?: number;
 }
 
 /**
  * Pure: the check after a look at the stream. A stream that runs, one that
- * ran at the look before and one admitted in between (it may have come and
- * gone) all move `streamAt` to this look. An admission is counted before its
- * stream runs, so the look after one counts as well: that stream may start
- * and end before anyone looks again.
+ * ran at the look before and one started in between (it may have come and
+ * gone) all move `streamAt` to this look. The look after one that came and
+ * went counts as well, as it does after one that was seen running.
  */
 export function checkAfterStreamSample(
 	check: DataPathCheck,
@@ -323,14 +324,14 @@ export function checkAfterStreamSample(
 	},
 ): DataPathCheck {
 	const { streamRan: _ran, ...rest } = check;
-	const admitted =
+	const started =
 		check.streamCycle !== undefined && check.streamCycle !== sample.streamCycle;
-	const seen = sample.streaming || check.streamRan === true || admitted;
+	const seen = sample.streaming || check.streamRan === true || started;
 	return {
 		...rest,
 		streamCycle: sample.streamCycle,
 		...(seen ? { streamAt: sample.now } : {}),
-		...(sample.streaming || admitted ? { streamRan: true as const } : {}),
+		...(sample.streaming || started ? { streamRan: true as const } : {}),
 	};
 }
 
@@ -407,7 +408,7 @@ export interface DeadBearerInput {
 	readonly registration?: string | undefined;
 	/** Monotonic time of the last dial or reconnect of this modem. */
 	readonly lastDial: number | undefined;
-	/** Stream admissions so far (`streamingAdmissionCount`). */
+	/** Streams started so far (`startedStreamCount`). */
 	readonly streamCycle: number;
 	/** Monotonic time of the stream sample when newer than the path sample. */
 	readonly streamSampleAt?: number;
@@ -688,7 +689,7 @@ export function decideDeadBearer(input: DeadBearerInput): DeadBearerDecision {
 	if (!modemRegistered(input.mmState)) return none("modem not registered");
 	// The hold counts from when the network is back.
 	if (input.registration === "searching") return none("no coverage");
-	// A stream admitted since the outage began (one that came and went between
+	// A stream started since the outage began (one that came and went between
 	// two polls included) makes the time before it no evidence about the link.
 	let heldAgain = false;
 	if (memory.downSince !== undefined && memory.cycle !== input.streamCycle) {
@@ -824,7 +825,7 @@ export interface DeadBearerDeps {
 	readonly holdTeardown: typeof tryAcquireLinkTeardown;
 	/** Why the hold was refused: stream activity, or another modem change. */
 	readonly teardownRefusal: typeof linkTeardownRefusal;
-	readonly streamCycle: typeof streamingAdmissionCount;
+	readonly streamCycle: typeof startedStreamCount;
 	/** The NM device that carries a connection UUID; `null` absent, undefined unreadable. */
 	readonly resolveDevice: (uuid: string) => Promise<string | null | undefined>;
 	/** NM device state code and active connection; undefined when unreadable. */
@@ -1024,7 +1025,7 @@ const defaultDeps: DeadBearerDeps = {
 	mutate: withBackgroundModemLease,
 	holdTeardown: tryAcquireLinkTeardown,
 	teardownRefusal: linkTeardownRefusal,
-	streamCycle: streamingAdmissionCount,
+	streamCycle: startedStreamCount,
 	resolveDevice: findModemNmDeviceForConnection,
 	deviceState: readDeviceState,
 	sleep: (ms) => Bun.sleep(ms),
@@ -1067,7 +1068,7 @@ interface SettingsSeen {
 	readonly since?: number;
 	/** A probe got through on them. */
 	readonly answered: boolean;
-	/** The last stream (its admission count) whose data went out on them. */
+	/** The last stream (by its count) whose data went out on them. */
 	readonly carriedIn?: number;
 }
 const settingsSeen = new Map<string, SettingsSeen>();
@@ -1227,9 +1228,8 @@ async function readInput(
 /**
  * The stream as it is at this moment, for a check to be told. One that is
  * being started counts as running: the live flag comes only once the launch
- * has settled, which with its retries can be a minute after the admission,
- * and a check that knew only of the admission would have stopped waiting by
- * then. So does forwarding, which sends over the same links.
+ * has settled, which with its retries can take a minute, and the check waits
+ * for that long. So does forwarding, which sends over the same links.
  */
 function streamSample() {
 	return {
@@ -1625,8 +1625,8 @@ async function restartModemManagerFor(
 				step.skipped = "busy";
 				return false;
 			}
-			// The hold is granted, so no Start is being admitted now. One that
-			// was admitted during the reads above and is over again left no
+			// The hold is granted, so no Start is being admitted now. A stream
+			// that started during the reads above and is over again left no
 			// other trace than its count: the restart waits one more hold after
 			// it, as after any stream.
 			if (streamSeenBeforeStep(key)) {
@@ -1815,7 +1815,7 @@ function sampleStreamForChecks(): void {
 
 /**
  * The input a decision is taken on, after the owner reads. Those awaited, for
- * this modem and for the ones before it in the poll, and a stream admitted
+ * this modem and for the ones before it in the poll, and a stream started
  * meanwhile is in neither the poll's look nor the sample taken before the
  * reads. So the decision takes the stream as it is in the turn it is taken
  * in: its traffic vetoes and its cycle can restart the hold. Traffic carried
@@ -1849,7 +1849,7 @@ function inputAtDecision(
 
 /**
  * The look right before a step that is not sent under a stream. True when a
- * stream runs or was admitted since the check last looked: the check is told,
+ * stream runs or started since the check last looked: the check is told,
  * so its hold starts again, and the step is left for a later poll.
  */
 function streamSeenBeforeStep(key: string): boolean {

@@ -8,6 +8,7 @@ import {
 import type { UplinkHealthRecord } from "../network/uplink-health/model.ts";
 import { setForwardActive } from "../streaming/forward-activity.ts";
 import {
+	countStartedStream,
 	currentLifecycleHolder,
 	isModemMutationHeld,
 	LINK_TEARDOWN_MAX_HOLD_MS,
@@ -621,7 +622,7 @@ describe("the data-path check after a change this backend made", () => {
 		expect(ended.streamAt).toBe(90_000);
 		expect(ended.streamRan).toBeUndefined();
 		expect(sample(ended, 120_000, false).streamAt).toBe(90_000);
-		// Admitted and gone between two polls.
+		// Started and gone between two polls.
 		const idle = (running: DataPathCheck, now: number) =>
 			checkAfterStreamSample(running, {
 				now,
@@ -630,8 +631,8 @@ describe("the data-path check after a change this backend made", () => {
 			});
 		const between = idle(armed, 30_000);
 		expect(between).toMatchObject({ streamAt: 30_000, streamCycle: 1 });
-		// Or admitted and not running yet: that stream can start and end before
-		// the next poll, so that poll counts too, and the one after it does not.
+		// The poll after it counts too, as after a stream that was seen running,
+		// and the one after that does not.
 		expect(between.streamRan).toBe(true);
 		const after = idle(between, 60_000);
 		expect(after.streamAt).toBe(60_000);
@@ -1391,16 +1392,14 @@ describe("runDeadBearerRecovery", () => {
 		expect(await pollUntil(150_000)).toEqual([150_000]);
 	});
 
-	test("a Start seen after the owner reads restarts the hold at that sample", async () => {
+	test("a stream seen after the owner reads restarts the hold at that sample", async () => {
 		others = [eth()];
 		health = dead();
 		expect(await pollUntil(60_000)).toEqual([]);
 		onOwnerRead = () => {
 			now += 3_000;
 			wall += 3_000;
-			const admitted = tryAcquireLifecycle("streaming");
-			expect(admitted.admitted).toBe(true);
-			if (admitted.admitted) admitted.lease.release();
+			streamComesAndGoes();
 			onOwnerRead = undefined;
 		};
 		expect(await pollUntil(75_000)).toEqual([]);
@@ -1695,13 +1694,10 @@ describe("runDeadBearerRecovery", () => {
 			expect(linkTeardownSettled()).toBeUndefined();
 		});
 
-		test("a stream admitted and ended during the owner reads still skips", async () => {
+		test("a stream started and ended during the owner reads still skips", async () => {
 			others = [eth()];
 			health = dead();
-			duringLeasedReads(() => {
-				const admitted = tryAcquireLifecycle("streaming");
-				if (admitted.admitted) admitted.lease.release();
-			});
+			duringLeasedReads(streamComesAndGoes);
 			expect(await pollUntil(75_000)).toEqual([]);
 			expect(calls).toEqual([]);
 		});
@@ -1972,13 +1968,28 @@ describe("runDeadBearerRecovery", () => {
 		});
 	});
 
+	/** A stream that went live and is over again. */
+	function streamComesAndGoes(): void {
+		const admitted = tryAcquireLifecycle("streaming");
+		expect(admitted.admitted).toBe(true);
+		if (!admitted.admitted) return;
+		countStartedStream();
+		admitted.lease.release();
+	}
+
+	/** A Start that was admitted and failed: nothing went out on any link. */
+	function startFails(): void {
+		const admitted = tryAcquireLifecycle("streaming");
+		expect(admitted.admitted).toBe(true);
+		if (admitted.admitted) admitted.lease.release();
+	}
+
 	describe("stream activity restarts the outage hold, a bounded number of times", () => {
 		test("a stream that came and went between two polls restarts the hold", async () => {
 			others = [eth()];
 			health = dead();
 			expect(await pollUntil(60_000)).toEqual([]);
-			const admitted = tryAcquireLifecycle("streaming");
-			if (admitted.admitted) admitted.lease.release();
+			streamComesAndGoes();
 			// Seen again at 75 s, so the 60 s hold ends at 135 s.
 			expect(await pollUntil(150_000)).toEqual([135_000]);
 		});
@@ -1986,11 +1997,7 @@ describe("runDeadBearerRecovery", () => {
 		test("the restart count starts again with each outage", async () => {
 			others = [eth()];
 			health = dead();
-			const flap = () => {
-				const admitted = tryAcquireLifecycle("streaming");
-				if (admitted.admitted) admitted.lease.release();
-			};
-			duringLeasedReads(flap, DEAD_BEARER_MAX_HOLD_RESTARTS + 1);
+			duringLeasedReads(streamComesAndGoes, DEAD_BEARER_MAX_HOLD_RESTARTS + 1);
 			// Three flaps (75, 150, 225 s) use up this outage's restarts.
 			expect(await pollUntil(240_000)).toEqual([]);
 			// The bearer drops for a poll: no outage, the count resets.
@@ -2005,11 +2012,7 @@ describe("runDeadBearerRecovery", () => {
 		test("a stream flapping at every eligible poll defers recovery at most the cap", async () => {
 			others = [eth()];
 			health = dead();
-			const flap = () => {
-				const admitted = tryAcquireLifecycle("streaming");
-				if (admitted.admitted) admitted.lease.release();
-			};
-			duringLeasedReads(flap, DEAD_BEARER_MAX_HOLD_RESTARTS + 1);
+			duringLeasedReads(streamComesAndGoes, DEAD_BEARER_MAX_HOLD_RESTARTS + 1);
 			// Skips at 75, 150 and 225 s restart the hold; the skip at 300 s does
 			// not, so the next quiet poll reconnects.
 			expect(await pollUntil(330_000)).toEqual([315_000]);
@@ -2022,6 +2025,7 @@ describe("runDeadBearerRecovery", () => {
 				const admitted = tryAcquireLifecycle("streaming");
 				if (admitted.admitted) {
 					// Live, and the sender has no verdict on this link yet.
+					countStartedStream();
 					streaming = true;
 					admitted.lease.release();
 				}
@@ -2043,9 +2047,7 @@ describe("runDeadBearerRecovery", () => {
 			const starts = new Set([75_000, 150_000, 225_000, 300_000]);
 			onOwnerRead = () => {
 				if (!starts.delete(now)) return;
-				const admitted = tryAcquireLifecycle("streaming");
-				expect(admitted.admitted).toBe(true);
-				if (admitted.admitted) admitted.lease.release();
+				streamComesAndGoes();
 				streaming = true;
 			};
 			const at: number[] = [];
@@ -2066,6 +2068,7 @@ describe("runDeadBearerRecovery", () => {
 				const admitted = tryAcquireLifecycle("streaming");
 				if (!admitted.admitted) return;
 				if (++flaps <= DEAD_BEARER_MAX_HOLD_RESTARTS) {
+					countStartedStream();
 					admitted.lease.release();
 					return;
 				}
@@ -2091,12 +2094,14 @@ describe("runDeadBearerRecovery", () => {
 				const admitted = tryAcquireLifecycle("streaming");
 				if (!admitted.admitted) return;
 				if (++flaps <= DEAD_BEARER_MAX_HOLD_RESTARTS) {
+					countStartedStream();
 					admitted.lease.release();
 					return;
 				}
 				// Past the cap: live with unknown traffic, still holding the
 				// interlock, and the other uplink is gone (the five-minute hold).
 				held = admitted.lease;
+				countStartedStream();
 				streaming = true;
 				others = [];
 			}, DEAD_BEARER_MAX_HOLD_RESTARTS + 1);
@@ -2114,8 +2119,7 @@ describe("runDeadBearerRecovery", () => {
 			health = dead();
 			let flaps = 0;
 			duringLeasedReads(() => {
-				const admitted = tryAcquireLifecycle("streaming");
-				if (admitted.admitted) admitted.lease.release();
+				streamComesAndGoes();
 				if (++flaps > DEAD_BEARER_MAX_HOLD_RESTARTS) {
 					// Past the cap: live, and the sender sees data go out on this link.
 					streaming = true;
@@ -2162,8 +2166,7 @@ describe("runDeadBearerRecovery", () => {
 				},
 				(n) => {
 					if (n < last) {
-						const admitted = tryAcquireLifecycle("streaming");
-						if (admitted.admitted) admitted.lease.release();
+						streamComesAndGoes();
 					} else if (n === last) {
 						streaming = false;
 						carrying = {};
@@ -2172,6 +2175,33 @@ describe("runDeadBearerRecovery", () => {
 			);
 			expect(await pollUntil(300_000)).toEqual([]);
 			expect(await pollUntil(390_000)).toEqual([375_000]);
+		});
+
+		test("Starts that fail do not hold back the reconnect of the only link", async () => {
+			health = dead();
+			while (now < 300_000) {
+				startFails();
+				expect(await pollUntil(now + 15_000)).toEqual([]);
+			}
+			// First seen without data at 15 s: the five-minute hold ends at 315 s.
+			expect(await pollUntil(330_000)).toEqual([315_000]);
+		});
+
+		test("Starts that fail do not hold back a reconnect beside another link", async () => {
+			others = [eth()];
+			health = dead();
+			while (now < 60_000) {
+				startFails();
+				expect(await pollUntil(now + 15_000)).toEqual([]);
+			}
+			expect(await pollUntil(90_000)).toEqual([75_000]);
+		});
+
+		test("a Start that fails during the owner reads does not stop the reconnect", async () => {
+			others = [eth()];
+			health = dead();
+			duringLeasedReads(startFails);
+			expect(await pollUntil(90_000)).toEqual([75_000]);
 		});
 	});
 
@@ -2563,10 +2593,13 @@ describe("runDeadBearerRecovery", () => {
 				runningDataPathCheck(KEY)?.modemManagerRestartedAt,
 			).toBeUndefined();
 
-			// The Start counts as stream activity, at the poll that sees it
-			// admitted (120 s) and at the one after, since its stream could
-			// still have been coming: one more hold from there, then the step.
-			if (start?.admitted) start.lease.release();
+			// Its stream runs and is over again before the next poll. That one
+			// counts it (120 s) and so does the one after, as after a stream that
+			// was seen running: one more hold from there, then the step.
+			if (start?.admitted) {
+				countStartedStream();
+				start.lease.release();
+			}
 			expect(await pollUntil(240_000)).toEqual([180_000]);
 			expect(calls.at(-1)).toBe("restart ModemManager");
 		});
@@ -2574,7 +2607,7 @@ describe("runDeadBearerRecovery", () => {
 		test("a stream that came and went while the restart read the modem holds the restart back", async () => {
 			await pollUntil(90_000);
 			// The poll's own read of the modem is the first, the restart's read
-			// under its lease the second. The stream is admitted and over again
+			// under its lease the second. The stream runs and is over again
 			// during that one: the gate was asked before it and the reservation
 			// is asked after it, and both find no stream.
 			let reads = 0;
@@ -2583,7 +2616,9 @@ describe("runDeadBearerRecovery", () => {
 				reads++;
 				if (reads !== 2) return;
 				start = tryAcquireLifecycle("streaming");
-				if (start.admitted) start.lease.release();
+				if (!start.admitted) return;
+				countStartedStream();
+				start.lease.release();
 			};
 			await pollUntil(105_000);
 			onOwnerRead = undefined;
@@ -2891,19 +2926,22 @@ describe("runDeadBearerRecovery", () => {
 		test("a stream that comes and goes while the poll reads the modem holds the verdict back", async () => {
 			health = up();
 			await pollUntil(DATA_CHECK_SETTLE_MS - 15_000);
-			// Admitted and over again before the reads return: no poll sees it
+			// It runs and is over again before the reads return: no poll sees it
 			// run, and the record now holds what it counted under it.
 			let start: ReturnType<typeof tryAcquireLifecycle> | undefined;
 			onOwnerRead = () => {
-				start ??= tryAcquireLifecycle("streaming");
-				if (start.admitted) start.lease.release();
+				if (start !== undefined) return;
+				start = tryAcquireLifecycle("streaming");
+				if (!start.admitted) return;
+				countStartedStream();
+				start.lease.release();
 			};
 			await pollUntil(DATA_CHECK_SETTLE_MS);
 			expect(start?.admitted).toBe(true);
 			expect(runningDataPathCheck(KEY)).toMatchObject({
 				streamAt: DATA_CHECK_SETTLE_MS,
 			});
-			// The poll after an admission counts as well, then one settle.
+			// The poll after it counts as well, then one settle.
 			const seen = DATA_CHECK_SETTLE_MS + 15_000;
 			await pollUntil(seen + DATA_CHECK_SETTLE_MS - 15_000);
 			expect(runningDataPathCheck(KEY)).toBeDefined();
@@ -2914,8 +2952,8 @@ describe("runDeadBearerRecovery", () => {
 		test("a stream admitted before a poll and over before the next holds the verdict back", async () => {
 			health = up();
 			await pollUntil(15_000);
-			// The admission is counted before the stream runs: this poll sees
-			// the count and no stream. It then runs and ends unseen.
+			// The poll at 30 s finds the Start still under way, which counts as a
+			// stream that runs. It then runs and ends unseen.
 			const start = tryAcquireLifecycle("streaming");
 			expect(start.admitted).toBe(true);
 			await pollUntil(30_000);

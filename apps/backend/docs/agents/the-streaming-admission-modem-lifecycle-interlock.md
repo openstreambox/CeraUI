@@ -65,7 +65,7 @@ interlock does not count, and its owner reads await; without the hold, a Start
 admitted during those reads launched onto a link that went down a moment later.
 
 - **Before the `down`**, with no await in between, the reconnect checks that the
-  stream state and the stream admission count (`streamingAdmissionCount`) are
+  stream state and the count of started streams (`startedStreamCount`) are
   still what its reads began with, takes the interlock and marks the link pending
   in `network/link-teardown-pending.ts`, which `isBondCandidate` refuses (a CLAT
   TUN through its modem). A changed stream or a held interlock skips this poll.
@@ -95,8 +95,11 @@ admitted during those reads launched onto a link that went down a moment later.
   not held: it is an ordinary background dial. Accepted residual: an NM
   autoconnect between that check and the `up`.
 - **The outage hold** restarts after a skip caused by stream activity and
-  whenever a stream was admitted since the outage began, so a stream that came
-  and went between two polls is not counted as quiet time. A skip because another
+  whenever a stream started since the outage began, so a stream that came
+  and went between two polls is not counted as quiet time. A Start that fails
+  does not restart it, because nothing went out on any link: on a box whose only
+  modem is up without data every try to bring the stream back fails, and those
+  tries used to put off the reconnect they were waiting for. A skip because another
   modem change holds the interlock (`linkTeardownRefusal() === "transition"`)
   neither restarts nor counts. At most `DEAD_BEARER_MAX_HOLD_RESTARTS` (3) restarts
   per outage, counted afresh when the outage ends: a stream flapping at every

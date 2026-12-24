@@ -105,6 +105,7 @@ import * as leases from "../modules/streaming/adapter-leases.ts";
 import {
 	currentLifecycleHolder,
 	resetLifecycleInterlock,
+	startedStreamCount,
 	tryAcquireLifecycle,
 	tryAcquireModemMutation,
 } from "../modules/streaming/lifecycle-admission.ts";
@@ -281,6 +282,7 @@ test.each([
 	};
 	const emit = (line: string) =>
 		stderr.enqueue(new TextEncoder().encode(`${line}\n`));
+	const streamsBefore = startedStreamCount();
 	// Sender cleanup uses the owned proc handle, never a name-based sweep.
 	const running = runForwardAttempt(abort.signal, deps);
 	try {
@@ -426,6 +428,7 @@ test.each([
 			expect(spawned).toBe(0);
 			expect(stopped).toBe(1);
 			expect(currentLifecycleHolder()).toBeUndefined();
+			expect(startedStreamCount()).toBe(streamsBefore);
 			if (scenario === "ips unreadable" || scenario === "no uplink")
 				expect(released).toHaveBeenCalled();
 			return;
@@ -440,8 +443,12 @@ test.each([
 		expect(getCarryingLiveness()).not.toBe("streaming");
 		expect(currentLifecycleHolder()).toBe("streaming");
 		expect(logged()).toContain("SRT forwarding input accepted");
+		expect(startedStreamCount()).toBe(streamsBefore);
+		emit("SRT target connected");
+		// One session is one stream, however often the target reports itself.
 		emit("SRT target connected");
 		await Bun.sleep(5);
+		expect(startedStreamCount()).toBe(streamsBefore + 1);
 		expect(logged()).toContainEqual(
 			expect.stringMatching(/^SRT forwarding output connected after \d+ ms$/),
 		);

@@ -169,7 +169,6 @@ export function tryAcquireLifecycle(who: LifecycleHolder): LifecycleAdmission {
 	nextToken += 1;
 	const token = nextToken;
 	held = { holder: who, token };
-	if (who === "streaming") streamingAdmissions += 1;
 	return {
 		admitted: true,
 		lease: {
@@ -213,15 +212,23 @@ export async function withLifecycleLock<T>(
 }
 
 /**
- * Every `"streaming"` admission so far: Start, restoration and engine-less
- * forwarding alike. The dead-bearer reconnect compares it with the value it
- * saw when an outage began, so a stream that came and went between two polls
- * still restarts the outage hold.
+ * Streams that have started so far: each Start or restoration whose stream went
+ * live, and each forwarding session its relay accepted. The dead-bearer
+ * reconnect compares it with the value it saw when an outage began, so a stream
+ * that came and went between two polls still restarts the outage hold.
+ *
+ * A Start that fails does not count: nothing went out on any link. When the
+ * only link is up but passes no data, every try to bring the stream back fails,
+ * and counting those tries would put off the reconnect they are waiting for.
  */
-let streamingAdmissions = 0;
+let streamsStarted = 0;
 
-export function streamingAdmissionCount(): number {
-	return streamingAdmissions;
+export function countStartedStream(): void {
+	streamsStarted += 1;
+}
+
+export function startedStreamCount(): number {
+	return streamsStarted;
 }
 
 /**

@@ -20,6 +20,7 @@ import {
 import { SRTLA_LISTEN_PORT } from "../streaming/constants.ts";
 import { setForwardActive } from "../streaming/forward-activity.ts";
 import {
+	countStartedStream,
 	MODEM_TRANSITION_ACTIVE,
 	STREAMING_ACTIVE,
 	tryAcquireLifecycle,
@@ -489,6 +490,7 @@ export async function runForwardAttempt(
 							reset(`start_failed${failureSuffix(error)}`);
 						});
 					} else if (line.includes("SRT target connected")) {
+						if (!relayAccepted) countStartedStream();
 						if (inputAcceptedAt !== undefined && !relayAccepted)
 							logger.info(
 								`SRT forwarding output connected after ${Math.round(performance.now() - inputAcceptedAt)} ms`,

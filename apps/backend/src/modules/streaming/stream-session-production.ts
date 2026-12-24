@@ -41,6 +41,7 @@ import {
 } from "./engine-wedge-recovery.ts";
 import {
 	beginLinkTeardownWait,
+	countStartedStream,
 	globalStreamHold,
 	hasStreamingMutation,
 	linkTeardownSettled,
@@ -272,6 +273,7 @@ export const streamSessionProductionDeps: StreamSessionOrchestratorDeps = {
 	publishConfigChangePhase: broadcastConfigChangePhase,
 	// Lazy graph edges retain initialization order; ownership is checked after import.
 	onStreamCommitted: (current, source) => {
+		countStartedStream();
 		// Only the source bookkeeping needs a confirmed source; the rest runs anyway.
 		if (source !== undefined)
 			void import("./sources.ts")
