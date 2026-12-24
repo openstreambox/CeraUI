@@ -21,7 +21,7 @@ import {
 	selectCarrierProfile,
 } from "./carrier-profile-scope.ts";
 import { resetGsmConnections } from "./gsm-connections.ts";
-import { oweModemDial } from "./modem-ready-activation.ts";
+import { oweModemDialAfterChange } from "./modem-ready-activation.ts";
 import {
 	isModemPairAtStableKey,
 	type ReadyModemSim,
@@ -351,7 +351,7 @@ async function applyHomeApn(
 			await mutation.markExecuting();
 			if (!(await recordDatabaseApn(identity, hint)))
 				return { confirmed: true, value: false };
-			await nmConnSetFields(identity.uuid, {
+			const written = await nmConnSetFields(identity.uuid, {
 				"gsm.auto-config": "no",
 				"gsm.apn": hint.apn,
 				"gsm.username": hint.username,
@@ -359,8 +359,12 @@ async function applyHomeApn(
 				// NetworkManager keeps no password flagged as not required (4).
 				"gsm.password-flags": hint.password ? "0" : "4",
 			});
-			// nmcli can lose its reply after NetworkManager took the change.
-			return { confirmed: true, value: (await lookup()) === "no" };
+			// nmcli can lose its reply after NetworkManager took the change. Only
+			// then is the profile read again: a read that fails says nothing.
+			return {
+				confirmed: true,
+				value: written || (await lookup()) === "no",
+			};
 		},
 	);
 	if (!applied.ok || !applied.value) return false;
@@ -374,7 +378,7 @@ async function applyHomeApn(
 		});
 	}
 	// NetworkManager may have given this profile up. One that is up stays up.
-	oweModemDial(key, identity.uuid, false);
+	await oweModemDialAfterChange(key, identity.uuid);
 	return true;
 }
 

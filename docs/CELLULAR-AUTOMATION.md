@@ -117,7 +117,8 @@ same APN as soon as the modem is on another network than the SIM's own, or when
 the lookup finds no usable APN at home. An APN someone entered is never changed.
 The change is also made during a stream; it waits only while a stream is
 starting or SRT forwarding is active. A connected modem keeps its connection and
-uses the APN from the next one on; a modem that is not connected is dialed once.
+uses the APN from the next one on; a modem that is not connected is dialed once,
+unless someone disconnected it on purpose.
 
 ### RM520N-GL at USB 2
 
@@ -366,7 +367,7 @@ APN introducido por alguien nunca se modifica. El cambio se hace también durant
 una transmisión; solo espera mientras una transmisión se está iniciando o el
 reenvío SRT está activo. Un módem conectado mantiene su conexión y usa el APN a
 partir de la siguiente; con un módem sin conexión se hace un solo intento de
-conexión.
+conexión, salvo que alguien lo haya desconectado a propósito.
 
 ### RM520N-GL en USB 2
 
