@@ -3,6 +3,8 @@ import { describe, expect, test } from "bun:test";
 import {
 	createIngestPublisherWatch,
 	type IngestPublisher,
+	type JournalEntry,
+	SEED_LINES,
 } from "../modules/network/ingest-publisher.ts";
 import {
 	AWAY_SETTLE_MS,
@@ -554,14 +556,49 @@ describe("reading the gateway's log", () => {
 		f.down();
 		await f.run(10_000);
 		expect(f.polls()).toBeGreaterThan(stalled);
-		expect(f.forgets()).toBe(0);
+		// Once, when the stall began: it is judged from the log's tail.
+		expect(f.forgets()).toBe(1);
 		expect(f.recovery.publisherAway()).toBe("empty");
 		await f.run(LINGER_MS);
-		expect(f.forgets()).toBe(1);
+		expect(f.forgets()).toBe(2);
 		expect(f.recovery.publisherAway()).toBeUndefined();
 		const after = f.polls();
 		await f.run(30_000);
 		expect(f.polls()).toBe(after);
+	});
+
+	test("a stall is judged from the log's tail, and so is the stream after it", async () => {
+		const f = fixture();
+		await f.healthy();
+		expect(f.forgets()).toBe(0);
+		f.state.frames = false;
+		await f.run(2_000);
+		expect(f.forgets()).toBe(1);
+		f.state.frames = true;
+		await f.run(5_000);
+		expect(f.forgets()).toBe(2);
+	});
+
+	test("a healthy stream's answer is not the window's", async () => {
+		const f = fixture();
+		await f.healthy();
+		f.state.publisher = { present: false };
+		await f.recovery.tick();
+		expect(f.recovery.publisherAway()).toBeUndefined();
+	});
+
+	test("a stall that begins during a healthy stream's read is dated by the next tick", async () => {
+		const f = fixture();
+		await f.healthy();
+		f.state.duringPoll = () => {
+			f.state.frames = false;
+			f.state.publisher = { present: false };
+			f.state.duringPoll = undefined;
+		};
+		await f.run(GONE_CONFIRM_MS);
+		expect(f.calls).toEqual([]);
+		await f.run(1_000);
+		expect(f.calls).toEqual(["stop:1"]);
 	});
 
 	test("a healthy stream that ends ends the reading at once", async () => {
@@ -801,15 +838,26 @@ describe("the engine's dials and the log that names the camera", () => {
 	 * A camera leaves a running stream for a minute, and the engine's reader
 	 * asks the gateway for it `perSecond` times a second, two log lines each
 	 * time. When was the stream stopped, in ms after its frames stood still?
+	 * `closeLost`: hours into the stream, and the journal has no line that
+	 * says the camera left.
 	 */
-	const stopsWith = async (perSecond: number) => {
+	const stopsWith = async (perSecond: number, closeLost = false) => {
 		let now = 0;
 		let frames = true;
 		let stalledAt = 0;
-		let cursors = 0;
-		let lines = [
+		const journal: JournalEntry[] = [];
+		const write = (...messages: string[]) => {
+			for (const message of messages)
+				journal.push({
+					at: now,
+					cursor: String(journal.length),
+					stdout: true,
+					message,
+				});
+		};
+		write(
 			`${STAMP} ${CAMERA} is publishing to path 'publish/live', 2 tracks (H264, MPEG-4 Audio)`,
-		];
+		);
 		const stops: number[] = [];
 		const noop = () => {};
 		const recovery = createNetworkInputRecovery({
@@ -824,16 +872,10 @@ describe("the engine's dials and the log that names the camera", () => {
 			savedIsRunning: () => true,
 			windowInput: () => undefined,
 			watch: createIngestPublisherWatch({
-				read: async () => {
-					const out = lines.map((message) => ({
-						at: now,
-						cursor: `c${++cursors}`,
-						stdout: true,
-						message,
-					}));
-					lines = [];
-					return out;
-				},
+				read: async (cursor) =>
+					cursor === undefined
+						? journal.slice(-SEED_LINES)
+						: journal.slice(Number(cursor) + 1),
 			}),
 			restart: () => "not_current",
 			stop: () => {
@@ -849,14 +891,20 @@ describe("the engine's dials and the log that names the camera", () => {
 			await recovery.tick();
 			now += 1_000;
 		}
+		if (closeLost) {
+			for (let line = 0; line < SEED_LINES; line++) {
+				now += 5_000;
+				write(`${STAMP} ${READER} opened`);
+				await recovery.tick();
+			}
+		} else write(`${STAMP} ${CAMERA} closed: EOF`);
 		frames = false;
 		stalledAt = now;
-		lines.push(`${STAMP} ${CAMERA} closed: EOF`);
 		for (let second = 0; second < 60; second++) {
 			await recovery.tick();
 			now += 1_000;
 			for (let dial = 0; dial < perSecond; dial++)
-				lines.push(
+				write(
 					`${STAMP} ${READER} opened`,
 					`${STAMP} ${READER} closed: no stream is available on path 'publish/live'`,
 				);
@@ -866,6 +914,10 @@ describe("the engine's dials and the log that names the camera", () => {
 
 	test("five a second leave it readable: the stop comes when it is due", async () => {
 		expect(await stopsWith(5)).toEqual([GONE_CONFIRM_MS]);
+	});
+
+	test("a line lost while the stream was healthy does not keep the camera on record", async () => {
+		expect(await stopsWith(5, true)).toEqual([GONE_CONFIRM_MS]);
 	});
 
 	test("sixty a second drown it before the stop is due, and unknown stops nothing", async () => {

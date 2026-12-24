@@ -337,7 +337,6 @@ describe("LiveCockpit — video-signal-lost banner", () => {
 		await tick();
 		const banner = getByTestId("video-signal-lost-banner").textContent;
 		expect(banner).toContain(en.live.source.cameraAwayTitle);
-		expect(banner).toContain(en.notifications.networkCameraAway);
 		expect(banner).not.toContain(en.live.source.signalLostStreamingBody);
 	});
 

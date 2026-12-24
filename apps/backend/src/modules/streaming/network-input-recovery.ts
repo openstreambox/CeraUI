@@ -225,7 +225,11 @@ export function createNetworkInputRecovery(deps: NetworkInputRecoveryDeps) {
 	let healthyAt: number | undefined;
 	let lingerUntil = Number.NEGATIVE_INFINITY;
 	let lingerInput: NetworkInputKind | undefined;
-	let watching = false;
+	/**
+	 * What the gateway's log is read for: to tell the operator about a stream
+	 * whose frames advance, or to act on one that stalled and on a window.
+	 */
+	let watching: "tell" | "act" | undefined;
 	/** The publisher session already acted on, by the time it started. */
 	let acted: number | undefined;
 	/** The session last seen, with its start on the monotonic clock. */
@@ -242,11 +246,18 @@ export function createNetworkInputRecovery(deps: NetworkInputRecoveryDeps) {
 	let backAt: number | undefined;
 	let away = false;
 
-	const stopWatching = () => {
-		if (!watching) return;
-		watching = false;
-		session = undefined;
-		deps.watch.forget();
+	/**
+	 * A stall is judged by what the log's tail says, never by an answer kept
+	 * from the healthy stream before it: a line lost in between would leave a
+	 * camera that left on record as publishing.
+	 */
+	const watchFor = (next: typeof watching) => {
+		if (next === watching) return;
+		if (watching !== undefined) {
+			session = undefined;
+			deps.watch.forget();
+		}
+		watching = next;
 	};
 
 	const sayAway = (next: boolean) => {
@@ -424,12 +435,24 @@ export function createNetworkInputRecovery(deps: NetworkInputRecoveryDeps) {
 	const tick = async (): Promise<void> => {
 		const before = observe();
 		if (!before.onAir) sayAway(false);
-		if (before.input === undefined && !before.onAir) {
-			stopWatching();
+		if (before.input === undefined) {
 			shown = undefined;
+			if (!before.onAir) return watchFor(undefined);
+			watchFor("tell");
+			await deps.watch.poll();
+			// Only tells: a stall that began during the read is dated by the
+			// next tick, as it is without this read.
+			if (
+				deps.isStreaming() &&
+				deps.generation() === before.generation &&
+				deps.runningInput() !== undefined &&
+				deps.onAirLeg() === "network"
+			)
+				judgeAway(deps.watch.publisher());
+			else sayAway(false);
 			return;
 		}
-		watching = true;
+		watchFor("act");
 		await deps.watch.poll();
 		// The read takes time: judge the stream as it is now, not as it was.
 		const seen = observe();
@@ -466,7 +489,7 @@ export function createNetworkInputRecovery(deps: NetworkInputRecoveryDeps) {
 		 * lost lines; `undefined` for a publisher there, or nothing known.
 		 */
 		publisherAway(): PublisherAway | undefined {
-			if (!watching) return undefined;
+			if (watching !== "act") return undefined;
 			const publisher = deps.watch.publisher();
 			if (publisher.present === false) return "empty";
 			return publisher.present === undefined && publisher.lossy === true
@@ -478,7 +501,7 @@ export function createNetworkInputRecovery(deps: NetworkInputRecoveryDeps) {
 		 * show say nothing publishes? For what an end state says, not for acting.
 		 */
 		publisherLikelyAway(): boolean {
-			if (!watching) return false;
+			if (watching !== "act") return false;
 			const publisher = deps.watch.publisher();
 			return (
 				publisher.present === undefined &&
@@ -492,7 +515,7 @@ export function createNetworkInputRecovery(deps: NetworkInputRecoveryDeps) {
 		 */
 		async emptyNow(input: NetworkInputKind): Promise<boolean> {
 			// Keep reading for the window this answer may open.
-			watching = true;
+			watchFor("act");
 			lingerUntil = deps.now() + LINGER_MS;
 			lingerInput = input;
 			await deps.watch.poll();

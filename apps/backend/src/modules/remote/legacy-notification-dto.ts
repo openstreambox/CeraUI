@@ -31,7 +31,7 @@ export const NOTIFICATION_SUMMARIES: Readonly<Record<string, string>> = {
 	"active-source-lost":
 		"The active video source was lost. Reconnect it or select another source.",
 	"network-camera-away":
-		"The camera stopped sending to the device. The picture returns when it sends again.",
+		"The camera stopped sending to the device. The picture should return when it sends again.",
 	"active-audio-lost":
 		"The active audio source was lost. Streaming continues in silence.",
 	"audio-source-silent":
