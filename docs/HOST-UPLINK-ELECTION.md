@@ -491,15 +491,18 @@ a sweep it joins runs through to the election or ends with the failback.
 **What queues the next election.** A successful election that leaves no owned
 preference disarms the queue, and the two-second timer then does nothing. An
 interface that appears, disappears or changes its address queues the next one.
-So does uplink health (`electOnUplinkHealthChange`) when the set of links with
-Internet changes and is not empty: a link can lose its Internet while its
+So does uplink health (`electOnUplinkHealthChange`) when a link loses its Internet
+or has it back while some link has it: a link can lose its Internet while its
 interface stays as it was, and the box's own traffic must not stay on it while
-another link works. A congested link stays in the set; one that shows a page or
-fails its checks leaves it. With no link left health queues nothing: an election
+another link works. Three verdicts count: the link works, it answers the check with
+a page, it is down. A page and the silence after it are two changes, because the
+repository may still answer behind a page and let the link win once more. Congestion,
+one failed check and one answered check are no verdict, so a link that answers every
+other check queues nothing. With no working link health queues nothing: an election
 that failed before is still repeated by the timer, each time with one request over
 the current default, and the first link that returns queues one. The current
-default is asked first, so an election that was not needed asks no other link and
-moves nothing.
+default is asked first: if a repository answers over it, an election that was not
+needed asks no other link and moves nothing.
 
 On an image without `transport-uidrange` (see "Who uses the pin" above),
 refresh, read-only discovery, and detached installation all await the same

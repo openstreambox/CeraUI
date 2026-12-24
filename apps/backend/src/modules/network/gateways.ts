@@ -105,31 +105,40 @@ export function queueUpdateGw(deps?: GatewayElectionDeps) {
 	void updateGwWrapper(false, deps);
 }
 
-/** A congested link still has Internet; one with a page or a failed check may not. */
-function hasInternet({ state, reason }: UplinkHealthRecord): boolean {
-	return (
-		state !== "down" &&
-		(reason === undefined || reason === "passive_congestion")
-	);
+/**
+ * What health says for sure about a link's Internet. Congestion, a single miss
+ * and a single answer say nothing new, so then what was known stays.
+ */
+function internetVerdict(
+	{ state, reason }: UplinkHealthRecord,
+	known: "up" | "page" | "down" = "up",
+): "up" | "page" | "down" {
+	if (state !== "degraded") return state;
+	return reason === "captive_portal" ? "page" : known;
 }
 
 /**
- * Queue an election when other links have Internet than before. A link can lose
- * its Internet while its interface stays as it was, and then no topology edge
- * queues one. When no link has any, there is nothing to elect.
+ * Queue an election when a link loses its Internet or has it back, as long as
+ * some link has it. That can happen while the interface stays as it was, and
+ * then no topology edge queues one. A page alone may still let the repository
+ * through, so the loss that follows it queues one too.
  */
 export function electOnUplinkHealthChange(
 	deps?: GatewayElectionDeps,
 ): () => void {
-	let known = "";
+	let known = new Map<string, "up" | "page" | "down">();
 	return onUplinkHealthChange((records) => {
-		const working = records
-			.filter(hasInternet)
-			.map(({ iface }) => iface)
-			.join(" ");
-		if (working === known) return;
-		known = working;
-		if (working !== "") queueUpdateGw(deps);
+		const before = known;
+		known = new Map(
+			records.map((record) => [
+				record.iface,
+				internetVerdict(record, before.get(record.iface)),
+			]),
+		);
+		const changed =
+			known.size !== before.size ||
+			[...known].some(([iface, verdict]) => before.get(iface) !== verdict);
+		if (changed && [...known.values()].includes("up")) queueUpdateGw(deps);
 	});
 }
 

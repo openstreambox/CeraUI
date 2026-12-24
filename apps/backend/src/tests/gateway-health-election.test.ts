@@ -22,17 +22,25 @@ import { DefaultRouteTable } from "./helpers/default-route-table.ts";
 const ROUND = UPLINK_HEALTH_CONFIG.probeRoundCadenceMs;
 const TEN_MINUTES = 600_000;
 
-// NetworkManager's own order: first, then second.
+// NetworkManager's own order: first, second, third.
 const ROWS = {
 	first: "default via 192.0.2.1 dev first proto dhcp metric 700",
 	second: "default via 198.51.100.1 dev second proto dhcp metric 701",
+	third: "default via 203.0.113.1 dev third proto dhcp metric 702",
 };
-const ADDRESSES = { first: "192.0.2.2", second: "198.51.100.2" };
+const ADDRESSES = {
+	first: "192.0.2.2",
+	second: "198.51.100.2",
+	third: "203.0.113.2",
+};
 const OUTCOMES = {
 	internet: "success",
 	congested: "passive_degraded",
 	page: "captive_portal",
 	silence: "failure",
+	// The repository still answers over these two, only the check does not.
+	intercepted: "captive_portal",
+	fading: "failure",
 } as const;
 type Link = keyof typeof ROWS;
 type Answer = keyof typeof OUTCOMES;
@@ -47,16 +55,23 @@ afterEach(() => {
 	mock.restore();
 });
 
-async function box(names: readonly Link[] = ["first", "second"]) {
+async function box(
+	names: readonly Link[] = ["first", "second"],
+	start: Partial<Record<Link, Answer>> = {},
+) {
 	spyOn(time, "getms").mockImplementation(() => clock);
 	setUplinkHealthEngineForTest(null);
 	const table = new DefaultRouteTable(names.map((name) => ROWS[name]));
 	const owner = new GatewayRoutePreference(table.runner);
 	const answers = new Map<string, Answer>(
-		names.map((name) => [name, "internet"]),
+		names.map((name) => [name, start[name] ?? "internet"]),
 	);
 	const works = (name = "") =>
 		["internet", "congested"].includes(answers.get(name) ?? "");
+	const servesRepository = (name: string) =>
+		works(name) || ["intercepted", "fading"].includes(answers.get(name) ?? "");
+	/** Repository requests over each link. */
+	const asked = new Map<string, number>();
 	const holder = () => / dev (\S+)/.exec(table.orderedRows()[0] ?? "")?.[1];
 	const interfaces = () =>
 		Object.fromEntries(
@@ -92,8 +107,9 @@ async function box(names: readonly Link[] = ["first", "second"]) {
 				? owner.release(condition, admit)
 				: owner.apply(undefined, 4, admit),
 		probes: {
-			probeRepository: async (name) =>
-				deriveVerdict([
+			probeRepository: async (name) => {
+				asked.set(name, (asked.get(name) ?? 0) + 1);
+				return deriveVerdict([
 					{
 						origin: {
 							url: "https://packages.example.test",
@@ -101,10 +117,11 @@ async function box(names: readonly Link[] = ["first", "second"]) {
 							scheme: "https",
 							probeUrl: "https://packages.example.test/dists/stable/InRelease",
 						},
-						ipv4: works(name) ? "ok" : "blocked",
+						ipv4: servesRepository(name) ? "ok" : "blocked",
 						ipv6: "no_route",
 					},
-				]),
+				]);
+			},
 			probeViaDevice: async (_address, name) => works(name),
 			probeViaSourceIp: async () => false,
 		},
@@ -136,7 +153,7 @@ async function box(names: readonly Link[] = ["first", "second"]) {
 	await updateGwWrapper(true, deps);
 	await run(60_000);
 	expect(holder()).toBe("first");
-	return { answers, holder, rows: () => table.orderedRows(), run };
+	return { answers, asked, holder, rows: () => table.orderedRows(), run };
 }
 
 describe("a link loses its Internet while its interface stays as it was", () => {
@@ -157,10 +174,27 @@ describe("a link loses its Internet while its interface stays as it was", () => 
 		});
 	}
 
-	test("the other link is congested: the default route moves to it", async () => {
-		const { answers, holder, run } = await box();
-		answers.set("second", "congested");
-		await run(60_000);
+	for (const [what, before] of [
+		["a page at the check address alone", ["intercepted"]],
+		["one failed check while congested", ["congested", "fading"]],
+	] as const) {
+		test(`the first link falls silent after ${what}: the default route moves`, async () => {
+			const { answers, holder, run } = await box();
+			for (const answer of before) {
+				answers.set("first", answer);
+				await run(ROUND);
+			}
+			expect(holder()).toBe("first");
+			answers.set("first", "silence");
+			await run(UPLINK_HEALTH_CONFIG.failedRoundsDown * ROUND + UPDATE_GW_INT);
+			expect(holder()).toBe("second");
+		});
+	}
+
+	test("the other link was always congested: the default route moves to it", async () => {
+		const { answers, holder, run } = await box(["first", "second"], {
+			second: "congested",
+		});
 		answers.set("first", "page");
 		await run(ROUND + UPDATE_GW_INT);
 		expect(holder()).toBe("second");
@@ -192,10 +226,36 @@ describe("a link loses its Internet while its interface stays as it was", () => 
 test("links that keep working start no election, congested or not", async () => {
 	const { answers, run } = await box();
 	expect(await run(TEN_MINUTES)).toBe(0);
-	for (const answer of ["congested", "internet", "congested"] as const) {
+	for (const [answer, ms] of [
+		["congested", 60_000],
+		["internet", 60_000],
+		["congested", 60_000],
+		// One round short of a loss.
+		["fading", (UPLINK_HEALTH_CONFIG.failedRoundsDown - 1) * ROUND],
+		["congested", 60_000],
+	] as const) {
 		answers.set("first", answer);
-		expect(await run(60_000)).toBe(0);
+		expect(await run(ms)).toBe(0);
 	}
+});
+
+test("a link whose checks keep changing starts no election each time", async () => {
+	const { answers, asked, holder, run } = await box([
+		"first",
+		"second",
+		"third",
+	]);
+	answers.set("first", "silence").set("third", "page");
+	await run(60_000);
+	expect(holder()).toBe("second");
+	const before = asked.get("second") ?? 0;
+	for (const end = clock + TEN_MINUTES; clock < end; )
+		for (const answer of ["internet", "silence", "page"] as const) {
+			answers.set("third", answer);
+			await run(ROUND);
+		}
+	// The held route's own pace, once a minute.
+	expect((asked.get("second") ?? 0) - before).toBeLessThanOrEqual(11);
 });
 
 test("main starts it beside the timer, before the first health round", async () => {
