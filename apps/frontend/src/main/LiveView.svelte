@@ -55,6 +55,7 @@ import {
 	getLinkTelemetry,
 	getLiveUplinkEvidence,
 	getManagedIngestAccounts,
+	getModems,
 	getNetif,
 	getRelays,
 	getSensors,
@@ -1602,6 +1603,7 @@ const configRows = $derived<ConfigRow[]>([
 			telemetryWaiting={getStatus()?.link_telemetry_waiting === true}
 			bitrateKbps={liveBitrate.primaryKbps ?? undefined}
 			linkNames={getLinkNames()}
+			modems={linkTelemetry?.lost_links ? getModems() : undefined}
 			currentNetif={linkTelemetry?.links.length ? getNetif(true) : undefined}
 			uplinkEvidence={linkTelemetry?.links.length ? getLiveUplinkEvidence() : undefined}
 			hudLinks={linkTelemetry?.links.length ? getLinks() : undefined}

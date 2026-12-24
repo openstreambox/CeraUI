@@ -1390,6 +1390,8 @@ export const streamHealthOutputSchema = z.object({
 	bond: z.object({
 		linkCount: z.number().int().nonnegative(),
 		activeLinks: z.number().int().nonnegative(),
+		/** Modems in `linkCount` that left the bond unasked. Absent: none. */
+		lostLinks: z.number().int().positive().optional(),
 		/** When true, the legacy count is not an observation of active links. */
 		activity_unknown: z.literal(true).optional(),
 	}),

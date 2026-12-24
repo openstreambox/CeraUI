@@ -124,6 +124,17 @@ export interface LinkTelemetryEntry {
 	stale: boolean;
 }
 
+/** A modem that carried in this stream and has no row any more (`lost-links.ts`). */
+export interface LostLinkEntry {
+	link_id: string;
+	/** The device's kernel interface: the one it has now, else its last one. */
+	iface: string;
+	/** The device is not plugged in. */
+	gone?: true;
+	/** Hardware name, for a page that never saw the modem's row. */
+	name?: string;
+}
+
 export interface LinkTelemetryMessage {
 	links: Array<LinkTelemetryEntry>;
 	stale?: true;
@@ -152,6 +163,8 @@ export interface LinkTelemetryMessage {
 	 * shows one card per device; absent when the snapshot is stale.
 	 */
 	not_carrying_ifaces?: string[];
+	/** Modems that are down and have no row any more. Absent: none is missed. */
+	lost_links?: LostLinkEntry[];
 	/**
 	 * CeraUI-side wall-clock ms of the last SUCCESSFUL read — derived here, not
 	 * from the frozen srtla snapshot. Advances on a fresh tick, freezes when reads

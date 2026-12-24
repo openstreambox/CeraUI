@@ -324,6 +324,55 @@ describe("LiveGlance", () => {
 		await rerender({ rows: telemetry([wifi, wired], radios) });
 		expect(readRows()).toEqual([second, first]);
 	});
+
+	describe("a modem the running stream lost", () => {
+		const lost = [
+			{
+				key: "link-wwan0",
+				iface: "wwan0",
+				label: "Northwind · RM520N",
+				state: "Searching",
+			},
+		];
+
+		it("keeps its row with its state, and the bond does not read as all sending", () => {
+			const { container } = render(LiveGlance, {
+				props: {
+					bitrateKbps: 4200,
+					bitrateMeasured: true,
+					feed: "fresh",
+					rows: telemetry([
+						{ iface: "usb0", weight: 50, bps: 3_000_000 },
+						{ iface: "wlan0", weight: 50, bps: 1_200_000 },
+					]),
+					lost,
+				},
+			});
+			const verdict = screen.getByRole("status");
+			expect(verdict.textContent?.trim()).toBe(en.live.glance.linkNoData);
+			expect(verdict.querySelector("span")?.getAttribute("style")).toContain(
+				"--muted-foreground",
+			);
+			const rows = screen.getAllByRole("listitem");
+			expect(rows).toHaveLength(3);
+			expect(rows[2]?.textContent?.replace(/\s+/g, " ").trim()).toBe(
+				"Northwind · RM520N Searching",
+			);
+			expect(
+				container.querySelectorAll('[data-testid="live-traffic-fill"]'),
+			).toHaveLength(2);
+		});
+
+		it("is not hidden behind an empty list", () => {
+			render(LiveGlance, {
+				props: { bitrateKbps: 4200, feed: "fresh", rows: [], lost },
+			});
+			expect(screen.getByRole("status").textContent?.trim()).toBe(
+				en.live.glance.linkNoData,
+			);
+			expect(screen.getAllByRole("listitem")).toHaveLength(1);
+		});
+	});
 });
 
 describe("PhoneBitrateControl", () => {

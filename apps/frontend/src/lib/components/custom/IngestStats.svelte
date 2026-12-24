@@ -10,6 +10,7 @@
     • populated — fresh values per link, totals summed
     • stale     — a link's `stale` flag dims its row + earns a stale Badge
     • waiting   — no links yet (feed null/empty): a calm "waiting" line, panel kept
+  A modem the running stream lost (`lost`) keeps a row with its state, no readings.
 
   rtt_ms=0 and weight_percent=100 are valid sender constants, rendered as-is.
 -->
@@ -36,6 +37,7 @@ import {
 } from '$lib/components/custom/ingest-link-view';
 import LinkCarryingNote from '$lib/components/custom/LinkCarryingNote.svelte';
 import LinkStandbyBadge from '$lib/components/custom/LinkStandbyBadge.svelte';
+import type { LostLink } from '$lib/components/custom/lost-links';
 import { Button } from '$lib/components/ui/button';
 import { wifiObservationLabel } from '$lib/helpers/link-names';
 import { createSessionLinkNames, type SessionLinkName } from '$lib/helpers/session-link-names';
@@ -56,6 +58,7 @@ import WifiInterfaceDetails from './WifiInterfaceDetails.svelte';
 interface Props {
 	telemetry: LinkTelemetryMessage | null | undefined;
 	rows?: IngestLink[];
+	lost?: LostLink[];
 	linkName?: ((iface: string) => string) | undefined;
 	isStreaming?: boolean | undefined;
 	/** Fresh measured bond throughput in kbps. No target or ceiling fallback. */
@@ -66,6 +69,7 @@ interface Props {
 const {
 	telemetry = undefined,
 	rows,
+	lost = [],
 	linkName,
 	isStreaming = undefined,
 	bitrateKbps = undefined,
@@ -83,7 +87,8 @@ const projected = $derived.by(() => {
 		return { ...row, label, observedLabel: label, interfaceInDetails: false, unconfirmed: false };
 	});
 });
-const hasLinks = $derived(links.length > 0);
+const linkCount = $derived(links.length + lost.length);
+const hasLinks = $derived(linkCount > 0);
 
 // Bond-level rollups across every reported uplink. Headroom (the sender's
 // `weight_percent`, its score for where it can send next) has no total: summed
@@ -322,7 +327,7 @@ function exportCsv(): void {
 				class="bg-secondary/60 text-muted-foreground ms-auto rounded-full px-2 py-0.5 font-mono text-xs tabular-nums whitespace-nowrap"
 				data-testid="ingest-link-count"
 			>
-				{m["live.ingest.linkCount"]({ count: links.length })}
+				{m["live.ingest.linkCount"]({ count: linkCount })}
 			</span>
 			<!-- One explanation for the whole table: Headroom is the sender's score,
 			     high on an idle link, and reads as the traffic split otherwise. -->
@@ -726,6 +731,19 @@ function exportCsv(): void {
 							</span>
 						{/if}
 					</div>
+				</li>
+			{/each}
+			{#each lost as { key, iface, label, state } (key)}
+				<li
+					data-testid="ingest-lost-row"
+					data-iface={iface}
+					class={cn(LIVE_LINE, 'border-b py-2 text-xs last:border-b-0')}
+				>
+					<div class={cn('flex items-center gap-2', LINK_CELL)}>
+						<span aria-hidden="true" class="bg-muted-foreground size-2 shrink-0 rounded-full"></span>
+						<span class="line-clamp-2 min-w-0 font-medium break-words" data-link-name>{label}</span>
+					</div>
+					<span class="text-muted-foreground">{state}</span>
 				</li>
 			{/each}
 		</ul>

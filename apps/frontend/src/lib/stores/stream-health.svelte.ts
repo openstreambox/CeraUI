@@ -71,7 +71,13 @@ export interface HealthRollup {
 	process: { alive: boolean | null };
 	frames: { advancing: boolean | null; count: number | null };
 	srt: { reconnecting: boolean | null; reconnectCount: number };
-	bond: { linkCount: number; activeLinks: number; activity_unknown?: true };
+	bond: {
+		linkCount: number;
+		activeLinks: number;
+		/** Modems of this stream that left the bond; `linkCount` includes them. */
+		lostLinks?: number;
+		activity_unknown?: true;
+	};
 }
 
 const KNOWN_STATES: ReadonlySet<string> = new Set([
@@ -145,6 +151,7 @@ export function parseHealthRollup(data: unknown): HealthRollup | null {
 	const srt = (d.srt ?? {}) as Record<string, unknown>;
 	const bond = (d.bond ?? {}) as Record<string, unknown>;
 	const activityUnknown = bond.activity_unknown === true;
+	const lostLinks = asCount(bond.lostLinks);
 	// An explicit neutral verdict is evidence, unlike a malformed event. Older
 	// producers may incorrectly call the same observation gap healthy. Frames are
 	// unknown while a new session's encode has not produced yet.
@@ -168,6 +175,7 @@ export function parseHealthRollup(data: unknown): HealthRollup | null {
 		bond: {
 			linkCount: asCount(bond.linkCount),
 			activeLinks: asCount(bond.activeLinks),
+			...(lostLinks > 0 ? { lostLinks } : {}),
 			...(activityUnknown ? { activity_unknown: true } : {}),
 		},
 	};
@@ -340,6 +348,19 @@ export function notificationForTransition(
 	}
 }
 
+/**
+ * Degraded only by modems that left the bond while other links still send. The
+ * HUD and the Live screen show it; it raises no toast and is no recovery either.
+ */
+function onlyLostLinks({ state, reason, bond }: HealthRollup): boolean {
+	return (
+		state === "degraded" &&
+		reason?.component === "links" &&
+		bond.activeLinks > 0 &&
+		bond.activeLinks + (bond.lostLinks ?? 0) === bond.linkCount
+	);
+}
+
 // ============================================
 // Reactive store (runes — global singleton)
 // ============================================
@@ -366,7 +387,7 @@ function createStreamHealthStore(): StreamHealthStore {
 		const { state: next, reason } = nextRollup;
 		// Silence is neither recovery nor a new outage. Keep the confirmed
 		// state for notifications, while showing the operator the latest detail.
-		if (next !== "unknown") {
+		if (next !== "unknown" && !onlyLostLinks(nextRollup)) {
 			const notification =
 				notificationForTransition(lastConfirmed, next, reason) ??
 				notificationForCauseChange(lastConfirmed, next, lastToastCause, reason);

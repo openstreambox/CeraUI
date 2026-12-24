@@ -573,6 +573,69 @@ describe("stream-health store (reactive API)", () => {
 		expect(getActive()).toHaveLength(0);
 	});
 
+	describe("a modem that left the bond", () => {
+		const links = (activeLinks: number, lostLinks?: number) =>
+			ingestStreamHealth({
+				state: activeLinks === 3 ? "healthy" : "degraded",
+				...(activeLinks === 3
+					? {}
+					: {
+							reason: {
+								component: "links",
+								detail: `${3 - activeLinks} of 3 links down`,
+							},
+						}),
+				bond: {
+					linkCount: 3,
+					activeLinks,
+					...(lostLinks === undefined ? {} : { lostLinks }),
+				},
+			});
+		const toasts = () => {
+			const names = getActive().map(({ name }) => name);
+			clearNotifications();
+			return names;
+		};
+
+		it("shows as degraded without an alarm, and returns without a message", () => {
+			links(3);
+			links(2, 1);
+			expect(getStreamHealthState()).toBe("degraded");
+			expect(getStreamHealthRollup()?.bond).toEqual({
+				linkCount: 3,
+				activeLinks: 2,
+				lostLinks: 1,
+			});
+			expect(toasts()).toEqual([]);
+			links(3);
+			expect(getStreamHealthState()).toBe("healthy");
+			expect(toasts()).toEqual([]);
+		});
+
+		it("does not hide a listed link that goes down beside it", () => {
+			links(3);
+			links(2, 1);
+			links(1, 1);
+			expect(toasts()).toEqual(["stream-health-degraded"]);
+		});
+
+		it("is neither announced again nor called recovered while it is gone", () => {
+			links(3);
+			links(2);
+			expect(toasts()).toEqual(["stream-health-degraded"]);
+			links(2, 1);
+			expect(toasts()).toEqual([]);
+			links(3);
+			expect(toasts()).toEqual(["stream-health-recovered"]);
+		});
+
+		it("is announced when no link is left that carries the stream", () => {
+			links(3);
+			links(0, 3);
+			expect(toasts()).toEqual(["stream-health-degraded"]);
+		});
+	});
+
 	it("never crashes and settles on the final state across 20 rapid flaps", () => {
 		const cycle: HealthIndicator[] = ["healthy", "degraded", "dead"];
 		let last: HealthIndicator = "unknown";

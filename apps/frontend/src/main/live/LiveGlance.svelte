@@ -10,13 +10,15 @@
  * stats (`$lib/streaming/link-standby`). Round-trip times, retransmits,
  * headroom, trend lines and the encoder load stay in the Details section below
  * it. From 1024 px the screen keeps its two
- * columns and this card is not shown.
+ * columns and this card is not shown. A modem the running stream lost keeps its
+ * row, with its state instead of a rate.
  *
  * Presentational: every value is a prop, nothing is derived from a store.
  */
 import { m } from '@ceraui/i18n/svelte';
 import type { IngestLink } from '$lib/components/custom/ingest-link-view';
 import LinkStandbyBadge from '$lib/components/custom/LinkStandbyBadge.svelte';
+import type { LostLink } from '$lib/components/custom/lost-links';
 import { isStandbyRow, linkShare, STANDBY_SHARE } from '$lib/streaming/link-standby';
 
 import { formatBitrate } from './bitrate-display';
@@ -26,10 +28,12 @@ interface Props {
 	bitrateKbps?: number | undefined;
 	bitrateMeasured?: boolean;
 	rows: IngestLink[];
+	/** Modems the running stream lost: the sender has no reading for them. */
+	lost?: LostLink[];
 	feed: 'disconnected' | 'waiting' | 'unavailable' | 'stale' | 'fresh';
 }
 
-const { bitrateKbps, bitrateMeasured = false, rows, feed }: Props = $props();
+const { bitrateKbps, bitrateMeasured = false, rows, lost = [], feed }: Props = $props();
 
 // Standby only on a fresh feed: the stale and waiting states keep their own verdict.
 const bond = $derived({ links: rows.map((row) => row.link) });
@@ -45,9 +49,10 @@ const noData = $derived(rows.map(({ link }, i) => !standby[i] && (
 		(linkShare(link, bond) ?? 1) < STANDBY_SHARE))));
 const carrying = $derived(rows.map(({ link }, i) =>
 	!standby[i] && !noData[i] && (link.bitrate_bps ?? 0) > 0));
-const sending = $derived(feed === 'fresh' && rows.length > 0 && carrying.every(Boolean));
+const complete = $derived(feed === 'fresh' && rows.length > 0 && lost.length === 0);
+const sending = $derived(complete && carrying.every(Boolean));
 // A standby link is ready, not a fault: the stream sends and the dot stays green.
-const sendingWithStandby = $derived(!sending && feed === 'fresh' && rows.length > 0 &&
+const sendingWithStandby = $derived(!sending && complete &&
 	rows.every((_, i) => carrying[i] || standby[i]));
 const verdict = $derived.by(() => {
 	switch (feed) {
@@ -56,9 +61,9 @@ const verdict = $derived.by(() => {
 		case 'unavailable': return m["live.glance.unavailable"]();
 		case 'stale': return m["live.glance.linkDown"]();
 		case 'fresh':
-			if (rows.length === 0) return m["live.glance.empty"]();
+			if (rows.length + lost.length === 0) return m["live.glance.empty"]();
 			if (sending) return rows.length === 1 ? m["live.glance.linkSending"]() : m["live.glance.allSending"]();
-			if (noData.some(Boolean)) return m["live.glance.linkNoData"]();
+			if (lost.length > 0 || noData.some(Boolean)) return m["live.glance.linkNoData"]();
 			if (sendingWithStandby) return m["live.glance.standbyReady"]();
 			return m["live.glance.down"]();
 	}
@@ -94,7 +99,7 @@ const total = $derived(rows.reduce((sum, { link }) => sum + (link.bitrate_bps ??
 		</p>
 	</div>
 
-	{#if rows.length > 0}
+	{#if rows.length + lost.length > 0}
 		<!-- biome-ignore lint/a11y/noRedundantRoles: Safari drops the list role once Tailwind removes the markers. -->
 		<ul class="space-y-2" role="list">
 			{#each rows as { link, key, label, color, identity }, i (key)}
@@ -125,6 +130,15 @@ const total = $derived(rows.reduce((sum, { link }) => sum + (link.bitrate_bps ??
 							></div>
 						{/if}
 					</div>
+				</li>
+			{/each}
+			{#each lost as { key, label, state } (key)}
+				<li class="space-y-1">
+					<div class="flex items-baseline justify-between gap-3 text-sm">
+						<span class="min-w-0 break-words font-medium">{label}</span>
+						<span class="text-muted-foreground shrink-0 text-xs">{state}</span>
+					</div>
+					<div aria-hidden={true} class="bg-muted h-1.5 rounded-full"></div>
 				</li>
 			{/each}
 		</ul>

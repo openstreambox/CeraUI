@@ -173,7 +173,22 @@ moves only probe copies and that the backend reports as carrying reads as
 carrying here too: the telemetry cannot tell those probes from a small share. Verdict order: any
 such row gives "A link has no stream data"; every row carrying gives
 sending; carrying and standby rows only give "Sending, standby ready" with the
-green dot; a missing rate is unknown. Waiting for a watcher's first snapshot, an explicit empty roster,
+green dot; a missing rate is unknown.
+
+A modem that carried in the running stream and then left the bond (it lost its
+address, its SIM or its USB connection) has no sender row any more. The backend
+names it (`lost_links`, `modules/streaming/lost-links.ts`), and the glance and
+IngestStats keep a row for it: the name its row had and, in place of a rate, the
+state its Network row shows. The verdict is then "A link has no stream data",
+never "All links sending". The health rollup counts it as well (`bond.lostLinks`,
+part of `linkCount`), so the HUD says "1 of 3 links down"; while another link
+still sends there is no toast and no alarm for it. The row goes away when the
+modem is back in the bond, when it is switched off, or when the stream ends. A
+modem that never carried is not kept, and the HUD badges and the Network page's
+Bonded Links still list the bond only. A Wi-Fi network or a cable the box moves
+away from is not counted, and neither is a tethered phone.
+
+Waiting for a watcher's first snapshot, an explicit empty roster,
 stale sender data (the whole feed, not a single link), telemetry unavailable
 (including non-bonded transports) and a lost device connection have distinct
 copy. A replaced control socket must deliver new evidence before readings can
@@ -318,9 +333,10 @@ rollup visible after Stop even if Details was never opened.
   - “Go without it” drops the note for a link that is gone. It counts again
     once it has been ready again.
 - A chosen source, microphone or link that is gone is named from what this page
-  saw earlier (`pre-live.svelte.ts`, which watches from app start). The device
-  keeps no record of an unplugged link, so a link that was gone before the page
-  loaded cannot be listed. A chosen source is then reported without its name.
+  saw earlier (`pre-live.svelte.ts`, which watches from app start). Off stream
+  the device does not report an unplugged link, so a link that was gone before
+  the page loaded cannot be listed. A chosen source is then reported without its
+  name.
 - While an automatic start waits, its message keeps the line, and notes are
   behind “Show all”. Starting, stopping, checking and unconfirmed show no notes.
 - Power is not in the list. The device publishes no power reading with a verdict,
