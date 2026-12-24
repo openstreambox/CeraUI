@@ -489,6 +489,39 @@ describe("typed capture causes — the class carries a first-class discriminator
 		);
 	});
 
+	// The engine names a 1080i or HDR camera more precisely than this build does.
+	// The camera's output format is what the streamer has to change either way.
+	test.each(["interlaced-unsupported", "unsupported-format"])(
+		"a start refused for %s points at the camera's signal, not at the settings",
+		(cause) => {
+			const failure = classifyStartFailure(
+				"start-rpc",
+				captureStartError([{ device: "/dev/video0", cause }]),
+				"att_format",
+			);
+
+			expect(failure).toMatchObject({
+				class: "capture_source_unavailable",
+				captureCause: "negotiation_failed",
+				retriable: false,
+			});
+		},
+	);
+
+	test.each([
+		"no_silicon_converter",
+		"decoder-unavailable",
+		"software-pixel-path-rejected",
+		"source-changed",
+	])("a start refused for %s keeps the legacy classification", (cause) => {
+		const error = captureStartError([{ device: "/dev/video0", cause }]);
+		const failure = classifyStartFailure("start-rpc", error, "att_unjudged");
+
+		expect(error.captureCauses()).toHaveLength(1);
+		expect(failure.class).toBe("start_invalid");
+		expect(failure.captureCause).toBeUndefined();
+	});
+
 	test("an empty cause list leaves the legacy start_invalid classification alone", () => {
 		const failure = classifyStartFailure(
 			"start-rpc",

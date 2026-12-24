@@ -127,6 +127,13 @@ function captureCauseOf(
 	error: CerastreamRpcError,
 ): StartFailureCaptureCause | undefined {
 	const reported = error.captureCauses()[0]?.cause;
+	// 1080i, or colours the HDMI input cannot take (HDR, YCbCr 4:4:4): the answer
+	// is another camera output format, which is what `negotiation_failed` says.
+	if (
+		reported === "interlaced-unsupported" ||
+		reported === "unsupported-format"
+	)
+		return "negotiation_failed";
 	return reported !== undefined &&
 		(START_FAILURE_CAPTURE_CAUSES as readonly string[]).includes(reported)
 		? (reported as StartFailureCaptureCause)

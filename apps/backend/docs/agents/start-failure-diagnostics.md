@@ -53,7 +53,7 @@ enum that keeps the bindings' relative order):
 
 | `captureCause` | What the engine refused on | Retriable at `start-rpc` | Rendered by |
 |---|---|---|---|
-| `negotiation_failed` | the capture leg could not negotiate the source's signal format | **no** | the failure toast |
+| `negotiation_failed` | the capture leg could not negotiate the source's signal format, or the engine named the format itself: `unsupported-format`, `interlaced-unsupported` | **no** | the failure toast |
 | `no_signal` | the device is present and carrying nothing | **no** | the failure toast |
 | `device_busy` | the node is held by another opener | **yes** | the failure toast |
 | `composition-unsupported` | the board cannot combine two video inputs (its `rgacompositor` trial failed) | **no** | the toast, plus an inline refusal on the Composition card |
@@ -67,15 +67,20 @@ the class; the composition pair rode in with the two-leg composition work and
 sits under the same class because it is the same refusal, one leg further along.
 
 **CeraUI's enum is a deliberate SUBSET of the engine's.** The bindings'
-`captureCauseSchema` publishes eleven causes; this build judges five. The other
-six (`no_silicon_converter`, `decoder-unavailable`,
-`software-pixel-path-rejected`, `unsupported-format`, `interlaced-unsupported`,
-`source-changed`) are ones this build cannot yet turn into a retry verdict and
-operator copy, so they are dropped to the legacy classification by design, not
-by omission, and the skew test pins the producer's full list so a new engine
-cause is a visible diff rather than a silent one. Adding a cause here means
-adding all three of its halves at once: the enum row, its retriability row, and
-its copy in every catalog.
+`captureCauseSchema` publishes eleven causes; this build judges five under their
+own name and two more as `negotiation_failed`. `unsupported-format` (HDR, YCbCr
+4:4:4) and `interlaced-unsupported` (1080i) come from the HDMI input only, no
+retry changes them, and the streamer has to do the same for all three: set the
+camera's HDMI output to another format. That sentence is in every catalog
+already. Dropping the two to `start_invalid` sent the streamer to the stream
+settings, where nothing is wrong. The other four (`no_silicon_converter`,
+`decoder-unavailable`, `software-pixel-path-rejected`, `source-changed`) are ones
+this build cannot yet turn into a retry verdict and operator copy, so they are
+dropped to the legacy classification by design, not by omission, and the skew
+test pins the producer's full list so a new engine cause is a visible diff rather
+than a silent one. Adding a cause here under its own name means adding all three
+of its halves at once: the enum row, its retriability row, and its copy in every
+catalog.
 
 Six rules are load-bearing:
 
@@ -134,8 +139,9 @@ Six rules are load-bearing:
   failure rendering".
 
 Coverage: `apps/backend/src/tests/start-failure-taxonomy.test.ts` (the
-three-cause capture matrix, the cause-aware retry table, the empty-list and
-unrecognised-cause legacy fallbacks), `apps/backend/src/tests/cerastream-bindings-skew.test.ts`
+three-cause capture matrix, the two format causes that read as
+`negotiation_failed`, the cause-aware retry table, the empty-list, unjudged-cause
+and unrecognised-cause legacy fallbacks), `apps/backend/src/tests/cerastream-bindings-skew.test.ts`
 (the published enum order, `captureCauses()` presence and empty-on-absence, and
 `SCHEMA_VERSION`), and `apps/frontend/src/tests/live-start-failed-reason.test.ts`
 (per-cause toast rendering plus the operator-copy sweep). The two composition
