@@ -54,8 +54,10 @@ For admitted RM520 firmware, preparation records and reads back QMAP settings
 per physical unit and USB generation. It records the original initial-EPS
 settings and spends at most one alignment attempt per equipment/SIM pair before
 sending a setter, including a setter that fails. A fresh generation must verify
-the result. Failure retains a blocked state and private baseline. Raw-IP setup
-requires withdrawn global addresses and precedes the host call. An expected USB
+the result; a verified attempt is available again, because the module holds one
+setting for all its SIMs and a SIM put back in may need its own set once more.
+Failure retains a blocked state and private baseline. Raw-IP setup requires
+withdrawn global addresses and precedes the host call. An expected USB
 return has a bounded wait; it does not launch repeated resets. Serial endpoints
 are rediscovered by USB interface. The inhibition session is revoked if the
 service owner changes or its bus connection is lost. Preparation can reset a
@@ -296,12 +298,14 @@ su dispositivo y su SIM.
 En el firmware RM520 admitido, se guardan y verifican los ajustes QMAP por unidad
 y generación USB. Se conservan los ajustes iniciales EPS y se permite un solo
 intento de alineación por equipo y SIM, registrado antes de enviar el cambio,
-aunque este falle. Una generación nueva debe verificar el resultado. Un fallo
-conserva el bloqueo y los ajustes originales privados. Raw-IP exige retirar las
-direcciones globales antes de la llamada de datos. La espera de retorno USB es
-limitada y no provoca reinicios repetidos. El puerto serie se resuelve por la
-interfaz USB; perder el servicio o la conexión de control revoca la sesión. La
-preparación puede reiniciar un módulo, así que solo se ejecuta cuando no hay
+aunque este falle. Una generación nueva debe verificar el resultado; un intento
+verificado vuelve a estar disponible, porque el módulo guarda un solo ajuste para
+todas sus SIM y una SIM que se vuelve a insertar puede necesitar el suyo de nuevo.
+Un fallo conserva el bloqueo y los ajustes originales privados. Raw-IP exige
+retirar las direcciones globales antes de la llamada de datos. La espera de
+retorno USB es limitada y no provoca reinicios repetidos. El puerto serie se
+resuelve por la interfaz USB; perder el servicio o la conexión de control revoca
+la sesión. La preparación puede reiniciar un módulo, así que solo se ejecuta cuando no hay
 ninguna transmisión en curso ni iniciándose. Si una transmisión empieza antes
 del reinicio, el registro QMAP/EPS vuelve a su fase base y conserva el
 intento EPS para la próxima comprobación en reposo. Durante una transmisión, un

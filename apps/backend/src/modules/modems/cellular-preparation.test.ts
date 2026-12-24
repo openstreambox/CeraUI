@@ -25,19 +25,23 @@ function fixture(equipment = "000000000000001") {
 		qmap = 1,
 		initial = { apn: "foreign.invalid", family: "ipv4" as const };
 	let autoconnect = "yes",
+		simId = "89000000000000000000",
+		swaps = 0,
 		live = true,
 		setterFails = false,
 		hostReset: "returns" | "refused" | "leaves-unanswered" = "returns",
 		serialReset: "returns" | "refused" = "returns",
 		now = 0;
 	const records = new Map<string, PreparationRecord>();
+	/** What the module held before each SIM's first write. */
+	const found = new Map<string, typeof initial>();
 	const calls: string[] = [];
 	const target = () =>
 		({
 			id: 1,
 			key: "synthetic-usb-key",
 			deviceId: "synthetic-device",
-			simId: "89000000000000000000",
+			simId,
 			equipment,
 			subscriber: "000000000000001",
 			generation,
@@ -96,9 +100,10 @@ function fixture(equipment = "000000000000001") {
 			return true;
 		},
 		setEps: async (_target, wanted) => {
-			const record = [...records.values()].find((r) => r.kind === "eps");
+			if (!found.has(simId)) found.set(simId, initial);
+			const record = records.get(preparationKey("eps", equipment, simId));
 			expect(record).toMatchObject({
-				original: { apn: "foreign.invalid", family: "ipv4" },
+				original: found.get(simId),
 				attempted: true,
 				phase: "awaiting-usb",
 			});
@@ -121,14 +126,7 @@ function fixture(equipment = "000000000000001") {
 			records.set(record.key, structuredClone(record));
 		},
 		fields: async () =>
-			[
-				"synthetic-device",
-				"89000000000000000000",
-				"yes",
-				"",
-				autoconnect,
-				"legacy",
-			] as never,
+			["synthetic-device", simId, "yes", "", autoconnect, "legacy"] as never,
 		setFields: async (_uuid, fields) => {
 			calls.push("profile-demote");
 			autoconnect = fields["connection.autoconnect"] ?? autoconnect;
@@ -182,6 +180,12 @@ function fixture(equipment = "000000000000001") {
 		},
 		move: (value: string) => {
 			generation = value;
+		},
+		/** Another SIM, with its own profile, in the same module, which keeps its settings. */
+		insert: (value: string) => {
+			simId = value;
+			autoconnect = "yes";
+			generation = `swap-${++swaps}`;
 		},
 		stale: () => {
 			live = false;
@@ -363,6 +367,105 @@ test("a modem that leaves without answering the EPS reset is waited for, not hel
 	expect(await run()).toBe("ready");
 	expect(held(f.calls)).not.toContain("blocked");
 });
+
+const att = selectSubscription({ homePlmn: "310410" });
+if (att.state !== "recognized") throw new Error("Policy fixture");
+const T_MOBILE = { simId: "89000000000000000001", policy };
+const AT_T = { simId: "89000000000000000002", policy: att.policy };
+/** A SIM is put in, then polled until preparation is done or holds the modem. */
+async function insertAndPrepare(
+	f: ReturnType<typeof fixture>,
+	sim: typeof T_MOBILE,
+	deps = f.deps,
+) {
+	f.insert(sim.simId);
+	let outcome = "";
+	for (let i = 0; i < 8 && outcome !== "ready" && outcome !== "blocked"; i++)
+		outcome = await prepareCellularActivation(
+			UUID,
+			f.target(),
+			sim.policy,
+			f.current,
+			deps,
+		);
+	return outcome;
+}
+
+test("two modems whose SIMs are crossed and put back get their own SIM's EPS settings each time", async () => {
+	const one = fixture("000000000000026"),
+		two = fixture("000000000000027");
+	for (const [first, second] of [
+		[T_MOBILE, AT_T],
+		[AT_T, T_MOBILE],
+		[T_MOBILE, AT_T],
+	] as const) {
+		for (const [f, sim] of [
+			[one, first],
+			[two, second],
+		] as const) {
+			expect(await insertAndPrepare(f, sim)).toBe("ready");
+			expect(f.target().initialEps).toEqual({
+				apn: sim.policy.apn,
+				family: sim.policy.requestFamily,
+			});
+		}
+	}
+	for (const f of [one, two]) {
+		expect(f.calls.filter((c) => c === "eps-set")).toHaveLength(3);
+		expect(held(f.calls)).not.toContain("blocked");
+	}
+});
+
+test("EPS settings an older build verified are set again after a swap, also when a stream starts first", async () => {
+	const f = fixture("000000000000028");
+	expect(await insertAndPrepare(f, T_MOBILE)).toBe("ready");
+	const key = preparationKey("eps", f.target().equipment, T_MOBILE.simId);
+	const verified = f.records.get(key);
+	if (verified?.kind !== "eps") throw new Error("Record fixture");
+	// Older builds left the attempt marked as spent in a verified record.
+	f.records.set(key, { ...verified, attempted: true });
+	expect(await insertAndPrepare(f, AT_T)).toBe("ready");
+	f.calls.length = 0;
+	let busy = false;
+	const deps: CellularPreparationDeps = {
+		...f.deps,
+		write: async (record) => {
+			await f.deps.write(record);
+			// The Start falls between the decision and the setter.
+			if (record.kind === "eps" && record.phase === "awaiting-usb") busy = true;
+		},
+		busy: () => busy,
+	};
+	expect(await insertAndPrepare(f, T_MOBILE, deps)).toBe("pending");
+	expect(busy).toBe(true);
+	expect(f.calls).not.toContain("eps-set");
+	busy = false;
+	expect(await insertAndPrepare(f, T_MOBILE)).toBe("ready");
+	expect(f.calls.filter((c) => c === "eps-set")).toHaveLength(1);
+	expect(held(f.calls)).not.toContain("blocked");
+});
+
+for (const what of ["cannot be written", "do not hold"] as const) {
+	test(`EPS settings that ${what} after a swap back still hold the modem once and are not repeated`, async () => {
+		const f = fixture("000000000000029");
+		expect(await insertAndPrepare(f, T_MOBILE)).toBe("ready");
+		expect(await insertAndPrepare(f, AT_T)).toBe("ready");
+		f.calls.length = 0;
+		if (what === "cannot be written") f.failSetter();
+		const deps: CellularPreparationDeps = {
+			...f.deps,
+			reset: async (target) => {
+				f.setInitialEps({ apn: "broadband", family: "ipv4" });
+				return f.deps.reset(target);
+			},
+		};
+		expect(await insertAndPrepare(f, T_MOBILE, deps)).toBe("blocked");
+		// Released on the page: dialled with the settings the module has.
+		expect(await insertAndPrepare(f, T_MOBILE, deps)).toBe("ready");
+		expect(held(f.calls).filter((c) => c === "blocked")).toHaveLength(1);
+		expect(f.calls.filter((c) => c === "eps-set")).toHaveLength(1);
+	});
+}
 
 for (const kept of [true, false]) {
 	test(`a QMAP reset that was refused is read again on the next return (${kept ? "the setting held" : "it did not"})`, async () => {

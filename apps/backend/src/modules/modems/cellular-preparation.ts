@@ -369,7 +369,9 @@ async function prepareEps(
 	const decision = decideInitialEps(
 		target.initialEps,
 		desired,
-		record?.attempted ?? false,
+		// The module holds one setting for all its SIMs: a verified one was replaced
+		// for another SIM. Older builds left `attempted` set when they verified it.
+		record?.phase !== "verified" && (record?.attempted ?? false),
 		true,
 	);
 	if (!record) {
@@ -392,7 +394,12 @@ async function prepareEps(
 			record.desired.apn !== desired.apn ||
 			record.desired.family !== desired.family
 		)
-			await deps.write({ ...record, desired, phase: "verified" });
+			await deps.write({
+				...record,
+				desired,
+				attempted: false,
+				phase: "verified",
+			});
 		return "ready";
 	}
 	if (givenUp) return "as-is";
@@ -401,7 +408,7 @@ async function prepareEps(
 		return "blocked";
 	}
 	if (deps.busy?.()) return "pending";
-	// Consume the pair's only attempt BEFORE the setter, even if it rejects.
+	// Consume the pair's attempt BEFORE the setter, even if it rejects.
 	const attempt: typeof record = {
 		...record,
 		desired,
