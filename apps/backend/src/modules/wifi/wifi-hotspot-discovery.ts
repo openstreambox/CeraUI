@@ -1062,7 +1062,7 @@ export async function profileMatchesPort(
 	);
 }
 
-/** A saved pin is not permission to move an AP to a different physical port. */
+/** A port pin alone is not permission to move an AP to a different physical port. */
 export async function hotspotProfileMatchesRadio(
 	uuid: string,
 	ifname: string,
@@ -1070,7 +1070,11 @@ export async function hotspotProfileMatchesRadio(
 	devicePath: string | undefined,
 	requirePortPin: boolean,
 	hybrid?: { readonly ifname: string; readonly savedUuid: boolean },
-): Promise<{ readonly staleMatch?: string } | false | undefined> {
+): Promise<
+	| { readonly staleMatch?: string; readonly movedPort?: true }
+	| false
+	| undefined
+> {
 	const fields = await nmConnGetFields(uuid, [
 		"match.path",
 		"connection.interface-name",
@@ -1082,11 +1086,17 @@ export async function hotspotProfileMatchesRadio(
 	const [path, name, mode, mac, match] = fields;
 	if (mode !== "ap") return false;
 	if (mac && normalizeMacAddress(mac) !== physicalMac) return false;
-	if (path ? path !== devicePath : requirePortPin) return false;
-	if (!hybrid)
-		return !name || name === ifname || name === concurrentApIfname(ifname)
-			? {}
-			: false;
+	const movedPort = Boolean(path) && path !== devicePath;
+	if (requirePortPin && (!path || movedPort)) return false;
+	// The kernel numbers some USB controllers anew at each boot
+	// (`xhci-hcd.5.auto`), so an adapter that never moved can read as moved. Its
+	// own MAC pin lets a plain profile through; the start's pin guard proves the rest.
+	if (movedPort && (hybrid || !mac || !devicePath)) return false;
+	if (!hybrid) {
+		if (name && name !== ifname && name !== concurrentApIfname(ifname))
+			return false;
+		return movedPort ? { movedPort } : {};
+	}
 	const stale = [name, match].filter((pin) => pin && pin !== hybrid.ifname);
 	if (!stale.length) return {};
 	// Hybrid profiles may omit the MAC pin. The saved UUID ties them to the

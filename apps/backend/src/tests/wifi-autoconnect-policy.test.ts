@@ -692,15 +692,16 @@ test("(5 / M5) hybrid restore uses intent and never arms autonomous activation",
 	expect(profile()?.["connection.autoconnect"]).toBe("no");
 });
 
-test("(6 / M6) boot does not rebind a quiesced profile with a contradictory port pin", async () => {
+test("(6 / M6) boot rebinds a quiesced profile after proving its old port vacant", async () => {
 	profile()["match.path"] = "usb-old-port";
 	await f.discover();
 	expect(profile()?.["connection.autoconnect"]).toBe("no");
-	await f.restore();
 	expect(profile()?.["match.path"]).toBe("usb-old-port");
+	await f.restore({ readProfilePins: readHotspotProfilePins });
+	expect(profile()?.["match.path"]).toBe(PORT);
 	expect(profile()?.["802-11-wireless.ssid"]).toBe("Policy AP");
-	expect(observedWifiAdapterMode(f.row())).toBe("station");
-	expect(f.activations).toEqual([]);
+	expect(observedWifiAdapterMode(f.row())).toBe("hotspot");
+	expect(f.activations).toEqual([PROFILE]);
 });
 
 test("boot activates an eligible pathless profile without adding a physical pin", async () => {
@@ -987,7 +988,11 @@ for (const scenario of pinCases) {
 					: { success: false, error: "activation-failed" },
 			);
 		}
-		if (scenario.repair && entry !== "Prepare" && entry !== "restore") {
+		if (
+			scenario.repair &&
+			entry !== "Prepare" &&
+			(entry !== "restore" || scenario.name === "moved, known empty old port")
+		) {
 			expect(profile()["802-11-wireless.mac-address"]).toBe(MAC);
 			expect(profile()["match.path"]).toBe(PORT);
 			expect(profile()["802-11-wireless-security.psk"]).toBe(

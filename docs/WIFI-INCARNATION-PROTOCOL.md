@@ -74,8 +74,9 @@ supersedes it; a refused choice reinstates the previous durable and deferred
 intent. The deferred retry is in memory and cannot survive power loss while
 configuration is still unwritable.
 
-Boot restore rechecks current physical proof and refuses to rebind a profile
-with a contradictory saved pin.
+Boot restore rechecks current physical proof. It rebinds a plain profile with a
+contradictory saved port pin only when that proof shows the old port empty and
+the permanent MAC unique; every other contradictory pin is refused.
 Verified hybrid checks both saved interface selectors and the port before
 allocating or mutating the AP leg. An old AP-leg name may be rebound only when
 it is absent from the live interface list and the saved UUID, permanent MAC
