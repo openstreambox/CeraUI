@@ -15,7 +15,7 @@ import type {
 	Pipeline,
 	SourcesMessage,
 } from "@ceraui/rpc/schemas";
-import { fireEvent, render, screen } from "@testing-library/svelte";
+import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
 import { flushSync } from "svelte";
 import {
 	afterEach,
@@ -34,6 +34,7 @@ import {
 	reactiveConfig,
 	reactiveSources,
 } from "../../tests/fixtures/reactive-subscriptions.svelte";
+import { installBackGesture } from "../../tests/helpers/back-gesture";
 import type { EncoderConfig } from "./EncoderDialog.svelte";
 import EncoderDialog from "./EncoderDialog.svelte";
 
@@ -822,5 +823,39 @@ describe("EncoderDialog — a missing axis is written only with the companion th
 		const onSave = mount();
 		await fireEvent.click(q("encoder-adaptive"));
 		expect(await liveViewRequest(onSave)).toEqual({ balancer: "fixed" });
+	});
+
+	it("closes an open resolution list on Back without closing the sheet or losing the draft", async () => {
+		const gesture = installBackGesture();
+		reactiveSources.value = {
+			hardware: "rk3588",
+			sources: [HDMI_RX],
+		} as SourcesMessage;
+		reactiveConfig.value = { ...HDMI_SAVED, max_br: 6000 } as never;
+		mount();
+
+		const bitrate = document.body.querySelector(
+			"#encoder-bitrate",
+		) as HTMLInputElement;
+		await fireEvent.input(bitrate, { target: { value: "4000" } });
+		expect(bitrate.value).toBe("4000");
+
+		const trigger = document.body.querySelector(
+			"#encoder-resolution",
+		) as HTMLElement;
+		await fireEvent.keyDown(trigger, { key: "ArrowDown" });
+		await screen.findByRole("listbox");
+
+		expect(gesture.back()).toBe("closed");
+		await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+		expect(screen.getByRole("dialog")).toBeDefined();
+		expect(
+			(document.body.querySelector("#encoder-bitrate") as HTMLInputElement)
+				.value,
+		).toBe("4000");
+
+		expect(gesture.back()).toBe("closed");
+		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+		expect(gesture.back()).toBe("left");
 	});
 });
