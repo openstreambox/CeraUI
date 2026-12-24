@@ -1273,14 +1273,18 @@ describe("turning Automatic APN on", () => {
 			expect(passwordAtHold).toBe("");
 		});
 
-		for (const reply of ["refused", "lost"] as const)
-			test(`puts the APN and its password back when the write is ${reply}`, async () => {
+		for (const [write, fields, reply] of [
+			["first", / gsm\.password-flags 4$/, "refused"],
+			["first", / gsm\.password-flags 4$/, "lost"],
+			["second", / gsm\.auto-config yes/, "refused"],
+			["second", / gsm\.auto-config yes/, "lost"],
+		] as const)
+			test(`puts the APN and its password back when the ${write} write is ${reply}`, async () => {
 				const scripted = spyOn(runner, "run");
 				const inner = scripted.getMockImplementation();
 				scripted.mockImplementation(async (binary, args) => {
 					if (!inner) throw new Error("not scripted");
-					if (!args.join(" ").includes("gsm.auto-config yes"))
-						return inner(binary, args);
+					if (!fields.test(args.join(" "))) return inner(binary, args);
 					if (reply === "lost") await inner(binary, args);
 					throw new Error(`nmcli ${reply}`);
 				});
@@ -1321,6 +1325,111 @@ describe("turning Automatic APN on", () => {
 					...["gsm.auto-config", "no"],
 				],
 			]);
+		});
+
+		describe("that an earlier profile of the SIM holds too", () => {
+			// Sorts first, so it wins a tie that only the uuid decides.
+			const EARLIER_UUID = "00000000-0000-4000-8000-0000000000a0";
+			const earlier = { ...identity, uuid: EARLIER_UUID };
+			const automatic = {
+				"gsm.apn": "",
+				"gsm.username": "",
+				"gsm.password": "",
+				"gsm.password-flags": "4",
+				"gsm.auto-config": "yes",
+			};
+			const { enforceAcrossProfiles } = defaultModemApplyDeps;
+
+			beforeEach(() => {
+				saved[EARLIER_UUID] = {
+					...entered(),
+					"connection.autoconnect": "no",
+					"connection.timestamp": "1",
+				};
+			});
+
+			test("leaves NetworkManager's lookup on in both", async () => {
+				expect(await saveAutomatic({ enforceAcrossProfiles })).toEqual({
+					ok: true,
+					reconnected: true,
+				});
+				expect(saved[TEMPLATE_UUID]).toMatchObject(automatic);
+				expect(saved[EARLIER_UUID]).toMatchObject(automatic);
+			});
+
+			for (const savedBefore of [false, true])
+				test(`keeps the saved one after a replug${savedBefore ? ", also over one that was saved itself" : ""}`, async () => {
+					if (savedBefore)
+						await writeCarrierIntent(
+							earlier,
+							newCarrierIntent(earlier, "manual"),
+						);
+					await saveAutomatic({ enforceAcrossProfiles });
+					// The save itself leaves no stale choice behind.
+					const index = await getGsmConnections();
+					expect(
+						index?.byDevice[identity.deviceId]?.[identity.simId]?.uuid,
+					).toBe(TEMPLATE_UUID);
+
+					removeModem(0);
+					resetGsmConnections();
+					await registerModemSafe(0);
+
+					expect(getModem(0)?.config).toMatchObject({
+						conn: TEMPLATE_UUID,
+						autoconfig: true,
+						apn: "",
+					});
+					expect(saved[TEMPLATE_UUID]).toMatchObject({
+						...automatic,
+						"connection.autoconnect": "yes",
+					});
+				});
+
+			for (const [key, field] of [
+				["deviceId", "gsm.device-id"],
+				["simId", "gsm.sim-id"],
+			] as const)
+				test(`leaves a profile with another ${field} and its record alone`, async () => {
+					const other = {
+						...identity,
+						uuid: "00000000-0000-4000-8000-0000000000b0",
+						[key]: "other",
+					};
+					const record = newCarrierIntent(other, "manual");
+					saved[other.uuid] = { ...entered(), [field]: "other" };
+					await writeCarrierIntent(other, record);
+
+					await saveAutomatic({ enforceAcrossProfiles });
+
+					expect(saved[other.uuid]).toEqual({
+						...entered(),
+						[field]: "other",
+					});
+					expect(await readCarrierIntent(other)).toEqual(record);
+				});
+
+			test("an entered APN still reaches it in one write", async () => {
+				await enforceAcrossProfiles(TEMPLATE_UUID, {
+					autoconfig: false,
+					apn: "other.example",
+					username: "user",
+					password: "other",
+					roaming: true,
+					network: "",
+				});
+				expect(saved[EARLIER_UUID]).toMatchObject({
+					"gsm.apn": "other.example",
+					"gsm.password": "other",
+					"gsm.password-flags": "0",
+					"gsm.auto-config": "no",
+				});
+				expect(
+					spyOn(runner, "run")
+						.mock.calls.map(([, args]) => args)
+						.filter((args) => args[1] === "modify"),
+				).toHaveLength(1);
+			});
 		});
 	});
 

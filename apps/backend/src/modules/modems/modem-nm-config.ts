@@ -1,5 +1,8 @@
 import { normalizeModemConnectionFields } from "@ceraui/rpc/schemas";
-import type { NetworkManagerConnectionModemConfig } from "../network/network-manager.ts";
+import type {
+	ConnectionUUID,
+	NetworkManagerConnectionModemConfig,
+} from "../network/network-manager.ts";
 import { resolveGsmAutoconfigSupport } from "./gsm-autoconfig.ts";
 import type { ModemConfig } from "./modems-state.ts";
 
@@ -20,4 +23,30 @@ export function sanitizeModemConfigForNetworkManager(config: ModemConfig) {
 	} satisfies NetworkManagerConnectionModemConfig;
 
 	return fields;
+}
+
+/**
+ * Write settings with NetworkManager's lookup over a stored password.
+ *
+ * NetworkManager merges the stored password into a write that clears it and,
+ * finding one, turns its own lookup off again: the profile would end with no
+ * APN at all. So the password goes first, in a write of its own.
+ */
+export async function writeLookupOverPassword(
+	uuid: ConnectionUUID,
+	fields: Record<string, string>,
+	setFields: (
+		uuid: ConnectionUUID,
+		fields: Record<string, string>,
+	) => Promise<boolean>,
+	/** Runs between the two writes. */
+	beforeWrite?: () => Promise<void>,
+): Promise<boolean> {
+	const cleared = await setFields(uuid, {
+		"gsm.password": "",
+		"gsm.password-flags": "4",
+	});
+	if (!cleared) return false;
+	await beforeWrite?.();
+	return setFields(uuid, fields);
 }

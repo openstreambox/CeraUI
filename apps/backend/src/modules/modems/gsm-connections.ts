@@ -52,6 +52,8 @@ type GsmConnection = {
 	autoconfig?: boolean;
 	/** Who chose the APN CeraUI wrote (`apn-provenance.ts`); absent: none. */
 	apnOrigin?: ResolvedApnOrigin;
+	/** CeraUI holds a carrier record for it; every save writes one. */
+	recorded?: true;
 };
 
 export type GsmConnections = {
@@ -107,9 +109,11 @@ function nmUsageRank(state: string): number {
  * that can be shown to be right rather than merely plausible. Among profiles in
  * equal use, one holding an APN the provider database chose (`apn-provenance.ts`)
  * wins: its duplicates were disarmed with Automatic APN and no record, and
- * picking one of them would copy that over the database APN. Otherwise the tie
- * is broken on the lowest uuid — arbitrary, but STABLE, where nmcli's listing
- * order is not, so two reads of an unchanged system cannot disagree.
+ * picking one of them would copy that over the database APN. Next comes the one
+ * that was saved: its duplicates have no record and are disarmed, and picking
+ * one of them would disarm the saved one too, so that nothing dials. Otherwise
+ * the tie is broken on the lowest uuid — arbitrary, but STABLE, where nmcli's
+ * listing order is not, so two reads of an unchanged system cannot disagree.
  */
 export function preferGsmConnection(
 	current: GsmConnection,
@@ -124,6 +128,9 @@ export function preferGsmConnection(
 	const candidateRecorded = candidate.apnOrigin?.origin === "provider-database";
 	if (currentRecorded !== candidateRecorded) {
 		return candidateRecorded ? candidate : current;
+	}
+	if (current.recorded !== candidate.recorded) {
+		return candidate.recorded ? candidate : current;
 	}
 	return candidate.uuid < current.uuid ? candidate : current;
 }
@@ -210,6 +217,7 @@ async function readGsmConnections(): Promise<GsmConnections | undefined> {
 			connInfo[3],
 		);
 		if (apnOrigin) conn.apnOrigin = apnOrigin;
+		if (intent) conn.recorded = true;
 
 		byUuid[uuid] = conn;
 
