@@ -715,6 +715,51 @@ describe("EncoderDialog — an axis with nothing stored is written on Save", () 
 		const onSave = mount();
 		expect(await liveViewRequest(onSave)).toEqual({});
 	});
+
+	// Another model came up on the chosen camera's device node: its row has the
+	// saved id, but the sizes in it are not the chosen camera's.
+	const ON_THE_NODE = {
+		...CAMERA,
+		stableId: "usb:0001:0003:Example",
+	} satisfies CaptureStreamSource;
+	const CHOSEN_CAMERA = {
+		...SAVED,
+		resolution: undefined,
+		framerate: undefined,
+		source_stable_id: "usb:0001:0002:Example",
+	};
+	const bitrateSave = async (row: CaptureStreamSource) => {
+		reactiveSources.value = {
+			hardware: "rk3588",
+			sources: [row],
+		} as SourcesMessage;
+		reactiveConfig.value = { ...CHOSEN_CAMERA } as never;
+		const onSave = mount();
+		const input = document.body.querySelector(
+			"#encoder-bitrate",
+		) as HTMLInputElement;
+		await fireEvent.input(input, { target: { value: "7000" } });
+		return saveRequest(onSave);
+	};
+
+	it("fills nothing in from another camera on the chosen camera's node", async () => {
+		expect(await bitrateSave(ON_THE_NODE)).toEqual({ max_br: 7000 });
+	});
+
+	it("fills both axes in from the chosen camera itself", async () => {
+		expect(
+			await bitrateSave({
+				...ON_THE_NODE,
+				stableId: CHOSEN_CAMERA.source_stable_id,
+			}),
+		).toEqual({
+			max_br: 7000,
+			resolution: "1080p",
+			framerate: 30,
+			unset_only: ["resolution", "framerate"],
+			encode_seen: { source: "cam-h265", resolution: null, framerate: null },
+		});
+	});
 });
 
 // A camera whose menu pairs 1080p only with 30 fps and 720p only with 60 fps.

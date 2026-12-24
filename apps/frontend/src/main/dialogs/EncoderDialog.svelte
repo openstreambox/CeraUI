@@ -164,6 +164,7 @@ import {
 	governingInputMode,
 	inputModeLabelKey,
 } from '$lib/streaming/capture-modes';
+import { isSelectedSource } from '$lib/streaming/effective-source';
 import {
 	automaticCodec,
 	cameraStreamOffered,
@@ -388,12 +389,14 @@ $effect(() => {
 
 // ── Active source (read-only context) ──────────────────────────────────────────
 // The source is chosen in the Source section; this dialog only reflects it. The
-// active StreamSource (from `getSources()`, keyed by the persisted `config.source`)
-// drives the read-only context line AND the capability axes below. When no source
-// is set (config lacking `source`/`pipeline`, e.g. a federated mount) it is
-// undefined and the axes fall back to the platform-coarse offering — no throw.
+// active StreamSource (the row of `getSources()` the saved choice names) drives the
+// read-only context line AND the capability axes below. Another camera on the chosen
+// camera's device node is not that row: its sizes and rates are not the chosen
+// camera's, and no fallback may be saved from them. When no source is set (config
+// lacking `source`/`pipeline`, e.g. a federated mount) it is undefined and the axes
+// fall back to the platform-coarse offering — no throw.
 const activeSource = $derived(
-	sourcesMessage?.sources.find((source) => source.id === savedConfig?.source),
+	sourcesMessage?.sources.find((source) => isSelectedSource(source, savedConfig)),
 );
 
 // ── The route line: what the device does with the picture ───────────────────
