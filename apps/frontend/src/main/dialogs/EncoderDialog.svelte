@@ -676,7 +676,7 @@ const axisSaveError = $derived.by<string | undefined>(() => {
 const canSave = $derived(isValid && axisSaveError === undefined);
 
 function commitBitrate(raw: number) {
-	// Keep the current value while the field is mid-edit (empty input → NaN).
+	// Keep the current value when the field was left empty (NaN).
 	if (!Number.isFinite(raw)) return;
 	// One clamp shared by the slider and the number input so both snap an
 	// out-of-band entry (e.g. 50000 on a 15000-cap board) to the same board window.
@@ -685,16 +685,11 @@ function commitBitrate(raw: number) {
 	localBitrate = clamped;
 }
 
-// The 8 of a typed 8000 is below the window. Lifting it at that digit rewrites the
-// field under the next one, and 8000 ends at the maximum. So a number below the
-// window stands while it is typed, and is lifted when the field is left or by Save.
-function typeBitrate(typed: number) {
-	if (typed < BITRATE.min) return;
-	commitBitrate(typed);
-}
-
 let bitrateField = $state<HTMLInputElement | null>(null);
 
+// A typed number counts when the field is left or on Save, not at every digit: the 8
+// of 8000 is below the window, and the slider rounds the 610 of 6100 to its steps.
+// Either would rewrite the field under the next digit.
 function settleBitrate() {
 	if (!bitrateField) return;
 	commitBitrate(parseInt(bitrateField.value, 10));
@@ -1088,7 +1083,6 @@ function handleSave() {
 				max={BITRATE.max}
 				min={BITRATE.min}
 				onchange={settleBitrate}
-				oninput={(e) => typeBitrate(parseInt(e.currentTarget.value, 10))}
 				step={BITRATE_STEP}
 				type="number"
 				value={Number.isFinite(localBitrate) ? localBitrate : BITRATE.defaultMin}

@@ -334,7 +334,7 @@ describe("EncoderDialog — a bitrate typed digit by digit", () => {
 		}
 	}
 
-	it.each([8000, 3000, 650])("saves %i as typed", async (kbps) => {
+	it.each([8000, 3000, 650, 6100])("saves %i as typed", async (kbps) => {
 		const onSave = mount();
 		await type(String(kbps));
 		expect(field().value).toBe(String(kbps));
