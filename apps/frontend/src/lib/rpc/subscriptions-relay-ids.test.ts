@@ -43,3 +43,16 @@ it.each([
 
 	expectListed();
 });
+
+it("leaves an id with a colon of its own as the device saved it", () => {
+	const saved = {
+		relay_server: "custom:eu:fra-1",
+		relay_account: "custom:tenant:main",
+	};
+
+	ingest("config", saved);
+
+	// The device drops the first part of what it gets back: "tenant:main" would
+	// reach it as "main", an account it does not know.
+	expect(getConfig()).toMatchObject(saved);
+});

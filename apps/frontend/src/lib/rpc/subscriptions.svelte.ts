@@ -50,6 +50,7 @@ import {
 	ethernetRoleMessageSchema,
 	GET_CONFIG_KEYS,
 	hardwareTypeSchema,
+	isNamespacedRelayId,
 	LOG_FOLLOW_EVENT,
 	logFollowMessageSchema,
 	notificationsMessageSchema,
@@ -1567,13 +1568,17 @@ export const handleMessageForTest = handleMessage;
 /**
  * A relay the device picked itself carries its provider ("ceralive:fra-1"),
  * the relay list and a pick made on this page do not. To the device both name
- * the same relay; here only the list's form is ever looked up.
+ * the same relay; here only the list's form is ever looked up. An id that has a
+ * colon of its own stays as it came: a later save sends it back, and the device
+ * would take its first part for the provider.
  */
 function withListedRelayIds(config: ConfigMessage): ConfigMessage {
 	const listed = { ...config };
 	for (const key of ["relay_server", "relay_account"] as const) {
 		const id = listed[key];
-		if (id !== undefined) listed[key] = parseNamespacedRelayId(id).serverId;
+		if (id === undefined) continue;
+		const { serverId } = parseNamespacedRelayId(id);
+		if (!isNamespacedRelayId(serverId)) listed[key] = serverId;
 	}
 	return listed;
 }
