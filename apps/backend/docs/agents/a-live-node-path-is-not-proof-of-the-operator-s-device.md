@@ -70,6 +70,14 @@ reports the one outcome a bare id cannot express:
   `{"type":"preview-error","reason":"source-unavailable"}` frame CeraUI already
   bands. The "resolves, never rejects" contract is otherwise unchanged — a true
   unplug still passes through so the ENGINE authors the reason.
+- **The page makes the same distinction.** `getConfig` and the `config` frame
+  carry `source_stable_id`, and `isSelectedSource`
+  (`apps/frontend/src/lib/streaming/effective-source.ts`) compares it with the
+  row's `stableId`. The inheritor is not shown as selected, Start is blocked with
+  the chosen source as missing, and a tap on the inheritor selects it. By the id
+  alone the page called it selected, offered a Start the backend refused, and
+  sent nothing on a tap. A side without an identity leaves it to the id, as in
+  the table. The refusals above stay as the backstop.
 - **The periodic signal recheck reconciles too**, and that is load-bearing rather
   than tidy. The hotplug refresh fires on a device-SET change, and on the board it
   fired at 20:49:00.661 with only the INHERITOR enumerated — correctly refusing to
@@ -95,5 +103,6 @@ renumber routing the anchored camera, the typed takeover, the reconciler's
 persisted migration, the periodic-recheck self-heal, both preview arms, and the
 four regression controls: a genuine same-identity renumber, an anchorless legacy
 config, an anchored path still held by its own device, and a live row with no
-`stableId`).
+`stableId`). The page: `SourceSection.other-camera.test.ts` and
+`assess-start.test.ts`.
 

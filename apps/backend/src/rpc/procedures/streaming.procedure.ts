@@ -900,6 +900,7 @@ export const getConfigProcedure = authedProcedure
 			failover_rate_policy: config.failover_rate_policy,
 			selected_video_input: config.selected_video_input,
 			source: config.source,
+			source_stable_id: config.source_stable_id,
 			// Travels with the `source` it is scoped to: `setConfig` and the
 			// broadcast both carry it, and this PULL path used to omit it.
 			input_mode: config.input_mode,

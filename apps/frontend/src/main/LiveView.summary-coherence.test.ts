@@ -27,12 +27,18 @@ vi.mock("$lib/config", () => ({
 	navElements: { network: { label: "Network" } },
 }));
 
+// The camera identity the config was saved with, when a case sets one.
+const saved = vi.hoisted(() => ({
+	source_stable_id: undefined as string | undefined,
+}));
+
 // `config.source` resolves to the RØDE capture source below; a managed
 // `relay_server` (no `remote_provider`) makes the server row a bonded SRTLA
 // relay; a live netif keeps the network gate green.
 vi.mock("$lib/rpc/subscriptions.svelte", () => ({
 	getConfig: () => ({
 		source: "usb",
+		...saved,
 		relay_server: "fra",
 		max_br: 5000,
 		pipeline: "hdmi",
@@ -65,6 +71,7 @@ vi.mock("$lib/rpc/subscriptions.svelte", () => ({
 				kind: "uvc_h264",
 				displayName: "RØDE HDMI to USB-C: RØDE HDMI",
 				devicePath: "/dev/video1",
+				stableId: "usb:2222:0002:rode",
 				modes: [],
 				supportsAudio: true,
 				supportsResolutionOverride: true,
@@ -136,6 +143,7 @@ function idleCockpit(container: HTMLElement): HTMLElement {
 
 afterEach(() => {
 	cleanup();
+	saved.source_stable_id = undefined;
 	vi.restoreAllMocks();
 });
 
@@ -154,6 +162,16 @@ describe("LiveView — summary coherence (Task 12)", () => {
 		);
 		// Belt-and-braces: the transport token is gone from the encoder row.
 		expect(encoderRow?.textContent).not.toContain("SRTLA");
+	});
+
+	it("encoder row does not name another camera on the chosen one's device node", () => {
+		saved.source_stable_id = "usb:1111:0001:first";
+		const { container } = render(LiveView);
+		const encoderRow = idleCockpit(container).querySelector<HTMLElement>(
+			'[data-testid="setup-row"][data-section="encoder"]',
+		);
+		expect(encoderRow?.textContent).toContain("5 Mbps");
+		expect(encoderRow?.textContent).not.toContain("RØDE");
 	});
 
 	it("idle active-config line carries no transport token", () => {

@@ -27,6 +27,7 @@ import {
 } from "$lib/components/streaming/ValidationAdapter";
 
 import { isCaptureStandby } from "./capture-failover";
+import { isChosenNodeTaken } from "./effective-source";
 
 /**
  * How the audio-source control should render:
@@ -423,7 +424,8 @@ function resolveActiveStreamSource(
 	streamSources: readonly StreamSource[] | undefined,
 	config: ConfigMessage | undefined,
 ): StreamSource | undefined {
-	if (!streamSources) return undefined;
+	if (!streamSources || isChosenNodeTaken(config, streamSources))
+		return undefined;
 	return (
 		findSourceById(config?.source, streamSources) ??
 		findSourceById(config?.selected_video_input, streamSources) ??
@@ -691,13 +693,15 @@ export function deriveActiveSummary(
 
 	// On standby the program is the engine's black leg, which is no source an
 	// operator picked — the standby band says so, and the strip names nothing.
-	const standby =
-		live && isCaptureStandby(activeEncode?.capture, activeEncode?.active_input);
+	// Idle, another camera on the chosen camera's node is not the saved source.
+	const unnamed = live
+		? isCaptureStandby(activeEncode?.capture, activeEncode?.active_input)
+		: isChosenNodeTaken(config, sources);
 
 	// Order: engine `active_input` (streaming) → device-first `config.source` →
 	// legacy `selected_video_input`/`pipeline`. A missing `source` falls through
 	// byte-identically to the prior behavior.
-	const sourceId = standby
+	const sourceId = unnamed
 		? undefined
 		: live
 			? (activeEncode?.active_input ??
