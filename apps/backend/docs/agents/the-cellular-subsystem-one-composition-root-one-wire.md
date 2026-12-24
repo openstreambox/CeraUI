@@ -535,8 +535,13 @@ or firmware write, and leave without an entry when there is none. At that write 
 same lease becomes the full one and the entry is committed; the key is never given
 up in between, so nobody else changes the modem after it was read. If a stream is
 being started or runs by then, nothing is written. The serial session is closed
-before the lease is released. A connected modem is read under the full lease,
-because taking it off ModemManager ends its connection.
+before the lease is released.
+
+Taking a modem off ModemManager ends a connection it has or is making. Its state is
+therefore asked again right before, since the roster is as old as the last status
+poll. A connected or connecting modem is read under the full lease; once a stream is
+being started or runs, it is left alone until the next idle poll. So is a modem whose
+state ModemManager does not tell.
 
 A read that throws, gives no value or is cut short holds nothing and is repeated on
 the next idle poll. A unit that still gives no answer is read ever more rarely, at

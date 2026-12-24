@@ -60,6 +60,7 @@ function fixture(equipment = "000000000000001") {
 		serialReset: "returns" | "refused" = "returns",
 		port: "answers" | "silent" | "garbled" = "answers",
 		subscriber = "000000000000001",
+		state: string | undefined = "registered",
 		now = 0;
 	const records = new Map<string, PreparationRecord>();
 	/** What the module held before each SIM's first write. */
@@ -88,6 +89,7 @@ function fixture(equipment = "000000000000001") {
 		}) as CellularControlTarget;
 	const deps: CellularPreparationDeps = {
 		target: async () => target(),
+		state: async () => state,
 		present: async (value) => value.generation === generation && live,
 		acquire: async () => {
 			calls.push("acquire");
@@ -223,6 +225,10 @@ function fixture(equipment = "000000000000001") {
 		},
 		setSubscriber: (value: string) => {
 			subscriber = value;
+		},
+		/** What ModemManager says now, whatever the last status poll saw. */
+		setState: (value: typeof state) => {
+			state = value;
 		},
 		setQmap: (v: number) => {
 			qmap = v;
@@ -970,6 +976,7 @@ function onThePoll(
 	});
 	let reads = 0;
 	const replaced = [
+		"state",
 		"present",
 		"acquire",
 		"raw",
@@ -1547,9 +1554,6 @@ test("no stream starts while a setting is written or the module reset", async ()
 test("no stream starts while a connected modem is read, which ends its connection", async () => {
 	const f = fixture("000000000000052");
 	const leases = await realLeases(f);
-	const roster = spyOn(modemRoster, "getModem").mockReturnValue({
-		status: { connection: "connected" },
-	} as never);
 	const starts: boolean[] = [];
 	const run = (streaming: boolean) =>
 		prepareCellularActivation(UUID, f.target(), policy, f.current, {
@@ -1561,6 +1565,7 @@ test("no stream starts while a connected modem is read, which ends its connectio
 			},
 		});
 	f.setQmap(0);
+	f.setState("connected");
 	try {
 		expect(await run(false)).toBe("pending");
 		// Nor is it read again while a stream runs, which may use it.
@@ -1569,9 +1574,67 @@ test("no stream starts while a connected modem is read, which ends its connectio
 		expect(starts).toEqual([false]);
 		expect(await leases.entry()).toBeUndefined();
 	} finally {
-		roster.mockRestore();
 		await leases.restore();
 	}
+});
+
+for (const state of ["connected", "connecting"] as const) {
+	test(`a modem that is ${state} since the last status poll is left alone once a stream is being let in`, async () => {
+		const f = fixture(
+			state === "connected" ? "000000000000055" : "000000000000056",
+		);
+		const leases = await realLeases(f);
+		const { key, equipment } = f.target();
+		const roster = spyOn(modemRoster, "getModem").mockReturnValue({
+			status: { connection: "registered" },
+		} as never);
+		let start: LifecycleLease | undefined;
+		const run = (deps: Partial<CellularPreparationDeps> = {}) =>
+			prepareCellularActivation(UUID, f.target(), policy, f.current, {
+				...leases.deps,
+				...deps,
+			});
+		f.setQmap(0);
+		f.setState(state);
+		try {
+			expect(
+				await run({
+					read: async (record) => {
+						if (record === preparationKey("qmap", equipment)) {
+							const admission = tryAcquireLifecycle("streaming");
+							if (!admission.admitted) throw new Error(admission.refusal);
+							start = admission.lease;
+						}
+						return f.deps.read(record);
+					},
+				}),
+			).toBe("pending");
+			expect(start).toBeDefined();
+			expect(f.calls).not.toContain("acquire");
+			expect(isModemMutationHeld(key)).toBe(false);
+			// No answer was waited for, so the next idle poll reads at once.
+			start?.release();
+			expect(await run()).toBe("pending");
+			expect(f.calls).toContain("qmap-read");
+		} finally {
+			roster.mockRestore();
+			await leases.restore();
+		}
+	});
+}
+
+test("a modem whose state ModemManager does not tell is left alone until the next poll", async () => {
+	const f = fixture("000000000000057");
+	const run = () =>
+		prepareCellularActivation(UUID, f.target(), policy, f.current, f.deps);
+	f.setQmap(0);
+	f.setState(undefined);
+	expect(await run()).toBe("pending");
+	expect(f.calls).not.toContain("acquire");
+	expect(held(f.calls)).not.toContain("blocked");
+	f.setState("registered");
+	expect(await run()).toBe("pending");
+	expect(f.calls).toContain("qmap-read");
 });
 
 test("a journal that does not commit lets the modem go before anything is written", async () => {

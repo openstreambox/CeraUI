@@ -3,6 +3,7 @@ import {
 	nmConnGetFields,
 	nmConnSetFields,
 } from "../network/network-manager.ts";
+import type { ModemJournalLease } from "../streaming/lifecycle-admission.ts";
 import { getStreamLifecycleState } from "../streaming/stream-lifecycle-status.ts";
 import { readApnProvenance, resolveApnOrigin } from "./apn-provenance.ts";
 import {
@@ -12,6 +13,7 @@ import {
 } from "./automatic-carrier-intent.ts";
 import { accessCellularAuthority } from "./cellular-authority-store.ts";
 import { resolveGsmAutoconfigSupport } from "./gsm-autoconfig.ts";
+import { readModemRegistrationState } from "./modem-registration.ts";
 import {
 	acquireCellularControl,
 	type CellularControlTarget,
@@ -69,6 +71,7 @@ async function writeRecord(record: PreparationRecord) {
 }
 export interface CellularPreparationDeps {
 	readonly target: typeof readCellularControlTarget;
+	readonly state: typeof readModemRegistrationState;
 	readonly present: typeof cellularTargetPresent;
 	readonly acquire: typeof acquireCellularControl;
 	readonly raw: typeof readCellularRawIp;
@@ -90,6 +93,7 @@ export interface CellularPreparationDeps {
 }
 export const defaultCellularPreparationDeps: CellularPreparationDeps = {
 	target: readCellularControlTarget,
+	state: readModemRegistrationState,
 	present: cellularTargetPresent,
 	acquire: acquireCellularControl,
 	raw: readCellularRawIp,
@@ -301,6 +305,7 @@ function mayRead(
 async function* prepareUnit(
 	target: CellularControlTarget,
 	deps: CellularPreparationDeps,
+	lease: ModemJournalLease,
 ): PreparationPart {
 	const quirk = resolveTransportQuirk(target.identity);
 	if (quirk?.owner !== "network-manager") return "preserved";
@@ -323,6 +328,15 @@ async function* prepareUnit(
 		await deps.write({ ...record, phase: "blocked" });
 		return "blocked";
 	}
+	// Reading ends a connection the modem has or is making: no stream runs or
+	// starts. Asked right here, since the roster is as old as the last poll.
+	const state = await deps.state(target.id);
+	if (
+		state === undefined ||
+		((state === "connected" || state === "connecting") &&
+			(deps.busy?.() || !lease.tryUpgrade()))
+	)
+		return "pending";
 	if (!mayRead(key, target, deps.now())) return "pending";
 	const control = await deps.acquire(target);
 	try {
@@ -518,8 +532,9 @@ async function* prepareTransport(
 	policy: CarrierPolicy | undefined,
 	current: () => Promise<boolean>,
 	deps: CellularPreparationDeps,
+	lease: ModemJournalLease,
 ): PreparationPart {
-	const unit = yield* prepareUnit(target, deps);
+	const unit = yield* prepareUnit(target, deps, lease);
 	// Inhibition deliberately removes the MM object. Release and let its fresh
 	// subscription/transport projection reappear before any initial-EPS request.
 	if (unit !== "ready" && unit !== "as-is") return unit;
@@ -584,18 +599,13 @@ export async function prepareCellularActivation(
 	)
 		return "pending";
 	const transact = async <T extends StepOutcome>(
-		part: PreparationPart<T | "pending">,
+		steps: (lease: ModemJournalLease) => PreparationPart<T | "pending">,
 	): Promise<T | "pending"> => {
 		const result = await deps.background(
 			target.key,
 			async (lease): Promise<T | "pending"> => {
+				const part = steps(lease);
 				try {
-					// Reading ends a connection the modem has: no stream runs or starts.
-					if (
-						getModem(target.id)?.status?.connection === "connected" &&
-						(deps.busy?.() || !lease.tryUpgrade())
-					)
-						return "pending";
 					if (!(await current()) || !(await deps.present(target)))
 						return "pending";
 					const { done, value } = await part.next();
@@ -632,12 +642,12 @@ export async function prepareCellularActivation(
 		);
 		return result.ok ? result.value : "pending";
 	};
-	const profile = await transact(
+	const profile = await transact(() =>
 		takeProfile(uuid, target, current, deps, policy),
 	);
 	if (profile !== "ready") return profile;
-	const transport = await transact(
-		prepareTransport(target, policy, current, deps),
+	const transport = await transact((lease) =>
+		prepareTransport(target, policy, current, deps, lease),
 	);
 	if (transport !== "ready" && transport !== "as-is") return transport;
 	ready.set(uuid, {
