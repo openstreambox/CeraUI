@@ -24,6 +24,7 @@
  *    tree where the literal is still on screen and the key is merely present.
  */
 
+import { setLocale } from "@ceraui/i18n/svelte";
 import { render, screen } from "@testing-library/svelte";
 import {
 	afterEach,
@@ -35,6 +36,7 @@ import {
 	vi,
 } from "vitest";
 
+import BootShell from "../lib/components/custom/BootShell.svelte";
 import { CATALOGS } from "./helpers/catalog";
 
 const KEYS = [
@@ -175,6 +177,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+	setLocale("en");
 	vi.clearAllMocks();
 });
 
@@ -191,6 +194,15 @@ describe("the surfaces render those keys", () => {
 			expect(strip?.textContent?.trim()).toBe(lookup(CATALOGS.en, key));
 			view.unmount();
 		}
+	});
+
+	it("the start shell says one thing, in the page's own language", () => {
+		setLocale("de");
+		const { container } = render(BootShell);
+
+		expect(container.textContent?.trim()).toBe(
+			lookup(CATALOGS.de, "connection.connecting"),
+		);
 	});
 
 	it("the Add-ons settings entry reads its title and description from the catalog", () => {

@@ -2,7 +2,7 @@
 // Optimistic boot shell (Task 16). Rendered immediately so the operator never
 // faces a blank screen, then dismissed by App.svelte the instant the device
 // speaks (getConnectionReady()). Purely presentational — no timers, no fetches.
-// Copy is a literal, not i18n: this paints before the locale bundle loads.
+import { m } from '@ceraui/i18n/svelte';
 </script>
 
 <div
@@ -17,10 +17,7 @@
 		<span class="boot-core bg-primary"></span>
 	</div>
 
-	<div class="flex flex-col items-center gap-1.5 text-center">
-		<p class="text-foreground font-mono text-base font-medium tracking-tight">Connecting to device…</p>
-		<p class="text-muted-foreground text-sm">Establishing the live link</p>
-	</div>
+	<p class="text-foreground text-center font-mono text-base font-medium tracking-tight">{m['connection.connecting']()}</p>
 </div>
 
 <style>

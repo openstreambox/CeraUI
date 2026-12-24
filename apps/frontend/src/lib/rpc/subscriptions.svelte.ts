@@ -686,7 +686,7 @@ export function getIsConnected() {
 /**
  * Whether the device has spoken to us at least once this page-load (first
  * "connected" event or first inbound message). Drives the boot shell's
- * "Connecting to device…" → live flip. Latches once; never reverts.
+ * "Connecting…" → live flip. Latches once; never reverts.
  */
 export function getConnectionReady() {
 	return connectionReadyState;

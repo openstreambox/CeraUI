@@ -399,9 +399,9 @@ if (!connectionReadyState) connectionReadyState = true;
 
 ### BootShell
 
-`BootShell.svelte` is a purely presentational overlay rendered immediately on page load. It shows a spinning ring and "Connecting to device…" copy. `App.svelte` dismisses it the instant `getConnectionReady()` becomes `true`.
+`BootShell.svelte` is a purely presentational overlay rendered immediately on page load. It shows a spinning ring and "Connecting…". `App.svelte` dismisses it the instant `getConnectionReady()` becomes `true`.
 
-The copy is a literal string (not i18n) because the component renders before the locale bundle loads.
+The copy is the catalog's `connection.connecting`, in the page's own language: `main.ts` awaits the shell's texts before it mounts the app.
 
 The component respects `prefers-reduced-motion`: the spinning animation is replaced with a fade when the user has requested reduced motion.
 
