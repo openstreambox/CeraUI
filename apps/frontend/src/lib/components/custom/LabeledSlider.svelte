@@ -53,6 +53,16 @@ const {
 	class: className,
 	...rest
 }: Props = $props();
+
+// bits-ui moves a value that is not one of its steps to the nearest one and
+// reports that as a change, although nobody touched the slider. So the thumb gets
+// the nearest step from here, and the owner's value stays what it is.
+const nearestStep = $derived.by(() => {
+	const decimals = (String(step).split('.')[1] ?? '').length;
+	const last = Math.floor((max - min) / step + 1e-9);
+	const index = Math.min(last, Math.max(0, Math.round((value - min) / step)));
+	return Number((min + index * step).toFixed(decimals));
+});
 </script>
 
 <SliderPrimitive.Root
@@ -70,7 +80,7 @@ const {
 	{onValueCommit}
 	{step}
 	type="single"
-	{value}
+	value={nearestStep}
 >
 	{#snippet children({ thumbItems })}
 		<span class="bg-muted relative h-1 w-full grow overflow-hidden rounded-full" data-slot="slider-track">
