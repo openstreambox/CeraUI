@@ -96,7 +96,10 @@ export async function checkAutoStartStream(current: () => boolean) {
 	if (getConfig().autostart && !fs.existsSync(AUTOSTART_CHECK_FILE)) {
 		void autoStartStream(1, current);
 	}
-	fs.writeFileSync(AUTOSTART_CHECK_FILE, "");
+	// Sticky: the system's daily clean-up of /tmp skips such a file. It removes
+	// others after ten days, and on a device without a clock battery a long
+	// power-off makes everything written during the boot look that old.
+	fs.writeFileSync(AUTOSTART_CHECK_FILE, "", { mode: 0o1600 });
 }
 
 /**
