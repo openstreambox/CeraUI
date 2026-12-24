@@ -115,7 +115,8 @@ describe("the image's power broker", () => {
 		expect(readPowerAdmissionState(at("idle"), 1000)).toBeUndefined();
 		expect(readPowerAdmissionState(at("admitted"), 1000)).toBe("waiting");
 		expect(readPowerAdmissionState(at("waiting"), 1000)).toBe("waiting");
-		expect(readPowerAdmissionState(at("submitting"), 1000)).toBe("waiting");
+		// Nothing is waited for any more: the broker is asking logind.
+		expect(readPowerAdmissionState(at("submitting"), 1000)).toBe("submitted");
 		expect(readPowerAdmissionState(at("stuck"), 1000)).toBe("stuck");
 		expect(readPowerAdmissionState(at("submitted"), 1000)).toBe("submitted");
 		expect(readPowerAdmissionState(at("uncertain"), 1000)).toBe("uncertain");
