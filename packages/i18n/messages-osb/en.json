@@ -384,6 +384,8 @@
 	"settings.index.autoReconnectError": "Couldn't save the reconnect setting. Please try again.",
 	"settings.index.remoteAccess": "Remote access",
 	"settings.index.remoteAccessDesc": "Reach this device from anywhere over Tailscale",
+	"settings.addons.emptyTitle": "No add-ons available",
+	"settings.addons.emptyBody": "The installed version does not include any.",
 	"settings.updates.checkFailed.dpkg_interrupted": "An earlier package install didn't finish, so the device can't check for updates. Restart the device, then check again.",
 	"settings.updates.packages.systemFirst": "Install the system update first. It brings its own packages, and anything newer is offered after it.",
 	"settings.updates.refusal.osRecoveryUnproven": "A system update was interrupted, and the device cannot yet prove what it left on the other system copy, so system updates stay paused. You can keep streaming. Check again later. If this message stays, contact support and include the system log.",

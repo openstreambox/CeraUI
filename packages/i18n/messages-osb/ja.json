@@ -381,6 +381,8 @@
 	"settings.index.autoReconnectError": "再接続の設定を保存できませんでした。もう一度お試しください。",
 	"settings.index.remoteAccess": "リモートアクセス",
 	"settings.index.remoteAccessDesc": "Tailscale でどこからでもこのデバイスにアクセス",
+	"settings.addons.emptyTitle": "利用できるアドオンはありません",
+	"settings.addons.emptyBody": "インストール済みのバージョンには含まれていません。",
 	"settings.updates.checkFailed.dpkg_interrupted": "以前のパッケージのインストールが完了していないため、デバイスは更新を確認できません。デバイスを再起動してから、もう一度確認してください。",
 	"settings.updates.packages.systemFirst": "先にシステムアップデートをインストールしてください。必要なパッケージが含まれており、それより新しいものはその後に提供されます。",
 	"settings.updates.refusal.osRecoveryUnproven": "システム更新が中断され、もう一方のシステムコピーに何が残ったかをデバイスはまだ証明できないため、システム更新は一時停止したままです。配信は続けられます。しばらくしてからもう一度確認してください。このメッセージが消えない場合は、システムログを添えてサポートに連絡してください。",

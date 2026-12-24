@@ -268,10 +268,10 @@ function toggleDocs(id: string) {
 
 <AppDialog
 	bind:open
-	description="Install and manage optional device features."
+	description={m['settings.index.addonsDesc']()}
 	hideFooter
 	icon={Blocks}
-	title="Add-ons"
+	title={m['settings.index.addons']()}
 >
 	<div class="space-y-4" data-testid="addons-section">
 		{#if unavailable}
@@ -309,9 +309,9 @@ function toggleDocs(id: string) {
 					<Package class="size-5" />
 				</span>
 				<div class="space-y-1">
-					<p class="text-sm font-semibold">No add-ons available</p>
+					<p class="text-sm font-semibold">{m['settings.addons.emptyTitle']()}</p>
 					<p class="text-muted-foreground mx-auto max-w-xs text-xs leading-relaxed">
-						Optional features appear here when your device image includes them.
+						{m['settings.addons.emptyBody']()}
 					</p>
 				</div>
 			</div>
