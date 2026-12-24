@@ -62,6 +62,10 @@ it("keeps rejected settings changes visible and only closes after a confirmed re
 	const rejected = Promise.withResolvers<{ success: boolean }>();
 	transport.setPassword.mockReturnValueOnce(rejected.promise);
 	transport.setPassword.mockResolvedValueOnce({ success: true });
+	transport.login.mockResolvedValue({
+		success: true,
+		auth_token: "replacement-token",
+	});
 	const successToast = vi.spyOn(toast, "success");
 	render(Toaster);
 	const dialog = render(PasswordDialog, { open: true });
@@ -78,7 +82,7 @@ it("keeps rejected settings changes visible and only closes after a confirmed re
 	expect(save.hasAttribute("disabled")).toBe(true);
 	rejected.resolve({ success: false });
 
-	await screen.findByText(m["advanced.copyFailed"]());
+	await screen.findByText(m["live.encoder.applyPhase.unconfirmedRetry"]());
 	expect(screen.queryByRole("dialog")).not.toBeNull();
 	expect(successToast.mock.calls.length).toBe(0);
 	expect(field("device-password").value === draft).toBe(true);
@@ -90,11 +94,29 @@ it("keeps rejected settings changes visible and only closes after a confirmed re
 
 	await fireEvent.click(save);
 	await waitFor(() => expect(successToast).toHaveBeenCalledTimes(1));
+	expect(successToast.mock.calls[0]?.[0]).toBe(m["notifications.saved"]());
 	await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-	expect(localStorage.getItem("auth")).toBeNull();
+	// The change ended every sign-in, this page's too. It signs in again with the
+	// new password and stays remembered.
+	expect(transport.login.mock.calls).toEqual([
+		[{ password: draft, persistent_token: true }],
+	]);
+	await waitFor(() =>
+		expect(localStorage.getItem("auth")).toBe("replacement-token"),
+	);
 	await dialog.rerender({ open: false });
 	await dialog.rerender({ open: true });
 	await screen.findByRole("dialog");
 	expect(field("device-password").value === "").toBe(true);
 	expect(field("device-password-confirm").value === "").toBe(true);
+});
+
+it("keeps a phone keyboard from changing what is typed while it is shown", async () => {
+	render(PasswordDialog, { open: true });
+	await screen.findByRole("dialog");
+	for (const id of ["device-password", "device-password-confirm"]) {
+		expect(field(id).getAttribute("autocapitalize")).toBe("none");
+		expect(field(id).getAttribute("autocorrect")).toBe("off");
+		expect(field(id).getAttribute("spellcheck")).toBe("false");
+	}
 });
