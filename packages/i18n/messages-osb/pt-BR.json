@@ -1,4 +1,7 @@
 {
+	"live.preview.audioChecking": "Verificando o áudio…",
+	"live.source.audioAutoCaptureUnavailable": "“Automático” não conseguiu abrir o áudio desta entrada",
+	"live.source.audioAutoCaptureUnavailableHint": "Um mix salvo ainda pode fornecer áudio. Escolha outra fonte de áudio abaixo.",
 	"network.view.remotePrivacy": "O status remoto da rede usa nomes neutros. Gerencie a rede no dispositivo.",
 	"network.esim.reportHelp": "Status do SIM relatado pelo modem. Abra os perfis eSIM abaixo para gerenciar um eUICC configurado.",
 	"network.esim.errors.device_decommissioned": "Este modem foi desativado. Revise seu estado de recuperação.",

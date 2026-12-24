@@ -1,4 +1,7 @@
 {
+	"live.preview.audioChecking": "Comprobando el audio…",
+	"live.source.audioAutoCaptureUnavailable": "«Automático» no pudo abrir el audio de esta entrada",
+	"live.source.audioAutoCaptureUnavailableHint": "Una mezcla guardada todavía puede aportar audio. Elige otra fuente de audio abajo.",
 	"network.view.remotePrivacy": "El estado remoto de la red usa etiquetas privadas. Administra la red en el dispositivo.",
 	"network.esim.reportHelp": "Estado de SIM informado por el módem. Abre Perfiles eSIM abajo para administrar una eUICC configurada.",
 	"network.esim.errors.device_decommissioned": "Este módem se retiró del servicio. Revisa su estado de recuperación.",
