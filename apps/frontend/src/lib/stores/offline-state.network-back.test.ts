@@ -75,6 +75,26 @@ afterEach(async () => {
 	});
 });
 
+it("leaves a start without its language file to that file's own reload", async () => {
+	vi.useFakeTimers();
+	// Any answer counts for the poll, also a gateway's error while the box restarts.
+	vi.stubGlobal(
+		"fetch",
+		vi.fn(async () => new Response(null, { status: 502 })),
+	);
+	const { resetOfflineDetection } = await import("./offline-state.svelte");
+	window.__ceraReloadPending = true;
+	window.dispatchEvent(new Event("offline"));
+	await vi.advanceTimersByTimeAsync(20_000);
+	window.__ceraReloadPending = undefined;
+	expect(reload).not.toHaveBeenCalled();
+
+	resetOfflineDetection();
+	window.dispatchEvent(new Event("offline"));
+	await vi.advanceTimersByTimeAsync(20_000);
+	expect(reload).toHaveBeenCalled();
+});
+
 it("reaches the box at once and does not reload", async () => {
 	const { first, signIn } = await start();
 	await signIn(false);

@@ -17,7 +17,7 @@ afterEach(() => {
 	vi.useRealTimers();
 });
 
-function launch(standalone: boolean, onLine: boolean) {
+function launch(standalone: boolean, onLine: boolean, onLineAtBody = onLine) {
 	vi.useFakeTimers();
 	const document = new DOMParser().parseFromString(html, "text/html");
 	const navigator = { standalone, onLine };
@@ -32,6 +32,8 @@ function launch(standalone: boolean, onLine: boolean) {
 	const performance = { now, getEntriesByType: () => entries };
 	const context = { document, window, navigator, performance, setTimeout };
 	for (const script of document.querySelectorAll("script:not([src])")) {
+		// Stylesheets hold the body's scripts back, so the connection can change first.
+		if (script.closest("body")) navigator.onLine = onLineAtBody;
 		runInNewContext(script.textContent, context);
 	}
 	return {
@@ -107,6 +109,17 @@ it.each([false, true])(
 		vi.advanceTimersByTime(4000);
 		boot.navigator.onLine = true;
 		vi.advanceTimersByTime(20_000);
+		expect(boot.visible()).toEqual(["pwa-preloader"]);
+	},
+);
+
+it.each([false, true])(
+	"does not take a loss before the body for an offline launch (standalone: %s)",
+	(standalone) => {
+		const boot = launch(standalone, true, false);
+		vi.advanceTimersByTime(6000);
+		boot.navigator.onLine = true;
+		vi.advanceTimersByTime(10_000);
 		expect(boot.visible()).toEqual(["pwa-preloader"]);
 	},
 );

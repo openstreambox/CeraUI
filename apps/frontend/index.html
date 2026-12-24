@@ -35,6 +35,10 @@
     <!-- Microsoft Tiles -->
     <meta name="msapplication-TileColor" content="#080D09" />
     <meta name="msapplication-config" content="/browserconfig.xml" />
+    <!-- Read this before the stylesheets: on a slow link they hold back later scripts for seconds. -->
+    <script>
+      window.__ceraStartedOffline = !navigator.onLine;
+    </script>
     <!-- PWA Preloader Styles -->
     <style>
       #pwa-preloader {
@@ -306,7 +310,7 @@
         // pass between two of them. The app's own fetches repeat, so they don't count.
         // A connection that drops and returns is no failure. Only a page that was offline
         // from the start does not wait.
-        const startedOffline = !navigator.onLine;
+        const startedOffline = window.__ceraStartedOffline;
         const stalled = () => {
           const ends = performance
             .getEntriesByType('resource')
@@ -327,7 +331,7 @@
         };
 
         // Offline launches already have a retry screen. Don't cover it on reconnect.
-        if (!isPWA || navigator.onLine) {
+        if (!isPWA || !startedOffline) {
           const showFailed = () => {
             document.getElementById('js-failed').style.display = 'flex';
           };
@@ -357,7 +361,7 @@
 
           // Keep the former online delay (50 ms + 19 checks at 100 ms) before the first check.
           // main.ts clears both startup screens on mount, even after this deadline.
-          if (navigator.onLine) setTimeout(() => showWhen(stalled, showOfflineFallback), 1950);
+          if (!startedOffline) setTimeout(() => showWhen(stalled, showOfflineFallback), 1950);
           else setTimeout(showOfflineFallback, 500);
         }
       })();

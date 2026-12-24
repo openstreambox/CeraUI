@@ -1,3 +1,5 @@
+import { deviceAnswers } from "$lib/helpers/device-answers";
+
 const RELOAD_KEY = "ceraui:boot-language-reload";
 const MODULE_FETCH_FAILURE =
 	/^(Failed to fetch dynamically imported module|Importing a module script failed|error loading dynamically imported module)/i;
@@ -5,7 +7,9 @@ const MODULE_FETCH_FAILURE =
 /**
  * Reload the document after a file it needs to start could not be fetched, once
  * per tab. A browser may remember a failed import for the life of the document,
- * so asking again needs a new one. Returns whether the reload is on its way.
+ * so asking again needs a new one. While the device does not answer, the page
+ * stays: a reload would end on the browser's own error page. Returns whether the
+ * reload is on its way.
  */
 export function reloadOnceAfterFetchFailure(error: unknown): boolean {
 	if (
@@ -25,7 +29,13 @@ export function reloadOnceAfterFetchFailure(error: unknown): boolean {
 
 	// The boot watchdog in index.html must not report the failure this reload answers.
 	window.__ceraReloadPending = true;
-	// Let brief interface churn settle, then start with a fresh module map.
-	setTimeout(() => location.reload(), 500);
+	void reloadWhenDeviceAnswers();
 	return true;
+}
+
+async function reloadWhenDeviceAnswers(): Promise<void> {
+	// Let brief interface churn settle, then start with a fresh module map.
+	do await new Promise((resolve) => setTimeout(resolve, 500));
+	while (!(await deviceAnswers()));
+	location.reload();
 }

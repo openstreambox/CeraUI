@@ -181,6 +181,8 @@ function schedulePeriodicCheck(generation: number) {
 		periodicCheckTimer = null;
 		const canConnect = await checkConnection();
 		if (generation !== periodicCheckGeneration) return;
+		// The page is still starting and reloads itself (reload-once.ts).
+		if (window.__ceraReloadPending) return;
 		if (canConnect) {
 			clearOfflineRequest();
 
