@@ -495,6 +495,10 @@ export function resolveRowState(
 	// radio is genuinely doing, with no lock indication anywhere.
 	if (lock !== undefined && BLOCKING_SIM_LOCKS.has(lock)) return "locked";
 
+	// A modem whose status reads stopped answering keeps its last reading on the
+	// wire (`modem-wire-adapters.ts`); that reason outranks the cached connection.
+	if (modem.availability_reason === NOT_RESPONDING_REASON)
+		return "not-responding";
 	if (carriesNoData(modem)) return "no-data";
 	if (connection !== undefined) return connection;
 
@@ -504,8 +508,6 @@ export function resolveRowState(
 	// one band a `router-ethernet` gate would exclude it from.
 	if (modem.availability_reason === PROVISIONAL_REASON) return "initializing";
 	if (modem.availability_reason === UNDRIVEABLE_REASON) return "undriveable";
-	if (modem.availability_reason === NOT_RESPONDING_REASON)
-		return "not-responding";
 	if (modem.availability_reason === RESTARTING_REASON) return "restarting";
 
 	if (band === "router-ethernet") {

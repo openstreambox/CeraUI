@@ -177,8 +177,8 @@ export interface HudState {
 	/**
 	 * Per data source, epoch ms or null if never. `streaming` is when the device
 	 * was last heard at all: it reports a change of its stream at once, so what
-	 * is shown of the stream is as fresh as its last message. `sensors` is its
-	 * last reading, `modems` the last change.
+	 * is shown of the stream is as fresh as its last message. `sensors` and
+	 * `modems` are when their last report arrived.
 	 */
 	lastUpdatedAt: {
 		streaming: number | null;

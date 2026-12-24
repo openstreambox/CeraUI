@@ -219,6 +219,7 @@ export function buildBond(
 		}
 		const connectionState = modemConnectionState(modem);
 		const signal = modemSignal(modem);
+		const notResponding = modem.availability_reason === "modem_not_responding";
 		links.push({
 			id,
 			type: "modem",
@@ -230,7 +231,7 @@ export function buildBond(
 			label: names.label(id),
 			identity: names.correlation(id),
 			isConnected: connectionState === "connected",
-			isStale: modemsStale || fullyStale || staleIds.has(id),
+			isStale: modemsStale || fullyStale || staleIds.has(id) || notResponding,
 			throughputKbps: throughputFor(id),
 			...ratesFor(id),
 			enabled: true,

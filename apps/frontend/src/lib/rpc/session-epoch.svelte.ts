@@ -205,15 +205,19 @@ export function noteLifecycleDelivered(
 }
 
 /**
- * When the device was last heard, and when it last sent its sensor readings.
- * A message that says the same as before counts too. The ingestion keeps the
- * old object for one, so comparing objects cannot tell a device that repeats
- * itself from a silent one. A dropped link keeps both: how long the device has
- * been away is exactly what they then say.
+ * When the device was last heard, and when it last sent its sensor, modem and
+ * interface reports. A message that says the same as before counts too. The
+ * ingestion keeps the old object for one, so comparing objects cannot tell a
+ * device that repeats itself from a silent one. A dropped link keeps them: how
+ * long the device has been away is exactly what they then say.
  */
 // Plain: it moves several times a second and must redraw nothing.
 let heardAt: number | null = null;
 let sensorsHeardAt = $state<number | null>(null);
+let modemsHeardAt = $state<number | null>(null);
+let netifHeardAt = $state<number | null>(null);
+// Plain: `isStreamingState` is already reactive and moves with it.
+let streamingStartedAt: number | null = null;
 
 export function noteHeard(): void {
 	heardAt = Date.now();
@@ -231,9 +235,36 @@ export function getSensorsHeardAt(): number | null {
 	return sensorsHeardAt;
 }
 
+export function noteModemsHeard(): void {
+	modemsHeardAt = Date.now();
+}
+
+export function getModemsHeardAt(): number | null {
+	return modemsHeardAt;
+}
+
+export function noteNetifHeard(): void {
+	netifHeardAt = Date.now();
+}
+
+export function getNetifHeardAt(): number | null {
+	return netifHeardAt;
+}
+
+export function noteStreamingState(streaming: boolean): void {
+	streamingStartedAt = streaming ? (streamingStartedAt ?? Date.now()) : null;
+}
+
+export function getStreamingStartedAt(): number | null {
+	return streamingStartedAt;
+}
+
 export function forgetHeard(): void {
 	heardAt = null;
 	sensorsHeardAt = null;
+	modemsHeardAt = null;
+	netifHeardAt = null;
+	streamingStartedAt = null;
 }
 
 /** Post-horizon current-link evidence: pull dispatch, or push receipt. */

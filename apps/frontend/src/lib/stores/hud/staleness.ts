@@ -1,14 +1,20 @@
 /**
  * HUD staleness primitives — pure, rune-free.
  *
- * Houses the global staleness threshold helpers, the per-interface freshness
- * fingerprint tracking, the clock-gating predicates, and the self-gating
- * {@link createStalenessClock}. All rune-free so the gating is fully unit-testable
- * under plain vitest with fake timers; the reactive store layers runes on top.
+ * Houses the global staleness threshold helpers, receipt-based per-interface
+ * staleness (by each feed's real backend cadence), the clock-gating predicates,
+ * and the self-gating {@link createStalenessClock}. All rune-free so the gating
+ * is fully unit-testable under plain vitest with fake timers; the reactive store
+ * layers runes on top.
  */
 
-import type { ModemList, NetifMessage, WifiStatus } from "@ceraui/rpc/schemas";
-import { CLOCK_INTERVAL_MS, STALE_THRESHOLD_MS } from "./constants";
+import type { ModemList, NetifMessage } from "@ceraui/rpc/schemas";
+import {
+	CLOCK_INTERVAL_MS,
+	MODEMS_STALE_THRESHOLD_MS,
+	NETIF_STALE_THRESHOLD_MS,
+	STALE_THRESHOLD_MS,
+} from "./constants";
 
 /** A timestamp is stale when it exists and is older than {@link STALE_THRESHOLD_MS}. Exported so components share the one global threshold. */
 export function isTimestampStale(ts: number | null, now: number): boolean {
@@ -17,103 +23,72 @@ export function isTimestampStale(ts: number | null, now: number): boolean {
 }
 
 // ============================================
-// Per-interface staleness (rune-free, unit-testable)
+// Per-interface staleness (rune-free, receipt-based)
 // ============================================
 
-/** Last-seen content fingerprint + the time it last changed, per interface. */
-export interface InterfaceFreshness {
-	fingerprint: string;
-	lastChangedAt: number;
-}
-
-export type InterfaceFreshnessMap = Map<string, InterfaceFreshness>;
-
-/**
- * Fingerprint each interface's *telemetry-bearing* fields, keyed by `ifname`
- * (the join key shared by modems, wifi and netif). A whole-source push refreshes
- * every interface's object reference, so reference identity cannot tell which
- * single interface actually got new data; the content fingerprint can. Modem,
- * wifi and netif parts for the same ifname are concatenated so a fresh push from
- * ANY source counts as that interface updating.
- */
-export function interfaceFingerprints(
-	modems: ModemList | undefined,
-	wifi: WifiStatus | undefined,
-	netif: NetifMessage | undefined,
-): Map<string, string> {
-	const fingerprints = new Map<string, string>();
-	const append = (id: string, part: string): void => {
-		fingerprints.set(id, (fingerprints.get(id) ?? "") + part);
-	};
-
-	for (const [key, modem] of Object.entries(modems ?? {})) {
-		append(
-			modem.ifname || key,
-			`m${JSON.stringify([
-				modem.status?.signal ?? null,
-				modem.status?.connection ?? null,
-				modem.status?.network ?? null,
-				modem.no_sim ?? false,
-			])}`,
-		);
-	}
-
-	for (const [key, iface] of Object.entries(wifi ?? {})) {
-		const active = iface.available?.find((network) => network.active);
-		append(
-			iface.ifname || key,
-			`w${JSON.stringify([
-				iface.conn ?? null,
-				active?.ssid ?? null,
-				active?.signal ?? null,
-			])}`,
-		);
-	}
-
-	for (const [name, entry] of Object.entries(netif ?? {})) {
-		append(
-			name,
-			`n${JSON.stringify([entry.tp, entry.enabled, entry.ip ?? null])}`,
-		);
-	}
-
-	return fingerprints;
+/** True once three 30 s modem reports have been missed. */
+export function isModemsStale(modemsAt: number | null, now: number): boolean {
+	return modemsAt != null && now - modemsAt >= MODEMS_STALE_THRESHOLD_MS;
 }
 
 /**
- * Advance the per-interface freshness map: an interface whose fingerprint is
- * unchanged keeps its `lastChangedAt`, a new or changed one is stamped `now`,
- * and an interface no longer present is dropped. Pure: returns a fresh map.
+ * The moment from which missing `netif` frames count while streaming. While
+ * idle, the backend sends `netif` only on a change, so a stream starting after
+ * quiet minutes starts its 15 s grace from the stream start rather than from
+ * the last idle frame.
  */
-export function trackInterfaceFreshness(
-	previous: InterfaceFreshnessMap,
-	fingerprints: Map<string, string>,
+export function effectiveNetifHeardAt(
+	netifAt: number | null,
+	streamingStartedAt: number | null,
+): number | null {
+	if (netifAt == null) return streamingStartedAt;
+	if (streamingStartedAt == null) return netifAt;
+	return Math.max(netifAt, streamingStartedAt);
+}
+
+/**
+ * True once three 5 s `netif` reports have been missed during a live stream.
+ * While nothing streams, `netif` is sent on change only, so silence is normal.
+ */
+export function isNetifStale(
+	netifAt: number | null,
+	streaming: boolean,
+	streamingStartedAt: number | null,
 	now: number,
-): InterfaceFreshnessMap {
-	const next: InterfaceFreshnessMap = new Map();
-	for (const [id, fingerprint] of fingerprints) {
-		const prior = previous.get(id);
-		next.set(
-			id,
-			prior && prior.fingerprint === fingerprint
-				? prior
-				: { fingerprint, lastChangedAt: now },
-		);
-	}
-	return next;
+): boolean {
+	if (!streaming) return false;
+	const base = effectiveNetifHeardAt(netifAt, streamingStartedAt);
+	return base != null && now - base >= NETIF_STALE_THRESHOLD_MS;
 }
 
 /**
- * The set of interface ids whose own data aged past {@link STALE_THRESHOLD_MS}.
- * Reuses the one global threshold; introduces none of its own.
+ * Interfaces whose feed has stopped arriving on its backend cadence:
+ *  - modems (`status.modems`, 30 s poll): stale after 90 s whether streaming or idle;
+ *  - all `netif` interfaces (5 s poll while streaming): stale after 15 s while streaming.
+ *
+ * Unchanged reports refresh the receipt time, so reserve links that repeat the
+ * same signal and keepalive bytes never turn stale while the box reports them.
  */
-export function staleInterfaceIds(
-	freshness: InterfaceFreshnessMap,
+export function staleLinkInterfaces(
+	modems: ModemList | undefined,
+	netif: NetifMessage | undefined,
+	modemsAt: number | null,
+	netifAt: number | null,
+	streaming: boolean,
+	streamingStartedAt: number | null,
 	now: number,
 ): Set<string> {
 	const stale = new Set<string>();
-	for (const [id, { lastChangedAt }] of freshness) {
-		if (now - lastChangedAt >= STALE_THRESHOLD_MS) stale.add(id);
+	const modemsStale = isModemsStale(modemsAt, now);
+	for (const [key, modem] of Object.entries(modems ?? {})) {
+		if (modemsStale || modem.availability_reason === "modem_not_responding") {
+			stale.add(modem.ifname || key);
+		}
+	}
+	if (isNetifStale(netifAt, streaming, streamingStartedAt, now)) {
+		for (const name of Object.keys(netif ?? {})) {
+			stale.add(name);
+		}
 	}
 	return stale;
 }
@@ -129,7 +104,8 @@ export function staleInterfaceIds(
  * disconnect and never refreshed, it ages out deterministically. Refresh-driven
  * sources (sensors/modems/wifi) are intentionally excluded — gating on them
  * would keep an idle-connected device awake forever (the wakeup we remove); their
- * staleness still resolves while streaming, and `isFullyStale` covers disconnect.
+ * staleness still resolves via one-shot latches (or while streaming), and
+ * `isFullyStale` covers disconnect.
  */
 export function isClockTickNeeded(
 	streaming: boolean,

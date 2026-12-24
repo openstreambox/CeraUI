@@ -32,19 +32,20 @@ import {
 	buildBond,
 	buildLinks,
 	deriveHudState,
-	type InterfaceFreshnessMap,
-	interfaceFingerprints,
 	isBondExcluded,
 	isBondMember,
+	isModemsStale,
+	isNetifStale,
 	isUpdateInProgress,
 	MAX_LINKS,
+	MODEMS_STALE_THRESHOLD_MS,
 	modemConnectionState,
+	NETIF_STALE_THRESHOLD_MS,
 	parseCurrentAmps,
 	parseSensorNumber,
 	parseVolts,
 	STALE_THRESHOLD_MS,
-	staleInterfaceIds,
-	trackInterfaceFreshness,
+	staleLinkInterfaces,
 } from "./hud.svelte";
 
 // ============================================
@@ -1532,109 +1533,127 @@ describe("modemSignal — frontend defense against string wire values", () => {
 });
 
 // ============================================
-// Per-interface staleness (Task 22)
+// Per-interface staleness (receipt-based, cadence-aware)
 // ============================================
 
-describe("interfaceFingerprints — keyed by ifname across sources", () => {
-	it("produces one entry per interface, keyed by ifname", () => {
-		const fps = interfaceFingerprints(
-			{ m1: makeModem({ ifname: "wwan0" }) } as ModemList,
-			wifiFixture,
-			netifFixture,
-		);
-		expect(new Set(fps.keys())).toEqual(new Set(["wwan0", "wlan0"]));
-	});
-
-	it("changes the fingerprint when a modem's signal changes", () => {
-		const before = interfaceFingerprints(
-			{ m1: makeModem({ ifname: "wwan0" }) } as ModemList,
-			undefined,
-			undefined,
-		);
-		const after = interfaceFingerprints(
-			{
-				m1: makeModem({
-					ifname: "wwan0",
-					status: { ...getModemStatus(makeModem()), signal: 40 },
-				}),
-			} as ModemList,
-			undefined,
-			undefined,
-		);
-		expect(after.get("wwan0")).not.toBe(before.get("wwan0"));
-	});
-
-	it("changes the fingerprint when a netif throughput changes", () => {
-		const before = interfaceFingerprints(undefined, undefined, {
-			eth0: { tp: 10, enabled: true, ip: "10.0.0.4" },
-		});
-		const after = interfaceFingerprints(undefined, undefined, {
-			eth0: { tp: 999, enabled: true, ip: "10.0.0.4" },
-		});
-		expect(after.get("eth0")).not.toBe(before.get("eth0"));
+describe("isModemsStale — 90 s (three 30 s polls)", () => {
+	it("is false when never heard or before the threshold, true at and after it", () => {
+		expect(isModemsStale(null, T0)).toBe(false);
+		expect(isModemsStale(T0, T0 + MODEMS_STALE_THRESHOLD_MS - 1)).toBe(false);
+		expect(isModemsStale(T0, T0 + MODEMS_STALE_THRESHOLD_MS)).toBe(true);
 	});
 });
 
-describe("trackInterfaceFreshness — stamps changes, keeps unchanged", () => {
-	it("stamps every interface as changed on first sight", () => {
-		const fps = new Map([
-			["wwan0", "a"],
-			["wlan0", "b"],
-		]);
-		const next = trackInterfaceFreshness(new Map(), fps, T0);
-		expect(next.get("wwan0")?.lastChangedAt).toBe(T0);
-		expect(next.get("wlan0")?.lastChangedAt).toBe(T0);
+describe("isNetifStale — 15 s (three 5 s polls) while streaming only", () => {
+	it("never marks interfaces stale while idle", () => {
+		expect(isNetifStale(T0, false, null, T0 + 600_000)).toBe(false);
 	});
 
-	it("keeps lastChangedAt for an unchanged fingerprint but advances a changed one", () => {
-		const prev: InterfaceFreshnessMap = new Map([
-			["wwan0", { fingerprint: "a", lastChangedAt: T0 }],
-			["wwan1", { fingerprint: "x", lastChangedAt: T0 }],
-		]);
-		const next = trackInterfaceFreshness(
-			prev,
-			new Map([
-				["wwan0", "a"],
-				["wwan1", "y"],
-			]),
-			T0 + 1000,
+	it("marks interfaces stale at 15 s without netif while streaming", () => {
+		expect(isNetifStale(T0, true, T0, T0 + NETIF_STALE_THRESHOLD_MS - 1)).toBe(
+			false,
 		);
-		// Frozen interface keeps its original stamp; changed one advances.
-		expect(next.get("wwan0")?.lastChangedAt).toBe(T0);
-		expect(next.get("wwan1")?.lastChangedAt).toBe(T0 + 1000);
-	});
-
-	it("drops interfaces no longer present", () => {
-		const prev: InterfaceFreshnessMap = new Map([
-			["wwan0", { fingerprint: "a", lastChangedAt: T0 }],
-		]);
-		const next = trackInterfaceFreshness(prev, new Map(), T0 + 1000);
-		expect(next.has("wwan0")).toBe(false);
-	});
-});
-
-describe("staleInterfaceIds — global threshold, per interface", () => {
-	it("marks only interfaces older than STALE_THRESHOLD_MS", () => {
-		const map: InterfaceFreshnessMap = new Map([
-			["wwan0", { fingerprint: "a", lastChangedAt: T0 }],
-			["wwan1", { fingerprint: "b", lastChangedAt: T0 + STALE_THRESHOLD_MS }],
-		]);
-		const now = T0 + STALE_THRESHOLD_MS + 1;
-		const stale = staleInterfaceIds(map, now);
-		expect(stale.has("wwan0")).toBe(true);
-		expect(stale.has("wwan1")).toBe(false);
-	});
-
-	it("the boundary is inclusive (>=)", () => {
-		const map: InterfaceFreshnessMap = new Map([
-			["wwan0", { fingerprint: "a", lastChangedAt: T0 }],
-		]);
-		expect(staleInterfaceIds(map, T0 + STALE_THRESHOLD_MS).has("wwan0")).toBe(
+		expect(isNetifStale(T0, true, T0, T0 + NETIF_STALE_THRESHOLD_MS)).toBe(
 			true,
 		);
+	});
+
+	it("starts the grace window at stream start after quiet idle minutes", () => {
+		const startedAt = T0 + 120_000;
 		expect(
-			staleInterfaceIds(map, T0 + STALE_THRESHOLD_MS - 1).has("wwan0"),
+			isNetifStale(
+				T0,
+				true,
+				startedAt,
+				startedAt + NETIF_STALE_THRESHOLD_MS - 1,
+			),
 		).toBe(false);
+		expect(
+			isNetifStale(T0, true, startedAt, startedAt + NETIF_STALE_THRESHOLD_MS),
+		).toBe(true);
+	});
+});
+
+describe("staleLinkInterfaces — marks only the feeds that stopped arriving", () => {
+	it("marks only modems when modems age past 90 s while netif keeps arriving", () => {
+		const modems: ModemList = { m1: makeModem({ ifname: "wwan0" }) };
+		const netif: NetifMessage = {
+			eth0: { tp: 100, enabled: true, ip: "10.0.0.4" },
+			wwan0: { tp: 10, enabled: true, ip: "10.0.0.5" },
+		};
+		const now = T0 + MODEMS_STALE_THRESHOLD_MS;
+		const stale = staleLinkInterfaces(
+			modems,
+			netif,
+			T0,
+			now - 1000,
+			true,
+			T0,
+			now,
+		);
+		expect(stale).toEqual(new Set(["wwan0"]));
+	});
+
+	it("marks every netif interface when netif stops for 15 s while streaming", () => {
+		const modems: ModemList = { m1: makeModem({ ifname: "wwan0" }) };
+		const netif: NetifMessage = {
+			eth0: { tp: 100, enabled: true, ip: "10.0.0.4" },
+			wlan0: { tp: 10, enabled: true, ip: "10.0.0.6" },
+			wwan0: { tp: 10, enabled: true, ip: "10.0.0.5" },
+		};
+		const now = T0 + NETIF_STALE_THRESHOLD_MS;
+		const stale = staleLinkInterfaces(modems, netif, T0, T0, true, T0, now);
+		expect(stale).toEqual(new Set(["eth0", "wlan0", "wwan0"]));
+	});
+
+	it("marks a non-responding modem stale even when other modems and sender traffic are fresh", () => {
+		const modems: ModemList = {
+			m0: makeModem({
+				ifname: "wwan0",
+				availability_reason: "modem_not_responding",
+			}),
+			m1: makeModem({ ifname: "wwan1", name: "CarrierB" }),
+		};
+		const netif: NetifMessage = {
+			wwan0: { tp: 10, enabled: true, ip: "10.0.0.5" },
+			wwan1: { tp: 10, enabled: true, ip: "10.0.0.6" },
+		};
+		const stale = staleLinkInterfaces(modems, netif, T0, T0, true, T0, T0);
+		expect(stale).toEqual(new Set(["wwan0"]));
+
+		const state = deriveHudState(
+			makeSources({
+				modems,
+				netif,
+				linkTelemetry: {
+					links: [
+						{
+							conn_id: "0",
+							iface: "wwan0",
+							rtt_ms: 100,
+							nak_count: 0,
+							weight_percent: 50,
+							bitrate_bps: 1_000_000,
+							stale: false,
+						},
+						{
+							conn_id: "1",
+							iface: "wwan1",
+							rtt_ms: 100,
+							nak_count: 0,
+							weight_percent: 50,
+							bitrate_bps: 1_000_000,
+							stale: false,
+						},
+					],
+				},
+			}),
+			makeTimestamps(T0),
+			T0,
+			stale,
+		);
+		expect(state.links.find((l) => l.id === "wwan0")?.isStale).toBe(true);
+		expect(state.links.find((l) => l.id === "wwan1")?.isStale).toBe(false);
 	});
 });
 
