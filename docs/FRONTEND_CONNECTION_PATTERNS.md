@@ -212,7 +212,8 @@ returns success without a replacement and retains the existing token.
 An explicit clear-saved-session action also attempts device-side revocation;
 a confirmed password change clears the obsolete local token because the device
 revokes all outstanding credentials. The page then signs in once with the new
-password, remembered as before, so the next dropped link does not ask for it.
+password, so the next dropped link does not ask for it. It is remembered only
+if the stored token was this tab's own, not one that another tab stored.
 
 The function is dependency-injected and rune-free, so it runs under the plain vitest environment.
 

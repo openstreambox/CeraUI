@@ -8,7 +8,11 @@ import type {
 import { rpc, rpcClient } from "$lib/rpc/client";
 import { NotSentError } from "$lib/rpc/rpc-error";
 import { noticeStopNotSent, stopOnceSignedIn } from "$lib/rpc/stop-intent";
-import { authenticate, createPassword } from "$lib/stores/auth-status.svelte";
+import {
+	authenticate,
+	createPassword,
+	getSessionToken,
+} from "$lib/stores/auth-status.svelte";
 import { sendSessionTransition } from "$lib/streaming/compositionWrites.svelte";
 
 // Re-export type for backward compatibility
@@ -108,7 +112,10 @@ export const saveRemoteConfig = async (params: RemoteConfigParams) => {
 
 export const savePassword = async (password: string): Promise<boolean> => {
 	try {
-		const remembered = localStorage.getItem("auth") !== null;
+		// Every tab shares the stored token: one that another tab stored is not this
+		// tab's "Remember me".
+		const token = getSessionToken();
+		const remembered = token !== null && localStorage.getItem("auth") === token;
 		const saved = await createPassword(password);
 		// The device has ended every sign-in, this page's too. Sign in again, or the
 		// next dropped link (a locked phone) asks for the new password.

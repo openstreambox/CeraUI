@@ -4,6 +4,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
 import { Toaster, toast } from "svelte-sonner";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
+	beginSession,
 	getAuthStatus,
 	setAuthStatus,
 } from "../../lib/stores/auth-status.svelte";
@@ -49,8 +50,9 @@ beforeEach(() => {
 	transport.setPassword.mockReset();
 	transport.login.mockReset();
 	toast.dismiss();
-	setAuthStatus(true);
+	// A remembered page: signed in with the token it stored.
 	localStorage.setItem("auth", "previous-issued-token");
+	beginSession("previous-issued-token");
 });
 afterEach(() => {
 	toast.dismiss();
