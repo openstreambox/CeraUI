@@ -101,7 +101,7 @@ let draft = $state<ServerDraft>({});
 
 let cloudRemoteOpen = $state(false);
 let cloudRemoteProvider = $state<ReceiverDestinationChoice | undefined>(undefined);
-let validation = $state<Validation>({ state: 'idle' });
+let validation = $state.raw<Validation>({ state: 'idle' });
 
 // The resolved endpoint fingerprint captured when the dialog OPENED. A later
 // catalog update (a managed server's addr/port drifting under the same id) that
@@ -237,7 +237,7 @@ const canValidate = $derived(
 
 const canSave = $derived(canSaveServer({
 	destination, isStreaming, addr, portStr, hasPortError: portError !== undefined,
-	validation, selectedManagedActive, hasManagedSlots,
+	selectedManagedActive, hasManagedSlots,
 	hasActiveSlot: activeSlot !== undefined, relayServer,
 }));
 
@@ -251,9 +251,12 @@ function openCloudRemote(provider: ReceiverDestinationChoice) {
 }
 
 async function handleValidate() {
-	validation = { state: 'validating' };
+	const running: Validation = { state: 'validating' };
+	validation = running;
 	const input = buildRelayValidationInput(addr, portNum, streamId, passphrase, PROTOCOL);
-	validation = await validateServerEndpoint(hostAdapter, input);
+	const result = await validateServerEndpoint(hostAdapter, input);
+	// An edit or a reopened dialog has replaced `running`: this answer is about other values.
+	if (validation === running) validation = result;
 }
 
 async function handleSave() {

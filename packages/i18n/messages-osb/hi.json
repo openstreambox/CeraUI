@@ -972,5 +972,7 @@
 	"settings.dialogs.rebootUnknownBody": "स्ट्रीम इंजन जवाब नहीं दे रहा है, इसलिए डिवाइस पुष्टि नहीं कर सकता कि कोई स्ट्रीम नहीं चल रही है। रीबूट करने से इंजन फिर से शुरू होता है और अभी भी चल रही कोई भी स्ट्रीम बंद हो जाती है।",
 	"settings.dialogs.sshUnknownBody": "स्ट्रीम इंजन जवाब नहीं दे रहा है, इसलिए डिवाइस पुष्टि नहीं कर सकता कि कोई स्ट्रीम नहीं चल रही है। आप फिर भी SSH शुरू कर सकते हैं, उदाहरण के लिए इंजन की जाँच करने के लिए।",
 	"settings.dialogs.rebootAnyway": "फिर भी रीबूट करें",
-	"settings.dialogs.sshStartAnyway": "फिर भी SSH शुरू करें"
+	"settings.dialogs.sshStartAnyway": "फिर भी SSH शुरू करें",
+	"settings.validateHostNotFound": "डिवाइस को यह पता नहीं मिला। वर्तनी और डिवाइस का इंटरनेट कनेक्शन जाँचें।",
+	"settings.validateSaveAnyway": "आप फिर भी सहेज सकते हैं।"
 }

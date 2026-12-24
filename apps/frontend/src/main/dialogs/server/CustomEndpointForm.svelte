@@ -59,6 +59,14 @@ let {
 }: Props = $props();
 
 const stageViews = $derived(deriveStageViews(validation));
+// Only an answer of the device names a cause; a check cut off by a lost link has none.
+const failureCause = $derived(
+	validation.stage === 'dns'
+		? m["settings.validateHostNotFound"]()
+		: validation.stage === 'probe'
+			? m["live.startFailure.class.receiver_unreachable"]()
+			: undefined,
+);
 
 function stageLabel(stage: RelayValidateStage): string {
 	return resolveMessageKey(`settings.validateStages.${stage}`);
@@ -173,11 +181,12 @@ function stageLabel(stage: RelayValidateStage): string {
 				{m["settings.validationPassed"]()}{validation.reason ? ` (${validation.reason})` : ""}
 			</p>
 		{:else if validation.state === 'fail'}
-			<p class="text-destructive text-sm" role="alert">
-				{m["settings.validationFailed"]()} ({validation.stage}){validation.reason
-					? `: ${validation.reason}`
-					: ''}
-			</p>
+			<div class="space-y-1 text-sm" role="alert">
+				<p class="text-destructive">{failureCause ?? m["settings.validationFailed"]()}</p>
+				{#if failureCause}
+					<p class="text-muted-foreground">{m["settings.validateSaveAnyway"]()}</p>
+				{/if}
+			</div>
 		{/if}
 	{/if}
 </div>

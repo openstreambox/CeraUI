@@ -7,10 +7,11 @@
  *   input → protocol → endpoint → dns → probe   (+ "ok" terminal in the UI)
  *
  * This module is the pure, rune-free core that ServerDialog's manual path uses
- * to (a) gate the Save button on the validation lifecycle and (b) project the
- * single RPC result onto the full stage sequence for the multi-stage chip
- * display. Keeping it pure makes it node-testable without jsdom/flushSync
- * (mirrors hud-clock-gating / display-profile).
+ * to project the single RPC result onto the full stage sequence for the
+ * multi-stage chip display. The check is advice: it never decides whether the
+ * operator may save (see `manualSaveEnabled`). Keeping it pure makes it
+ * node-testable without jsdom/flushSync (mirrors hud-clock-gating /
+ * display-profile).
  */
 import {
 	RELAY_VALIDATE_STAGES,
@@ -38,29 +39,18 @@ export interface StageView {
 }
 
 /**
- * True when the current validation state must block Save: a result is in flight
- * (validating) or the last result was invalid (fail). A passing or never-run
- * (idle) validation does not block — idle keeps validation advisory so the
- * operator can still save a plain addr/port without a round-trip.
- */
-export function validationBlocksSave(validation: Validation): boolean {
-	return validation.state === "validating" || validation.state === "fail";
-}
-
-/**
  * Save-enable predicate for the manual endpoint path. Save is enabled only when
- * not streaming, the validation state does not block, and the address/port are
- * non-empty and in range (port-range checked upstream via ValidationAdapter).
+ * not streaming and the address/port are non-empty and in range (port-range
+ * checked upstream via ValidationAdapter). A running or failed check does not
+ * count: the receiver may only be started later, or not answer the device yet.
  */
 export function manualSaveEnabled(params: {
 	isStreaming: boolean;
 	addr: string;
 	portStr: string;
 	hasPortError: boolean;
-	validation: Validation;
 }): boolean {
 	if (params.isStreaming) return false;
-	if (validationBlocksSave(params.validation)) return false;
 	return (
 		params.addr.trim() !== "" &&
 		params.portStr.trim() !== "" &&

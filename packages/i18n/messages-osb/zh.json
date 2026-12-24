@@ -972,5 +972,7 @@
 	"settings.dialogs.rebootUnknownBody": "推流引擎没有响应，因此设备无法确认当前没有推流在运行。重启会重新启动引擎，并结束任何仍在运行的推流。",
 	"settings.dialogs.sshUnknownBody": "推流引擎没有响应，因此设备无法确认当前没有推流在运行。你仍然可以启动 SSH，例如用来检查引擎。",
 	"settings.dialogs.rebootAnyway": "仍然重启",
-	"settings.dialogs.sshStartAnyway": "仍然启动 SSH"
+	"settings.dialogs.sshStartAnyway": "仍然启动 SSH",
+	"settings.validateHostNotFound": "设备找不到此地址。请检查拼写和设备的互联网连接。",
+	"settings.validateSaveAnyway": "你仍然可以保存。"
 }

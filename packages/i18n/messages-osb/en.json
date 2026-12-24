@@ -975,5 +975,7 @@
 	"settings.dialogs.rebootUnknownBody": "The stream engine is not answering, so the device cannot confirm that no stream is running. A reboot restarts the engine and ends any stream that is still running.",
 	"settings.dialogs.sshUnknownBody": "The stream engine is not answering, so the device cannot confirm that no stream is running. You can still start SSH, for example to check the engine.",
 	"settings.dialogs.rebootAnyway": "Reboot anyway",
-	"settings.dialogs.sshStartAnyway": "Start SSH anyway"
+	"settings.dialogs.sshStartAnyway": "Start SSH anyway",
+	"settings.validateHostNotFound": "The device can't find this address. Check the spelling and the device's internet connection.",
+	"settings.validateSaveAnyway": "You can still save."
 }

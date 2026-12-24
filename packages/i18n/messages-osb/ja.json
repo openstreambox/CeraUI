@@ -972,5 +972,7 @@
 	"settings.dialogs.rebootUnknownBody": "配信エンジンが応答しないため、配信が行われていないことをデバイスで確認できません。再起動するとエンジンが再起動し、まだ続いている配信は終了します。",
 	"settings.dialogs.sshUnknownBody": "配信エンジンが応答しないため、配信が行われていないことをデバイスで確認できません。エンジンを調べるためなど、SSH は起動できます。",
 	"settings.dialogs.rebootAnyway": "それでも再起動",
-	"settings.dialogs.sshStartAnyway": "それでも SSH を起動"
+	"settings.dialogs.sshStartAnyway": "それでも SSH を起動",
+	"settings.validateHostNotFound": "デバイスがこのアドレスを見つけられません。入力内容とデバイスのインターネット接続を確認してください。",
+	"settings.validateSaveAnyway": "それでも保存できます。"
 }
