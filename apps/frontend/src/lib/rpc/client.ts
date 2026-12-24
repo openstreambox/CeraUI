@@ -319,6 +319,9 @@ class RPCClient {
 	 * Connect to WebSocket server
 	 */
 	connect(): void {
+		// Whoever dials during the wait (Retry, `redialNow`) starts the backoff
+		// over: a network that needs another second is not missed for up to 39.
+		if (this.reconnectTimer !== null) this.reconnectAttempts = 0;
 		// A connect() supersedes any scheduled auto-reconnect: cancel it first so a
 		// stale backoff timer can't later fire against the socket this call opens.
 		this.clearReconnectTimer();
@@ -558,6 +561,15 @@ class RPCClient {
 			clearTimeout(this.reconnectTimer);
 			this.reconnectTimer = null;
 		}
+	}
+
+	/**
+	 * Dial now instead of sitting out the backoff: the page is on screen again, or
+	 * the browser has a network again. Only a waiting retry is brought forward, so
+	 * several such events are one dial and none opens a second socket.
+	 */
+	redialNow(): void {
+		if (this.reconnectTimer !== null) this.connect();
 	}
 
 	/**

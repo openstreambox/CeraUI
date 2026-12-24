@@ -130,6 +130,7 @@ vi.mock("$lib/stores/connection-ux.svelte", async () => ({
 	getDisconnectedSince: (
 		await import("../tests/fixtures/disconnected-since.svelte.ts")
 	).getDisconnectedSince,
+	hasOutlastedBannerGrace: () => false,
 	getGraceNow: () => 0,
 	markAuthenticated: vi.fn(),
 	clearSessionExpired: vi.fn(),

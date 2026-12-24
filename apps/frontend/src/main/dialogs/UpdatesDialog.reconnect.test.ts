@@ -143,6 +143,7 @@ vi.mock("$lib/stores/connection-ux.svelte", () => ({
 		showAuthTimeout: false,
 	}),
 	getDisconnectedSince: () => null,
+	hasOutlastedBannerGrace: () => false,
 	getGraceNow: () => 0,
 	markAuthenticated: () => {},
 	clearSessionExpired: () => {},
