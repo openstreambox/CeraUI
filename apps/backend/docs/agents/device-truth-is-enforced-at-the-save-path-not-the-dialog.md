@@ -17,9 +17,9 @@ of one rule drift, and the #244 defect was exactly that class one layer up. Do N
 fork a second copy.
 
 **`modules/streaming/device-mode-guard.ts`** is the backend binding of that rule:
-it resolves WHICH ladder governs (through `resolveSourceIdentity`, so a persisted
-id that went stale across a replug still finds its device) and hands it to the
-shared evaluator.
+it resolves WHICH ladder governs (through `resolveSourceIdentityDetailed`, so a
+persisted id that went stale across a replug still finds its device) and hands it
+to the shared evaluator.
 
 - **SAVE-TIME (`verifySaveDeviceMode`)** — called from `streaming.setConfig`
   (`rpc/procedures/streaming.procedure.ts`) and returning the typed
@@ -40,6 +40,13 @@ shared evaluator.
   from ONE real enumerated mode, so the result is never a synthesised pairing. It
   reports once via the keyed `notifications.encoderModeClamped`.
 
+  Two reports are not evidence against the saved target and never rewrite it. An
+  HDMI input lists the ONE signal on its cable right now, which follows the
+  camera's menu, playback and recording rate; the capture leg scales and
+  rate-converts it, so a saved 1080p60 starts and runs over a 1080p30 signal. And
+  another camera on the saved camera's node (`config.source_stable_id` says it is
+  another one) describes only itself. A USB camera's own list still clamps.
+
 **Fail-open is deliberate and load-bearing.** A source with no reported ladder, a
 coarse/virtual/network source, and an un-normalizable payload all PASS. Refusing on
 an unknown would block a save the hardware can honour — the same dishonesty in the
@@ -54,7 +61,9 @@ unchanged: options are still rendered DISABLED WITH A REASON, never hidden.
 Coverage: `tests/capability-truth-save.test.ts` (the per-`media_type` rejection
 table driven through the REAL procedure, the persistence-untouched guarantee, and
 the fail-open negatives) + `tests/capability-truth-clamp.test.ts` (the Osmo
-1080p60-on-H.264 migration, the one-time notification, and the never-clamp cases).
+1080p60-on-H.264 migration, the one-time notification, and the never-clamp cases) +
+`tests/hdmi-signal-keeps-saved-mode.test.ts` (a passing HDMI signal and another
+camera on the saved node, both through a device observation).
 
 ## …AND AN OVERRIDE THE PIPELINE CANNOT HONOR IS RESIDUE, NOT INTENT [EXISTS]
 

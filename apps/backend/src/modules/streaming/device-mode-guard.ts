@@ -17,7 +17,9 @@
  *     RPC procedure, not the dialog, because the guarantee has to hold for a
  *     direct RPC call too.
  *   - {@link clampPersistedDeviceMode} — the LOAD-TIME clamp (11b), for a config
- *     persisted against different hardware before the save guard existed.
+ *     persisted against different hardware before the save guard existed. It
+ *     judges a camera's own LIST only: the one signal on an HDMI input is not
+ *     such a list and never rewrites the saved target.
  *
  * NONE-CAP POLICY, inherited from the shared rule: an unknown never subtracts. A
  * source with no reported ladder, a coarse/virtual/network source, and an
@@ -35,10 +37,11 @@ import {
 	type Resolution,
 	type SourceModeCeiling,
 	type StreamSource,
+	singleModeSourceCeiling,
 } from "@ceraui/rpc";
 
 import type { LastSeenDevice } from "../../helpers/config-schemas.ts";
-import { getSourcesMessage, resolveSourceIdentity } from "./sources.ts";
+import { getSourcesMessage, resolveSourceIdentityDetailed } from "./sources.ts";
 
 /**
  * The typed refusal `streaming.setConfig` returns for an encode target the
@@ -57,16 +60,25 @@ interface GoverningLadder {
  * The source whose ladder governs an encode target, resolved through the SAME
  * stable-identity rule the routing seam uses — so a persisted id that went stale
  * across a replug still finds its device instead of silently failing open.
+ * Another camera on the saved camera's node governs nothing: its modes say
+ * nothing about the target saved for the one that is away.
  */
 function governingLadder(
 	sourceId: string | undefined,
 	sources: readonly StreamSource[],
 	lastSeenDevices: readonly LastSeenDevice[] | undefined,
+	sourceStableId: string | undefined,
 	inputMode: InputMode | undefined,
 ): GoverningLadder | undefined {
 	if (sourceId === undefined) return undefined;
-	const effectiveId = resolveSourceIdentity(sourceId, sources, lastSeenDevices);
-	const source = sources.find((entry) => entry.id === effectiveId);
+	const { id, takenOver } = resolveSourceIdentityDetailed(
+		sourceId,
+		sources,
+		lastSeenDevices,
+		sourceStableId,
+	);
+	if (takenOver) return undefined;
+	const source = sources.find((entry) => entry.id === id);
 	if (source === undefined || source.modes.length === 0) return undefined;
 	return {
 		modes: source.modes,
@@ -117,15 +129,19 @@ export interface DeviceModeTarget {
 export interface DeviceModeGuardDeps {
 	sources?: readonly StreamSource[];
 	lastSeenDevices?: readonly LastSeenDevice[] | undefined;
+	/** The hardware identity saved with the source, where the caller has one. */
+	sourceStableId?: string | undefined;
 }
 
 function resolveDeps(deps: DeviceModeGuardDeps | undefined): {
 	sources: readonly StreamSource[];
 	lastSeenDevices: readonly LastSeenDevice[] | undefined;
+	sourceStableId: string | undefined;
 } {
 	return {
 		sources: deps?.sources ?? getSourcesMessage().sources,
 		lastSeenDevices: deps?.lastSeenDevices,
+		sourceStableId: deps?.sourceStableId,
 	};
 }
 
@@ -142,11 +158,12 @@ export function verifySaveDeviceMode(
 	target: DeviceModeTarget,
 	deps?: DeviceModeGuardDeps,
 ): DeviceModeVerdict {
-	const { sources, lastSeenDevices } = resolveDeps(deps);
+	const { sources, lastSeenDevices, sourceStableId } = resolveDeps(deps);
 	const ladder = governingLadder(
 		target.sourceId,
 		sources,
 		lastSeenDevices,
+		sourceStableId,
 		target.inputMode,
 	);
 	if (ladder === undefined) return { supported: true };
@@ -161,21 +178,33 @@ export function verifySaveDeviceMode(
 /**
  * The nearest mode the selected source CAN deliver, for a persisted target it
  * cannot. `undefined` when the target is already deliverable, when no ladder is
- * reported, or when nothing truthful exists to clamp TO — in every one of those
- * cases the persisted value must be left exactly as it is.
+ * reported, when the report is an HDMI signal or another camera's, or when
+ * nothing truthful exists to clamp TO: in every one of those cases the persisted
+ * value must be left exactly as it is.
  */
 export function clampPersistedDeviceMode(
 	target: DeviceModeTarget,
 	deps?: DeviceModeGuardDeps,
 ): SourceModeCeiling | undefined {
-	const { sources, lastSeenDevices } = resolveDeps(deps);
+	const { sources, lastSeenDevices, sourceStableId } = resolveDeps(deps);
 	const ladder = governingLadder(
 		target.sourceId,
 		sources,
 		lastSeenDevices,
+		sourceStableId,
 		target.inputMode,
 	);
 	if (ladder === undefined) return undefined;
+	// The one mode an HDMI input reports is the signal on its cable right now, and
+	// it changes with the camera's menu, playback and recording mode. The capture
+	// leg scales and rate-converts it, so a target above it still starts; writing
+	// the momentary mode over the saved one would lose the operator's choice.
+	if (
+		ladder.kind === "hdmi" &&
+		singleModeSourceCeiling(ladder.modes) !== undefined
+	) {
+		return undefined;
+	}
 	const query = {
 		modes: ladder.modes,
 		kind: ladder.kind,

@@ -73,7 +73,11 @@ export function reconcilePersistedDeviceMode(
 			resolution: config.resolution,
 			framerate: config.framerate,
 		},
-		{ sources, lastSeenDevices: config.last_seen_devices },
+		{
+			sources,
+			lastSeenDevices: config.last_seen_devices,
+			sourceStableId: config.source_stable_id,
+		},
 	);
 	if (nearest === undefined) return false;
 
