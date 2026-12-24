@@ -81,7 +81,7 @@ export function consumePreviewToken(
 	return expiresAt > now;
 }
 
-/** Test seam: clear every outstanding token so a suite starts from empty state. */
+/** Drop every outstanding token: log-out-everywhere and tests. */
 export function resetPreviewTokens(): void {
 	liveTokens.clear();
 }

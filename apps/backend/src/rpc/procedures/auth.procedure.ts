@@ -17,6 +17,8 @@ import type { AuthTokens } from "../../helpers/config-schemas.ts";
 import { randomBase64 } from "../../helpers/crypto.ts";
 import { logger } from "../../helpers/logger.ts";
 import { isDevelopment } from "../../mocks/mock-config.ts";
+import { resetDongleAdminSessions } from "../../modules/ui/dongle-admin-session.ts";
+import { resetPreviewTokens } from "../../modules/ui/preview-token.ts";
 import { closeSocketSession, getAuthenticatedClients } from "../context.ts";
 import { getPasswordHash, setPasswordHash } from "../state/password.ts";
 import { PersistentTokenStore } from "../state/persistent-token-store.ts";
@@ -161,6 +163,10 @@ function invalidateAllTokens(caller: AppWebSocket): number {
 		delete tempTokens[token];
 		revoked += 1;
 	}
+	// Modem pages and pictures run on secrets of their own, handed out to a
+	// signed-in page.
+	resetDongleAdminSessions();
+	resetPreviewTokens();
 	revoked += tokenStore.revoke();
 	return revoked;
 }
@@ -203,7 +209,8 @@ export const loginProcedure = baseProcedure
 					passwordHash,
 					"bcrypt",
 				);
-				if (match) {
+				// The check takes a moment: the password may have changed meanwhile.
+				if (match && getPasswordHash() === passwordHash) {
 					const token = genAuthToken(input.persistent_token);
 					context.authenticate(token);
 					logger.info("Auth: password login successful");
