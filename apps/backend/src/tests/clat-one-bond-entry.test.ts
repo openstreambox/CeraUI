@@ -366,6 +366,52 @@ test("a translated link whose known lease runs out during the write is written a
 	expect(await refreshClatTranslations(renewed)).toBe(false);
 });
 
+test("a translated link whose known lease runs out at the last look is written again after the next poll", async () => {
+	await scanBox();
+	dir = mkdtempSync(join(tmpdir(), "clat-last-look-"));
+	const ips = join(dir, "ips.txt");
+	/** What the clock shows, look by look; the last value stays. */
+	let shown = [OBSERVED_AT + 29.7];
+	const box = {
+		...clatDeps(OBSERVED_AT + 29.7),
+		boottime: () => (shown.length > 1 ? shown.shift() : shown[0]),
+	};
+	expect(await refreshClatTranslations(box)).toBe(false);
+	expect(await writeList(ips, box)).toBe("10.254.0.2");
+
+	// The known lease still holds when the row is described, not a moment later.
+	const renewed = {
+		...clatDeps(OBSERVED_AT + 29.9),
+		read: async () => {
+			shown = [OBSERVED_AT + 29.98, OBSERVED_AT + 30];
+			return renewedAt(OBSERVED_AT + 29);
+		},
+	};
+	expect(await writeList(ips, renewed)).toBe("");
+	expect(await refreshClatTranslations(renewed)).toBe(true);
+	expect(await writeList(ips, renewed)).toBe("10.254.0.2");
+	expect(await refreshClatTranslations(renewed)).toBe(false);
+});
+
+test("a translated link whose known lease had run out before the write is written again after the next poll", async () => {
+	await scanBox();
+	dir = mkdtempSync(join(tmpdir(), "clat-lease-over-"));
+	const ips = join(dir, "ips.txt");
+	let now = OBSERVED_AT + 5;
+	const box = { ...clatDeps(now), boottime: () => now };
+	expect(await refreshClatTranslations(box)).toBe(false);
+	expect(await writeList(ips, box)).toBe("10.254.0.2");
+
+	// The poll is late: the lease has been renewed, but nobody has read that yet.
+	now = OBSERVED_AT + 30.5;
+	const renewed = { ...box, read: async () => renewedAt(OBSERVED_AT + 29) };
+	// Only the modem's own address is left, and no IPv4 receiver is reached by it.
+	expect(await writeList(ips, renewed)).toBe("2001:db8:1::100");
+	expect(await refreshClatTranslations(renewed)).toBe(true);
+	expect(await writeList(ips, renewed)).toBe("10.254.0.2");
+	expect(await refreshClatTranslations(renewed)).toBe(false);
+});
+
 test("an ordinary lease renewal does not publish the list again", async () => {
 	const now = OBSERVED_AT + 12;
 	await scanBox({ now });

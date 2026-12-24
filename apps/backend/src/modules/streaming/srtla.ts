@@ -419,10 +419,7 @@ export async function revalidateClatBondEntries(
 		const live = fresh.get(e.iface);
 		const int = getNetworkInterfaces()[e.iface];
 		const current = describeBondEntry(e.iface, e.ip, false);
-		// Not in this read, or its cached lease just ran out: the next poll may
-		// find it unchanged and still has to republish.
-		if (!live || current.clatGeneration === undefined) noteClatRowLeftOut();
-		return (
+		const admitted =
 			live?.generation === e.clatGeneration &&
 			live.ipv4 === e.ip &&
 			current.clatGeneration === e.clatGeneration &&
@@ -431,8 +428,13 @@ export async function revalidateClatBondEntries(
 			int.ip === e.ip &&
 			(localReceiver === undefined
 				? isBondCandidate(e.iface, int)
-				: isLocalBondCandidate(e.iface, int, localReceiver))
-		);
+				: isLocalBondCandidate(e.iface, int, localReceiver));
+		// Left out by a failed read, or although this read finds the translation as
+		// it was (its cached lease just ran out): the next poll may see no change
+		// and still has to republish.
+		if (!admitted && (!live || live.generation === e.clatGeneration))
+			noteClatRowLeftOut();
+		return admitted;
 	});
 }
 

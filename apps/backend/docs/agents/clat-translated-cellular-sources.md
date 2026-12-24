@@ -38,8 +38,10 @@ generation withdraws the link for one poll before it is offered again, so the
 sender's reload path sees a withdrawal, never a silent swap. A poll that changes
 the set offered to the bond republishes the interfaces. So does the first poll
 after a write that left a row out because its own read did not list the
-translation, or because the cached lease ran out during that read: neither keeps
-the modem out of the bond. A renewed lease alone republishes nothing.
+translation, or although that read found it unchanged (the cached lease ran out
+meanwhile), and every poll that comes after the cached lease ran out, because a
+list written in between lacks the row: none of these keeps the modem out of the
+bond. A lease renewed in time republishes nothing.
 
 `isBondCandidate` admits a `clat<N>` interface only while such a translation
 exists for it with the same IPv4, and never while its modem interface is opted
