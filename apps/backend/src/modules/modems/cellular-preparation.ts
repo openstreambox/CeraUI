@@ -549,6 +549,8 @@ export async function prepareCellularActivation(
 	const cached = ready.get(uuid);
 	if (
 		cached &&
+		// The number the grant is read back with; ModemManager may give a new one.
+		cached.target.id === target.id &&
 		cached.policy === (policy?.key ?? "unknown") &&
 		cached.target.subscriber === target.subscriber &&
 		JSON.stringify(cached.target.identity) ===

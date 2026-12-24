@@ -950,8 +950,10 @@ function onThePoll(
 	model: "RM520N-GL" | "DW5821e" = "RM520N-GL",
 ) {
 	const status = { connection: "registered" };
+	let number = 1;
 	const target = () => ({
 		...f.target(),
+		id: number,
 		sim: {
 			simInfo: { "sim.properties.operator-code": "310260" },
 			modemInfo: { "modem.3gpp.registration-state": "home" },
@@ -985,16 +987,16 @@ function onThePoll(
 		"autoConfigSupported",
 	] as const;
 	const stubs = [
-		spyOn(modemRoster, "getModemIds").mockReturnValue([1]),
+		spyOn(modemRoster, "getModemIds").mockImplementation(() => [number]),
 		spyOn(modemRoster, "getModem").mockReturnValue({
 			status,
 			config: { conn: UUID, autoconfig: true },
 		} as never),
 		spyOn(modemKeys, "modemStableKeyForId").mockReturnValue(target().key),
 		spyOn(modemReads, "readCellularControlTarget").mockImplementation(
-			async () => {
+			async (id) => {
 				reads++;
-				return target();
+				return id === number ? target() : undefined;
 			},
 		),
 		spyOn(modemReads, "cellularTargetPresent").mockImplementation(
@@ -1024,6 +1026,11 @@ function onThePoll(
 			f.age(f.deps.now() + 30_000);
 			await runCellularPreparation(() => false);
 		},
+		/** ModemManager lists the modem anew, which stayed on USB. */
+		renumber: (value: number) => {
+			number = value;
+			f.calls.length = 0;
+		},
 		/** The same module, SIM and port in a new USB generation. */
 		comeBack: () => {
 			f.move("returned-during-the-stream");
@@ -1044,6 +1051,23 @@ const forget = (
 };
 
 for (const model of ["RM520N-GL", "DW5821e"] as const) {
+	test(`a prepared ${model} that ModemManager numbers anew may be dialled again`, async () => {
+		const f = fixture("000000000000041");
+		const poll = onThePoll(f, model);
+		try {
+			f.setQmap(0);
+			await poll.prepare();
+			poll.renumber(2);
+			expect(await automaticActivationReady(UUID)).toBe(false);
+			await poll.next();
+			expect(await automaticActivationReady(UUID)).toBe(true);
+			// The module keeps what was verified: its port is not opened again.
+			expect(f.calls).toEqual([]);
+		} finally {
+			poll.restore();
+		}
+	});
+
 	test(`a prepared ${model} that comes back while a stream runs may be dialled again`, async () => {
 		const f = fixture("000000000000031");
 		const poll = onThePoll(f, model);

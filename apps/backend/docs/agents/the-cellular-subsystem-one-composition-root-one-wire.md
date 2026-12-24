@@ -551,7 +551,9 @@ after 40 s on a port that does not answer. Because the profile is disarmed in
 NetworkManager, a modem without a connection takes its dial grant during a stream
 from the completed records of the same unit, SIM and profile in any USB generation;
 only raw-IP is set again, under a background lease that delays no Start. Without
-completed records it waits for the end of the stream.
+completed records it waits for the end of the stream. A dial grant is read back by
+ModemManager's number: once that has changed, the next idle poll replaces the grant,
+without opening the port of a verified unit again.
 
 The private JSON file primitive is shared with carrier intent: anchored directory,
 no-follow bounded reads, strict JSON/UTF-8, private ownership, atomic replacement
