@@ -20573,7 +20573,7 @@
 		"apps/backend/src/modules/streaming/link-telemetry.ts": "ae6a5b5143190720b5c7efa078a273b5735fb4be86c6e5ff4ec6599b9a54141b",
 		"apps/backend/src/modules/streaming/pipeline-sources.ts": "505bc662c4f18ee63770d0e6e327f69018590056bb06ebdcd19fae838535b1e2",
 		"apps/backend/src/modules/streaming/pipelines.ts": "df789d6756d63910815f29061494d219804380b1e53efd467089512e61fcabed",
-		"apps/backend/src/modules/streaming/sources.ts": "a9a643aa8f8fe3c5fef478009e54452e4d8a9abb098c5bd5f3c14248718854b4",
+		"apps/backend/src/modules/streaming/sources.ts": "3167ded287131d111c9f884870c7d1776f06ecc45b3a6254d1ca8a94f81aa5c2",
 		"apps/backend/src/modules/streaming/stream-lifecycle-status.ts": "840d13ffdce2e9bfc9fb5fa268cbbcb109986deb03b354c42bcf666a74bc789c",
 		"apps/backend/src/modules/streaming/stream-reconnect-wiring.ts": "3e9b45d6f44950b014038f297416fe32faa9e8ff1a7d75aa5a974b7b9570da7b",
 		"apps/backend/src/modules/streaming/stream-reconnect.ts": "3abc16298b2b16aaf666613742285189955d5478a9201ec1c8da6642bef06aa0",
