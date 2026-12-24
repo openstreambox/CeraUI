@@ -63,6 +63,10 @@ registerSW({
 // render dotted keys, so nothing mounts before it is here.
 await loadBootLanguage();
 
+// Scripts run without the stylesheet too. If it was lost, index.html reloads the page
+// as soon as the device answers, so nothing opens unstyled before that.
+if (window.__ceraReloadPending) await new Promise(() => undefined);
+
 // Mount the app
 const app = mount(App, { target: document.getElementById("app") as Element });
 

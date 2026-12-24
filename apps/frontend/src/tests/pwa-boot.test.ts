@@ -8,8 +8,12 @@ import { afterEach, expect, it, vi } from "vitest";
 const source = (file: string) =>
 	readFileSync(resolve(import.meta.dirname, "../..", file), "utf8");
 const html = source("index.html");
-// Exercise the real post-mount handoff without starting the device client.
-const handoff = source("src/main.ts").match(
+// Exercise the real steps around the mount without starting the device client.
+const mainScript = source("src/main.ts");
+const gate = mainScript.match(
+	/if \(window\.__ceraReloadPending\)[\s\S]*?(?=\/\/ Mount the app)/,
+)?.[0];
+const handoff = mainScript.match(
 	/window\.__ceraAppMounted = true;[\s\S]*?(?=export default app;)/,
 )?.[0];
 
@@ -17,8 +21,29 @@ afterEach(() => {
 	vi.useRealTimers();
 });
 
-function launch(standalone: boolean, onLine: boolean, onLineAtBody = onLine) {
+/** What a tab keeps across reloads. */
+const tabStorage = (entries: [string, string][] = []) => {
+	const kept = new Map(entries);
+	return {
+		getItem: (key: string) => kept.get(key) ?? null,
+		setItem: (key: string, value: string) => void kept.set(key, value),
+	};
+};
+// The app's own reload after a lost language file uses the same reservation.
+const reservation = source("src/lib/i18n/reload-once.ts").match(
+	/RELOAD_KEY = "([^"]+)"/,
+)?.[1] as string;
+const reloadedTab = () => tabStorage([[reservation, "1"]]);
+
+function launch(
+	standalone: boolean,
+	onLine: boolean,
+	onLineAtBody = onLine,
+	sessionStorage = tabStorage(),
+) {
 	vi.useFakeTimers();
+	const reload = vi.fn();
+	const fetch = vi.fn(async (_url: string) => ({ ok: true }));
 	const document = new DOMParser().parseFromString(html, "text/html");
 	const navigator = { standalone, onLine };
 	const window = Object.assign(new EventTarget(), {
@@ -30,7 +55,17 @@ function launch(standalone: boolean, onLine: boolean, onLineAtBody = onLine) {
 	const started = Date.now();
 	const now = () => Date.now() - started;
 	const performance = { now, getEntriesByType: () => entries };
-	const context = { document, window, navigator, performance, setTimeout };
+	const context = {
+		document,
+		window,
+		navigator,
+		performance,
+		setTimeout,
+		sessionStorage,
+		fetch,
+		AbortSignal,
+		location: { reload },
+	};
 	for (const script of document.querySelectorAll("script:not([src])")) {
 		// Stylesheets hold the body's scripts back, so the connection can change first.
 		if (script.closest("body")) navigator.onLine = onLineAtBody;
@@ -39,6 +74,8 @@ function launch(standalone: boolean, onLine: boolean, onLineAtBody = onLine) {
 	return {
 		window,
 		navigator,
+		reload,
+		fetch,
 		requestEnds(initiatorType: string) {
 			entries.push({ initiatorType, responseEnd: now() });
 		},
@@ -48,17 +85,17 @@ function launch(standalone: boolean, onLine: boolean, onLineAtBody = onLine) {
 			),
 		text: (id: string) => document.getElementById(id)?.textContent ?? "",
 		mount() {
-			if (!handoff) throw new Error("Missing main.ts mount handoff");
-			runInNewContext(handoff, context);
+			if (!gate || !handoff) throw new Error("Missing main.ts mount handoff");
+			runInNewContext(`(async () => { ${gate} ${handoff} })()`, context);
 		},
 		scriptError() {
 			window.dispatchEvent(
 				new ErrorEvent("error", { filename: "/assets/index-test.js" }),
 			);
 		},
-		loadError(tagName: string) {
+		loadError(tagName: string, rel?: string) {
 			const event = new Event("error");
-			Object.defineProperty(event, "target", { value: { tagName } });
+			Object.defineProperty(event, "target", { value: { tagName, rel } });
 			window.dispatchEvent(event);
 		},
 	};
@@ -225,18 +262,96 @@ type Boot = ReturnType<typeof launch>;
 
 it.each([
 	["an uncaught error", (boot: Boot) => boot.scriptError(), "js-failed"],
-	["a lost script", (boot: Boot) => boot.loadError("SCRIPT"), "js-failed"],
+	[
+		"a script lost again after the reload",
+		(boot: Boot) => boot.loadError("SCRIPT"),
+		"js-failed",
+	],
 	["a lost image", (boot: Boot) => boot.loadError("IMG"), "pwa-preloader"],
 ])("answers %s without waiting for a stall", (_, fail, screen) => {
-	const early = launch(false, true);
+	const early = launch(false, true, true, reloadedTab());
 	fail(early);
 	vi.advanceTimersByTime(5000);
 	expect(early.visible()).toEqual([screen]);
 
-	const late = launch(false, true);
+	const late = launch(false, true, true, reloadedTab());
 	vi.advanceTimersByTime(12_000);
 	expect(late.visible()).toEqual(["pwa-preloader"]);
 	fail(late);
 	vi.advanceTimersByTime(1000);
 	expect(late.visible()).toContain(screen);
+});
+
+it.each([
+	["SCRIPT", undefined, false],
+	["SCRIPT", undefined, true],
+	["LINK", "stylesheet", false],
+] as const)(
+	"reloads once when the device answers after a lost %s (rel: %s, standalone: %s)",
+	async (tagName, rel, standalone) => {
+		const tab = tabStorage();
+		const boot = launch(standalone, true, true, tab);
+		boot.fetch.mockRejectedValue(new TypeError("Failed to fetch"));
+		boot.loadError(tagName, rel);
+		boot.loadError(tagName, rel);
+		// Without its stylesheet the app could still open before the reload.
+		boot.mount();
+		await vi.advanceTimersByTimeAsync(20_000);
+		expect(boot.reload).not.toHaveBeenCalled();
+		expect(boot.visible()).toEqual(["pwa-preloader"]);
+
+		boot.fetch.mockResolvedValue({ ok: false });
+		await vi.advanceTimersByTimeAsync(2000);
+		expect(boot.reload).not.toHaveBeenCalled();
+
+		boot.fetch.mockResolvedValue({ ok: true });
+		await vi.advanceTimersByTimeAsync(500);
+		expect(boot.reload).toHaveBeenCalledTimes(1);
+		await vi.advanceTimersByTimeAsync(5000);
+		expect(boot.reload).toHaveBeenCalledTimes(1);
+		// The device's own address: its hotspot may have no internet.
+		expect(new Set(boot.fetch.mock.calls.map(([url]) => url))).toEqual(
+			new Set(["/?reachable"]),
+		);
+
+		const again = launch(standalone, true, true, tab);
+		again.loadError(tagName, rel);
+		await vi.advanceTimersByTimeAsync(10_000);
+		expect(again.fetch).not.toHaveBeenCalled();
+		expect(again.reload).not.toHaveBeenCalled();
+		again.mount();
+		expect(again.visible()).toEqual([]);
+	},
+);
+
+it.each([
+	["an uncaught error", (boot: Boot) => boot.scriptError()],
+	["a lost image", (boot: Boot) => boot.loadError("IMG")],
+	["a lost preload", (boot: Boot) => boot.loadError("LINK", "modulepreload")],
+	[
+		"a lost stylesheet of a running app",
+		(boot: Boot) => {
+			boot.mount();
+			boot.loadError("LINK", "stylesheet");
+		},
+	],
+])("does not reload after %s", async (_, fail) => {
+	const boot = launch(false, true);
+	fail(boot);
+	await vi.advanceTimersByTimeAsync(5000);
+	expect(boot.fetch).not.toHaveBeenCalled();
+	expect(boot.reload).not.toHaveBeenCalled();
+});
+
+it("does not reload when the tab cannot remember it", async () => {
+	const boot = launch(false, true, true, {
+		getItem: () => null,
+		setItem: () => {
+			throw new DOMException("Storage is blocked", "QuotaExceededError");
+		},
+	});
+	boot.loadError("SCRIPT");
+	await vi.advanceTimersByTimeAsync(5000);
+	expect(boot.reload).not.toHaveBeenCalled();
+	expect(boot.visible()).toEqual(["js-failed"]);
 });
