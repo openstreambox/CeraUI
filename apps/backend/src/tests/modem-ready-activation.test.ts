@@ -17,6 +17,7 @@ import { resetGsmAutoconfigProbe } from "../modules/modems/gsm-autoconfig.ts";
 import { resetGsmConnections } from "../modules/modems/gsm-connections.ts";
 import { modemNetworkScan } from "../modules/modems/modem-network-scan.ts";
 import {
+	armModemReadyActivation,
 	forgetModemReadyActivation,
 	noteModemDial,
 	noteModemDialConnected,
@@ -1800,6 +1801,77 @@ test("a profile that never connects is not dialled faster for losing coverage", 
 	}
 	const gaps = dialTimes.slice(1).map((time, index) => time - dialTimes[index]);
 	for (const gap of gaps.slice(3)) expect(gap).toBeGreaterThanOrEqual(300_000);
+}, 30_000);
+
+/** The modem is back in the same port, with this profile's SIM in it. */
+function returnWithProfile(id: number, conn: string): void {
+	for (const old of getModemIds()) {
+		removeModem(old);
+		forgetModemReadyActivation(old);
+	}
+	const row = modem();
+	if (row.config === undefined) throw new Error("the fixture has a profile");
+	setModem(id, { ...row, config: { ...row.config, conn } });
+	armModemReadyActivation(id);
+	nmState = "30 (disconnected)";
+	mmState = "registered";
+}
+
+test("another SIM in the port does not wait out the failed dials of the one before", async () => {
+	await connectAutomaticProfile();
+	setModemReadyActivationDepsForTest({
+		...baseDeps,
+		automaticReady: async () => true,
+		resolveDevice: async () => "cdc-wdm0",
+	});
+	const dials: { at: number; uuid: string | undefined }[] = [];
+	onConnect = async () => {
+		dials.push({ at: now, uuid: activations().at(-1)?.at(-1) });
+	};
+	nmState = "30 (disconnected)";
+	activationFails = true;
+	await dialUntil(now + 1_200_000);
+	expect(dials).toHaveLength(5);
+	expect(new Set(dials.map(({ uuid }) => uuid))).toEqual(new Set([UUID]));
+	// The SIM is changed half a minute after a failed dial.
+	const last = dials.at(-1)?.at ?? 0;
+	now = last + 30_000;
+	dials.length = 0;
+	returnWithProfile(9, OTHER_UUID);
+	await dialUntil(last + 105_000);
+	expect(dials.map(({ at, uuid }) => [at - last, uuid])).toEqual([
+		[45_000, OTHER_UUID],
+		[90_000, OTHER_UUID],
+	]);
+}, 30_000);
+
+test("a first dial that connects ends the half hour after failed redials", async () => {
+	await connectAutomaticProfile();
+	setModemReadyActivationDepsForTest({
+		...baseDeps,
+		automaticReady: async () => true,
+	});
+	const dialTimes: number[] = [];
+	onConnect = async () => {
+		dialTimes.push(now);
+		if (!activationFails) nmState = "100 (connected)";
+	};
+	nmState = "30 (disconnected)";
+	activationFails = true;
+	await dialUntil(now + 1_200_000);
+	expect(dialTimes).toHaveLength(5);
+	// The module is restarted, and the same SIM works again.
+	activationFails = false;
+	now += 300_000;
+	dialTimes.length = 0;
+	returnWithProfile(9, UUID);
+	await dialUntil(now + 120_000);
+	expect(dialTimes).toHaveLength(1);
+	// The network ends the link; the modem stays registered.
+	nmState = "30 (disconnected)";
+	await dialUntil(now + 300_000);
+	expect(dialTimes).toHaveLength(2);
+	expect((dialTimes[1] ?? 0) - (dialTimes[0] ?? 0)).toBe(300_000);
 }, 30_000);
 
 test("five connected minutes reset the redial spacing", async () => {

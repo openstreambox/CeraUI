@@ -37,10 +37,13 @@ a modem that restarted by itself after a working dial comes back quickly. One
 that drops off after failed dials is dialled at most every 300 s; one that drops
 right after every connected dial is dialled 30, 60, 120 and 240 s apart, then at
 most every 300 s while it keeps returning within 300 s of a dial. A redial or
-dead-bearer reconnect keeps the count it found. Identity/lease refusals keep intent pending.
+dead-bearer reconnect keeps the count it found. Another SIM in the same port has
+another profile, and the last dial's failure does not hold that one back.
+Identity/lease refusals keep intent pending.
 A prepared profile whose link drops is redialled 30, 60, 120, 240 and then 300 s
 apart, also when every dial connects. Only five dials in a row that do not
-connect stretch that to 30 min, and coverage that comes back ends the wait.
+connect stretch that to 30 min; coverage that comes back, any dial that connects
+and another SIM in the port end that wait.
 This lease-only exception changes no profile settings or NM retry count.
 
 A SIM unreadable during registration leaves config absent. The retained poll
