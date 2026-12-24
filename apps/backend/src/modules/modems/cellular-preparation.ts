@@ -118,9 +118,17 @@ export type PreparationOutcome =
  * `as-is`: an earlier transaction gave this step up and nothing was sent now.
  * The journal held the modem for that failure and someone released it, so the
  * modem is dialled with the settings it has. Answering `blocked` again would
- * hold it once more on every poll, with no way out on the page.
+ * keep it from being dialled for good, with no way out on the page.
  */
 type StepOutcome = PreparationOutcome | "as-is";
+/**
+ * Reads first. A `yield` stands where the next step writes: the durable journal
+ * entry is armed there and not before, since a read leaves nothing to restore.
+ */
+type PreparationPart<T extends StepOutcome = StepOutcome> = AsyncGenerator<
+	void,
+	T
+>;
 const ready = new Map<
 	string,
 	{
@@ -189,13 +197,13 @@ const needsGenericLookup = async (
 		selected.values[3] ?? "",
 	)?.origin !== "provider-database";
 /** Keep NM from submitting an early host call, including after process/USB return. */
-async function takeProfile(
+async function* takeProfile(
 	uuid: string,
 	target: CellularControlTarget,
 	current: () => Promise<boolean>,
 	deps: CellularPreparationDeps,
 	policy: CarrierPolicy | undefined,
-): Promise<"ready" | "preserved" | "blocked"> {
+): PreparationPart<"ready" | "preserved" | "blocked"> {
 	const selected = await automatic(uuid, target, deps);
 	if (!selected || !(await current())) return "preserved";
 	const key = profileKey(selected.identity);
@@ -219,19 +227,24 @@ async function takeProfile(
 	}
 	if (!(await current())) return "preserved";
 	if (lostItsRow(selected, policy)) return "preserved";
-	if (
-		selected.values[4] !== "no" &&
-		!(await deps.setFields(uuid, { "connection.autoconnect": "no" }))
-	)
-		return "blocked";
+	if (selected.values[4] !== "no") {
+		yield;
+		if (!(await deps.setFields(uuid, { "connection.autoconnect": "no" })))
+			return "blocked";
+	}
 	const generic = await needsGenericLookup(selected, record, policy, deps);
 	if (generic && !deps.autoConfigSupported()) return "preserved";
 	const enableGeneric = generic && deps.autoConfigSupported();
-	if (
-		enableGeneric &&
-		!(await deps.setFields(uuid, { "gsm.auto-config": "yes", "gsm.apn": "" }))
-	)
-		return "blocked";
+	if (enableGeneric) {
+		yield;
+		if (
+			!(await deps.setFields(uuid, {
+				"gsm.auto-config": "yes",
+				"gsm.apn": "",
+			}))
+		)
+			return "blocked";
+	}
 	const verified = await automatic(uuid, target, deps);
 	if (!(await current())) return "preserved";
 	return verified &&
@@ -259,10 +272,35 @@ export async function automaticProfileConnectionFlags(
 	};
 }
 
-async function prepareUnit(
+/** The last read of a unit without an answer, and the wait before the next one. */
+const unanswered = new Map<
+	string,
+	{ readonly state: string; readonly at: number; readonly wait: number }
+>();
+/**
+ * A read takes the modem off ModemManager, and the other modems are not looked
+ * after while it waits for a silent port. The next poll reads again, then ever
+ * later ones, every 15 minutes at most. A USB return or an IMSI that became
+ * readable starts afresh.
+ */
+function mayRead(
+	key: string,
+	target: CellularControlTarget,
+	now: number,
+): boolean {
+	const state = `${target.generation} ${target.subscriber}`;
+	const last = unanswered.get(key);
+	const again = last?.state === state;
+	if (again && now >= last.at && now - last.at < last.wait) return false;
+	const wait = again ? Math.min(last.wait * 2, 900_000) : 20_000;
+	unanswered.set(key, { state, at: now, wait });
+	return true;
+}
+
+async function* prepareUnit(
 	target: CellularControlTarget,
 	deps: CellularPreparationDeps,
-): Promise<StepOutcome> {
+): PreparationPart {
 	const quirk = resolveTransportQuirk(target.identity);
 	if (quirk?.owner !== "network-manager") return "preserved";
 	if (!quirk.qmapReadback) return "ready";
@@ -280,14 +318,17 @@ async function prepareUnit(
 	if (record?.phase === "awaiting-usb" && record.epoch === epoch(target)) {
 		if (deps.now() >= record.started && deps.now() - record.started < 75_000)
 			return "waiting-usb";
+		yield;
 		await deps.write({ ...record, phase: "blocked" });
 		return "blocked";
 	}
+	if (!mayRead(key, target, deps.now())) return "pending";
 	const control = await deps.acquire(target);
 	try {
 		if (deps.busy?.()) return "pending";
 		const value = await control.readAutoConnect();
 		if (value === undefined) return "blocked";
+		unanswered.delete(key);
 		if (!record) {
 			record = {
 				version: 1,
@@ -308,6 +349,7 @@ async function prepareUnit(
 			await deps.write({ ...record, epoch: epoch(target) });
 			return "as-is";
 		}
+		yield;
 		if (record.phase === "awaiting-usb") {
 			await deps.write({ ...record, phase: "blocked" });
 			return "blocked";
@@ -346,11 +388,11 @@ async function prepareUnit(
 		await control.close();
 	}
 }
-async function prepareEps(
+async function* prepareEps(
 	target: CellularControlTarget,
 	policy: CarrierPolicy | undefined,
 	deps: CellularPreparationDeps,
-): Promise<StepOutcome> {
+): PreparationPart {
 	if (!resolveTransportQuirk(target.identity)?.qmapReadback || !policy)
 		return "ready";
 	if (!target.initialEps) return "blocked";
@@ -363,13 +405,16 @@ async function prepareEps(
 	if (record?.phase === "awaiting-usb" && record.epoch === epoch(target)) {
 		if (deps.now() >= record.started && deps.now() - record.started < 75_000)
 			return "waiting-usb";
+		yield;
 		await deps.write({ ...record, phase: "blocked" });
 		return "blocked";
 	}
 	const decision = decideInitialEps(
 		target.initialEps,
 		desired,
-		record?.attempted ?? false,
+		// The module holds one setting for all its SIMs: a verified one was replaced
+		// for another SIM. Older builds left `attempted` set when they verified it.
+		record?.phase !== "verified" && (record?.attempted ?? false),
 		true,
 	);
 	if (!record) {
@@ -392,16 +437,22 @@ async function prepareEps(
 			record.desired.apn !== desired.apn ||
 			record.desired.family !== desired.family
 		)
-			await deps.write({ ...record, desired, phase: "verified" });
+			await deps.write({
+				...record,
+				desired,
+				attempted: false,
+				phase: "verified",
+			});
 		return "ready";
 	}
 	if (givenUp) return "as-is";
+	yield;
 	if (decision === "blocked") {
 		await deps.write({ ...record, phase: "blocked" });
 		return "blocked";
 	}
 	if (deps.busy?.()) return "pending";
-	// Consume the pair's only attempt BEFORE the setter, even if it rejects.
+	// Consume the pair's attempt BEFORE the setter, even if it rejects.
 	const attempt: typeof record = {
 		...record,
 		desired,
@@ -456,6 +507,27 @@ async function prepareRawIp(
 		await deps.write({ ...baseline, phase: "verified" });
 	return true;
 }
+async function* prepareTransport(
+	target: CellularControlTarget,
+	policy: CarrierPolicy | undefined,
+	current: () => Promise<boolean>,
+	deps: CellularPreparationDeps,
+): PreparationPart {
+	const unit = yield* prepareUnit(target, deps);
+	// Inhibition deliberately removes the MM object. Release and let its fresh
+	// subscription/transport projection reappear before any initial-EPS request.
+	if (unit !== "ready" && unit !== "as-is") return unit;
+	if (!(await current()) || !(await deps.present(target))) return "pending";
+	const eps = yield* prepareEps(target, policy, deps);
+	if (eps !== "ready" && eps !== "as-is") return eps;
+	if (
+		resolveTransportQuirk(target.identity)?.rawIpBeforeCall &&
+		!(await prepareRawIp(target, deps))
+	)
+		return "pending";
+	if (!(await current()) || !(await deps.present(target))) return "pending";
+	return eps;
+}
 export async function prepareCellularActivation(
 	uuid: string,
 	target: CellularControlTarget,
@@ -496,7 +568,6 @@ export async function prepareCellularActivation(
 	)
 		return "ready";
 	ready.delete(uuid);
-	let epsAsIs = false;
 
 	if (
 		!(await automatic(uuid, target, deps)) ||
@@ -504,53 +575,59 @@ export async function prepareCellularActivation(
 		!(await deps.present(target))
 	)
 		return "pending";
-	const result = await deps.journal(
-		target.key,
-		"modem-config",
-		{
-			format: FORMAT,
-			uuid,
-			deviceId: target.deviceId,
-			simId: target.simId,
-			equipmentKey: preparationKey("unit", target.equipment),
-			epoch: epoch(target),
-		},
-		async (mutation) => {
-			if (!(await current()) || !(await deps.present(target)))
-				return { confirmed: true, value: "pending" as PreparationOutcome };
-			await mutation.markExecuting();
-			if (!(await current()) || !(await deps.present(target)))
-				return { confirmed: true, value: "pending" as PreparationOutcome };
-			const taken = await takeProfile(uuid, target, current, deps, policy);
-			if (taken !== "ready")
-				return { confirmed: taken !== "blocked", value: taken };
-			const unit = await prepareUnit(target, deps);
-			// Inhibition deliberately removes the MM object. Release and let its fresh
-			// subscription/transport projection reappear before any initial-EPS request.
-			if (unit !== "ready" && unit !== "as-is")
-				return { confirmed: unit !== "blocked", value: unit };
-			if (!(await current()) || !(await deps.present(target)))
-				return { confirmed: true, value: "pending" as PreparationOutcome };
-			const eps = await prepareEps(target, policy, deps);
-			if (eps !== "ready" && eps !== "as-is")
-				return { confirmed: eps !== "blocked", value: eps };
-			epsAsIs = eps === "as-is";
-			if (quirk.rawIpBeforeCall && !(await prepareRawIp(target, deps)))
-				return { confirmed: false, value: "blocked" as PreparationOutcome };
-			if (!(await current()) || !(await deps.present(target)))
-				return { confirmed: true, value: "pending" as PreparationOutcome };
-			return { confirmed: true, value: "ready" as PreparationOutcome };
-		},
+	const transact = async <T extends StepOutcome>(
+		part: PreparationPart<T | "pending">,
+	): Promise<T | "pending"> => {
+		try {
+			const result = await deps.journal<T | "pending">(
+				target.key,
+				"modem-config",
+				async () => {
+					if (!(await current()) || !(await deps.present(target)))
+						return { value: "pending" };
+					const { done, value } = await part.next();
+					// Nothing was written, so nothing is held: a later poll reads again.
+					if (done) return { value: value === "blocked" ? "pending" : value };
+					return {
+						preState: {
+							format: FORMAT,
+							uuid,
+							deviceId: target.deviceId,
+							simId: target.simId,
+							equipmentKey: preparationKey("unit", target.equipment),
+							epoch: epoch(target),
+						},
+					};
+				},
+				async (mutation) => {
+					await mutation.markExecuting();
+					let step = await part.next();
+					while (!step.done) step = await part.next();
+					return { confirmed: step.value !== "blocked", value: step.value };
+				},
+			);
+			return result.ok ? result.value : "pending";
+		} finally {
+			// An entry that was not armed leaves the part at its `yield`, with the
+			// modem still off ModemManager.
+			await part.return("pending");
+		}
+	};
+	const profile = await transact(
+		takeProfile(uuid, target, current, deps, policy),
 	);
-	if (!result.ok) return "pending";
-	if (result.value === "ready")
-		ready.set(uuid, {
-			target,
-			identity: { uuid, deviceId: target.deviceId, simId: target.simId },
-			policy: policy?.key ?? "unknown",
-			epsAsIs,
-		});
-	return result.value;
+	if (profile !== "ready") return profile;
+	const transport = await transact(
+		prepareTransport(target, policy, current, deps),
+	);
+	if (transport !== "ready" && transport !== "as-is") return transport;
+	ready.set(uuid, {
+		target,
+		identity: { uuid, deviceId: target.deviceId, simId: target.simId },
+		policy: policy?.key ?? "unknown",
+		epsAsIs: transport === "as-is",
+	});
+	return "ready";
 }
 /**
  * What an earlier preparation left in this unit, for this SIM and profile, or

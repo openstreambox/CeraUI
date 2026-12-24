@@ -54,8 +54,10 @@ For admitted RM520 firmware, preparation records and reads back QMAP settings
 per physical unit and USB generation. It records the original initial-EPS
 settings and spends at most one alignment attempt per equipment/SIM pair before
 sending a setter, including a setter that fails. A fresh generation must verify
-the result. Failure retains a blocked state and private baseline. Raw-IP setup
-requires withdrawn global addresses and precedes the host call. An expected USB
+the result; a verified attempt is available again, because the module holds one
+setting for all its SIMs and a SIM put back in may need its own set once more.
+Failure retains a blocked state and private baseline. Raw-IP setup requires
+withdrawn global addresses and precedes the host call. An expected USB
 return has a bounded wait; it does not launch repeated resets. Serial endpoints
 are rediscovered by USB interface. The inhibition session is revoked if the
 service owner changes or its bus connection is lost. Preparation can reset a
@@ -66,7 +68,16 @@ during a stream if this unit, SIM and profile completed preparation before, for
 example after a USB dropout or when the stream started before the modem was up.
 CeraUI sends the module nothing for this and sets only raw-IP again, on the box's
 own interface. A setting that still has to be read back or written waits for the
-end of the stream. A rejected setter or failed reset still blocks
+end of the stream.
+
+Reading alone never holds the modem. A read that fails or is cut short, for
+example by a power cut or a USB dropout, is repeated at the next idle poll. A
+modem that still does not answer is asked less and less often, down to once every
+15 minutes, and at once when it comes back over USB. It is not dialled until a
+read succeeds, except during a stream as described above. If raw-IP cannot be set,
+that too is tried again at the next idle poll.
+
+A rejected setter or failed reset still blocks
 preparation and holds the modem for explicit recovery. Once the modem is released
 on the page, CeraUI dials it with the settings it has, and does not hold it again
 for the same failure. The failed command is not repeated; each time the modem comes
@@ -74,8 +85,8 @@ back over USB its settings are read again, and they count as verified if they ma
 
 A profile that preparation takes over is disarmed in NetworkManager first;
 CeraUI admits its explicit activation once preparation is done. Manual saves release the original
-autoconnect choice (or enable a newly created manual profile). Interrupted
-firmware preparation is held for explicit recovery rather than claiming an
+autoconnect choice (or enable a newly created manual profile). An interrupted
+change of a firmware setting is held for explicit recovery rather than claiming an
 unverified restoration. This has host/fixture evidence only.
 
 ### APN for a new SIM
@@ -296,12 +307,14 @@ su dispositivo y su SIM.
 En el firmware RM520 admitido, se guardan y verifican los ajustes QMAP por unidad
 y generación USB. Se conservan los ajustes iniciales EPS y se permite un solo
 intento de alineación por equipo y SIM, registrado antes de enviar el cambio,
-aunque este falle. Una generación nueva debe verificar el resultado. Un fallo
-conserva el bloqueo y los ajustes originales privados. Raw-IP exige retirar las
-direcciones globales antes de la llamada de datos. La espera de retorno USB es
-limitada y no provoca reinicios repetidos. El puerto serie se resuelve por la
-interfaz USB; perder el servicio o la conexión de control revoca la sesión. La
-preparación puede reiniciar un módulo, así que solo se ejecuta cuando no hay
+aunque este falle. Una generación nueva debe verificar el resultado; un intento
+verificado vuelve a estar disponible, porque el módulo guarda un solo ajuste para
+todas sus SIM y una SIM que se vuelve a insertar puede necesitar el suyo de nuevo.
+Un fallo conserva el bloqueo y los ajustes originales privados. Raw-IP exige
+retirar las direcciones globales antes de la llamada de datos. La espera de
+retorno USB es limitada y no provoca reinicios repetidos. El puerto serie se
+resuelve por la interfaz USB; perder el servicio o la conexión de control revoca
+la sesión. La preparación puede reiniciar un módulo, así que solo se ejecuta cuando no hay
 ninguna transmisión en curso ni iniciándose. Si una transmisión empieza antes
 del reinicio, el registro QMAP/EPS vuelve a su fase base y conserva el
 intento EPS para la próxima comprobación en reposo. Durante una transmisión, un
@@ -310,6 +323,15 @@ completaron la preparación, por ejemplo tras una desconexión USB o cuando la
 transmisión empezó antes de que el módem estuviera listo. Para ello CeraUI no
 envía nada al módulo y solo vuelve a ajustar raw-IP en la interfaz del propio
 equipo. Un ajuste que falte leer o escribir espera al final de la transmisión.
+
+Una lectura por sí sola nunca retiene el módem. Si falla o se interrumpe, por
+ejemplo por un corte de corriente o una desconexión USB, se repite en la próxima
+comprobación en reposo. A un módem que sigue sin responder se le pregunta cada
+vez con menos frecuencia, hasta una vez cada 15 minutos, y de inmediato cuando
+vuelve por USB. No se conecta hasta que una lectura funcione, salvo durante una
+transmisión como se describe arriba. Si no se puede ajustar raw-IP, eso también se
+vuelve a intentar en la próxima comprobación en reposo.
+
 Un cambio rechazado o un reinicio fallido sigue bloqueando la preparación y
 retiene el módem hasta la recuperación explícita. Cuando se libera el módem en la
 página, CeraUI lo conecta con la configuración que tiene y no vuelve a retenerlo
@@ -319,8 +341,8 @@ por USB se lee de nuevo su configuración, que se da por verificada si coincide.
 Un perfil que la preparación toma a su cargo se desarma primero en
 NetworkManager; CeraUI inicia la conexión cuando termina la preparación.
 Guardar un perfil manual restaura la elección anterior de conexión automática,
-o la activa para un perfil manual nuevo. Una preparación de firmware interrumpida
-requiere recuperación explícita; no se supone que se haya restaurado. Estos
+o la activa para un perfil manual nuevo. Un cambio interrumpido de un ajuste del
+firmware requiere recuperación explícita; no se supone que se haya restaurado. Estos
 cambios solo tienen pruebas en el host y en entornos de prueba.
 
 ### APN para una SIM nueva

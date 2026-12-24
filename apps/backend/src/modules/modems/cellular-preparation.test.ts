@@ -1,5 +1,12 @@
 import { expect, spyOn, test } from "bun:test";
-import { tryAcquireModemMutation } from "../streaming/lifecycle-admission.ts";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+	resetLifecycleInterlock,
+	tryAcquireModemMutation,
+} from "../streaming/lifecycle-admission.ts";
+import { resetRecoveryBarrier } from "../streaming/recovery-barrier.ts";
 import {
 	automaticActivationReady,
 	type CellularPreparationDeps,
@@ -12,7 +19,21 @@ import {
 import type { CellularControlTarget } from "./modems.ts";
 import * as modemReads from "./modems.ts";
 import * as modemRoster from "./modems-state.ts";
+import {
+	resetMutationBlockDeps,
+	setMutationBlockDeps,
+} from "./mutation-blocks.ts";
 import * as modemKeys from "./mutation-identity.ts";
+import {
+	readMutationEntry,
+	resetMutationJournalDeps,
+	setMutationJournalDeps,
+} from "./mutation-journal.ts";
+import { withJournaledModemMutation } from "./mutation-lease.ts";
+import {
+	resetMutationCaptureDeps,
+	setMutationCaptureDeps,
+} from "./mutation-rollback.ts";
 import { selectSubscription } from "./subscription-policy.ts";
 
 const decision = selectSubscription({ homePlmn: "310260" });
@@ -25,21 +46,27 @@ function fixture(equipment = "000000000000001") {
 		qmap = 1,
 		initial = { apn: "foreign.invalid", family: "ipv4" as const };
 	let autoconnect = "yes",
+		simId = "89000000000000000000",
+		swaps = 0,
 		live = true,
 		setterFails = false,
 		hostReset: "returns" | "refused" | "leaves-unanswered" = "returns",
 		serialReset: "returns" | "refused" = "returns",
+		port: "answers" | "silent" | "garbled" = "answers",
+		subscriber = "000000000000001",
 		now = 0;
 	const records = new Map<string, PreparationRecord>();
+	/** What the module held before each SIM's first write. */
+	const found = new Map<string, typeof initial>();
 	const calls: string[] = [];
 	const target = () =>
 		({
 			id: 1,
 			key: "synthetic-usb-key",
 			deviceId: "synthetic-device",
-			simId: "89000000000000000000",
+			simId,
 			equipment,
-			subscriber: "000000000000001",
+			subscriber,
 			generation,
 			ifindex: "19",
 			ifname: "wwan0",
@@ -58,12 +85,13 @@ function fixture(equipment = "000000000000001") {
 		present: async (value) => value.generation === generation && live,
 		acquire: async () => {
 			calls.push("acquire");
+			if (port === "silent") throw new Error("Synthetic silence");
 			return {
 				valid: async () => true,
 				verifySubscriber: async () => true,
 				readAutoConnect: async () => {
 					calls.push("qmap-read");
-					return qmap;
+					return port === "garbled" ? undefined : qmap;
 				},
 				disableAutoConnect: async () => {
 					expect(
@@ -96,9 +124,10 @@ function fixture(equipment = "000000000000001") {
 			return true;
 		},
 		setEps: async (_target, wanted) => {
-			const record = [...records.values()].find((r) => r.kind === "eps");
+			if (!found.has(simId)) found.set(simId, initial);
+			const record = records.get(preparationKey("eps", equipment, simId));
 			expect(record).toMatchObject({
-				original: { apn: "foreign.invalid", family: "ipv4" },
+				original: found.get(simId),
 				attempted: true,
 				phase: "awaiting-usb",
 			});
@@ -121,14 +150,7 @@ function fixture(equipment = "000000000000001") {
 			records.set(record.key, structuredClone(record));
 		},
 		fields: async () =>
-			[
-				"synthetic-device",
-				"89000000000000000000",
-				"yes",
-				"",
-				autoconnect,
-				"legacy",
-			] as never,
+			["synthetic-device", simId, "yes", "", autoconnect, "legacy"] as never,
 		setFields: async (_uuid, fields) => {
 			calls.push("profile-demote");
 			autoconnect = fields["connection.autoconnect"] ?? autoconnect;
@@ -136,7 +158,11 @@ function fixture(equipment = "000000000000001") {
 		},
 		intent: async () => undefined,
 		provenance: async () => undefined,
-		journal: async (_key, _kind, _inverse, work) => {
+		journal: async (_key, _kind, preState, work) => {
+			if (typeof preState === "function") {
+				const prepared = await preState();
+				if ("value" in prepared) return { ok: true, value: prepared.value };
+			}
 			calls.push("armed");
 			const result = await work({
 				entry: {} as never,
@@ -177,17 +203,30 @@ function fixture(equipment = "000000000000001") {
 		serialReset: (value: typeof serialReset) => {
 			serialReset = value;
 		},
+		/** How the module's AT port reacts to a read. */
+		port: (value: typeof port) => {
+			port = value;
+		},
+		setSubscriber: (value: string) => {
+			subscriber = value;
+		},
 		setQmap: (v: number) => {
 			qmap = v;
 		},
 		move: (value: string) => {
 			generation = value;
 		},
+		/** Another SIM, with its own profile, in the same module, which keeps its settings. */
+		insert: (value: string) => {
+			simId = value;
+			autoconnect = "yes";
+			generation = `swap-${++swaps}`;
+		},
 		stale: () => {
 			live = false;
 		},
-		age: () => {
-			now = 80_000;
+		age: (to = 80_000) => {
+			now = to;
 		},
 	};
 }
@@ -363,6 +402,105 @@ test("a modem that leaves without answering the EPS reset is waited for, not hel
 	expect(await run()).toBe("ready");
 	expect(held(f.calls)).not.toContain("blocked");
 });
+
+const att = selectSubscription({ homePlmn: "310410" });
+if (att.state !== "recognized") throw new Error("Policy fixture");
+const T_MOBILE = { simId: "89000000000000000001", policy };
+const AT_T = { simId: "89000000000000000002", policy: att.policy };
+/** A SIM is put in, then polled until preparation is done or holds the modem. */
+async function insertAndPrepare(
+	f: ReturnType<typeof fixture>,
+	sim: typeof T_MOBILE,
+	deps = f.deps,
+) {
+	f.insert(sim.simId);
+	let outcome = "";
+	for (let i = 0; i < 8 && outcome !== "ready" && outcome !== "blocked"; i++)
+		outcome = await prepareCellularActivation(
+			UUID,
+			f.target(),
+			sim.policy,
+			f.current,
+			deps,
+		);
+	return outcome;
+}
+
+test("two modems whose SIMs are crossed and put back get their own SIM's EPS settings each time", async () => {
+	const one = fixture("000000000000026"),
+		two = fixture("000000000000027");
+	for (const [first, second] of [
+		[T_MOBILE, AT_T],
+		[AT_T, T_MOBILE],
+		[T_MOBILE, AT_T],
+	] as const) {
+		for (const [f, sim] of [
+			[one, first],
+			[two, second],
+		] as const) {
+			expect(await insertAndPrepare(f, sim)).toBe("ready");
+			expect(f.target().initialEps).toEqual({
+				apn: sim.policy.apn,
+				family: sim.policy.requestFamily,
+			});
+		}
+	}
+	for (const f of [one, two]) {
+		expect(f.calls.filter((c) => c === "eps-set")).toHaveLength(3);
+		expect(held(f.calls)).not.toContain("blocked");
+	}
+});
+
+test("EPS settings an older build verified are set again after a swap, also when a stream starts first", async () => {
+	const f = fixture("000000000000028");
+	expect(await insertAndPrepare(f, T_MOBILE)).toBe("ready");
+	const key = preparationKey("eps", f.target().equipment, T_MOBILE.simId);
+	const verified = f.records.get(key);
+	if (verified?.kind !== "eps") throw new Error("Record fixture");
+	// Older builds left the attempt marked as spent in a verified record.
+	f.records.set(key, { ...verified, attempted: true });
+	expect(await insertAndPrepare(f, AT_T)).toBe("ready");
+	f.calls.length = 0;
+	let busy = false;
+	const deps: CellularPreparationDeps = {
+		...f.deps,
+		write: async (record) => {
+			await f.deps.write(record);
+			// The Start falls between the decision and the setter.
+			if (record.kind === "eps" && record.phase === "awaiting-usb") busy = true;
+		},
+		busy: () => busy,
+	};
+	expect(await insertAndPrepare(f, T_MOBILE, deps)).toBe("pending");
+	expect(busy).toBe(true);
+	expect(f.calls).not.toContain("eps-set");
+	busy = false;
+	expect(await insertAndPrepare(f, T_MOBILE)).toBe("ready");
+	expect(f.calls.filter((c) => c === "eps-set")).toHaveLength(1);
+	expect(held(f.calls)).not.toContain("blocked");
+});
+
+for (const what of ["cannot be written", "do not hold"] as const) {
+	test(`EPS settings that ${what} after a swap back still hold the modem once and are not repeated`, async () => {
+		const f = fixture("000000000000029");
+		expect(await insertAndPrepare(f, T_MOBILE)).toBe("ready");
+		expect(await insertAndPrepare(f, AT_T)).toBe("ready");
+		f.calls.length = 0;
+		if (what === "cannot be written") f.failSetter();
+		const deps: CellularPreparationDeps = {
+			...f.deps,
+			reset: async (target) => {
+				f.setInitialEps({ apn: "broadband", family: "ipv4" });
+				return f.deps.reset(target);
+			},
+		};
+		expect(await insertAndPrepare(f, T_MOBILE, deps)).toBe("blocked");
+		// Released on the page: dialled with the settings the module has.
+		expect(await insertAndPrepare(f, T_MOBILE, deps)).toBe("ready");
+		expect(held(f.calls).filter((c) => c === "blocked")).toHaveLength(1);
+		expect(f.calls.filter((c) => c === "eps-set")).toHaveLength(1);
+	});
+}
 
 for (const kept of [true, false]) {
 	test(`a QMAP reset that was refused is read again on the next return (${kept ? "the setting held" : "it did not"})`, async () => {
@@ -774,6 +912,7 @@ function onThePoll(
 		"intent",
 		"provenance",
 		"journal",
+		"now",
 		"autoConfigSupported",
 	] as const;
 	const stubs = [
@@ -810,6 +949,11 @@ function onThePoll(
 			for (let i = 0; i < 8 && !(await automaticActivationReady(UUID)); i++)
 				await runCellularPreparation(() => false);
 			expect(await automaticActivationReady(UUID)).toBe(true);
+		},
+		/** The next status poll of an idle box, 30 s later. */
+		next: async () => {
+			f.age(f.deps.now() + 30_000);
+			await runCellularPreparation(() => false);
 		},
 		/** The same module, SIM and port in a new USB generation. */
 		comeBack: () => {
@@ -973,3 +1117,171 @@ test("raw-IP is not set during a stream while another change holds the modem", a
 		poll.restore();
 	}
 });
+
+const acquired = (f: ReturnType<typeof fixture>) =>
+	f.calls.filter((call) => call === "acquire").length;
+
+for (const port of ["silent", "garbled"] as const) {
+	test(`a QMAP setting that a ${port} port does not tell holds nothing and is read again`, async () => {
+		const f = fixture(
+			port === "silent" ? "000000000000041" : "000000000000042",
+		);
+		const poll = onThePoll(f);
+		try {
+			f.setQmap(0);
+			await poll.prepare();
+			poll.comeBack();
+			f.port(port);
+			await poll.next();
+			await poll.next();
+			expect(acquired(f)).toBe(2);
+			// Unknown is not prepared: nobody dials it.
+			expect(await automaticActivationReady(UUID)).toBe(false);
+			f.port("answers");
+			for (let i = 0; i < 3; i++) await poll.next();
+			expect(await automaticActivationReady(UUID)).toBe(true);
+			expect(f.calls).not.toContain("armed");
+		} finally {
+			poll.restore();
+		}
+	});
+}
+
+test("a port that never answers is read ever more rarely, and at once when the SIM or the modem comes back", async () => {
+	const f = fixture("000000000000043");
+	const poll = onThePoll(f);
+	try {
+		f.setQmap(0);
+		await poll.prepare();
+		poll.comeBack();
+		f.port("silent");
+		const minutes: number[] = [];
+		for (let i = 1; i <= 120; i++) {
+			const before = acquired(f);
+			await poll.next();
+			if (acquired(f) > before) minutes.push(i / 2);
+		}
+		expect(minutes).toEqual([0.5, 1, 2, 3.5, 6.5, 12, 23, 38, 53]);
+		for (const change of [
+			() => f.setSubscriber("000000000000002"),
+			() => f.move("power-cycled"),
+		]) {
+			change();
+			const before = acquired(f);
+			await poll.next();
+			expect(acquired(f)).toBe(before + 1);
+		}
+	} finally {
+		poll.restore();
+	}
+});
+
+for (const change of ["works", "fails"] as const) {
+	test(`the durable journal is armed after the QMAP read and before the change, which ${change}`, async () => {
+		const f = fixture(
+			change === "works" ? "000000000000044" : "000000000000045",
+		);
+		const dir = await mkdtemp(join(tmpdir(), "cellular-preparation-"));
+		const reset = () => {
+			resetMutationJournalDeps();
+			resetMutationCaptureDeps();
+			resetMutationBlockDeps();
+			resetLifecycleInterlock();
+			resetRecoveryBarrier();
+		};
+		reset();
+		setMutationJournalDeps({ dir });
+		setMutationCaptureDeps({ enumerate: async () => [] });
+		setMutationBlockDeps({
+			presentStableKeys: async () => new Set([f.target().key]),
+		});
+		const entry = async () => (await readMutationEntry(f.target().key))?.state;
+		const seen: unknown[] = [];
+		const deps: CellularPreparationDeps = {
+			...f.deps,
+			journal: withJournaledModemMutation,
+			acquire: async (target) => {
+				const control = await f.deps.acquire(target);
+				return {
+					...control,
+					readAutoConnect: async () => {
+						seen.push(await entry());
+						return control.readAutoConnect();
+					},
+					disableAutoConnect: async () => {
+						seen.push(await entry());
+						return change === "works" && control.disableAutoConnect();
+					},
+				};
+			},
+		};
+		const run = () =>
+			prepareCellularActivation(UUID, f.target(), policy, f.current, deps);
+		try {
+			expect(await run()).toBe(change === "works" ? "waiting-usb" : "blocked");
+			expect(seen).toEqual([undefined, "executing"]);
+			expect(await entry()).toBe(change === "works" ? undefined : "failed");
+			// A change that failed holds the modem: nothing more is read or sent.
+			f.move("power-cycled");
+			expect(await run()).toBe("pending");
+			expect(acquired(f)).toBe(change === "works" ? 2 : 1);
+			expect(f.calls.filter((call) => call === "release")).toHaveLength(
+				acquired(f),
+			);
+		} finally {
+			reset();
+			await rm(dir, { recursive: true, force: true });
+		}
+	});
+}
+
+test("a journal that does not commit lets the modem go before anything is written", async () => {
+	const f = fixture("000000000000046");
+	const run = (deps = f.deps) =>
+		prepareCellularActivation(UUID, f.target(), policy, f.current, deps);
+	f.setQmap(0);
+	expect(await run()).toBe("pending");
+	f.move("power-cycled");
+	f.setQmap(1);
+	f.calls.length = 0;
+	expect(
+		await run({
+			...f.deps,
+			journal: async (_key, _kind, preState) => {
+				const prepared =
+					typeof preState === "function" ? await preState() : undefined;
+				return prepared && "value" in prepared
+					? { ok: true, value: prepared.value }
+					: { ok: false, refusal: "mutation_blocked" };
+			},
+		}),
+	).toBe("pending");
+	expect(f.calls).toEqual(["acquire", "qmap-read", "release"]);
+});
+
+for (const [what, target, deps] of [
+	["initial EPS settings that cannot be read", { initialEps: undefined }, {}],
+	["raw-IP that cannot be read", {}, { raw: async () => undefined }],
+	["raw-IP that cannot be set", {}, { writeRaw: async () => false }],
+] satisfies [
+	string,
+	Partial<CellularControlTarget>,
+	Partial<CellularPreparationDeps>,
+][]) {
+	test(`${what} keep the modem waiting without holding it`, async () => {
+		const f = fixture("000000000000047");
+		f.setQmap(0);
+		f.setInitialEps({ apn: "broadband", family: "ipv4" });
+		const run = (missing: boolean) =>
+			prepareCellularActivation(
+				UUID,
+				{ ...f.target(), ...(missing ? target : {}) },
+				att.policy,
+				f.current,
+				{ ...f.deps, ...(missing ? deps : {}) },
+			);
+		for (let i = 0; i < 3; i++) expect(await run(true)).toBe("pending");
+		expect(held(f.calls)).not.toContain("blocked");
+		expect(await run(false)).toBe("ready");
+	});
+}

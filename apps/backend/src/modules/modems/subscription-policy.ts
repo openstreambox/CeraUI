@@ -46,7 +46,7 @@ export interface CarrierRow {
 	 * Matched only for the APN-only scope, never by the takeover, preparation
 	 * or the bearer family. Such a SIM keeps whatever row an admitted modem
 	 * already prepared it for, because changing the row there would change the
-	 * initial EPS APN that preparation spent its one write on.
+	 * initial EPS APN and cost the module another write and reset.
 	 */
 	readonly apnOnly?: true;
 }
