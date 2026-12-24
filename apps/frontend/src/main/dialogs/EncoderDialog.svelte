@@ -685,11 +685,28 @@ function commitBitrate(raw: number) {
 	localBitrate = clamped;
 }
 
+// The 8 of a typed 8000 is below the window. Lifting it at that digit rewrites the
+// field under the next one, and 8000 ends at the maximum. So a number below the
+// window stands while it is typed, and is lifted when the field is left or by Save.
+function typeBitrate(typed: number) {
+	if (typed < BITRATE.min) return;
+	commitBitrate(typed);
+}
+
+let bitrateField = $state<HTMLInputElement | null>(null);
+
+function settleBitrate() {
+	if (!bitrateField) return;
+	commitBitrate(parseInt(bitrateField.value, 10));
+	bitrateField.value = String(localBitrate);
+}
+
 function handleSave() {
 	// Re-validate the draft against the CURRENT offered axes/codec set at save
 	// time (defence-in-depth beside the disabled primary button): an axis the
 	// hardware no longer offers blocks save and surfaces the inline reason.
 	if (!canSave) return;
+	settleBitrate();
 	const bitrateChanged = localBitrate !== seededBitrate;
 	const normalized = normalizeValue(localBitrate, BITRATE.min, BITRATE.max, BITRATE_STEP);
 	localBitrate = normalized;
@@ -1062,6 +1079,7 @@ function handleSave() {
 				value={sliderValue}
 			/>
 			<Input
+				bind:ref={bitrateField}
 				id="encoder-bitrate"
 				aria-describedby={errors.bitrate ? 'encoder-bitrate-error' : undefined}
 				aria-invalid={Boolean(errors.bitrate)}
@@ -1069,7 +1087,8 @@ function handleSave() {
 				disabled={passthroughActive}
 				max={BITRATE.max}
 				min={BITRATE.min}
-				oninput={(e) => commitBitrate(parseInt(e.currentTarget.value, 10))}
+				onchange={settleBitrate}
+				oninput={(e) => typeBitrate(parseInt(e.currentTarget.value, 10))}
 				step={BITRATE_STEP}
 				type="number"
 				value={Number.isFinite(localBitrate) ? localBitrate : BITRATE.defaultMin}
