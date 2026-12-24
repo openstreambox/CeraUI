@@ -122,8 +122,9 @@ export type PreparationOutcome =
  */
 type StepOutcome = PreparationOutcome | "as-is";
 /**
- * Reads first. A `yield` stands where the next step writes: the durable journal
- * entry is armed there and not before, since a read leaves nothing to restore.
+ * Reads first, without holding up a Stream Start. A `yield` stands where the next
+ * step writes: Starts are refused from there on and the durable journal entry is
+ * armed, not before, since a read leaves nothing to restore.
  */
 type PreparationPart<T extends StepOutcome = StepOutcome> = AsyncGenerator<
 	void,
@@ -583,18 +584,27 @@ export async function prepareCellularActivation(
 	const transact = async <T extends StepOutcome>(
 		part: PreparationPart<T | "pending">,
 	): Promise<T | "pending"> => {
-		try {
-			const result = await deps.journal<T | "pending">(
-				target.key,
-				"modem-config",
-				async () => {
+		const result = await deps.background(
+			target.key,
+			async (lease): Promise<T | "pending"> => {
+				try {
+					// Reading ends a connection the modem has: no stream runs or starts.
+					if (
+						getModem(target.id)?.status?.connection === "connected" &&
+						(deps.busy?.() || !lease.tryUpgrade())
+					)
+						return "pending";
 					if (!(await current()) || !(await deps.present(target)))
-						return { value: "pending" };
+						return "pending";
 					const { done, value } = await part.next();
 					// Nothing was written, so nothing is held: a later poll reads again.
-					if (done) return { value: value === "blocked" ? "pending" : value };
-					return {
-						preState: {
+					if (done) return value === "blocked" ? "pending" : value;
+					// A stream may have started since.
+					if (deps.busy?.()) return "pending";
+					const written = await deps.journal<T | "pending">(
+						target.key,
+						"modem-config",
+						{
 							format: FORMAT,
 							uuid,
 							deviceId: target.deviceId,
@@ -602,21 +612,23 @@ export async function prepareCellularActivation(
 							equipmentKey: preparationKey("unit", target.equipment),
 							epoch: epoch(target),
 						},
-					};
-				},
-				async (mutation) => {
-					await mutation.markExecuting();
-					let step = await part.next();
-					while (!step.done) step = await part.next();
-					return { confirmed: step.value !== "blocked", value: step.value };
-				},
-			);
-			return result.ok ? result.value : "pending";
-		} finally {
-			// An entry that was not armed leaves the part at its `yield`, with the
-			// modem still off ModemManager.
-			await part.return("pending");
-		}
+						async (mutation) => {
+							await mutation.markExecuting();
+							let step = await part.next();
+							while (!step.done) step = await part.next();
+							return { confirmed: step.value !== "blocked", value: step.value };
+						},
+						lease,
+					);
+					return written.ok ? written.value : "pending";
+				} finally {
+					// A write that was not admitted leaves the part at its `yield`, with the
+					// modem still off ModemManager: handed back before the lease is released.
+					await part.return("pending");
+				}
+			},
+		);
+		return result.ok ? result.value : "pending";
 	};
 	const profile = await transact(
 		takeProfile(uuid, target, current, deps, policy),

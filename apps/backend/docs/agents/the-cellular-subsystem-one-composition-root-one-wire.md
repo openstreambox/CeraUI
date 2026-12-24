@@ -528,20 +528,28 @@ Firmware effects whose restoration is unverified retain the existing mutation
 block and private baseline for explicit recovery. No automatic repeated reset is
 used to escape that state.
 
-Reading arms no journal entry. The profile step and the module step each run in
-the transaction's pre-state function up to their first profile or firmware write,
-and leave without an entry when there is none. A read that throws, gives no value
-or is cut short therefore holds nothing and is repeated on the next idle poll. A
-unit that still gives no answer is read ever more rarely, at most 15 minutes
-apart, until its USB generation or IMSI changes: each read takes it off
-ModemManager and delays the follow-ups of the other modems. Raw-IP that cannot be
-read or set is also tried again on the next poll; it is a setting of the host's own
-interface and ends with it.
+Reading arms no journal entry and refuses no Stream Start. The profile step and the
+module step each run under the modem's background lease up to their first profile
+or firmware write, and leave without an entry when there is none. At that write the
+same lease becomes the full one and the entry is committed; the key is never given
+up in between, so nobody else changes the modem after it was read. If a stream is
+being started or runs by then, nothing is written. The serial session is closed
+before the lease is released. A connected modem is read under the full lease,
+because taking it off ModemManager ends its connection.
 
-None of these steps runs while a stream does. Because the profile is disarmed in
-NetworkManager, a modem without a connection then takes its dial grant from the
-completed records of the same unit, SIM and profile in any USB generation; only
-raw-IP is set again, under a background lease that delays no Start. Without
+A read that throws, gives no value or is cut short holds nothing and is repeated on
+the next idle poll. A unit that still gives no answer is read ever more rarely, at
+most 15 minutes apart, until its USB generation or IMSI changes: each read takes it
+off ModemManager and delays the follow-ups of the other modems. Raw-IP that cannot
+be read or set is also tried again on the next poll; it is a setting of the host's
+own interface and ends with it.
+
+No preparation begins while a stream runs, and none writes to the profile or the
+module then. A read that a Start has overtaken ends with the command in progress,
+after 40 s on a port that does not answer. Because the profile is disarmed in
+NetworkManager, a modem without a connection takes its dial grant during a stream
+from the completed records of the same unit, SIM and profile in any USB generation;
+only raw-IP is set again, under a background lease that delays no Start. Without
 completed records it waits for the end of the stream.
 
 The private JSON file primitive is shared with carrier intent: anchored directory,

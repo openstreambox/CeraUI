@@ -53,6 +53,7 @@ import {
 	currentLifecycleHolder,
 	getMutationBlocks,
 	isLifecycleHeld,
+	type ModemJournalLease,
 	type ModemMutationLease,
 	tryAcquireModemJournalKey,
 	tryAcquireModemMutation,
@@ -134,6 +135,10 @@ export async function withModemMutation<T>(
  * A journal write that does not commit ABORTS the mutation, because the whole
  * guarantee is that no connectivity-losing call is made without a recoverable
  * record of what it was about to change.
+ *
+ * A caller that has read under `withBackgroundModemLease` hands that lease on as
+ * `background`: it becomes the full one here, so nobody else changes the modem
+ * in between, and it stays the caller's to release.
  */
 export async function withJournaledModemMutation<T>(
 	stableKey: string | undefined,
@@ -149,8 +154,11 @@ export async function withJournaledModemMutation<T>(
 		readonly value: T;
 		readonly detail?: string;
 	}>,
+	background?: ModemJournalLease,
 ): Promise<MutationOutcome<T>> {
-	const acquired = beginModemMutation(stableKey);
+	const acquired = background
+		? upgradeBackgroundLease(background)
+		: beginModemMutation(stableKey);
 	if (!acquired.ok) return refuse(acquired.refusal);
 	const key = acquired.lease.stableKey;
 	let captured: Readonly<Record<string, unknown>>;
@@ -259,6 +267,17 @@ export async function withJournaledModemMutation<T>(
 	}
 }
 
+function upgradeBackgroundLease(
+	lease: ModemJournalLease,
+): ReturnType<typeof beginModemMutation> {
+	return lease.tryUpgrade()
+		? { ok: true, lease: { ...lease, release: () => undefined } }
+		: {
+				ok: false,
+				refusal: backgroundModemRefusal(lease.stableKey) ?? "recovery_pending",
+			};
+}
+
 /** Also checked at disruptive dispatch: a background key allows a concurrent Start. */
 export function backgroundModemRefusal(
 	stableKey: string,
@@ -287,7 +306,7 @@ export function backgroundModemRefusal(
  */
 export async function withBackgroundModemLease<T>(
 	stableKey: string | undefined,
-	run: () => Promise<T>,
+	run: (lease: ModemJournalLease) => Promise<T>,
 ): Promise<MutationOutcome<T>> {
 	if (stableKey === undefined || stableKey === "")
 		return refuse("identity_unresolved");
@@ -296,7 +315,7 @@ export async function withBackgroundModemLease<T>(
 	const lease = tryAcquireModemJournalKey(stableKey);
 	if (!lease) return refuse("mutation_in_progress");
 	try {
-		return { ok: true, value: await run() };
+		return { ok: true, value: await run(lease) };
 	} finally {
 		lease.release();
 	}
