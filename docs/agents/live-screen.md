@@ -830,7 +830,8 @@ no control's effect; it set these rules, each pinned by
   left like the Live bar's plus button. The shadcn `Slider` primitive put the
   name on its root and drew no track or fill (its `data-horizontal:` classes
   never match bits-ui's `data-orientation`). A finger moves it by sliding
-  sideways or by a tap; one that scrolls the page over it changes nothing.
+  sideways or by a tap; one that scrolls the page over it changes nothing, and
+  neither does a second finger during a slide.
 - In touch layout a slider thumb keeps its 12 px dot and reaches 44 px through
   its `::after` hit area, the switch mechanism in `app.css`; an info button
   does the same through `data-touch-target="hit-area"`.

@@ -8,7 +8,8 @@
  *   • it reports what somebody does with it, and nothing on its own;
  *   • a finger sets it by tapping or by sliding sideways. One that scrolls the
  *     page, or only stops it rolling, changes nothing: the browser cancels the
- *     first and sends no click after the second.
+ *     first and sends no click after the second. A slide follows the finger that
+ *     began it and no other.
  */
 import { setLocale } from "@ceraui/i18n/svelte";
 import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
@@ -128,13 +129,46 @@ describe("LabeledSlider", () => {
 		await fireEvent.keyDown(screen.getByRole("slider"), { key: "ArrowRight" });
 		expect(onValueChange.mock.calls).toEqual([[3500]]);
 	});
+
+	it.each([
+		[
+			"below its range",
+			1500,
+			["ArrowDown", "ArrowLeft", "Home"],
+			"ArrowUp",
+			2250,
+		],
+		[
+			"above its range",
+			20000,
+			["ArrowUp", "ArrowRight", "End"],
+			"ArrowDown",
+			11750,
+		],
+	])(
+		"never jumps to its end when a key asks a value %s to go further",
+		async (_, value, further, back, next) => {
+			const onValueChange = vi.fn();
+			const onValueCommit = vi.fn();
+			renderSlider({ ...BITRATE, value, onValueChange, onValueCommit });
+			await tick();
+			const thumb = screen.getByRole("slider");
+			for (const key of further) await fireEvent.keyDown(thumb, { key });
+			expect(onValueChange).not.toHaveBeenCalled();
+			expect(onValueCommit).not.toHaveBeenCalled();
+
+			await fireEvent.keyDown(thumb, { key: back });
+			expect(onValueChange.mock.calls).toEqual([[next]]);
+			expect(onValueCommit.mock.calls).toEqual([[next]]);
+		},
+	);
 });
 
 describe("LabeledSlider under a finger", () => {
 	function touchable() {
 		const onValueChange = vi.fn();
 		const onValueCommit = vi.fn();
-		const { container } = renderSlider({
+		const { container, rerender } = renderSlider({
 			min: 0,
 			max: 100,
 			value: 80,
@@ -145,15 +179,21 @@ describe("LabeledSlider under a finger", () => {
 		if (track === null) throw new Error("slider not rendered");
 		// jsdom lays nothing out: a track of 100 px, so the value is x.
 		track.getBoundingClientRect = () => new DOMRect(0, 0, 100, 24);
-		return { onValueChange, onValueCommit, track };
+		return { onValueChange, onValueCommit, rerender, track };
 	}
 
 	const finger = (clientX: number, clientY = 12) => ({
 		button: 0,
 		clientX,
 		clientY,
+		isPrimary: true,
 		pointerId: 7,
 		pointerType: "touch",
+	});
+	const secondFinger = (clientX: number, clientY = 12) => ({
+		...finger(clientX, clientY),
+		isPrimary: false,
+		pointerId: 8,
 	});
 
 	it("keeps its value when the finger scrolls the page", async () => {
@@ -193,6 +233,19 @@ describe("LabeledSlider under a finger", () => {
 
 		expect(onValueChange).toHaveBeenLastCalledWith(30);
 		expect(onValueCommit.mock.calls).toEqual([[30]]);
+		// The arrow keys go on from here.
+		expect(document.activeElement).toBe(screen.getByRole("slider"));
+	});
+
+	it("counts a tapped place from the right in Arabic", async () => {
+		setLocale("ar");
+		const { onValueCommit, track } = touchable();
+
+		await fireEvent.pointerDown(track, finger(30));
+		await fireEvent.pointerUp(track, finger(30));
+		await fireEvent.click(track);
+
+		expect(onValueCommit.mock.calls).toEqual([[70]]);
 	});
 
 	it("follows a finger that slides sideways and commits when it lifts", async () => {
@@ -203,13 +256,52 @@ describe("LabeledSlider under a finger", () => {
 		expect(onValueChange).not.toHaveBeenCalled();
 		await fireEvent.pointerMove(track, finger(45, 14));
 		expect(onValueChange).toHaveBeenLastCalledWith(45);
-		await fireEvent.pointerMove(document, finger(60, 40));
+		// The browser keeps sending a finger's events to where it landed.
+		await fireEvent.pointerMove(track, finger(60, 40));
 		expect(onValueChange).toHaveBeenLastCalledWith(60);
 		expect(onValueCommit).not.toHaveBeenCalled();
+		expect(document.activeElement).toBe(screen.getByRole("slider"));
 
-		await fireEvent.pointerUp(document, finger(60, 40));
+		await fireEvent.pointerUp(track, finger(60, 40));
 		await fireEvent.click(track);
 		expect(onValueCommit.mock.calls).toEqual([[60]]);
+	});
+
+	it.each([
+		["elsewhere on the page", () => document],
+		["on the slider too", (track: HTMLElement) => track],
+	])("follows no second finger that lands %s", async (_, where) => {
+		const { onValueChange, onValueCommit, track } = touchable();
+
+		await fireEvent.pointerDown(track, finger(30));
+		await fireEvent.pointerMove(track, finger(45));
+		const other = where(track);
+		await fireEvent.pointerDown(other, secondFinger(80));
+		await fireEvent.pointerMove(other, secondFinger(95));
+		await fireEvent.pointerUp(other, secondFinger(95));
+		expect(onValueChange).toHaveBeenLastCalledWith(45);
+		expect(onValueCommit).not.toHaveBeenCalled();
+
+		await fireEvent.pointerMove(track, finger(60));
+		await fireEvent.pointerUp(track, finger(60));
+		expect(onValueChange.mock.calls).toEqual([[45], [60]]);
+		expect(onValueCommit.mock.calls).toEqual([[60]]);
+	});
+
+	it("lets go of a finger when it is locked during a slide", async () => {
+		const { onValueChange, onValueCommit, rerender, track } = touchable();
+
+		await fireEvent.pointerDown(track, finger(30));
+		await fireEvent.pointerMove(track, finger(45));
+		onValueChange.mockClear();
+		await rerender({ disabled: true });
+		await fireEvent.pointerMove(track, finger(60));
+		await rerender({ disabled: false });
+		await fireEvent.pointerMove(track, finger(70));
+		await fireEvent.pointerUp(track, finger(70));
+
+		expect(onValueChange).not.toHaveBeenCalled();
+		expect(onValueCommit).not.toHaveBeenCalled();
 	});
 
 	it("ends a slide that the browser takes away", async () => {
@@ -236,6 +328,21 @@ describe("LabeledSlider under a finger", () => {
 			...finger(30),
 			pointerType: "mouse",
 		});
+		expect(onValueCommit.mock.calls).toEqual([[30]]);
+	});
+
+	it("ends a pen stroke that the browser takes away", async () => {
+		const { onValueChange, onValueCommit, track } = touchable();
+
+		await fireEvent.pointerDown(track, { ...finger(30), pointerType: "pen" });
+		await fireEvent.pointerCancel(track, {
+			...finger(0, 0),
+			pointerType: "pen",
+		});
+		await fireEvent.pointerMove(document, finger(90, 300));
+		await fireEvent.pointerUp(document, finger(90, 300));
+
+		expect(onValueChange).toHaveBeenLastCalledWith(30);
 		expect(onValueCommit.mock.calls).toEqual([[30]]);
 	});
 });

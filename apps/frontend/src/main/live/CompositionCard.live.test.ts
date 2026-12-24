@@ -166,6 +166,13 @@ function opacityPart(slot: "slider" | "slider-thumb"): HTMLElement {
 	return part;
 }
 
+/** jsdom lays nothing out: a track of 100 px, so the opacity is x / 100. */
+function opacityTrack(): HTMLElement {
+	const track = opacityPart("slider");
+	track.getBoundingClientRect = () => new DOMRect(0, 0, 100, 10);
+	return track;
+}
+
 function expectOneOpacityWrite(alpha: number): void {
 	expect(setConfig).toHaveBeenCalledTimes(1);
 	const [input] = setConfig.mock.calls[0] ?? [];
@@ -537,5 +544,26 @@ describe("CompositionCard — live layout, opacity and second input", () => {
 		const [input] = setConfig.mock.calls[0] ?? [];
 		expect(input).toEqual({ composition_patch: { layout: "pbp-left-right" } });
 		expect(input).not.toHaveProperty("apply_now");
+	});
+
+	it("streaming: the thumb goes with a finger, and the opacity is sent when it lifts", async () => {
+		setConfig.mockResolvedValue(APPLIED);
+		renderCard(true);
+		const track = opacityTrack();
+		const finger = (clientX: number) => ({
+			clientX,
+			isPrimary: true,
+			pointerId: 7,
+			pointerType: "touch",
+		});
+
+		await fireEvent.pointerDown(track, finger(90));
+		await fireEvent.pointerMove(track, finger(60));
+		const thumb = opacityPart("slider-thumb");
+		expect(Number(thumb.getAttribute("aria-valuenow"))).toBeCloseTo(0.6);
+		expect(setConfig).not.toHaveBeenCalled();
+
+		await fireEvent.pointerUp(track, finger(60));
+		expectOneOpacityWrite(0.6);
 	});
 });

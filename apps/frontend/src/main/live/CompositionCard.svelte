@@ -440,7 +440,7 @@ function endAdjustment(): void {
 						onValueChange={previewAlpha}
 						onValueCommit={commitAlpha}
 						step={ALPHA_STEP}
-						value={alpha}
+						value={draggedAlpha ?? alpha}
 					/>
 				</div>
 

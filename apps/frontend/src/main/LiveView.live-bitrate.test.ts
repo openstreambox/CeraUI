@@ -120,4 +120,21 @@ describe("LiveView — the bitrate limit of a running stream", () => {
 		expect(inline.getByText("4 Mbps")).toBeTruthy();
 		expect(sent()).toEqual([]);
 	});
+
+	it.each([
+		["lower a limit below the slider", 1500, "ArrowDown", "Home", "1.5 Mbps"],
+		["raise a limit above the slider", 20000, "ArrowUp", "End", "20 Mbps"],
+	])(
+		"sends nothing when the keys %s",
+		async (_, limit, key, toTheEnd, shown) => {
+			live(limit, { wide: true });
+			const inline = await control();
+			const thumb = inline.getByRole("slider");
+			await fireEvent.keyDown(thumb, { key });
+			await fireEvent.keyDown(thumb, { key: toTheEnd });
+			await tick();
+			expect(sent()).toEqual([]);
+			expect(inline.getByText(shown)).toBeTruthy();
+		},
+	);
 });
