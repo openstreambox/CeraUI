@@ -159,6 +159,22 @@ const confirmTarget = $derived(
 	phase.kind === 'confirm' || phase.kind === 'confirm-only-link' ? phase.target : undefined,
 );
 const streaming = $derived(phase.kind === 'confirm' && phase.streaming);
+
+// The only-link question opens with its button exactly over the one that was just
+// tapped, so the second tap of a double tap would answer it. It takes taps only
+// after this long.
+const ONLY_LINK_ARM_MS = 500;
+let onlyLinkArmed = $state(false);
+$effect(() => {
+	if (!onlyLink) return;
+	const timer = setTimeout(() => {
+		onlyLinkArmed = true;
+	}, ONLY_LINK_ARM_MS);
+	return () => {
+		clearTimeout(timer);
+		onlyLinkArmed = false;
+	};
+});
 </script>
 
 {#if line}
@@ -195,6 +211,7 @@ const streaming = $derived(phase.kind === 'confirm' && phase.streaming);
 	icon={onlyLink ? TriangleAlert : RotateCcw}
 	destructive={onlyLink}
 	primaryLabel={onlyLink ? m['network.restart.onlyLink.primary']() : m['network.restart.confirm.primary']()}
+	primaryDisabled={onlyLink && !onlyLinkArmed}
 	onPrimary={() => void flow.confirm()}
 	onSecondary={() => flow.cancel()}
 >
