@@ -1,4 +1,7 @@
 {
+	"live.preview.audioChecking": "オーディオを確認しています…",
+	"live.source.audioAutoCaptureUnavailable": "「自動」ではこの入力のオーディオを開けませんでした",
+	"live.source.audioAutoCaptureUnavailableHint": "保存済みのミックスからは引き続きオーディオを出せます。下から別のオーディオソースを選んでください。",
 	"network.view.remotePrivacy": "リモートのネットワーク状態には匿名の名前を使用します。ネットワーク設定は端末で管理してください。",
 	"network.esim.reportHelp": "モデムから報告された SIM ステータス。構成された eUICC を管理するには、以下の eSIM プロファイルを開いてください。",
 	"network.esim.errors.device_decommissioned": "このモデムは廃止されました。回復状態を確認します。",

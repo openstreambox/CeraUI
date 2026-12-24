@@ -1,4 +1,7 @@
 {
+	"live.preview.audioChecking": "오디오 확인 중…",
+	"live.source.audioAutoCaptureUnavailable": "'자동'이 이 입력의 오디오를 열지 못했습니다",
+	"live.source.audioAutoCaptureUnavailableHint": "저장된 믹스는 계속 오디오를 제공할 수 있습니다. 아래에서 다른 오디오 소스를 선택하세요.",
 	"network.view.remotePrivacy": "원격 네트워크 상태에는 익명 이름을 사용합니다. 네트워크 설정은 기기에서 관리하세요.",
 	"network.esim.reportHelp": "모뎀이 보고한 SIM 상태. 구성된 eUICC를 관리하려면 아래 eSIM 프로필을 여세요.",
 	"network.esim.errors.device_decommissioned": "이 모뎀은 폐기되었습니다. 복구 상태를 검토합니다.",
