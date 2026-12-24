@@ -65,12 +65,16 @@ const advice = $derived(ready || decision.state === 'blocked' ? notes.map((note)
 		: fixActions[note.fix],
 })) : []);
 const items = $derived([...blockers, ...advice]);
+// Several read as a short count. Beside two buttons a phone would break it into
+// three lines, so there the buttons wrap first. Their shrink factor is that large
+// because a line of text breaks when it lacks even a fraction of a pixel.
+const counted = $derived(items.length > 1);
 // One note keeps to two lines, so advice never grows the bar; a blocker wraps.
 const single = $derived(ready && items.length === 1);
 // A single note that does not fit those two lines.
 let cut = $state(false);
 // A line that was cut needs the list too: it shows the note whole, with its fix.
-const multiple = $derived(items.length > 1 || (items.length > 0 && cut));
+const multiple = $derived(counted || (items.length > 0 && cut));
 const firstFix = $derived(cut ? undefined : (ready ? advice : blockers).find((item) => item.action));
 const summary = $derived.by(() => {
 	switch (decision.state) {
@@ -215,7 +219,7 @@ function handleKeydown(event: KeyboardEvent) {
 		{/snippet}
 		<div class="flex min-h-11 min-w-0 items-center gap-2 sm:min-h-0 sm:flex-1">
 			<span aria-hidden="true" class="size-2 shrink-0 rounded-full {decision.state === 'blocked' ? 'bg-destructive' : ready && advice.length > 0 ? 'bg-status-warning' : ready ? 'bg-status-success' : 'bg-muted-foreground'}"></span>
-			<p id={statusId} tabindex="-1" bind:this={status} class="{single ? 'line-clamp-2' : ''} min-w-0 flex-1 break-words text-sm leading-4 focus-visible:underline">
+			<p id={statusId} tabindex="-1" bind:this={status} class="{single ? 'line-clamp-2' : ''} min-w-0 {counted ? 'flex-auto' : 'flex-1'} break-words text-sm leading-4 focus-visible:underline">
 				{summary}
 			</p>
 			<span role="status" class="sr-only">
@@ -224,7 +228,7 @@ function handleKeydown(event: KeyboardEvent) {
 			{#if firstFix?.action}
 				<span class="sr-only" id={primaryReasonId}>{firstFix.reason}</span>
 				{#key firstFix.id}
-					{@render fixButton(firstFix.id, multiple ? primaryReasonId : statusId, firstFix.action, 'max-w-[44%]')}
+					{@render fixButton(firstFix.id, multiple ? primaryReasonId : statusId, firstFix.action, counted ? 'max-w-[44%] min-w-min shrink-[9999]' : 'max-w-[44%]')}
 				{/key}
 			{/if}
 			{#if multiple}
@@ -233,7 +237,7 @@ function handleKeydown(event: KeyboardEvent) {
 					aria-describedby={statusId}
 					aria-expanded={open}
 					aria-controls={open ? panelId : undefined}
-					class="h-auto min-h-11 min-w-11 max-w-[34%] shrink-0 whitespace-normal"
+					class="h-auto min-h-11 max-w-[34%] whitespace-normal {counted ? 'min-w-min shrink-[9999]' : 'min-w-11 shrink-0'}"
 					data-preflight-review
 					variant="ghost"
 					size="sm"

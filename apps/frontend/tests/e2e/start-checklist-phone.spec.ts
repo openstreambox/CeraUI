@@ -86,6 +86,10 @@ test.describe("A blocked Start lists what to fix", () => {
 		expect(box?.x ?? -1).toBeGreaterThanOrEqual(0);
 		expect((box?.x ?? 0) + (box?.width ?? 0)).toBeLessThanOrEqual(390);
 		expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+		// On a narrower phone the two buttons wrap before the count beside them does.
+		await page.setViewportSize({ width: 360, height: 780 });
+		const count = await bar.getByText("2 things to fix", { exact: true }).first().boundingBox();
+		expect(count?.height ?? 99).toBeLessThanOrEqual(20);
 	});
 
 	test("@mobile-only the blocker list scrolls both ways without refreshing Live", async ({ page, browserName }) => {

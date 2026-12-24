@@ -1104,9 +1104,10 @@ describe("StreamSetupChain — Start preflight", () => {
 				description: "Things to check: 3",
 			}),
 		);
-		// Beside two buttons on a phone the count needs a third line in German.
+		// The count is never cut, and the buttons beside it wrap before it does.
 		const [line] = ui.getAllByText("Things to check: 3");
 		expect(line?.className).not.toContain("line-clamp");
+		expect(line?.className).toContain("flex-auto");
 		const list = within(ui.getByRole("list", { name: "Before you go live" }));
 		const rows = list.getAllByRole("listitem");
 		for (const [index, text] of [
