@@ -94,6 +94,7 @@ import { tick } from 'svelte';
 import Badge from '$lib/components/custom/Badge.svelte';
 import BondToggle from '$lib/components/custom/BondToggle.svelte';
 import NoSimBadge from '$lib/components/custom/NoSimBadge.svelte';
+import { closeOnBack } from '$lib/components/dialogs/close-on-back.svelte';
 import * as AlertDialog from '$lib/components/ui/alert-dialog';
 import { Button } from '$lib/components/ui/button';
 import { isolatedDongleLabel } from '$lib/helpers/link-names';
@@ -477,6 +478,13 @@ let confirmOpen = $state(false);
 // Read from the list every time: the block may be settled elsewhere, or change state,
 // while the confirmation is open.
 const confirmBlock = $derived(confirming && recovery?.blockFor(confirming.stableKey));
+const confirmShown = $derived(
+	confirming !== undefined &&
+		confirmBlock !== undefined &&
+		confirmOpen &&
+		offeredActions(confirmBlock).includes(confirming.action),
+);
+closeOnBack(() => confirmShown, () => (confirmOpen = false));
 
 function noticeEl(stableKey: string): HTMLElement | undefined {
 	return [...(sectionEl?.querySelectorAll<HTMLElement>('[data-testid="mutation-block"]') ?? [])].find(
@@ -1200,10 +1208,7 @@ async function openAdminUi(rowId: string): Promise<void> {
 	{const gone = $derived(action === 'gone')}
 	<!-- Closes on the press (the wait shows in the notice), and by itself when its block is
 	     resolved elsewhere. It names the block by key, so the modem may leave its row. -->
-	<AlertDialog.Root
-		open={confirmOpen && confirmBlock !== undefined && offeredActions(confirmBlock).includes(action)}
-		onOpenChange={(open) => (confirmOpen = open)}
-	>
+	<AlertDialog.Root open={confirmShown} onOpenChange={(open) => (confirmOpen = open)}>
 		<AlertDialog.Content
 			class="max-h-[85svh] overflow-y-auto"
 			data-testid="mutation-block-confirm"

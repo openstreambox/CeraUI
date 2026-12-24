@@ -1,9 +1,16 @@
 // @vitest-environment jsdom
 import InfoIcon from "@lucide/svelte/icons/info";
-import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
+import {
+	cleanup,
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+} from "@testing-library/svelte";
 import { createRawSnippet } from "svelte";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { installBackGesture } from "../../../tests/helpers/back-gesture";
 import { en } from "../../../tests/helpers/catalog";
 import {
 	installMediaQueries,
@@ -27,6 +34,7 @@ function viewport(desktop: boolean): void {
 
 afterEach(() => {
 	cleanup();
+	vi.unstubAllGlobals();
 	media?.restore();
 	media = undefined;
 });
@@ -286,4 +294,38 @@ describe("AppDialog: header aside", () => {
 			);
 		},
 	);
+});
+
+describe("AppDialog: Android's back gesture", () => {
+	it.each([
+		{ desktop: false, surface: "sheet" },
+		{ desktop: true, surface: "dialog" },
+	])(
+		"closes the open $surface instead of leaving the tab",
+		async ({ desktop }) => {
+			viewport(desktop);
+			const gesture = installBackGesture();
+			const { rerender } = render(AppDialog, {
+				props: { open: false, title: "Settings entry", children: body },
+			});
+			expect(gesture.back()).toBe("left");
+
+			await rerender({ open: true });
+			expect(screen.getByRole("dialog")).toBeDefined();
+			expect(gesture.back()).toBe("closed");
+			await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+			expect(gesture.back()).toBe("left");
+		},
+	);
+
+	it("is free again once the dialog was closed another way", async () => {
+		viewport(false);
+		const gesture = installBackGesture();
+		render(AppDialog, {
+			props: { open: true, title: "Settings entry", children: body },
+		});
+		await fireEvent.click(screen.getByTestId("app-dialog-close"));
+		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+		expect(gesture.back()).toBe("left");
+	});
 });

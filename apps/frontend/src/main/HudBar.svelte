@@ -22,6 +22,7 @@ import BufferingIndicator from '$lib/components/custom/BufferingIndicator.svelte
 import CarryingStatus from '$lib/components/custom/CarryingStatus.svelte';
 import LinkBadge from '$lib/components/custom/LinkBadge.svelte';
 import LinkIndicator from '$lib/components/custom/LinkIndicator.svelte';
+import { closeOnBack } from '$lib/components/dialogs/close-on-back.svelte';
 import * as Popover from '$lib/components/ui/popover';
 import * as Sheet from '$lib/components/ui/sheet';
 import { getStalenessState, type StalenessState } from '$lib/helpers/staleness';
@@ -60,6 +61,7 @@ let { class: className }: { class?: string } = $props();
 const detailsDescriptionId = $props.id();
 
 let open = $state(false);
+closeOnBack(() => open, () => (open = false));
 
 // When the ages in the open sheet were read: they grow without any message.
 let agesAt = $state(0);

@@ -23,6 +23,7 @@ import {
 	projectIngestLinks,
 } from "$lib/components/custom/ingest-link-view";
 import { createLinkNameProjection } from "$lib/helpers/link-names";
+import { installBackGesture } from "../../tests/helpers/back-gesture";
 import { en } from "../../tests/helpers/catalog";
 import CompactRate from "./CompactRate.svelte";
 import LiveGlance from "./LiveGlance.svelte";
@@ -424,6 +425,7 @@ describe("PhoneBitrateControl", () => {
 	});
 
 	it("the phone value button opens the same adjuster in a sheet", async () => {
+		const gesture = installBackGesture();
 		const onStep = vi.fn();
 		render(PhoneBitrateControl, {
 			props: {
@@ -449,5 +451,8 @@ describe("PhoneBitrateControl", () => {
 			within(sheet).getByRole("button", { name: /^\+250 / }),
 		);
 		await waitFor(() => expect(onStep).toHaveBeenCalledWith(250));
+		// Android's back gesture closes it; the Live tab stays.
+		expect(gesture.back()).toBe("closed");
+		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 	});
 });

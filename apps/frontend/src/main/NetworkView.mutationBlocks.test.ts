@@ -81,6 +81,7 @@ import {
 import { noteSessionRestored } from "$lib/rpc/session-epoch.svelte";
 import { initSubscriptions, resetState } from "$lib/rpc/subscriptions.svelte";
 import { requestMutationBlockReveal } from "$lib/stores/mutation-block-reveal";
+import { installBackGesture } from "../tests/helpers/back-gesture";
 import { MutationBlockDevice } from "../tests/helpers/mutation-block-device";
 
 import NetworkView from "./NetworkView.svelte";
@@ -246,6 +247,7 @@ beforeEach(() => {
 afterEach(() => {
 	cleanup();
 	vi.useRealTimers();
+	vi.unstubAllGlobals();
 });
 
 describe("the dead end", () => {
@@ -533,6 +535,23 @@ describe("Keep current settings", () => {
 			rebaseline: 0,
 		});
 		expect(notice(DONGLE_KEY)?.dataset.blockState).toBe("failed");
+	});
+
+	it("Android's back gesture cancels the question instead of leaving the tab", async () => {
+		const gesture = installBackGesture();
+		device.set(DONGLE_KEY, { matches: false });
+		await open();
+		await press(DONGLE_KEY, "keep");
+		expect(dialog()).not.toBeNull();
+
+		expect(gesture.back()).toBe("closed");
+		await vi.waitFor(() => expect(dialog()).toBeNull());
+		expect(rpcCounts()).toEqual({
+			acknowledge: 0,
+			decommission: 0,
+			rebaseline: 0,
+		});
+		expect(gesture.back()).toBe("left");
 	});
 
 	it("accepts the settings the modem has now", async () => {

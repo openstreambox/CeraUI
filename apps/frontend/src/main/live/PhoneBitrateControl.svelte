@@ -13,6 +13,7 @@ import { Gauge } from '@lucide/svelte';
 import { tick } from 'svelte';
 
 import { LazyDialogFallback, lazyDialog } from '$lib/components/dialogs';
+import { closeOnBack } from '$lib/components/dialogs/close-on-back.svelte';
 import { Button } from '$lib/components/ui/button';
 import * as Sheet from '$lib/components/ui/sheet';
 
@@ -51,6 +52,7 @@ function limitTarget() {
 $effect(() => {
 	if (sheetOpen) limitSheet.request();
 });
+closeOnBack(() => sheetOpen, () => (sheetOpen = false));
 
 $effect(() => {
 	if (!query) return;

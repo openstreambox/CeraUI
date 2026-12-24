@@ -23,6 +23,7 @@
 import { fireEvent, render, waitFor } from "@testing-library/svelte";
 import { describe, expect, it, vi } from "vitest";
 
+import { installBackGesture } from "../../../tests/helpers/back-gesture";
 import SimpleAlertDialog from "./simple-alert-dialog.svelte";
 
 /** Deferred promise so a test can hold a confirm "in-flight" deterministically. */
@@ -141,5 +142,23 @@ describe("SimpleAlertDialog — async confirm loading (Task 29)", () => {
 			expect(queryByRole("button", { name: "Confirm" })).toBeNull(),
 		);
 		expect(onconfirm).toHaveBeenCalledTimes(1);
+	});
+});
+
+describe("SimpleAlertDialog: Android's back gesture", () => {
+	it("answers the question with no, before anything below it closes", async () => {
+		const gesture = installBackGesture();
+		try {
+			const onconfirm = vi.fn();
+			const { queryByRole } = render(SimpleAlertDialog, {
+				props: { open: true, confirmButtonText: "Confirm", onconfirm },
+			});
+			expect(gesture.back()).toBe("closed");
+			await waitFor(() => expect(queryByRole("alertdialog")).toBeNull());
+			expect(onconfirm).not.toHaveBeenCalled();
+			expect(gesture.back()).toBe("left");
+		} finally {
+			vi.unstubAllGlobals();
+		}
 	});
 });

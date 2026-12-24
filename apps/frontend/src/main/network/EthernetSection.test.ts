@@ -17,6 +17,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { rpc } from "$lib/rpc/client";
 
+import { installBackGesture } from "../../tests/helpers/back-gesture";
 import EthernetSection from "./EthernetSection.svelte";
 
 vi.mock("$lib/rpc/client", () => ({
@@ -52,6 +53,7 @@ function renderSection(
 afterEach(() => {
 	document.documentElement.removeAttribute("data-layout-mode");
 	vi.clearAllMocks();
+	vi.unstubAllGlobals();
 });
 
 describe("EthernetSection — T20 single-line rows + touch targets", () => {
@@ -95,5 +97,19 @@ describe("EthernetSection — T20 single-line rows + touch targets", () => {
 		await waitFor(() => expect(screen.getByRole("alertdialog")).toBeTruthy());
 		// And NO configure RPC has been dispatched while the confirm is pending.
 		expect(configure).not.toHaveBeenCalled();
+	});
+
+	it("Android's back gesture answers the confirm with no", async () => {
+		const gesture = installBackGesture();
+		const { getByTestId } = renderSection();
+		const sw = getByTestId("bond-toggle-eth0");
+		await fireEvent.click(sw);
+		await waitFor(() => expect(screen.getByRole("alertdialog")).toBeTruthy());
+
+		expect(gesture.back()).toBe("closed");
+		await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+		expect(sw.getAttribute("aria-checked")).toBe("true");
+		expect(configure).not.toHaveBeenCalled();
+		expect(gesture.back()).toBe("left");
 	});
 });
