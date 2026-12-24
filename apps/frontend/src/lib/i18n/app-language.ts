@@ -9,6 +9,7 @@
 import { initLocale, LOCALES, m, switchLocale } from "@ceraui/i18n/svelte";
 import { toast } from "svelte-sonner";
 
+import { deviceAnswers } from "$lib/helpers/device-answers";
 import { getLocale, setLocale } from "$lib/stores/locale.svelte";
 
 import { reloadOnceAfterFetchFailure } from "./reload-once";
@@ -64,17 +65,4 @@ export async function chooseLanguage(code: string): Promise<void> {
 function remember(code: string): void {
 	const locale = LOCALES.find((entry) => entry.code === code);
 	if (locale) setLocale(locale);
-}
-
-async function deviceAnswers(): Promise<boolean> {
-	try {
-		// The query keeps the service worker from answering out of its own cache.
-		const { ok } = await fetch("/?reachable", {
-			cache: "no-store",
-			signal: AbortSignal.timeout(5000),
-		});
-		return ok;
-	} catch {
-		return false;
-	}
 }

@@ -160,6 +160,10 @@ remains in the offline precache, so this split primarily reduces startup JS.
 The animation library (`gsap`) has a `vendor-motion` chunk for the same reason:
 the bond animation in the HUD loads it when a stream runs.
 
+Live is part of the first download. Network and Settings are files of their own
+(`src/main/navigation/lazy-views.ts`), fetched when the first status has arrived.
+A static import of either view from shared code puts it back into the start.
+
 ### Other Commands
 
 The separately hosted Encoder/Audio/Server bundles are built with

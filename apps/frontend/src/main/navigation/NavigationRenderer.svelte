@@ -13,26 +13,30 @@ import {
 } from '$lib/stores/navigation.svelte';
 import { einkGatedFade as fade, einkGatedFly as fly } from '$lib/transitions';
 import PhoneHomeView from '../PhoneHomeView.svelte';
+import LazyView from './LazyView.svelte';
+import { fetchOtherViews } from './lazy-views';
 
 // Navigation transition configuration
 const TRANSITION_DURATION = 300;
 const _LOADING_DELAY = 150;
 
 // Svelte 5: Use $derived for current component (no side effects)
-const CurrentComponent = $derived.by(() => {
-	const tab = getCurrentNavigation();
-	if (tab) {
-		return Object.values(tab)[0]?.component;
-	}
-	return undefined;
-});
+const destination = $derived(Object.values(getCurrentNavigation() ?? {})[0]);
+const CurrentComponent = $derived(destination?.component);
 
 // Derived, not an `$effect` mirror. The effect this replaced only ever assigned
 // `true` and nothing anywhere cleared it, so the gate was already exactly "a
-// component resolved" — one render behind, for a slot that could not change.
-const showContent = $derived(CurrentComponent !== undefined);
+// destination resolved" — one render behind, for a slot that could not change.
+const showContent = $derived(CurrentComponent !== undefined || destination?.view !== undefined);
 
 const destinationKey = $derived(Object.keys(getCurrentNavigation())[0]);
+
+// Not before the first status: until then the downloads would compete with it.
+// Derived, so that a failed download is not repeated with every status after it.
+const hasStatus = $derived(Boolean(getStatus()));
+$effect(() => {
+	if (hasStatus) fetchOtherViews();
+});
 
 // Setup hash navigation
 $effect(() => {
@@ -114,7 +118,7 @@ const transitionParams = $derived.by(() => {
 	{:else}
 		<!-- Content with smooth transitions -->
 		<div class="relative min-h-[400px]">
-			{#if CurrentComponent && showContent}
+			{#if showContent}
 				<div
 					data-testid="destination-content"
 					data-destination={destinationKey}
@@ -128,7 +132,7 @@ const transitionParams = $derived.by(() => {
 						easing: cubicInOut,
 					}}
 				>
-					{#if destinationKey === 'live' && getStatus()?.phone_box}<PhoneHomeView />{:else}<CurrentComponent />{/if}
+					{#if destinationKey === 'live' && getStatus()?.phone_box}<PhoneHomeView />{:else if destination?.view}<LazyView view={destination.view} />{:else}<CurrentComponent />{/if}
 				</div>
 			{/if}
 		</div>

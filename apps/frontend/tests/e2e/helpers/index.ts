@@ -136,6 +136,8 @@ export async function navigateTo(page: Page, destination: Destination): Promise<
  * mounted. A one-shot read
  * (`locator.count()`, `page.evaluate`) taken on the nav signal alone therefore
  * races the view — auto-waiting assertions hid it, non-waiting reads did not.
+ * Network and Settings are files of their own, so the destination can also be
+ * there while its view is still loading: wait for something other than that.
  */
 export async function settleDestination(
 	page: Page,
@@ -145,7 +147,11 @@ export async function settleDestination(
 		destination === undefined
 			? '[data-testid="destination-content"]'
 			: `[data-testid="destination-content"][data-destination="${destination}"]`;
-	await page.locator(selector).waitFor({ state: 'attached', timeout: 30_000 });
+	const view = ':not([data-testid="view-loading"], [data-testid="view-failed"])';
+	await page
+		.locator(`${selector} > ${view}`)
+		.first()
+		.waitFor({ state: 'attached', timeout: 30_000 });
 }
 
 /**

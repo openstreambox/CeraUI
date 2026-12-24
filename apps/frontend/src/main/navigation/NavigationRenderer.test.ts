@@ -16,7 +16,10 @@
  * not a bug fix.
  */
 import { render, screen, waitFor } from "@testing-library/svelte";
+import { tick } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { lazyDialog } from "$lib/components/dialogs/lazy-dialog.svelte";
+import { ingestPulledStatus, resetState } from "$lib/rpc/subscriptions.svelte";
 import {
 	publishNavigation,
 	resetNavigationFeed,
@@ -26,6 +29,12 @@ import NavigationRenderer from "./NavigationRenderer.svelte";
 const nav = vi.hoisted(() => ({
 	transitioning: false,
 	error: null as string | null,
+}));
+
+const lazy = vi.hoisted(() => ({ fetchOtherViews: vi.fn() }));
+vi.mock("./lazy-views", async (importOriginal) => ({
+	...(await importOriginal<typeof import("./lazy-views")>()),
+	...lazy,
 }));
 
 const hashHandlers = vi.hoisted(() => ({
@@ -71,11 +80,15 @@ vi.mock("$lib/stores/navigation.svelte", async () => {
 });
 
 const Stub = await import("../../tests/fixtures/Noop.svelte");
+const DevicesStub = await import(
+	"../../tests/fixtures/DevicesSubpageStub.svelte"
+);
 
 const content = () => screen.queryByTestId("destination-content");
 
 beforeEach(() => {
 	resetNavigationFeed();
+	resetState();
 	nav.transitioning = false;
 	nav.error = null;
 	hashHandlers.added.length = 0;
@@ -124,6 +137,37 @@ describe("NavigationRenderer — what it renders", () => {
 			expect(screen.queryByText("Navigation exploded")).not.toBeNull(),
 		);
 		expect(content()).toBeNull();
+	});
+});
+
+describe("NavigationRenderer — destinations in files of their own", () => {
+	it("renders a destination that has to be fetched", async () => {
+		const view = lazyDialog(() => Promise.resolve(DevicesStub));
+		publishNavigation({ network: { view } });
+
+		render(NavigationRenderer);
+
+		expect(content()?.getAttribute("data-destination")).toBe("network");
+		await waitFor(() =>
+			expect(
+				content()?.contains(screen.queryByTestId("devices-subpage-stub")),
+			).toBe(true),
+		);
+	});
+
+	it("fetches the other destinations with the first status, not before", async () => {
+		publishNavigation({ live: { component: Stub.default } });
+		render(NavigationRenderer);
+		await tick();
+		expect(lazy.fetchOtherViews).not.toHaveBeenCalled();
+
+		ingestPulledStatus({ is_streaming: false });
+		await waitFor(() => expect(lazy.fetchOtherViews).toHaveBeenCalled());
+
+		// A failed download is asked for again by its view, not by every status.
+		ingestPulledStatus({ is_streaming: true });
+		await tick();
+		expect(lazy.fetchOtherViews).toHaveBeenCalledOnce();
 	});
 });
 
