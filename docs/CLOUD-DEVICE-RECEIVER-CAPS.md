@@ -3,7 +3,7 @@
 **Status: [GREENFIELD] — not yet implemented. This document specifies the future contract.**
 
 Cross-refs:
-- [`docs/RECEIVER-RECONCILIATION.md`](../../docs/RECEIVER-RECONCILIATION.md) — canonical reconciliation decision record
+- [`docs/RECEIVER_MODEL.md`](RECEIVER_MODEL.md) — receiver model in this repository
 - [`srtla/docs/GAIN-HUNT-PROTOCOL.md`](../../srtla/docs/GAIN-HUNT-PROTOCOL.md) — gain-hunt evidence gate
 - [`ceralive-platform/apps/api/lib/receiver/capabilities.ts`](../../ceralive-platform/apps/api/lib/receiver/capabilities.ts) — platform-side `computeReceiverCapabilities`
 - [`CeraUI/apps/backend/src/modules/remote-control/channel.ts`](../apps/backend/src/modules/remote-control/channel.ts) — device-side control channel

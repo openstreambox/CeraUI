@@ -27,17 +27,20 @@ The token is:
 CERAUI_BACKEND_PORT = 80
 ```
 
-The CeraUI backend production HTTP port is **80**. This is the first entry in the production port list in `apps/backend/src/rpc/server.ts`:
+The CeraUI backend production fallback list still starts at **80** in `apps/backend/src/rpc/server.ts`. A current image sets `PORT=18080` and denies binds on 80, 81 and 8080 (`image-building-pipeline` `mkosi/runtime/button-ingress/50-button-ingress.conf`), so the packaged backend listens on **18080**. The public page stays on ports 80 and 443 through the button ingress.
 
 ```typescript
 // apps/backend/src/rpc/server.ts
 const ports: number[] =
     process.env.NODE_ENV === "development"
         ? [3002, 8080, 8081]
-        : [80, 8080, 81];   // ← 80 is the production primary
+        : [80, 8080, 81];
+if (process.env.PORT) {
+    ports.unshift(Number.parseInt(process.env.PORT, 10));
+}
 ```
 
-The kiosk URL is therefore:
+The kiosk browser still opens the public front door:
 
 ```
 http://127.0.0.1:80/?mode=touch&display=<profile>&kiosk_token=<token>

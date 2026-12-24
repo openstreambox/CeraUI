@@ -5,7 +5,7 @@
 This register is the single, machine-checkable ledger of technical debt that the
 CeraUI source-experience overhaul **introduces or touches**. It extends the proven
 deferred-work ledger pattern from
-[`image-building-pipeline/v2/docs/DEFERRED.md`](../../image-building-pipeline/v2/docs/DEFERRED.md)
+[`image-building-pipeline/docs/DEFERRED.md`](../../image-building-pipeline/docs/DEFERRED.md)
 (what / why / where / unblock) and is validated in CI by
 [`scripts/check-tech-debt.mjs`](../scripts/check-tech-debt.mjs).
 
@@ -926,7 +926,7 @@ block — which is every row, since a setting is knowable before a byte is count
 | [`scripts/check-tech-debt.mjs`](../scripts/check-tech-debt.mjs) | The CI validator that enforces this register |
 | [`docs/CONVENTIONS.md`](CONVENTIONS.md) | CeraUI doc + debt-register convention |
 | [root `docs/CONVENTIONS.md`](../../docs/CONVENTIONS.md) | `[EXISTS]` / `[PARTIAL]` / `[GREENFIELD]` status labels |
-| [`image-building-pipeline/v2/docs/DEFERRED.md`](../../image-building-pipeline/v2/docs/DEFERRED.md) | The deferred-work ledger pattern this register extends |
+| [`image-building-pipeline/docs/DEFERRED.md`](../../image-building-pipeline/docs/DEFERRED.md) | The deferred-work ledger pattern this register extends |
 
 ### Bundle footprint acceptance — 2026-11-10
 

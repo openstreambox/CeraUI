@@ -762,7 +762,7 @@ Start `release_notes` with the summary, not the version title GitHub already sho
 
 | Document | Description |
 |----------|-------------|
-| [LIVE_DEVELOPMENT.md](../LIVE_DEVELOPMENT.md) | Local dev, deploy to device, image build, debugging |
+| [frontend README](apps/frontend/README.md) | Local dev servers and frontend commands |
 | [ARCHITECTURE.md](docs/ARCHITECTURE.md) | System overview and data flow diagrams |
 | [BUILD_PIPELINE.md](docs/BUILD_PIPELINE.md) | Build system and CI/CD |
 | [APT_VERSION_CONTROL.md](docs/APT_VERSION_CONTROL.md) | Debian package versioning |

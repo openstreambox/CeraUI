@@ -296,7 +296,7 @@ the post-boot reconciler from the device image.
 **sysext refresh protocol**
 
 The add-on manager must follow the protocol from
-`image-building-pipeline/v2/docs/addon-sysext-refresh.md`:
+`image-building-pipeline/docs/addon-sysext-refresh.md`:
 - **Update:** `systemd-sysext refresh` → `systemctl restart <addon>.service`
 - **Disable:** `systemctl stop <addon>.service` → `systemd-sysext refresh`
 

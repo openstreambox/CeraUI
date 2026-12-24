@@ -268,7 +268,7 @@ Any change that touches the DC-1/DC-2/DC-3/DC-4 interface boundary must update b
 | Token path changes | `KIOSK_TOKEN_CONTRACT.md` + backend token handler + image `kiosk.service` |
 | Display profile values change | `display-profile.svelte.ts` (`DISPLAY_PROFILES`) + `KIOSK_TOKEN_CONTRACT.md` + image unit `DISPLAY_PROFILE` env |
 | State machine transitions change | `KIOSK_STATE_MACHINE.md` + backend kiosk RPC + frontend kiosk dialog |
-| Chromium flags change | `image-building-pipeline/v2/docs/kiosk-display.md` + this doc |
+| Chromium flags change | `image-building-pipeline/docs/kiosk-display.md` + this doc |
 
 ---
 
@@ -279,5 +279,5 @@ Any change that touches the DC-1/DC-2/DC-3/DC-4 interface boundary must update b
 | [`KIOSK_STATE_MACHINE.md`](KIOSK_STATE_MACHINE.md) | DC-2: full 5-state machine spec (Tasks 23 + 25) |
 | [`KIOSK_TOKEN_CONTRACT.md`](KIOSK_TOKEN_CONTRACT.md) | DC-3: loopback token spec (Tasks 24 + 26) |
 | [`TOUCHSCREEN.md`](TOUCHSCREEN.md) | Touch/kiosk CSS layout, OSK inset, `?mode=touch` |
-| [`image-building-pipeline/v2/docs/kiosk-display.md`](../../image-building-pipeline/v2/docs/kiosk-display.md) | Image-side chassis: units, packages, OOM, wvkbd build |
+| [`image-building-pipeline/docs/kiosk-display.md`](../../image-building-pipeline/docs/kiosk-display.md) | Image-side chassis: units, packages, OOM, wvkbd build |
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | Full CeraUI system data flow |
