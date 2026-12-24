@@ -13,7 +13,10 @@
  */
 
 import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
+import { toast } from "svelte-sonner";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { resetSSHPasword } from "$lib/helpers/SystemHelper";
 
 import {
 	publishSsh,
@@ -66,6 +69,7 @@ beforeAll(() => {
 beforeEach(() => {
 	copyToClipboard.mockReset();
 	copyToClipboard.mockResolvedValue(true);
+	vi.mocked(toast.success).mockClear();
 	saved.password = "made-up-password";
 	resetSshFeed();
 });
@@ -97,6 +101,17 @@ describe("the account holds the saved password", () => {
 
 		await fireEvent.click(copyButton());
 		expect(copyToClipboard).toHaveBeenCalledTimes(1);
+	});
+
+	it("says after Reset that a new password is saved, not that it was copied", async () => {
+		vi.mocked(resetSSHPasword).mockResolvedValue("new-made-up-password");
+		await open(false);
+
+		await fireEvent.click(screen.getByRole("button", { name: "Reset" }));
+
+		await waitFor(() => expect(toast.success).toHaveBeenCalledTimes(1));
+		expect(toast.success).toHaveBeenCalledWith("Saved");
+		expect(copyToClipboard).not.toHaveBeenCalled();
 	});
 
 	it("treats a device that could not tell as usual", async () => {

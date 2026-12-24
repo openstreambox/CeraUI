@@ -118,7 +118,8 @@ async function resetPassword() {
 			toast.error(m["osActions.sshResetFailed"]());
 			return;
 		}
-		toast.success(m["advanced.passwordCopied"]());
+		// The new password shows in the field above; nothing was copied.
+		toast.success(m["notifications.saved"]());
 	} catch (error) {
 		console.error('Failed to reset SSH password:', error);
 		toast.error(m["osActions.sshResetFailed"]());
