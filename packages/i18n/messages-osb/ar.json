@@ -1,7 +1,7 @@
 {
 	"live.preview.audioChecking": "جارٍ التحقق من الصوت…",
 	"live.source.audioAutoCaptureUnavailable": "تعذّر على «تلقائي» فتح صوت هذا المدخل",
-	"live.source.audioAutoCaptureUnavailableHint": "لا يزال بإمكان المزج المحفوظ توفير الصوت. اختر مصدر صوت آخر أدناه.",
+	"live.source.audioAutoCaptureUnavailableHint": "لا يزال بإمكان المزج المحفوظ توفير الصوت. اختر مصدر صوت آخر.",
 	"network.view.remotePrivacy": "تستخدم حالة الشبكة عن بُعد أسماء محايدة. يمكنك إدارة إعدادات الشبكة على الجهاز.",
 	"network.esim.reportHelp": "حالة بطاقة SIM التي أبلغ عنها المودم. افتح ملفات تعريف eSIM أدناه لإدارة eUICC التي تم تكوينها.",
 	"network.esim.errors.device_decommissioned": "لقد تم إيقاف تشغيل هذا المودم. قم بمراجعة حالة الاسترداد الخاصة به.",
@@ -978,5 +978,6 @@
 	"settings.dialogs.rebootAnyway": "إعادة التشغيل على أي حال",
 	"settings.dialogs.sshStartAnyway": "تشغيل SSH على أي حال",
 	"settings.validateHostNotFound": "لا يستطيع الجهاز العثور على هذا العنوان. تحقّق من كتابته ومن اتصال الجهاز بالإنترنت.",
+	"settings.validateNoAnswer": "لم يستجب خادم الترحيل أو جهاز الاستقبال. تحقّق من تشغيله ومن صحة العنوان.",
 	"settings.validateSaveAnyway": "يمكنك الحفظ على أي حال."
 }

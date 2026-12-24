@@ -1,7 +1,7 @@
 {
 	"live.preview.audioChecking": "Audio wird geprüft…",
 	"live.source.audioAutoCaptureUnavailable": "„Auto“ konnte den Ton dieses Eingangs nicht öffnen",
-	"live.source.audioAutoCaptureUnavailableHint": "Ein gespeicherter Mix kann trotzdem Ton liefern. Wähle unten eine andere Audioquelle.",
+	"live.source.audioAutoCaptureUnavailableHint": "Ein gespeicherter Mix kann trotzdem Ton liefern. Wähle eine andere Audioquelle.",
 	"network.view.remotePrivacy": "Der Netzwerkstatus verwendet neutrale Bezeichnungen. Netzwerkeinstellungen werden am Gerät verwaltet.",
 	"network.esim.reportHelp": "Vom Modem gemeldeter SIM-Status. Öffnen Sie unten die eSIM-Profile, um eine konfigurierte eUICC zu verwalten.",
 	"network.esim.errors.device_decommissioned": "Dieses Modem wurde außer Betrieb genommen. Überprüfen Sie den Wiederherstellungsstatus.",
@@ -978,5 +978,6 @@
 	"settings.dialogs.rebootAnyway": "Trotzdem neu starten",
 	"settings.dialogs.sshStartAnyway": "SSH trotzdem starten",
 	"settings.validateHostNotFound": "Das Gerät findet diese Adresse nicht. Prüfe die Schreibweise und die Internetverbindung des Geräts.",
+	"settings.validateNoAnswer": "Relay-Server oder Empfänger hat nicht geantwortet. Prüfe, ob er läuft und die Adresse stimmt.",
 	"settings.validateSaveAnyway": "Speichern geht trotzdem."
 }

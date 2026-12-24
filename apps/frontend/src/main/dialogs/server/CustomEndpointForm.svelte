@@ -64,7 +64,7 @@ const failureCause = $derived(
 	validation.stage === 'dns'
 		? m["settings.validateHostNotFound"]()
 		: validation.stage === 'probe'
-			? m["live.startFailure.class.receiver_unreachable"]()
+			? m["settings.validateNoAnswer"]()
 			: undefined,
 );
 

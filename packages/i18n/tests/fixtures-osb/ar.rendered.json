@@ -1,5 +1,6 @@
 {
 	"devtools.screenshotCount": "عرض سطح المكتب + عرض الأجهزة المحمولة (5 علامات تبويب، موضوعان لكل منها) + غير متصل (موضوعان) = 22 إجمالي",
+	"errorBoundary.retry": "حاول مرة أخرى",
 	"live.networkIngest.infoBody": "انشر إلى هذا العنوان من تطبيق بث أو من مُشفِّر مثل OBS. يستقبله الجهاز عبر شبكتك المحلية ويُشفِّره للبث.",
 	"live.networkIngest.instructions": "وجِّه تطبيق البث أو المُشفِّر إلى هذا العنوان ثم ابدأ النشر.",
 	"live.networkIngest.subtitle": "صِل جهاز الإرسال بالشبكة التي ينتمي إليها عنوان النشر الظاهر في CeraUI.",
@@ -8,5 +9,6 @@
 	"settings.deviceHealth.cores.headlineEncoding": "المُرمِّز مشغول",
 	"settings.dialogs.rebootConfirm": "سينقطع اتصال الجهاز لمدة دقيقة تقريباً أثناء إعادة التشغيل.",
 	"settings.pairing.scanToPair": "أو امسح رمز QR هذا للإقران فورًا.",
+	"wifiSelector.dialog.availableNetworks": "الشبكات المتاحة",
 	"wifiSelector.error.connectionFailedDescription": "تعذّر الاتصال بشبكة Wi-Fi. حاول مرة أخرى أو اختر شبكة أخرى."
 }

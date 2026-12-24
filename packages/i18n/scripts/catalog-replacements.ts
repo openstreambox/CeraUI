@@ -185,25 +185,49 @@ function patternDifference(
 	where: string,
 	upstream: string,
 	text: string,
+	basePattern?: string,
 ): string[] {
 	const before = patternArguments(upstream);
 	const after = patternArguments(text);
 	if (before === null || after === null) {
 		return [`${where}unbalanced or nested braces`];
 	}
-	return listDifference(`${where}placeholders`, before, after);
+	const baseArgs =
+		basePattern !== undefined ? patternArguments(basePattern) : null;
+	const required =
+		baseArgs !== null && baseArgs.every((arg) => before.includes(arg))
+			? baseArgs
+			: before;
+	const missing = required.filter((item) => !after.includes(item));
+	const added = after.filter((item) => !before.includes(item));
+	return [
+		...(missing.length > 0
+			? [`${where}placeholders missing in ours: ${missing.join(", ")}`]
+			: []),
+		...(added.length > 0
+			? [`${where}placeholders only in ours: ${added.join(", ")}`]
+			: []),
+	];
 }
 
 /**
  * How our message differs from upstream's in anything but its words. Order
  * does not count: the shipped message takes upstream's (`inUpstreamOrder`).
+ * When `baseEn` is supplied for a non-base locale, an orphan placeholder that
+ * `messages/en.json` does not use may be dropped so the replacement matches `en`.
  */
 export function messageShapeDifference(
 	upstream: CatalogValue,
 	text: CatalogValue,
+	baseEn?: CatalogValue,
 ): string[] {
 	if (typeof upstream === "string" && typeof text === "string") {
-		return patternDifference("", upstream, text);
+		return patternDifference(
+			"",
+			upstream,
+			text,
+			typeof baseEn === "string" ? baseEn : undefined,
+		);
 	}
 	if (typeof upstream === "string" || typeof text === "string") {
 		return ["one is a plain text and the other has plural or select branches"];
@@ -236,6 +260,7 @@ export function replacementProblems(
 	locale: string,
 	base: Catalog,
 	overlay: Catalog,
+	baseEn?: Catalog,
 ): string[] {
 	const problems: string[] = [];
 	for (const [key, entry] of Object.entries(replacements)) {
@@ -271,7 +296,11 @@ export function replacementProblems(
 				].join("\n"),
 			);
 		}
-		const shape = messageShapeDifference(current, text);
+		const enValue =
+			locale !== "en" && baseEn && Object.hasOwn(baseEn, key)
+				? baseEn[key]
+				: undefined;
+		const shape = messageShapeDifference(current, text, enValue);
 		if (
 			shape.length === 0 &&
 			sameMessage(current, inUpstreamOrder(current, text))

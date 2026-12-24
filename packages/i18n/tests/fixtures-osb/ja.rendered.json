@@ -5,8 +5,11 @@
 	"live.networkIngest.subtitle": "配信側を、CeraUI に表示される配信先アドレスと同じネットワークに接続してください。",
 	"network.modem.noSimHint": "このモデムを設定するにはSIMカードを挿入してください。すでに入っている場合は、モデムを抜いてもう一度差し込むか、デバイスを再起動してください。",
 	"network.view.totalBandwidth": "すべての通信",
+	"notifications.ceraliveUpdateAvailable": "CeraLive のアップデートがあります。設定 → ソフトウェアアップデート を開いてインストールしてください。",
+	"notifications.ceraliveUpdateFailed": "ソフトウェアアップデートに失敗しました。設定 → ソフトウェアアップデート を開いて理由を確認し、再試行してください。",
 	"settings.deviceHealth.cores.headlineEncoding": "エンコーダー稼働中",
 	"settings.dialogs.rebootConfirm": "再起動中、デバイスは約1分間切断されます。",
 	"settings.pairing.scanToPair": "または、このQRコードをスキャンしてすぐにペアリングします。",
+	"wifiSelector.dialog.availableNetworks": "利用可能なネットワーク",
 	"wifiSelector.error.connectionFailedDescription": "Wi-Fiネットワークに接続できません。もう一度試すか、別のネットワークを選んでください。"
 }

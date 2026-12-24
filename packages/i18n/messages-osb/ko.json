@@ -1,7 +1,7 @@
 {
 	"live.preview.audioChecking": "오디오 확인 중…",
 	"live.source.audioAutoCaptureUnavailable": "'자동'이 이 입력의 오디오를 열지 못했습니다",
-	"live.source.audioAutoCaptureUnavailableHint": "저장된 믹스는 계속 오디오를 제공할 수 있습니다. 아래에서 다른 오디오 소스를 선택하세요.",
+	"live.source.audioAutoCaptureUnavailableHint": "저장된 믹스는 계속 오디오를 제공할 수 있습니다. 다른 오디오 소스를 선택하세요.",
 	"network.view.remotePrivacy": "원격 네트워크 상태에는 익명 이름을 사용합니다. 네트워크 설정은 기기에서 관리하세요.",
 	"network.esim.reportHelp": "모뎀이 보고한 SIM 상태. 구성된 eUICC를 관리하려면 아래 eSIM 프로필을 여세요.",
 	"network.esim.errors.device_decommissioned": "이 모뎀은 폐기되었습니다. 복구 상태를 검토합니다.",
@@ -978,5 +978,6 @@
 	"settings.dialogs.rebootAnyway": "그래도 재시작",
 	"settings.dialogs.sshStartAnyway": "그래도 SSH 시작",
 	"settings.validateHostNotFound": "기기가 이 주소를 찾을 수 없습니다. 철자와 기기의 인터넷 연결을 확인하세요.",
+	"settings.validateNoAnswer": "릴레이 서버 또는 수신기가 응답하지 않았습니다. 실행 중인지와 주소를 확인하세요.",
 	"settings.validateSaveAnyway": "그래도 저장할 수 있습니다."
 }

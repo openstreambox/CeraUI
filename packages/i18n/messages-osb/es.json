@@ -1,7 +1,7 @@
 {
 	"live.preview.audioChecking": "Comprobando el audio…",
 	"live.source.audioAutoCaptureUnavailable": "«Automático» no pudo abrir el audio de esta entrada",
-	"live.source.audioAutoCaptureUnavailableHint": "Una mezcla guardada todavía puede aportar audio. Elige otra fuente de audio abajo.",
+	"live.source.audioAutoCaptureUnavailableHint": "Una mezcla guardada todavía puede aportar audio. Elige otra fuente de audio.",
 	"network.view.remotePrivacy": "El estado remoto de la red usa etiquetas privadas. Administra la red en el dispositivo.",
 	"network.esim.reportHelp": "Estado de SIM informado por el módem. Abre Perfiles eSIM abajo para administrar una eUICC configurada.",
 	"network.esim.errors.device_decommissioned": "Este módem se retiró del servicio. Revisa su estado de recuperación.",
@@ -978,5 +978,6 @@
 	"settings.dialogs.rebootAnyway": "Reiniciar de todos modos",
 	"settings.dialogs.sshStartAnyway": "Iniciar SSH de todos modos",
 	"settings.validateHostNotFound": "El dispositivo no encuentra esta dirección. Revisa que esté bien escrita y la conexión a internet del dispositivo.",
+	"settings.validateNoAnswer": "El servidor de retransmisión o el receptor no respondió. Comprueba que funcione y la dirección.",
 	"settings.validateSaveAnyway": "Puedes guardar de todos modos."
 }

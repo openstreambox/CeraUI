@@ -207,8 +207,12 @@ export function readReplacements(): Replacements {
 export function readMergedCatalog(locale: string): Catalog {
 	const base = readLayer("messages", locale);
 	const overlay = readLayer("messages-osb", locale);
+	const baseEn = locale === "en" ? undefined : readLayer("messages", "en");
 	const { replacements, problems } = checkReplacements();
-	failReplacements([...problems, ...replacementProblems(replacements, locale, base, overlay)]);
+	failReplacements([
+		...problems,
+		...replacementProblems(replacements, locale, base, overlay, baseEn),
+	]);
 	const collisions = Object.keys(overlay).filter((key) => Object.hasOwn(base, key));
 	if (collisions.length > 0) {
 		throw new Error(
@@ -224,6 +228,7 @@ export function messageKeys(catalog: Catalog): string[] {
 
 /** Validate the full merged key set before giving any catalog to the compiler. */
 export function readMergedCatalogs(): Map<string, Catalog> {
+	const baseEn = readLayer("messages", "en");
 	const { replacements, problems } = checkReplacements();
 	failReplacements([
 		...problems,
@@ -231,8 +236,9 @@ export function readMergedCatalogs(): Map<string, Catalog> {
 			replacementProblems(
 				replacements,
 				locale,
-				readLayer("messages", locale),
+				locale === "en" ? baseEn : readLayer("messages", locale),
 				readLayer("messages-osb", locale),
+				locale === "en" ? undefined : baseEn,
 			),
 		),
 	]);

@@ -1,7 +1,7 @@
 {
 	"live.preview.audioChecking": "Verificando o áudio…",
 	"live.source.audioAutoCaptureUnavailable": "“Automático” não conseguiu abrir o áudio desta entrada",
-	"live.source.audioAutoCaptureUnavailableHint": "Um mix salvo ainda pode fornecer áudio. Escolha outra fonte de áudio abaixo.",
+	"live.source.audioAutoCaptureUnavailableHint": "Um mix salvo ainda pode fornecer áudio. Escolha outra fonte de áudio.",
 	"network.view.remotePrivacy": "O status remoto da rede usa nomes neutros. Gerencie a rede no dispositivo.",
 	"network.esim.reportHelp": "Status do SIM relatado pelo modem. Abra os perfis eSIM abaixo para gerenciar um eUICC configurado.",
 	"network.esim.errors.device_decommissioned": "Este modem foi desativado. Revise seu estado de recuperação.",
@@ -96,7 +96,7 @@
 	"hud.healthExplainOwnStreamIdle": "A transmissão própria da caixa está em repouso. O tráfego dos clientes ainda pode estar ao vivo.",
 	"live.glance.linkNoData": "Um link está sem dados da transmissão",
 	"live.glance.standbyReady": "Enviando, reserva pronta",
-	"live.startFailure.class.receiver_unreachable": "O servidor relay ou o receptor não aceitou a transmissão. Verifique se está ativo, o endereço e o ID da transmissão.",
+	"live.startFailure.class.receiver_unreachable": "O servidor relay ou o receptor não aceitou a transmissão. Verifique se está ativo, o endereço e o ID do fluxo SRT.",
 	"live.startFailure.action.useNoAudio": "Usar Sem áudio",
 	"live.startFailure.hdmiAudioNotDetected": "Áudio HDMI não detectado. Se a câmera estiver conectada e enviando áudio, este é um problema conhecido de inicialização que está sendo corrigido.",
 	"live.summary.held": "Configuração da transmissão",
@@ -978,5 +978,6 @@
 	"settings.dialogs.rebootAnyway": "Reiniciar mesmo assim",
 	"settings.dialogs.sshStartAnyway": "Iniciar SSH mesmo assim",
 	"settings.validateHostNotFound": "O dispositivo não encontra este endereço. Verifique se está escrito corretamente e a conexão de internet do dispositivo.",
+	"settings.validateNoAnswer": "O servidor relay ou o receptor não respondeu. Verifique se está ativo e o endereço.",
 	"settings.validateSaveAnyway": "Você pode salvar mesmo assim."
 }

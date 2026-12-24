@@ -1,7 +1,7 @@
 {
 	"live.preview.audioChecking": "Vérification de l’audio…",
 	"live.source.audioAutoCaptureUnavailable": "« Auto » n’a pas pu ouvrir l’audio de cette entrée",
-	"live.source.audioAutoCaptureUnavailableHint": "Un mix enregistré peut quand même fournir de l’audio. Choisissez une autre source audio ci-dessous.",
+	"live.source.audioAutoCaptureUnavailableHint": "Un mix enregistré peut quand même fournir de l’audio. Choisissez une autre source audio.",
 	"network.view.remotePrivacy": "Le statut réseau distant utilise des noms neutres. Gérez le réseau sur l’appareil.",
 	"network.esim.reportHelp": "État de la carte SIM signalé par le modem. Ouvrez les profils eSIM ci-dessous pour gérer un eUICC configuré.",
 	"network.esim.errors.device_decommissioned": "Ce modem a été mis hors service. Vérifiez son état de récupération.",
@@ -978,5 +978,6 @@
 	"settings.dialogs.rebootAnyway": "Redémarrer quand même",
 	"settings.dialogs.sshStartAnyway": "Démarrer SSH quand même",
 	"settings.validateHostNotFound": "L'appareil ne trouve pas cette adresse. Vérifiez l'orthographe et la connexion internet de l'appareil.",
+	"settings.validateNoAnswer": "Le serveur relais ou le récepteur n'a pas répondu. Vérifiez qu'il tourne et l'adresse.",
 	"settings.validateSaveAnyway": "Vous pouvez enregistrer quand même."
 }
