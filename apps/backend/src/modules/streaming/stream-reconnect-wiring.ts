@@ -11,6 +11,7 @@ import { randomUUID } from "node:crypto";
 import { logger } from "../../helpers/logger.ts";
 import { onConfigSaved } from "../config-save-listeners.ts";
 import { onOperatorStopIntent } from "./operator-stop-intent.ts";
+import { relayRefusals } from "./recent-relay-session.ts";
 import {
 	createStreamReconnect,
 	type InputReturnResult,
@@ -155,6 +156,7 @@ async function build(): Promise<StreamReconnect> {
 		},
 		token: randomUUID,
 		settings: () => reconnectSettings(getConfig()),
+		refusalPauseMs: relayRefusals.pauseMs,
 		linkSources: () => linkSourcesFor(getConfig().srtla_addr),
 		onLinkChange: (listener) => {
 			const removeNetif = onNetworkInterfaceSourcesChange(listener);

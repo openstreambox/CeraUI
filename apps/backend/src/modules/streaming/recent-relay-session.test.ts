@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test";
-import { createRecentRelaySession } from "./recent-relay-session.ts";
+import {
+	createRecentRelaySession,
+	createRelayRefusals,
+} from "./recent-relay-session.ts";
 
 // The keyed relay authorizes by stream ID, so host, port and stream ID are the
 // whole credential the key needs.
@@ -95,6 +98,57 @@ test("busy-session retries relaunch the complete session with short bounded back
 		now: () => now,
 	});
 	expect(result.result).toBe("failed");
-	expect(launches).toBe(5);
-	expect(delays).toEqual([1000, 2000, 4000, 8000]);
+	expect(launches).toBe(4);
+	expect(delays).toEqual([2000, 4000, 8000]);
+});
+
+const refusedAt = (times: readonly number[]) => {
+	let now = 0;
+	const refusals = createRelayRefusals(() => now);
+	const refuse = (at: number) => {
+		now = at;
+		refusals.note(
+			"internal engine error: transport connect: SRT connect failed (reason 1000)",
+		);
+	};
+	for (const at of times) refuse(at);
+	return {
+		refuse,
+		pauseMsAt: (at: number) => {
+			now = at;
+			return refusals.pauseMs();
+		},
+	};
+};
+
+test("a fifth automatic try waits until the first of four refusals is a minute old", () => {
+	expect(refusedAt([0, 2_000, 6_000]).pauseMsAt(6_000)).toBe(0);
+
+	const box = refusedAt([0, 2_000, 6_000, 14_000]);
+	expect(box.pauseMsAt(14_000)).toBe(48_000);
+	expect(box.pauseMsAt(62_000)).toBe(0);
+	// Refused once more: from here the second refusal is the oldest that counts.
+	box.refuse(62_000);
+	expect(box.pauseMsAt(62_000)).toBe(2_000);
+	expect(box.pauseMsAt(64_000)).toBe(0);
+});
+
+test("the pause is whole milliseconds, and never too short", () => {
+	expect(refusedAt([0.25, 1, 2, 3]).pauseMsAt(3)).toBe(61_998);
+});
+
+test("a receiver that does not answer, and a failure on the box, are no refusals", () => {
+	let now = 0;
+	const refusals = createRelayRefusals(() => now);
+	for (const message of [
+		"internal engine error: transport connect: SRT connect failed (reason 16)",
+		"internal engine error: transport connect: SRT connect failed (reason -1)",
+		"invalid params: capture-source-unavailable",
+		undefined,
+		"internal engine error: transport connect: SRT connect failed (reason 16)",
+	]) {
+		now += 1_000;
+		refusals.note(message);
+	}
+	expect(refusals.pauseMs()).toBe(0);
 });

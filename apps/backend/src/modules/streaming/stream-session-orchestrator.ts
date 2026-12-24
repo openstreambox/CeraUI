@@ -58,6 +58,7 @@ import {
 	onOperatorStopIntent,
 } from "./operator-stop-intent.ts";
 import type { LaunchMarkerClaim } from "./ota-streaming-marker.ts";
+import type { RelayRefusals } from "./recent-relay-session.ts";
 import { onRecoveryBarrierRaised } from "./recovery-barrier.ts";
 import {
 	classifyStartFailure,
@@ -330,6 +331,7 @@ export type StreamSessionOrchestratorDeps = {
 	) => void;
 	readonly pendingGateRemainingMs?: () => number;
 	readonly retryPolicy?: RetryPolicy;
+	readonly relayRefusals?: RelayRefusals;
 	readonly now?: () => number;
 	/**
 	 * How long after a control-connection loss the lost generation's own
@@ -1933,6 +1935,9 @@ export function createStreamSessionOrchestrator(
 				: {}),
 			...(deps.retryPolicy !== undefined
 				? { retryPolicy: deps.retryPolicy }
+				: {}),
+			...(deps.relayRefusals !== undefined
+				? { relayRefusals: deps.relayRefusals }
 				: {}),
 			...(launchDeadlineAt !== undefined
 				? { launchDeadlineAt, now }

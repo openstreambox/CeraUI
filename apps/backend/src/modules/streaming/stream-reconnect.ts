@@ -84,8 +84,10 @@
   not have (netif `sourcesChange`, which a Wi-Fi carrier mark clearing and a
   modem bearer getting its address both raise, or a committed USB-net scan)
   starts an attempt at once, at most one per EDGE_SPACING_MS. A Start that fails
-  while links are up backs off (BACKOFF_MIN_MS doubling to BACKOFF_MAX_MS). With
-  no link to try, a quiet attempt runs at most once per probe interval
+  while links are up backs off (BACKOFF_MIN_MS doubling to BACKOFF_MAX_MS), and
+  longer when one more refusal would have the receiver shut the box out
+  (recent-relay-session.ts); a new link does not wait for that. With no link to
+  try, a quiet attempt runs at most once per probe interval
   (NO_LINK_PROBE_MS, or a third of a shorter window), in case an edge was missed.
   One attempt runs at a time, with at most one retry timer and one deadline
   timer. A backoff, probe or link retry timer is armed only when due before
@@ -222,6 +224,8 @@ export type StreamReconnectDeps = {
 	readonly schedule: (run: () => void, ms: number) => () => void;
 	readonly token: () => string;
 	readonly settings: () => StreamReconnectSettings;
+	/** How long the receiver has to be left alone after its refusals. */
+	readonly refusalPauseMs?: () => number;
 	/** The link sources a Start would bond now, for the configured receiver. */
 	readonly linkSources: () => readonly string[];
 	/** Calls back when the bond's link sources may have changed. */
@@ -492,6 +496,10 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 		rearm(ep);
 	};
 
+	/** `ms`, or longer while the receiver has to be left alone. */
+	const paced = (ms: number): number =>
+		Math.max(ms, deps.refusalPauseMs?.() ?? 0);
+
 	const nextDue = (ep: Episode): number => {
 		if (ep.linkSources().length === 0)
 			return Math.max(ep.nextAt, ep.lastAttemptStartedAt + ep.probeMs);
@@ -660,7 +668,7 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 					BACKOFF_MIN_MS * 2 ** (ep.failures - 1),
 					BACKOFF_MAX_MS,
 				);
-				ep.nextAt = deps.now() + backoff;
+				ep.nextAt = deps.now() + paced(backoff);
 				deps.log("attempt failed", { attempt: ep.attempts, result, backoff });
 				if (ep.phase !== "reconnecting") return;
 				if (automaticOff(ep) || (local === true && !ep.manual)) {
@@ -815,7 +823,7 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 			// deadline from the same time so a minimum-length window cannot probe.
 			ep.lastAttemptStartedAt = beganAt;
 			ep.lastAttemptEndedAt = beganAt;
-			ep.nextAt = beganAt + BACKOFF_MIN_MS;
+			ep.nextAt = beganAt + paced(BACKOFF_MIN_MS);
 		}
 		ep.probeMs = Math.min(NO_LINK_PROBE_MS, Math.floor(maxMs / 3));
 		refreshSavedRestoration(ep);
@@ -895,7 +903,7 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 			lastSources: new Set(linkSources()),
 			lastAttemptStartedAt: deps.now(),
 			lastAttemptEndedAt: deps.now(),
-			nextAt: deps.now() + BACKOFF_MIN_MS,
+			nextAt: deps.now() + paced(BACKOFF_MIN_MS),
 			cancelTimer: undefined,
 			cancelDeadline: undefined,
 			endRestart: undefined,
