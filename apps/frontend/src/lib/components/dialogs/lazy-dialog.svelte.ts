@@ -19,6 +19,7 @@
  * where a second binding rules the wrapper out).
  */
 import { deviceAnswers } from "$lib/helpers/device-answers";
+import { nextAction } from "$lib/helpers/next-action";
 import { reloadApp } from "$main/settings/reload-app";
 
 // A dialog's props differ per dialog, and each is mounted with its own `bind:`
@@ -49,7 +50,10 @@ export interface LazyDialogRegistration {
 	readonly failed: boolean;
 	/** Idempotent — the first open starts the fetch, later opens are free. */
 	request(): void;
-	/** Clears the failure and re-attempts the fetch; reloads the page if that fails too while the device answers. */
+	/**
+	 * Clears the failure and re-attempts the fetch. If that fails too while the
+	 * device answers, it reloads the page, unless the operator has gone on since.
+	 */
 	retry(): void;
 }
 
@@ -73,6 +77,7 @@ export function lazyDialog(
 		if (started || component !== undefined) return;
 		started = true;
 		failed = false;
+		const action = again ? nextAction() : undefined;
 		fallbackTimer = setTimeout(() => {
 			pending = true;
 		}, LAZY_DIALOG_FALLBACK_DELAY_MS);
@@ -85,8 +90,9 @@ export function lazyDialog(
 			},
 			async (error: unknown) => {
 				// After an update the file is gone for good: only a new page knows the
-				// current names. Without an answer a reload would lose the page.
-				if (again && (await deviceAnswers())) {
+				// current names. Without an answer a reload would lose the page, and
+				// after a late one whatever the operator has begun meanwhile.
+				if (action && (await deviceAnswers()) && !action.aborted) {
 					reloadApp();
 					return;
 				}
