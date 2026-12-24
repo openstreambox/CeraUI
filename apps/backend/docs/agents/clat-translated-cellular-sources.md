@@ -52,3 +52,8 @@ it adds no sender schema or remote-status field. Queue removals cannot be
 superseded by later admissions. The writer rechecks snapshot, live unit, parent
 identity and TUN topology after queued work and before writing, including retries.
 The TUN suffix accepts a positive kernel ifindex through ten decimal digits.
+
+Link health keeps a record for each of the two interfaces. The modem's own one is
+checked over IPv6 while its translation is usable. Without a translation it is
+checked over IPv4, fails, and the modem is redialled. The count of ready links and
+client routing go by the translation's record, so one modem never counts twice.

@@ -106,6 +106,35 @@ it("imports the core without setup and preserves production setup validation", a
 	}
 });
 
+it("asks for a candidate's family once a round and keeps to the answer", async () => {
+	const interfaces: Record<string, NetworkInterface> = {
+		wan6: { ipv6: "fd51::1", error: 0, tp: 0, txb: 0 },
+	};
+	// The answer changes while the round looks up its target.
+	const answers: (4 | 6)[] = [4, 6];
+	const probes: [string, string][] = [];
+	const runtime = new UplinkHealthRuntimeCore({
+		now: () => 100,
+		interfaces: () => interfaces,
+		streaming: () => false,
+		telemetry: () => undefined,
+		checkFamily: () => answers.shift() ?? 6,
+		resolveTarget: async (family) => (family === 6 ? "fd51::2" : "192.0.2.2"),
+		probe: async (candidate, target) => {
+			probes.push([candidate.name, target]);
+			return "success";
+		},
+		publish: () => {},
+		exclusionReason: deviceBoundProbeExclusionReason,
+		candidates: eligibleProbeCandidates,
+		identity: () => ({ kind: "ethernet" }),
+	});
+	await runtime.tick();
+	expect(probes).toEqual([["wan6", "192.0.2.2"]]);
+	await runtime.tick();
+	expect(probes.slice(1)).toEqual([["wan6", "fd51::2"]]);
+});
+
 for (const missingV6Target of [false, true]) {
 	it(`probes each source family with its own target (missing IPv6 target: ${missingV6Target})`, async () => {
 		const interfaces: Record<string, NetworkInterface> = {

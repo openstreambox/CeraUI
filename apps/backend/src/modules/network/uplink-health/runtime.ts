@@ -5,9 +5,11 @@ import { buildLinkTelemetry } from "../../streaming/link-telemetry.ts";
 import { getIsStreaming } from "../../streaming/streaming.ts";
 import { broadcastMsg } from "../../ui/websocket-server.ts";
 import { portalHealthProbe } from "../../wifi/captive-portal-health.ts";
+import { clatTunForParent } from "../clat-translation.ts";
 import {
 	deviceBoundProbeExclusionReason,
 	eligibleProbeCandidates,
+	type ProbeCandidate,
 } from "../connectivity-candidates.ts";
 import { probeConnectivityViaDevice } from "../device-bound-probe.ts";
 import {
@@ -41,6 +43,7 @@ export type UplinkHealthRuntimeDeps = Omit<
 	UplinkHealthRuntimeCoreDeps,
 	| "exclusionReason"
 	| "candidates"
+	| "checkFamily"
 	| "identity"
 	| "notify"
 	| "probe"
@@ -87,7 +90,8 @@ const defaultDeps: UplinkHealthRuntimeDeps = {
 	onInterfacesChange: onNetworkInterfacesChange,
 	streaming: getIsStreaming,
 	telemetry: buildLinkTelemetry,
-	resolveTarget: () => resolveUplinkHealthTarget(),
+	resolveTarget: (family) =>
+		resolveUplinkHealthTarget(() => resolveTargetShared(family)),
 	probe: async (iface, remoteAddr) => {
 		const result = await portalHealthProbe(iface, () =>
 			probeConnectivityViaDevice(remoteAddr, iface),
@@ -107,6 +111,15 @@ const defaultDeps: UplinkHealthRuntimeDeps = {
 	},
 };
 
+/**
+ * A modem on a network without IPv4 streams through its translation, which has
+ * its own IPv4 check, and its own interface answers over IPv6 only. Without a
+ * translation such a link reaches no IPv4 receiver, so it stays on IPv4 and
+ * fails, and a modem is redialled.
+ */
+const checkFamily = ({ name, ip }: ProbeCandidate): 4 | 6 =>
+	ip.includes(":") && clatTunForParent(name) !== undefined ? 6 : 4;
+
 /** Production adapter retains the shared engine, identity and publication ports. */
 export class UplinkHealthRuntime extends UplinkHealthRuntimeCore {
 	constructor(deps: UplinkHealthRuntimeDeps = defaultDeps) {
@@ -117,6 +130,7 @@ export class UplinkHealthRuntime extends UplinkHealthRuntimeCore {
 				probe: (candidate, target) => deps.probe(candidate.name, target),
 				exclusionReason: deviceBoundProbeExclusionReason,
 				candidates: eligibleProbeCandidates,
+				checkFamily,
 				identity: resolveUplinkIdentity,
 				lifetime: netdevLifetime,
 				capture: (iface) => captureInterface(iface),
