@@ -108,7 +108,8 @@
   The hold is DATA_CHECK_SETTLE_MS with or without another uplink, counted
   from when health read the path down and, after a step, from that step: the
   status poll runs every 30 s, so a hold of a whole minute would land on
-  every third poll rather than every second. After a step only failures
+  every third poll rather than every second. After a gap in coverage it counts
+  from the first look with a network again. After a step only failures
   counted since that step make an outage (`stepFailures`): a modem that has
   only just registered again is not judged on what failed before. Two more
   states count as the same lost path, though no probe proves them, so each
@@ -376,6 +377,8 @@ export interface DeadBearerMemory {
 	readonly cycle?: number;
 	/** Times stream activity restarted this outage's hold. */
 	readonly holdRestarts?: number;
+	/** The modem was found without a network: the next hold starts afresh. */
+	readonly searched?: true;
 }
 
 export interface DeadBearerInput {
@@ -577,7 +580,13 @@ export function restartOutageHold(memory: DeadBearerMemory): DeadBearerMemory {
 /** Pure: what to do about one modem's path this poll. */
 export function decideDeadBearer(input: DeadBearerInput): DeadBearerDecision {
 	const { now, record } = input;
-	let memory = input.memory;
+	// Noted here because a look in a short gap can end before it gets to the
+	// registration below. It stands until a hold starts or data flows.
+	const { searched: before, ...known } = input.memory;
+	const searched =
+		input.registration === "searching" ||
+		(before === true && !pathAnswers(input));
+	let memory: DeadBearerMemory = searched ? { ...known, searched } : known;
 	if (record?.state === "up") {
 		const { holdRestarts: _restarts, ...rest } = without(memory, "downSince");
 		memory = rest;
@@ -705,12 +714,15 @@ export function decideDeadBearer(input: DeadBearerInput): DeadBearerDecision {
 			? now
 			: (lastStepOf(check) ?? now - (input.downFor ?? 0));
 	// Nor from before the last look that saw a stream: the check took no step
-	// under it, and its hold starts again once the stream is gone.
+	// under it, and its hold starts again once the stream is gone. Nor from
+	// before the first look that found a network again.
+	const { searched: gap, ...held } = memory;
 	const downSince = Math.max(
 		memory.downSince ?? checkedFrom,
 		check?.streamAt ?? Number.NEGATIVE_INFINITY,
+		gap ? now : Number.NEGATIVE_INFINITY,
 	);
-	memory = { ...memory, downSince, cycle: input.streamCycle };
+	memory = { ...held, downSince, cycle: input.streamCycle };
 	const hold =
 		check !== undefined
 			? DATA_CHECK_SETTLE_MS

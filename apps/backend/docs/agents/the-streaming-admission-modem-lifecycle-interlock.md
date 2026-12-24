@@ -110,7 +110,9 @@ admitted during those reads launched onto a link that went down a moment later.
   reconnect then can only fail, and it takes down the session that would have
   carried data again as soon as the network was back. So the reconnect also
   needs a registration other than `searching`, asked again under the lease, and
-  the outage hold counts from the first look with a network. The row goes on
+  the outage hold counts from the first look with a network. So does the 45 s
+  hold before each step of the check that follows a network-type write or a
+  module restart: its reconnect and its ModemManager restart. The row goes on
   saying that no data gets through.
 - **A waiting Start.** A Stream Start uses a bounded wait for this hold, and no
   new teardown begins while it waits. A release wakes Start to check the holds
@@ -147,6 +149,7 @@ live, ended, or admitted and ended during the owner reads, restoration during th
 `down`, release after a throwing `down` or failed bookkeeping, the hold until the
 device settles, the bond exclusion for an unsettled or unreadable device and after
 a restart, the free-device check before the `up`, the capped hold restarts, and
-a session left up while the modem searches for a network.
+a session left up while the modem searches for a network and for a whole hold
+after that, with and without such a check.
 `modules/network/link-teardown-pending.test.ts` pins the bond refusal.
 
