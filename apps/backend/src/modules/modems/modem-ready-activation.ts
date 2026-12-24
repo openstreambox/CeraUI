@@ -239,9 +239,10 @@ function activationCooldown(
     modem starts its own. Any dial that connects ends the half hour, also a
     first activation or the one a settings save makes.
   - A profile CeraUI itself took down (a network scan, a dead-bearer reconnect
-    whose `up` never went out) is owed a dial (`oweModemDial`), whoever keeps
-    it up otherwise: NetworkManager takes that `down` for the operator's wish
-    and stops autoconnecting the profile until somebody activates it. It needs
+    whose `up` never went out, a save that ended without a dial of its own) is
+    owed a dial (`oweModemDial`), whoever keeps it up otherwise: NetworkManager
+    takes that `down` for the operator's wish and stops autoconnecting the
+    profile until somebody activates it. It needs
     no dwell, only the spacing. One dial is enough where NetworkManager
     autoconnects the profile, also a failed one: it lifts that block. Without
     autoconnect the dials go on until the profile is up.

@@ -43,7 +43,10 @@ import {
 	mmcliParseSep,
 	mmGetModem,
 } from "../modules/modems/mmcli.ts";
-import { setModemReadyActivationDepsForTest } from "../modules/modems/modem-ready-activation.ts";
+import {
+	runModemReadyActivations,
+	setModemReadyActivationDepsForTest,
+} from "../modules/modems/modem-ready-activation.ts";
 import { refreshModemStatus } from "../modules/modems/modem-registration.ts";
 import { buildModemsWireMessage } from "../modules/modems/modem-status.ts";
 import {
@@ -469,6 +472,81 @@ describe("a save that runs before the poll caught up", () => {
 
 		expect(modeWrites).toEqual([]);
 		expect(outcome).toEqual({ ok: false, reason: "write_failed" });
+	});
+
+	describe("and took the modem down before it could no longer be confirmed", () => {
+		/** The profiles the redial dialled after the save. */
+		const dialled: string[] = [];
+
+		beforeEach(async () => {
+			dialled.length = 0;
+			setModemIdPathReader(
+				async () =>
+					new Map([
+						[HARDWARE.dell.ifname, "platform-usb-0:1:1.0"],
+						[HARDWARE.fm350.ifname, "platform-usb-0:2:1.0"],
+					]),
+			);
+			await refreshModemIdPaths();
+			setModemReadyActivationDepsForTest({
+				now: () => 0,
+				readRegistration: async () => "registered",
+				resolveDevice: async (uuid) =>
+					Object.values(HARDWARE).find((hw) => hw.profile === uuid)?.ifname,
+				readDevice: async () => ["30 (disconnected)"],
+				readAutoconnect: async () => "yes",
+				automaticReady: async () => false,
+				backgroundMutate: async (_key, run) => ({
+					ok: true,
+					value: await run(),
+				}),
+				connect: async (uuid) => {
+					dialled.push(uuid);
+					return true;
+				},
+			});
+		});
+
+		afterEach(() => {
+			setModemReadyActivationDepsForTest(null);
+			setModemIdPathReader(null);
+			resetModemWireProducer();
+		});
+
+		test("a modem that cannot be read is dialled by the next poll", async () => {
+			let reads = 0;
+			await applyModemConfig(
+				{ ...SAVE_FOR_INDEX_1, network_type: "4g" },
+				deps(async (id) => {
+					reads++;
+					return reads === 1
+						? ((await mmGetModem(id)) ?? undefined)
+						: undefined;
+				}),
+			);
+
+			await runModemReadyActivations();
+			expect(dialled).toEqual([HARDWARE.fm350.profile]);
+		});
+
+		test("a modem registered at another index meanwhile keeps that dial, the one now at its index gets none", async () => {
+			await applyModemConfig(
+				{ ...SAVE_FOR_INDEX_1, network_type: "4g" },
+				{
+					...deps(async (id) => (await mmGetModem(id)) ?? undefined),
+					writeConnection: async (_uuid, _config, _carrier, beforeWrite) => {
+						await beforeWrite?.();
+						numbering = AFTER_RESTART;
+						await registerBoth();
+						await refreshModemIdPaths();
+						return true;
+					},
+				},
+			);
+
+			await runModemReadyActivations();
+			expect(dialled).toEqual([HARDWARE.fm350.profile]);
+		});
 	});
 
 	test("a read that names neither identifier refuses the save and writes nothing", async () => {
