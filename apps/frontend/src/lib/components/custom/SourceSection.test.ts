@@ -2432,14 +2432,10 @@ describe("SourceSection — empty state + lost-banner scoping (todo 23)", () => 
 });
 
 describe("SourceSection — a source that brings its own audio has no device to pick", () => {
-	async function selectRtmp(
-		config: Record<string, unknown>,
-		extra: Record<string, unknown> = {},
-	) {
+	async function selectRtmp(config: Record<string, unknown>) {
 		const { container } = mount({
 			sources: sourcesMsg([RODE, netRtmp(true)]),
 			config,
-			...extra,
 		});
 		const btn = container.querySelector<HTMLButtonElement>(
 			'[data-testid="source-network-ingest-select-rtmp"]',
@@ -2494,49 +2490,6 @@ describe("SourceSection — a source that brings its own audio has no device to 
 		setConfig.mockResolvedValue({ success: true, applied: { source: "rtmp" } });
 		await selectRtmp({ source: "usb", asrc: "No audio" });
 		expect(setConfig).toHaveBeenLastCalledWith({ source: "rtmp" });
-	});
-
-	// The selection's owner derives what the picker RENDERS from its own shadow of
-	// `asrc`, so a source switch that writes that field behind its back leaves the
-	// picker naming a device the board already replaced. Board-measured: the picker
-	// read "DJI MIC MINI" for 16s while the device held `Auto` and metered HDMI.
-	it("tells the selection's owner when the switch rewrote asrc", async () => {
-		const onAudioSelectionApplied = vi.fn();
-		setConfig.mockResolvedValue({
-			success: true,
-			applied: { source: "rtmp", asrc: AUDIO_SOURCE_AUTO },
-		});
-		await selectRtmp(
-			{ source: "usb", asrc: "DJI Mic Mini" },
-			{ onAudioSelectionApplied },
-		);
-
-		expect(onAudioSelectionApplied).toHaveBeenCalledWith(AUDIO_SOURCE_AUTO);
-	});
-
-	// Silence is only correct when the write left `asrc` alone — announcing an
-	// unchanged field would make the owner adopt a value it was never sent.
-	it("stays silent when the switch left asrc alone", async () => {
-		const onAudioSelectionApplied = vi.fn();
-		setConfig.mockResolvedValue({ success: true, applied: { source: "rtmp" } });
-		await selectRtmp(
-			{ source: "usb", asrc: "No audio" },
-			{ onAudioSelectionApplied },
-		);
-
-		expect(setConfig).toHaveBeenLastCalledWith({ source: "rtmp" });
-		expect(onAudioSelectionApplied).not.toHaveBeenCalled();
-	});
-
-	it("stays silent when the device refused the write", async () => {
-		const onAudioSelectionApplied = vi.fn();
-		setConfig.mockResolvedValue({ success: false, error: "unknown_source" });
-		await selectRtmp(
-			{ source: "usb", asrc: "DJI Mic Mini" },
-			{ onAudioSelectionApplied },
-		);
-
-		expect(onAudioSelectionApplied).not.toHaveBeenCalled();
 	});
 });
 

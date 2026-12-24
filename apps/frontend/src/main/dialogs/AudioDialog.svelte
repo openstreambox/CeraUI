@@ -86,8 +86,11 @@ interface Props {
 	 * falls back to the saved device config alone.
 	 */
 	effectivePipeline?: string;
-	/** Commit handler — receives the validated draft when Save is pressed. */
-	onSave?: (values: AudioConfigValues) => void;
+	/**
+	 * Receives the validated draft when Save is pressed, to show at once. What it
+	 * returns is called when the device has answered the save, or never will.
+	 */
+	onSave?: (values: AudioConfigValues) => () => void;
 	/**
 	 * Opens the Encoder dialog from the no-video-source gate (Todo 26): audio can
 	 * only be configured once the encoder has a video source, so the gate offers a
@@ -376,7 +379,7 @@ async function handleSave() {
 		delay: draftDelay,
 	};
 	// Optimistic local commit so the Live summary updates immediately…
-	onSave?.(values);
+	const settled = onSave?.(values);
 	// …then persist via the dedicated config RPC (no stream restart). Lock each
 	// changed field BEFORE the RPC so a stale echo can't revert the edit, and
 	// release after it settles (resolve or reject) to avoid a permanent lock.
@@ -390,6 +393,7 @@ async function handleSave() {
 		toast.error(m['notifications.saveFailed']());
 	} finally {
 		for (const [field] of fields) onRpcResolved(field);
+		settled?.();
 	}
 }
 
