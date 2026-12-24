@@ -190,6 +190,7 @@ describe("remember-me persists a token, not a password", () => {
 	it.each([
 		["a remembered page stays remembered", ISSUED_TOKEN, "new-token"],
 		["any other page stores nothing", null, null],
+		["a page beside a remembered tab stores nothing", "other-tab", null],
 	])("after a password change %s", async (_, before, after) => {
 		if (before) localStorage.setItem("auth", before);
 		setPassword.mockResolvedValue({ success: true });
@@ -209,7 +210,7 @@ describe("remember-me persists a token, not a password", () => {
 		await waitFor(() => expect(mod.getSessionToken()).toBe("new-token"));
 		expect(login).toHaveBeenCalledExactlyOnceWith({
 			password: "a-brand-new-password",
-			persistent_token: before !== null,
+			persistent_token: after !== null,
 		});
 		expect(localStorage.getItem("auth")).toBe(after);
 		expect(browserStorageContents()).not.toContain("a-brand-new-password");
