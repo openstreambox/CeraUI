@@ -20,9 +20,9 @@ const report = `<testsuites>${suite}${additionalSuites}</testsuites>`;
 test('counts descendant cases once in Bun nested suites', () => {
 	expect(checkReport(report)).toEqual({
 		kernel_files: 5,
-		testcases: 45,
+		testcases: 46,
 		skips: 0,
-		receipts: 40,
+		receipts: 41,
 	});
 });
 

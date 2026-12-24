@@ -1,11 +1,16 @@
 import { expect, test } from "bun:test";
 import { run, runWithStdin } from "../helpers/run.ts";
 import {
+	RTMP_INGEST_PORT,
+	SRT_INGEST_PORT,
+} from "../modules/network/network-ingest.ts";
+import {
 	type PreparedSteeringState,
 	UplinkSteeringApplier,
 } from "../modules/network/uplink-steering/applier.ts";
 import {
 	discoverOwnedUplinkRoutes,
+	ensureOwnNetworksRules,
 	ensureUplinkRoute,
 	hasFwmarkRule,
 	planUplinkRoute,
@@ -198,6 +203,54 @@ for (const name of suites["uplink-steering-source-kernel.test.ts"]) {
 			await applier.retryPendingCleanup();
 			expect(await run("ip", ["rule", "show"])).not.toContain("lookup 56393");
 			expect(flushed).toEqual(Array(4).fill(0xca671900));
+		} else if (
+			name ===
+			"an answer to a client on the device's own networks skips the uplink gateway"
+		) {
+			for (const [iface, address] of [
+				["wlan0", "10.42.0.1/24"],
+				["eth0", "192.0.2.50/24"],
+			] as const) {
+				await run("ip", ["link", "add", iface, "type", "dummy"]);
+				await run("ip", ["link", "set", iface, "up"]);
+				await run("ip", ["addr", "add", address, "dev", iface]);
+			}
+			const sharedRules = async () =>
+				(await run("ip", ["rule", "show"])).match(/^99:/gm);
+			// The second round must neither trip over the shared rules nor repeat them.
+			for (const changed of [true, false]) {
+				await ensureOwnNetworksRules();
+				const plan = await planUplinkRoute(candidate);
+				expect((await ensureUplinkRoute(plan)).changed).toBe(changed);
+				expect(await sharedRules()).toHaveLength(2);
+			}
+			await run("ip", ["rule", "del", "priority", "99"]);
+			await ensureOwnNetworksRules();
+			expect(await sharedRules()).toHaveLength(2);
+
+			const route = (to: string, protocol: string, port: string) =>
+				run("ip", [
+					...["route", "get", to, "from", candidate.sourceAddress],
+					...["ipproto", protocol, "sport", port, "dport", "50000"],
+				]);
+			const uplink = "via 100.64.1.1 dev wwan2";
+			for (const [protocol, port] of [
+				["6", String(RTMP_INGEST_PORT)],
+				["17", String(SRT_INGEST_PORT)],
+			] as const) {
+				for (const [client, iface] of [
+					["10.42.0.51", "wlan0"],
+					["192.0.2.77", "eth0"],
+				] as const) {
+					const answer = await route(client, protocol, port);
+					expect(answer).toContain(`dev ${iface}`);
+					expect(answer).not.toContain("via");
+				}
+				expect(await route("203.0.113.1", protocol, port)).toContain(uplink);
+			}
+			// A sender link keeps its uplink, even to a relay in another uplink's network.
+			for (const relay of ["192.0.2.77", "10.42.0.51", "203.0.113.1"])
+				expect(await route(relay, "17", "40000")).toContain(uplink);
 		} else {
 			await sourceRule(candidate.sourceAddress, "56393");
 			if (name === "CR:dual-source")

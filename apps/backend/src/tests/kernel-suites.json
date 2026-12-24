@@ -31,7 +31,8 @@
 		"orphan-cleanup-retry",
 		"rollback restores removed source inventory",
 		"control own plus foreign remains ambiguous",
-		"control present claimant completes interrupted source support"
+		"control present claimant completes interrupted source support",
+		"an answer to a client on the device's own networks skips the uplink gateway"
 	],
 	"uplink-steering-rename-kernel.test.ts": [
 		"rename retains table, fwmark rule and marked lookup",

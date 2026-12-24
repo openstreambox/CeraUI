@@ -1,7 +1,9 @@
 import type { UplinkRoutePlan } from "./applier.ts";
 import {
 	FWMARK_RULE_PRIORITY,
+	OWN_NETWORKS_RULE_PRIORITY,
 	SOURCE_ROUTE_RULE_PRIORITY,
+	SRT_LISTENER_PORT,
 	UPLINK_MARK_MASK,
 } from "./contracts.ts";
 import { isManagedUplinkTable } from "./mark-layout.ts";
@@ -104,6 +106,45 @@ export function assertFwmarkPriorityAvailable(
 		ifname,
 		`priority ${FWMARK_RULE_PRIORITY} is occupied by a foreign rule`,
 	);
+}
+
+/**
+ * A managed table holds only its uplink's default route, so a source rule alone
+ * sends the answer to a hotspot or LAN client out through that uplink's gateway.
+ * TCP and the SRT listener therefore use the main table first, except for its
+ * default routes. The sender's links are UDP from other ports and must not match:
+ * one bound to its address alone would leave through another uplink whose network
+ * holds the relay. Protocol names need /etc/protocols, numbers do not.
+ */
+const OWN_NETWORKS_SELECTORS = [
+	{ argv: ["ipproto", "6"], shown: "ipproto (?:tcp|ipproto-6)" },
+	{
+		argv: ["ipproto", "17", "sport", String(SRT_LISTENER_PORT)],
+		shown: `ipproto (?:udp|ipproto-17) sport ${SRT_LISTENER_PORT}`,
+	},
+] as const;
+
+/** The `ip` arguments for each of these rules that the output does not list. */
+export function missingOwnNetworksRules(output: string): string[][] {
+	return OWN_NETWORKS_SELECTORS.filter(
+		({ shown }) =>
+			!new RegExp(
+				`^${OWN_NETWORKS_RULE_PRIORITY}:\\s+from all iif lo ${shown} lookup main suppress_prefixlength 0\\s*$`,
+				"m",
+			).test(output),
+	).map(({ argv }) => [
+		"rule",
+		"add",
+		"priority",
+		String(OWN_NETWORKS_RULE_PRIORITY),
+		"iif",
+		"lo",
+		...argv,
+		"lookup",
+		"main",
+		"suppress_prefixlength",
+		"0",
+	]);
 }
 
 export function hasSourceRule(output: string, plan: UplinkRoutePlan): boolean {

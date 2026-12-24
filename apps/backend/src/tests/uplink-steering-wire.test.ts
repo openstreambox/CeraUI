@@ -61,6 +61,9 @@ describe("uplink steering wire state", () => {
 		);
 		expect(runtime).toContain("onNetworkInterfacesChange(reconcile)");
 		expect(runtime).toContain("onUplinkHealthChange(reconcile)");
+		expect(runtime).toMatch(
+			/verifyApplied: async \(next\) => \{[^}]*await ensureOwnNetworksRules\(\{ run \}\);/,
+		);
 		expect(runtime).not.toContain("createMonitorManager");
 	});
 });

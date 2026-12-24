@@ -242,6 +242,30 @@ describe("network-ingest — LAN/hotspot-ONLY address (never a modem/WWAN IP)", 
 		}
 	});
 
+	test("a 5G modem with an Ethernet-like name is never advertised", () => {
+		// USB modems in RNDIS mode come up as enx<mac>, which sorts before eth0.
+		// The image's ingest firewall drops publishers arriving there.
+		const enx000011121314 = { ip: "10.160.23.7", enabled: true };
+		expect({
+			alone: resolvePrimaryLanIp({ enx000011121314 }),
+			withWired: resolvePrimaryLanIp({
+				enx000011121314,
+				eth0: { ip: "192.168.1.100", enabled: true },
+			}),
+			withHotspot: resolvePrimaryLanIp(
+				{
+					enx000011121314,
+					wlan0: { ip: "10.42.0.1", enabled: false, error: 0x02 },
+				},
+				(ifname: string) => ifname === "wlan0",
+			),
+		}).toEqual({
+			alone: undefined,
+			withWired: "192.168.1.100",
+			withHotspot: "10.42.0.1",
+		});
+	});
+
 	test("the device's own hotspot/AP interface IS a valid publish address", () => {
 		// NM's shared-connection AP address (10.42.0.1) on a wlan iface flagged as a
 		// hotspot (NETIF_ERR_HOTSPOT = 0x02) — reachable by joined clients.
@@ -346,19 +370,18 @@ describe("network-ingest — Wi-Fi evidence outranks Ethernet-like names", () =>
 	);
 
 	test.each([
-		["enx020000000001", true, 0, wired.ip],
-		["ppp0", true, 0, wired.ip],
+		["enx020000000001", true, 0, undefined],
+		["ppp0", true, 0, undefined],
+		["eth0", true, 0, wired.ip],
+		["eth1", true, 0, wired.ip],
 		["eth0", false, 0, undefined],
 		["eth1", false, NETIF_ERR_SHAREDLAN, undefined],
-	] as const)(
-		"unchanged LAN eligibility for %s",
-		(name, enabled, error, expected) => {
-			mockWifiNameEvidence({});
-			expect(
-				resolvePrimaryLanIp({ [name]: { ...wired, enabled, error } }),
-			).toBe(expected);
-		},
-	);
+	] as const)("LAN eligibility for %s", (name, enabled, error, expected) => {
+		mockWifiNameEvidence({});
+		expect(resolvePrimaryLanIp({ [name]: { ...wired, enabled, error } })).toBe(
+			expected,
+		);
+	});
 });
 
 describe("network-ingest — refresh gate (isRealDevice-gated probe)", () => {

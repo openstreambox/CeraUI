@@ -53,6 +53,8 @@ An ordinary gateway check samples candidate addresses, eligibility and the candi
 - desired-state file: `/run/ceralive/share.nft`
 - carrier: `ceralive-share.service`
 - fwmark rule priority: `110`, after steering-owned source rules at priority `100`
+- own-networks rules: priority `99`, `iif lo ipproto 6` and `iif lo ipproto 17 sport 4001`,
+  both `lookup main suppress_prefixlength 0`
 - fixed weighted-selection modulus: `10000`, apportioned by largest remainder
 - foreign image table: `inet ceralive_ingest_fw`, input hook priority `-10`
 
@@ -142,6 +144,17 @@ matching that identity remains steering-owned on re-plan for every interface
 class, so teardown removes its owned support. A priority-100 source rule is added
 only when the source address is unique; duplicate-address links use their own
 fwmark tables without an ambiguous source rule.
+
+A managed table holds only its uplink's default route, so a source rule alone sends
+the answer to a hotspot or LAN client that called an uplink's address out through
+that uplink's gateway. The two own-networks rules at priority 99 run before the
+source rules. TCP from the device (page, RTMP) and the SRT listener's answers (UDP
+source port 4001) use the main table's connected and specific routes first, never
+its default. Everything else the device sends keeps to the source rules, above all
+the sender's links: they are UDP from other ports, and one bound to its address
+alone would otherwise leave through another uplink whose network holds the relay.
+Forwarded client flows never match `iif lo`. Every steering pass with a route
+installs whichever of the two is missing. They stay when sharing ends.
 
 Never-created tables are empty observations only when iproute2 returns numeric
 exit code 2, whitespace-only stdout, and an exact IPv4 or IPv6
