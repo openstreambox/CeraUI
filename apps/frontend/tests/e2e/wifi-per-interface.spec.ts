@@ -266,7 +266,7 @@ test('releasing Manage after a live update does not join the saved network', asy
 	// Replay the mock's original snapshot, as a scan can do before the fresh click.
 	await broadcastWifi();
 	await row.and(page.getByRole('button', { name: 'Connect HomeNetwork', exact: true })).click();
-	await expect.poll(() => attempts).toEqual([{ uuid }]);
+	await expect.poll(() => attempts).toEqual([{ uuid, device }]);
 });
 
 test.describe('Forget on a 320 px phone', { tag: '@mobile-only' }, () => {
