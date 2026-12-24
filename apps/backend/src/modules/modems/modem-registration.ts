@@ -1007,6 +1007,8 @@ export async function resolveLateModemConfig(
 				const descriptor = await captureModemState(stableKey).catch(
 					() => undefined,
 				);
+				if (!isCurrent() || modemStableKeyForId(id) !== stableKey)
+					return { value: undefined };
 				if (descriptor !== undefined) return { preState: descriptor };
 			}
 			return {

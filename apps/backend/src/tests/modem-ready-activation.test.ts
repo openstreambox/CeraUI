@@ -1357,22 +1357,75 @@ test("overlapping polls after a failed activation cannot dispatch again", async 
 	expect(activations()).toHaveLength(1);
 });
 
-test("an interrupted automatic profile add for a late SIM can replay on the same modem", async () => {
+test.each(["original", "replacement", "no serial"])(
+	"an interrupted automatic profile add for a late SIM checks unit identity (%s)",
+	async (unit) => {
+		let serialNumber = "fixture-original-5b2";
+		if (unit !== "no serial")
+			setMutationCaptureDeps({
+				enumerate: async () => [{ ...USB_DEVICE, serialNumber }],
+			});
+		simReadable = false;
+		existingProfile = false;
+		realRegistration = true;
+		await discoverModems();
+		simReadable = true;
+		let interrupted: ModemMutationEntry | undefined;
+		onProfileAdd = async () => {
+			interrupted = await readMutationEntry(KEY);
+		};
+		await runModemStatusPoll();
+		expect(interrupted?.state).toBe("executing");
+		if (!interrupted) throw new Error("profile add ran without a journal");
+		if (unit !== "no serial") expect(interrupted.unitLinkId).toBeDefined();
+		await commitMutationEntry(interrupted);
+		if (unit === "replacement") {
+			serialNumber = "fixture-replacement-b84";
+			expect((await initMutationRecovery()).rolledBack).toBe(0);
+			expect((await readMutationEntry(KEY))?.state).toBe(
+				"device-absent-quarantine",
+			);
+			return;
+		}
+		expect((await initMutationRecovery()).rolledBack).toBe(1);
+		expect(await readMutationEntry(KEY)).toBeUndefined();
+	},
+);
+
+test("a late profile lookup superseded during descriptor capture never arms a journal", async () => {
 	simReadable = false;
 	existingProfile = false;
 	realRegistration = true;
+	let current = true;
+	let writes = 0;
+	setModemReadyActivationDepsForTest({
+		...baseDeps,
+		resolveConfig: async (id, key, sim) => {
+			setMutationCaptureDeps({
+				enumerate: async () => {
+					current = false;
+					return [USB_DEVICE];
+				},
+			});
+			setMutationJournalDeps({
+				dir,
+				fs: {
+					...journalFs,
+					writeTemp: async (...args) => {
+						writes++;
+						await journalFs.writeTemp(...args);
+					},
+				},
+			});
+			return resolveLateModemConfig(id, key, sim, () => current);
+		},
+	});
 	await discoverModems();
 	simReadable = true;
-	let interrupted: ModemMutationEntry | undefined;
-	onProfileAdd = async () => {
-		interrupted = await readMutationEntry(KEY);
-	};
 	await runModemStatusPoll();
-	expect(interrupted?.state).toBe("executing");
-	if (!interrupted) throw new Error("profile add ran without a journal");
-	await commitMutationEntry(interrupted);
-	expect((await initMutationRecovery()).rolledBack).toBe(1);
-	expect(await readMutationEntry(KEY)).toBeUndefined();
+	expect(current).toBe(false);
+	expect(writes).toBe(0);
+	expect(profileWrites()).toEqual([]);
 });
 
 test("a profile that appears under the creation lease gets a fresh lookup next poll", async () => {
