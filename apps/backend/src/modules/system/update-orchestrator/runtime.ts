@@ -2357,6 +2357,12 @@ async function failIncompleteUnlessRerunning(now: number): Promise<void> {
 		case "absent":
 		case "succeeded":
 		case "inactive-clean":
+			// The unit publishes its receipt before its last step, `mark-good other`.
+			// Power lost in between proves nothing against the slot: copy again.
+			if (slotSyncInherited) {
+				releaseInheritedSlotSync(now);
+				return;
+			}
 			dispatch({
 				type: "SYNC_FAILED",
 				now,

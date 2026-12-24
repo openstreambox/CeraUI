@@ -2580,10 +2580,12 @@ It settles `synced` only when RAUC reports exactly one `booted` and one
 `inactive` rootfs slot, the receipt's `target_slot` names the inactive one (by
 slot name such as `rootfs.0` or by bootname), and that slot's `boot_status` is
 `good`. If that slot is `bad`, the mirror was interrupted between its receipt
-and `rauc status mark-good other` (for example a power loss; after the reboot
-the unit reads as never run this boot): the phase fails as
-`slot-sync-incomplete`, persisted before anything else, rather than claiming a
-mirror RAUC never confirmed. Before calling it incomplete the unit is probed once more: a
+and `rauc status mark-good other`, and it is never claimed as a mirror. What
+happens next depends on who started the run. A `syncing` phase this process
+resumed was cut off by a power loss or a restart (after a reboot the unit reads
+as never run this boot): it is released on the refusal back-off, and the next
+mirror copies the slot again. A run this process started fails as
+`slot-sync-incomplete`, persisted before anything else. Before either, the unit is probed once more: a
 re-run that has started meanwhile (it un-marks its target while copying) keeps
 the phase `syncing`, and a failed or refused re-run keeps its own verdict. If
 RAUC cannot be read or reports another shape or status, there is no verdict
@@ -2598,8 +2600,8 @@ identifies the booted slot only when its `boot_id` is this boot's. After a
 reboot with the phase still `syncing`, the new boot's healthcheck rewrites that
 record only once the backend is up, so the first polls see an `unknown` slot
 identity; such a receipt stays a candidate and RAUC, which names this boot's
-booted and inactive slots itself, decides between `synced`,
-`slot-sync-incomplete` and no verdict. A matching receipt alone does not prove
+booted and inactive slots itself, decides between `synced`, a repeat of the
+interrupted mirror and no verdict. A matching receipt alone does not prove
 that this run finished cleanly. A recovery run can start with a matching older
 receipt precisely because RAUC showed its target `bad`; receipt equality is
 therefore not proof that this run wrote it. On the resume path after a

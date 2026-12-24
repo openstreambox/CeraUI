@@ -20,6 +20,7 @@ import {
 	initialOrchestratorState,
 	type OrchestratorState,
 } from "../modules/system/update-orchestrator/types.ts";
+import { raucSlots } from "./helpers/slot-sync-rauc.ts";
 import {
 	evidence,
 	fixture,
@@ -230,6 +231,49 @@ describe("a mirror whose verdict died with the previous boot", () => {
 			phase: "synced",
 			slotSync: { nextAttemptAt: null, consecutiveRefusals: 0 },
 		});
+	});
+
+	// The unit publishes its receipt before its last step, `mark-good other`.
+	// Power lost in between leaves a matching receipt and a target RAUC still
+	// calls bad: the copy is not at fault and has to be repeated.
+	test("is repeated when only its last step was lost", async () => {
+		root = await mkdtemp(join(tmpdir(), "ceraui-slot-sync-last-step-"));
+		setOrchestratorStateFilePathForTest(join(root, "agent.json"));
+		saveOrchestratorState({
+			...initialOrchestratorState(syncStartedAt),
+			phase: "syncing",
+			slotSync: { nextAttemptAt: null, consecutiveRefusals: 0 },
+		});
+		const clock = { now: firstPollAt };
+		let target = "bad";
+		const h = fixture({
+			now: () => clock.now,
+			readPackageAttempt: async () => undefined,
+			readRootSlots: async () => raucSlots("A", target),
+		});
+		h.setProbe("inactive-clean");
+		h.setEvidence({ ...evidence, receiptStateSha256: statusSha256 });
+
+		await startUpdateOrchestrator(h.deps);
+		await runOrchestratorTick();
+		expect(getOrchestratorState().inactiveSlotFailure ?? null).toBeNull();
+		expect(getOrchestratorState()).toMatchObject({
+			phase: "idle",
+			failureReason: null,
+			slotSync: {
+				nextAttemptAt: firstPollAt + 15 * MINUTE,
+				consecutiveRefusals: 1,
+			},
+		});
+
+		clock.now = firstPollAt + 15 * MINUTE;
+		await runOrchestratorTick();
+		expect(h.commands).toEqual([MIRROR]);
+		target = "good";
+		h.setProbe("succeeded");
+		clock.now += 3_000;
+		await runOrchestratorTick();
+		expect(getOrchestratorState().phase).toBe("synced");
 	});
 
 	test("a mirror this process started still fails when it vanishes", async () => {
