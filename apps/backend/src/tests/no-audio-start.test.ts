@@ -128,6 +128,7 @@ import {
 } from "../modules/streaming/stream-session-orchestrator.ts";
 import { streamSessionProductionDeps } from "../modules/streaming/stream-session-production.ts";
 import { updateStatus } from "../modules/streaming/streaming.ts";
+import * as streamingEngine from "../modules/streaming/streaming-engine.ts";
 import { autoStartStream } from "../modules/streaming/streamloop/autostart.ts";
 import type { StreamingProcess } from "../modules/streaming/streamloop/process-runner.ts";
 import {
@@ -154,6 +155,7 @@ import {
 	applySwitchInputFollow,
 	getConfigProcedure,
 	reloadAudioDelayProcedure,
+	setBitrateProcedure,
 	setConfigProcedure,
 	setStreamingProcedureDepsForTest,
 	streamingStartProcedure,
@@ -4111,6 +4113,142 @@ test("two live bitrates the engine applied in turn restore the second", async ()
 	await engine.backend.settle();
 	await restart();
 	expect(sentBitrates()).toEqual([8000, 5000]);
+});
+
+// ─── A limit set on the Live screen while no stream runs ─────────────────────
+// The screen keeps the control while a Start is on its way and while the device
+// brings a lost stream back. The limit is saved then, and a stream launched
+// without it gets it live, unless a later save replaced it.
+
+/** Saves to the real file and returns the limits the engine gets live. */
+function liveLimits(beforeConnect = async () => {}): number[] {
+	engine.dispose();
+	engine = evidenceHarness(false, {
+		schemaVersion: "0.24.0",
+		configStore: { getConfig, saveConfig },
+	});
+	spyOn(streamingEngine, "getStreamingBackend").mockImplementation(
+		() => engine.backend,
+	);
+	const limits: number[] = [];
+	// One spy for both: a second one on the same function would call itself.
+	const deps = engine.backend["deps"];
+	const connect = deps.connect;
+	spyOn(deps, "connect").mockImplementation(async (options) => {
+		await beforeConnect();
+		return Object.assign(await connect(options), {
+			setBitrate: async ({ max_bitrate }: { max_bitrate: number }) => {
+				limits.push(max_bitrate);
+				return { applied: { max_bitrate }, bitrate_control: "encoder" };
+			},
+		});
+	});
+	return limits;
+}
+const setLimit = (max_br: number) =>
+	call(setBitrateProcedure, { max_br }, context());
+const savedFor = (applied: number) => ({
+	success: true,
+	applied,
+	applies_next_start: true,
+});
+const limitsAfter = async (live: number[]) => {
+	await engine.backend.settle();
+	return { launched: sentBitrates(), live, saved: (await disk()).max_br };
+};
+
+test("limits set while the engine answers the Start reach its stream, the last one last", async () => {
+	const live = liveLimits();
+	engine.holdStart(gate.promise);
+	const starting = start({ max_br: 8000 });
+	await engine.startDispatched;
+	expect(await setLimit(4250)).toEqual(savedFor(4250));
+	expect(await setLimit(4000)).toEqual(savedFor(4000));
+	expect(live).toEqual([]);
+	gate.resolve();
+	expect(await starting).toMatchObject({ success: true });
+	expect(await limitsAfter(live)).toEqual({
+		launched: [8000],
+		live: [4000],
+		saved: 4000,
+	});
+	expect(captureArmedStreamConfig()).toMatchObject({ max_br: 4000 });
+});
+
+test("a limit saved in the encoder settings after one set during the Start stays the saved one", async () => {
+	const live = liveLimits();
+	engine.holdStart(gate.promise);
+	const starting = start({ max_br: 8000 });
+	await engine.startDispatched;
+	expect(await setLimit(4000)).toEqual(savedFor(4000));
+	expect(await forNextStart({ max_br: 5000 })).toMatchObject({ success: true });
+	gate.resolve();
+	expect(await starting).toMatchObject({ success: true });
+	expect(await limitsAfter(live)).toEqual({
+		launched: [8000],
+		live: [],
+		saved: 5000,
+	});
+});
+
+test("a limit set before the Start request goes out is part of it", async () => {
+	const live = liveLimits();
+	GATES["bond preparation"]?.();
+	const starting = start({ max_br: 8000 });
+	await awaitLaunchBoundary(starting);
+	expect(await setLimit(4000)).toEqual(savedFor(4000));
+	gate.resolve();
+	expect(await starting).toMatchObject({ success: true });
+	expect(await limitsAfter(live)).toEqual({
+		launched: [4000],
+		live: [],
+		saved: 4000,
+	});
+});
+
+test("a limit set during a launch that fails is part of the next one", async () => {
+	const live = liveLimits(hold);
+	engine.failNextConnect();
+	const starting = start({ max_br: 8000 });
+	await awaitLaunchBoundary(starting);
+	expect(await setLimit(4000)).toEqual(savedFor(4000));
+	gate.resolve();
+	expect(await starting).toMatchObject({ success: false });
+	expect(await start()).toMatchObject({ success: true });
+	expect(await limitsAfter(live)).toEqual({
+		launched: [4000],
+		live: [],
+		saved: 4000,
+	});
+});
+
+test("a limit set while an engine restart is recovered reaches the restored stream and the one after it", async () => {
+	const live = liveLimits();
+	await streaming({ max_br: 8000 });
+	await loseEngine();
+	// The engine is back and idle, and the restoration has not launched yet.
+	updateStatus(false);
+	expect(await setLimit(4000)).toEqual(savedFor(4000));
+	expect((await restore()).result).toBe("recovered");
+	expect(await limitsAfter(live)).toEqual({
+		launched: [8000, 8000],
+		live: [4000],
+		saved: 4000,
+	});
+	await restart();
+	expect(sentBitrates()).toEqual([8000, 8000, 4000]);
+});
+
+test("a limit set before the started stream is reported goes to the engine at once", async () => {
+	const live = liveLimits();
+	await streaming({ max_br: 8000 });
+	updateStatus(false);
+	expect(await setLimit(4000)).toEqual(savedFor(4000));
+	expect(await limitsAfter(live)).toEqual({
+		launched: [8000],
+		live: [4000],
+		saved: 4000,
+	});
 });
 
 /** The engine (again) reports the failover-rate-policy feature. */

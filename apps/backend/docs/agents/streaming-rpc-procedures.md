@@ -39,7 +39,7 @@ The `streaming` router exposes these procedures:
 | `start(config)` | Launch a snapshot of saved video settings; accept the existing non-video overrides |
 | `stop()` | Stop active stream |
 | `setConfig(fields)` | Persist config fields **without** starting the stream (added Task 19) |
-| `setBitrate({ max_br })` | Hot-adjust bitrate while streaming |
+| `setBitrate({ max_br })` | Hot-adjust bitrate while streaming, or save it for the next stream |
 | `reloadAudioDelay({ delay_ms })` | Hot-apply and persist the engine-confirmed global audio delay |
 | `getPipelines()` | List available capture sources, derived from the capability contract (`getCapabilities`) — NOT the `pipeline-sources.ts` tables directly |
 | `getAudioCodecs()` | List available audio codecs |
@@ -53,6 +53,13 @@ reads the ceiling at dispatch rather than replaying a value from before the
 preceding live write settled. An echoed ceiling on reload does not establish
 an applied value. The Live slider keeps its pending draft separate from the
 shared, server-owned config snapshot.
+
+While no stream runs, `setBitrate` saves the limit, broadcasts `config` and
+returns `applies_next_start: true`. The Live screen offers the control then too:
+during a Start, and while the device brings a lost stream back. A Start reads
+the limit right before it asks the engine, and a restoration launches with the
+limit of the stream it restores. A limit that came too late for the launch goes
+to the engine once the launch has succeeded, unless a later save replaced it.
 
 `setConfig` writes the provided fields onto the running config (same relay/manual mutual-exclusion logic as `updateConfig`, minus DNS/pipeline validation), then calls `saveConfig` and broadcasts a `config` message. Use this for all config-only dialogs that must not start the stream.
 

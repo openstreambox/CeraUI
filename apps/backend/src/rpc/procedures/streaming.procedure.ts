@@ -804,30 +804,29 @@ export const setBitrateProcedure = authedProcedure
 	.input(bitrateInputSchema)
 	.output(bitrateOutputSchema)
 	.handler(async ({ input }) => {
-		const applied = clampBitrate(input.max_br);
-		if (getIsStreaming()) {
-			const newBitrate = await getStreamingBackend().setBitrate(
-				{ max_br: applied },
-				shouldUseMocks() ? "preference" : "live",
-			);
-			if (newBitrate !== undefined) {
-				if (shouldUseMocks()) {
-					setMockEncoderConfig({ max_br: newBitrate });
-				}
-				// Other clients and remounts seed their controls from this snapshot.
-				broadcastConfig(getConfig());
-				return { success: true, applied: newBitrate };
-			}
-			// The request did not produce a saved live ceiling.
+		const live = getIsStreaming();
+		const mocked = shouldUseMocks();
+		const applied = await getStreamingBackend().setBitrate(
+			{ max_br: clampBitrate(input.max_br) },
+			live && !mocked ? "live" : "preference",
+		);
+		if (applied === undefined) {
+			// The request did not produce a saved ceiling.
 			return {
 				success: false,
 				error: { message: "Engine rejected the bitrate change" },
 			};
 		}
-		if (shouldUseMocks()) {
+		if (mocked) {
 			setMockEncoderConfig({ max_br: applied });
 		}
-		return { success: true, applied };
+		// Other clients and remounts seed their controls from this snapshot.
+		broadcastConfig(getConfig());
+		return {
+			success: true,
+			applied,
+			...(live ? {} : { applies_next_start: true }),
+		};
 	});
 
 /**

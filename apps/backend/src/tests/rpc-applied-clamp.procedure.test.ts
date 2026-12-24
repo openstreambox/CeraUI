@@ -405,6 +405,56 @@ describe("streaming.setBitrate — applied (post-clamp) state", () => {
 		expect(result.applied).toBeLessThan(OVER_HARDWARE_BITRATE);
 	});
 
+	// The Live screen keeps this control while the device brings a lost stream
+	// back or waits for video. No stream runs then, and the next launch takes the
+	// saved limit.
+	test("saves a limit set while no stream runs and sends it to every page", async () => {
+		const config = getConfig();
+		const previous = config.max_br;
+		const received: string[] = [];
+		const client = captureClient(received);
+		config.max_br = 6000;
+		saveConfig();
+		// Let the seed save's queued config notification finish before subscribing.
+		await Promise.resolve();
+		addClient(client);
+
+		try {
+			const result = await call(
+				setBitrateProcedure,
+				{ max_br: HOT_ADJUST_BITRATE },
+				{ context: makeContext() },
+			);
+			await Promise.resolve();
+			const pushed = received
+				.map((raw) => JSON.parse(raw))
+				.filter(
+					(obj): obj is { config: { max_br?: number } } =>
+						!!obj && typeof obj === "object" && "config" in obj,
+				)
+				.map((obj) => obj.config.max_br);
+
+			expect({
+				answered: result.applied,
+				forNextStart: result.applies_next_start,
+				inMemory: getConfig().max_br,
+				onDisk: JSON.parse(readFileSync(getConfigFilePath(), "utf8")).max_br,
+				onOtherPages: pushed.at(-1),
+			}).toEqual({
+				answered: HOT_ADJUST_BITRATE,
+				forNextStart: true,
+				inMemory: HOT_ADJUST_BITRATE,
+				onDisk: HOT_ADJUST_BITRATE,
+				onOtherPages: HOT_ADJUST_BITRATE,
+			});
+		} finally {
+			removeClient(client);
+			if (previous === undefined) Reflect.deleteProperty(config, "max_br");
+			else config.max_br = previous;
+			saveConfig();
+		}
+	});
+
 	// Regression: a mid-stream hot-adjust persisted config.max_br but published
 	// nothing, so every client kept the pre-adjust bitrate and the Live control
 	// re-seeded from it on remount — the operator's change vanished on screen.
@@ -463,6 +513,7 @@ describe("streaming.setBitrate — applied (post-clamp) state", () => {
 			});
 			expect(result.success).toBe(true);
 			expect(result.applied).toBe(HOT_ADJUST_BITRATE);
+			expect(result.applies_next_start).toBeUndefined();
 			expect(getConfig().max_br).toBe(HOT_ADJUST_BITRATE);
 
 			const configPayloads = received

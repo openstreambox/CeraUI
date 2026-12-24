@@ -597,6 +597,8 @@ export type BitrateInput = z.infer<typeof bitrateInputSchema>;
 export const bitrateOutputSchema = z.object({
 	success: z.boolean(),
 	applied: z.number().optional(),
+	// Saved while no stream runs: no engine has it yet, the next stream gets it.
+	applies_next_start: z.boolean().optional(),
 	error: z.object({ message: z.string() }).optional(),
 });
 export type BitrateOutput = z.infer<typeof bitrateOutputSchema>;

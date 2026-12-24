@@ -1162,6 +1162,9 @@ let interacting = $state(false);
 // Seeded from the schema default; the $effect below mirrors the live config value.
 let bitrateDraft = $state<number>(BITRATE_DEFAULT_MIN);
 let bitrateWrite = $state.raw<{ link: number; stream: number }>();
+// The cockpit keeps the control while a Start is on its way and while the device
+// brings the stream back.
+const limitAdjustable = $derived(optimisticIsStreaming || restartHolding);
 
 // Mirror the authoritative server value while the operator isn't dragging.
 $effect(() => {
@@ -1169,7 +1172,7 @@ $effect(() => {
 		bitrateWrite &&
 		(bitrateWrite.link !== getLinkEpoch() ||
 			bitrateWrite.stream !== getStreamingAttemptGeneration() ||
-			!isStreaming)
+			!limitAdjustable)
 	) {
 		bitrateWrite = undefined;
 		bitrateDraft = config?.max_br ?? BITRATE_DEFAULT_MIN;
@@ -1187,16 +1190,16 @@ function clampBitrate(kbps: number): number {
 }
 
 // Commit a bitrate edit — the live hot-adjust path (setBitrate, applies
-// immediately with no stop). BitrateAdjuster renders ONLY in LiveCockpit (T12),
-// so this only ever runs while streaming; the idle max_br ceiling is now the sole
-// responsibility of EncoderDialog (setConfig), never this path. Single bitrate
-// owner per mode: live → setBitrate here, idle → EncoderDialog.
+// immediately with no stop). BitrateAdjuster renders ONLY in LiveCockpit (T12);
+// while that waits for a stream, the device saves the limit and the stream it
+// brings up gets it. The idle max_br ceiling is the sole responsibility of
+// EncoderDialog (setConfig), never this path.
 async function commitBitrate(kbps: number) {
 	const clamped = clampBitrate(kbps);
 	const write = { link: getLinkEpoch(), stream: getStreamingAttemptGeneration() };
 	const current = () =>
 		bitrateWrite === write && write.link === getLinkEpoch() &&
-		write.stream === getStreamingAttemptGeneration() && isStreaming;
+		write.stream === getStreamingAttemptGeneration() && limitAdjustable;
 	// Shield only the slider draft. The config cache must receive other clients'
 	// accepted writes even while this request is pending.
 	bitrateWrite = write;

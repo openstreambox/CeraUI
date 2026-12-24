@@ -124,6 +124,7 @@ export interface StreamingBackend {
 	/**
 	 * Save an offline preference, or wait for the live engine to apply a ceiling
 	 * before saving it. A live request must not fall back to an offline save.
+	 * A preference saved during a launch reaches that stream live.
 	 */
 	setBitrate(
 		params: BitrateParams,

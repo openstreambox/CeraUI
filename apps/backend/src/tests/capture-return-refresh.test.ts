@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { LifecycleState } from "@ceraui/rpc/schemas";
 import {
+	ARMED_STREAM_FIELDS,
 	decideStreamRestoration,
 	holdArmedStreamMarker,
 	noteStreamStopped,
@@ -19,6 +20,7 @@ import {
 	SESSION_REFRESH_CAP,
 	SETTLE_MS,
 	savedAudioIsRunning,
+	savedLaunchIntent,
 } from "../modules/streaming/capture-return-refresh.ts";
 import {
 	captureOperatorStopIntent,
@@ -690,6 +692,32 @@ describe("capture return refresh", () => {
 		f.session("idle");
 		await f.advance(0);
 		expect(f.calls).toEqual(["begin", "refresh:hdmi", "end"]);
+	});
+
+	test("a bitrate limit saved during the release wait keeps the Start, a microphone does not", async () => {
+		const callsAfter = async (change: Record<string, unknown>) => {
+			const saved: Record<string, unknown> = { max_br: 6000, asrc: "HDMI" };
+			const f = fixture({
+				relaunchIntent: () =>
+					savedLaunchIntent(ARMED_STREAM_FIELDS, saved, false),
+			});
+			f.state.results = ["rollback_failed"];
+			f.state.released = false;
+			f.sourceReturns();
+			await f.advance(SETTLE_MS + MOMENT_MS * 2);
+			Object.assign(saved, change);
+			f.session("idle");
+			await f.advance(0);
+			return f.calls;
+		};
+		const started = ["begin", "refresh:hdmi", "start:true", "end"];
+		expect(await callsAfter({})).toEqual(started);
+		expect(await callsAfter({ max_br: 4000 })).toEqual(started);
+		expect(await callsAfter({ asrc: "USB" })).toEqual([
+			"begin",
+			"refresh:hdmi",
+			"end",
+		]);
 	});
 
 	test("a busy Start is not asked again once the launch changed", async () => {
