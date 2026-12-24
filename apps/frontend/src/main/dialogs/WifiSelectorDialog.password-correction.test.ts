@@ -233,6 +233,21 @@ describe("WifiSelectorDialog — correcting a password after a failed join", () 
 		expect(getOperationPhase(CONNECT_KEY)).toBe("confirmed");
 	});
 
+	// The eye turns the field into a text field, which a phone's keyboard starts
+	// with a capital letter and corrects.
+	it("asks a phone's keyboard for no capital letter and no correction", async () => {
+		publishWifi({ "0": radio() });
+		render(WifiSelectorDialog, { props: { open: true, deviceId: "0" } });
+		await settle();
+		await fireEvent.click(
+			screen.getByRole("button", { name: `Connect ${SSID}` }),
+		);
+		await settle();
+
+		expect(passwordInput()?.getAttribute("autocapitalize")).toBe("none");
+		expect(passwordInput()?.getAttribute("autocorrect")).toBe("off");
+	});
+
 	// An SAE-only join always adds a new profile on the device, so a correction
 	// there would leave a duplicate beside the retained one.
 	it("offers no password change on an open, an SAE-only or an active saved network", async () => {
