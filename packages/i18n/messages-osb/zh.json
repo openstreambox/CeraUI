@@ -1,7 +1,7 @@
 {
 	"live.preview.audioChecking": "正在检查音频…",
 	"live.source.audioAutoCaptureUnavailable": "“自动”无法打开此输入的音频",
-	"live.source.audioAutoCaptureUnavailableHint": "已保存的混音仍可提供音频。请在下方选择其他音频源。",
+	"live.source.audioAutoCaptureUnavailableHint": "已保存的混音仍可提供音频。请选择其他音频源。",
 	"network.view.remotePrivacy": "远程网络状态使用匿名标签。请在设备上管理网络设置。",
 	"network.esim.reportHelp": "调制解调器报告的 SIM 状态。打开下面的 eSIM 配置文件来管理配置的 eUICC。",
 	"network.esim.errors.device_decommissioned": "该调制解调器已停用。查看其恢复状态。",
@@ -978,5 +978,6 @@
 	"settings.dialogs.rebootAnyway": "仍然重启",
 	"settings.dialogs.sshStartAnyway": "仍然启动 SSH",
 	"settings.validateHostNotFound": "设备找不到此地址。请检查拼写和设备的互联网连接。",
+	"settings.validateNoAnswer": "中继服务器或接收端没有响应。请检查它是否运行以及地址是否正确。",
 	"settings.validateSaveAnyway": "你仍然可以保存。"
 }

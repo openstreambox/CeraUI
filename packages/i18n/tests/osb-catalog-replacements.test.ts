@@ -350,6 +350,19 @@ describe("a replacement may change words only", () => {
 				{ "a.b": "Networks" },
 			),
 		).toEqual(["a.b [de]: placeholders only in ours: other"]);
+		expect(
+			replacementProblems(
+				{
+					"a.b": {
+						de: { upstream: "Hallo {name}", text: "Hallo" },
+					},
+				},
+				"de",
+				{ "a.b": "Hallo {name}" },
+				{},
+				{ "a.b": "Hi {user}" },
+			),
+		).toEqual(["a.b [de]: placeholders missing in ours: name"]);
 	});
 });
 

@@ -195,8 +195,8 @@ function patternDifference(
 	const baseArgs =
 		basePattern !== undefined ? patternArguments(basePattern) : null;
 	const required =
-		baseArgs !== null
-			? before.filter((arg) => baseArgs.includes(arg))
+		baseArgs !== null && baseArgs.every((arg) => before.includes(arg))
+			? baseArgs
 			: before;
 	const missing = required.filter((item) => !after.includes(item));
 	const added = after.filter((item) => !before.includes(item));
