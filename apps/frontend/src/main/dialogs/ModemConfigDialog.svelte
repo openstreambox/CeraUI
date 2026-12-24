@@ -1654,10 +1654,8 @@ $effect(() => {
 const usage = $derived(usageView(modem.data_usage));
 
 // The usage POLICY is a SETTING, so it is published on every row whether or not
-// anything has counted a byte — unlike `data_usage`, which no shipped device
-// produces (the D-Bus backend that folds counters is not the default anywhere).
-// Gating the controls on the counters would therefore hide them on every board
-// in the field, which is the defect this replaced the roadmap pill to fix.
+// anything has counted a byte. Its controls sit inside the usage card, which
+// needs counters: without them nothing uses the two numbers.
 const usagePolicy = $derived(modem.data_usage_policy);
 // Read STRICTLY `=== true`: absence means an older backend that was never asked,
 // and a device we were told nothing about is not a device that said yes.
@@ -2473,18 +2471,16 @@ const powerReading = $derived(radioPowerReading(modem.radio_power));
 		</CapabilitySection>
 
 		<!-- ── Data usage ───────────────────────────────────────────────────────
-		     TWO HALVES WITH DIFFERENT PRESENCE, and that is why they are separately
-		     gated. The COUNTERS are cumulative wire bytes the device itself counted
-		     — never a rate, never the carrier's figure — so each states its own
-		     scope on screen rather than leaving "12.4 GB" to read as a monthly bill;
-		     they render only when the modem reports `data_usage`. The POLICY is the
-		     operator's own two numbers, knowable before a single byte is counted, so
-		     it renders whenever the device published one. Gating the controls on the
-		     counters would hide them on every board in the field, since no shipped
-		     device runs the backend that folds counters onto the wire. -->
+		     The COUNTERS are cumulative wire bytes the device itself counted —
+		     never a rate, never the carrier's figure — so each states its own
+		     scope on screen rather than leaving "12.4 GB" to read as a monthly
+		     bill. The card renders only when the modem reports `data_usage`. The
+		     POLICY is the operator's own two numbers and arrives on every row, but
+		     alone it would be a card with no figure and two settings with no
+		     effect. -->
 		<CapabilitySection
 			name="modem-usage-card" icon={Gauge} class={CARD_FRAME}
-			view={readingView(usage !== undefined || usagePolicy !== undefined)}
+			view={readingView(usage !== undefined)}
 			title={m["network.modem.usage.title"]()}
 			description={m["network.modem.usage.description"]()}>
 				{#if usage}

@@ -542,19 +542,19 @@ describe("usage card — display only", () => {
 		).toMatch(/update the device/i);
 	});
 
-	it("renders the policy controls on a modem that reports NO counters at all", async () => {
-		// The case every board in the field is in: no shipped device runs the
-		// backend that folds `data_usage` onto the wire, so gating the controls on
-		// the counters would hide them everywhere.
+	it("shows neither card nor meter settings on a modem that reports NO counters", async () => {
+		// Every real modem today: the settings are on each row, but no backend
+		// counts yet, so the card would have no figure and the settings no effect.
 		mount(
 			fullModem({
 				data_usage: undefined,
-				data_usage_policy: { supported: true },
+				data_usage_policy: { supported: true, cycle_day: 17 },
 			}),
 		);
+		await screen.findByTestId("modem-detail-card");
 
-		expect(await screen.findByTestId("modem-usage-policy")).toBeTruthy();
-		expect(screen.queryByTestId("modem-usage-figures")).toBeNull();
+		expect(screen.queryByTestId("modem-usage-card")).toBeNull();
+		expect(screen.queryByTestId("modem-usage-policy")).toBeNull();
 	});
 
 	it("omits the policy block entirely when the device publishes none", async () => {

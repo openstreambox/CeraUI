@@ -83,6 +83,8 @@ function modem(policy?: Modem["data_usage_policy"]): Modem {
 			signal: 72,
 			roaming: false,
 		},
+		// The meter settings show only next to counters.
+		data_usage: { session_bytes: 10, cycle_bytes: 20 },
 		...(policy === undefined ? {} : { data_usage_policy: policy }),
 	} as Modem;
 }

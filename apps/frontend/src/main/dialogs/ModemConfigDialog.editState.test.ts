@@ -354,6 +354,8 @@ describe("a usage policy save whose answer was lost, then checked again", () => 
 		({
 			...modem(),
 			config: { ...config },
+			// The meter settings show only next to counters.
+			data_usage: { session_bytes: 10, cycle_bytes: 20 },
 			data_usage_policy: { supported: true, cycle_day: cycleDay },
 		}) as Modem;
 	const cycleDaySelect = () =>

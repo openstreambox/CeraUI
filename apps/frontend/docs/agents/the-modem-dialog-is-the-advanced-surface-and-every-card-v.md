@@ -95,14 +95,11 @@ drops each card independently and then all three at once.
   fixed by the todo-29 gate). Do not "tidy" it back out. `threshold_bytes` draws an ADVISORY bar
   that gates nothing — the bar clamps at full, the over-limit VERDICT does not,
   and a zero limit draws no bar while still reporting being past it.
-- **There is deliberately NO cycle-day picker and NO threshold input.**
-  `@ceralive/modem-control@0.2.0` publishes no usage-policy setter, so
-  `modemConfigInputSchema` declares no matching write fields (todo 17 omitted
-  them outright). A control here would be filled in, submitted, and dropped, and
-  the operator would watch their setting revert with no explanation. The VALUES
-  are reported, so they are DISPLAYED read-only, and the deferral is declared by
-  a `ComingSoon` pill bound to `TD-modem-usage-policy-write`. Do not add the
-  controls before the package ships the setter.
+- **The meter settings show with the counters only.** The cycle reset day and
+  the advisory limit (`modem-usage-policy`) sit inside the usage card.
+  `data_usage_policy` arrives on every row, but only the figures use the two
+  numbers, so a modem without `data_usage` shows no card. That is every real
+  modem today: only the mock sets `data_usage`.
 
 **Auto-APN defaults to Automatic, but only for a genuinely unconfigured modem.**
 `defaultAutoApn` is deliberately NOT `autoconfig ?? true`: a config carrying a
