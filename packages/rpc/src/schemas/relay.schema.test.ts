@@ -103,8 +103,8 @@ describe('relay.schema — new fields validate', () => {
 			servers: {},
 			accounts: { a: { name: 'Primary [disabled]', disabled: true }, b: { name: 'Second' } },
 		});
-		expect(parsed.accounts['a']?.disabled).toBe(true);
-		expect(parsed.accounts['b']?.disabled).toBeUndefined();
+		expect(parsed.accounts.a?.disabled).toBe(true);
+		expect(parsed.accounts.b?.disabled).toBeUndefined();
 	});
 
 	test('(b) provider kind enum accepts ceralive/belabox/custom', () => {
