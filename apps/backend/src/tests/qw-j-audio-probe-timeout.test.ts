@@ -54,6 +54,9 @@ describe("QW-J: Audio Device Probe Timeout", () => {
 
 			const nonExistentDevice = "nonexistent-audio-device-xyz";
 			const probePromise = asrcProbe(nonExistentDevice);
+			expect(notifications.notificationExists("asrc_not_found")?.msg).toContain(
+				`'${nonExistentDevice}'`,
+			);
 
 			// Advance time past the timeout
 			_currentTime = AUDIO_PROBE_TIMEOUT_MS + 100;
@@ -72,6 +75,10 @@ describe("QW-J: Audio Device Probe Timeout", () => {
 				if (err instanceof AudioProbeTimeoutError) {
 					expect(err.device).toBe(nonExistentDevice);
 				}
+				// The failed Start says so itself; nothing waits any more.
+				expect(
+					notifications.notificationExists("asrc_not_found"),
+				).toBeUndefined();
 			} finally {
 				global.setTimeout = originalSetTimeout;
 				global.clearTimeout = originalClearTimeout;
@@ -127,6 +134,25 @@ describe("QW-J: Audio Device Probe Timeout", () => {
 				global.setTimeout = originalSetTimeout;
 				global.clearTimeout = originalClearTimeout;
 			}
+		});
+
+		it("says that it waits only while it waits", async () => {
+			const waitingFor = () =>
+				notifications.notificationExists("asrc_not_found")?.msg;
+			const ended = (probe: Promise<string>) => probe.catch(() => "ended");
+
+			const first = ended(asrcProbe("first-microphone"));
+			expect(waitingFor()).toContain("'first-microphone'");
+
+			// Another Start with another input: only its own notice stands.
+			const second = ended(asrcProbe("second-microphone"));
+			expect(await first).toBe("ended");
+			expect(waitingFor()).toContain("'second-microphone'");
+
+			// What Stop does while a Start still waits.
+			clearAsrcProbeReject();
+			expect(await second).toBe("ended");
+			expect(waitingFor()).toBeUndefined();
 		});
 
 		it("should leave the next probe alone once it was cancelled, and name the probed device", async () => {

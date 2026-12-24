@@ -22,6 +22,14 @@ Two notifications shipped that way, and both were confirmed on a board.
 | `hdmi_error` — BOTH "No HDMI signal detected" and the EMI/cable advisory | `modules/system/sensors.ts`, off the RK3588 dmesg lines `hdmirx-controller: Err, timing is invalid` (no-signal) and `hdmirx_wait_lock_and_get_timing signal not lock` / `hdmirx_delayed_work_audio: audio underflow` (advisory) | the kernel logs the failure and prints NOTHING when the link relocks, so the only event the watcher can see is the bad one |
 | the `cerastream` channel carrying `capture_video_error` | `cerastream-backend.ts` `handleErrorEvent()` | the engine reports the Tier-2 error and never revokes it; the condition cleared and the engine returned to idle/healthy with the error still on screen |
 
+`asrc_not_found` (a Start is waiting for the selected audio input) had the same
+shape: raised once a second during the wait, lowered by nothing after it, so it
+stood through the stream that then ran with sound. Here the END OF THE WAIT is the
+evidence: `asrcProbe`'s `settle()` (`modules/streaming/audio.ts`) retracts it when
+the input came, the time ran out (that Start fails with its own class) or the wait
+was cancelled. Coverage: `tests/qw-e-audio-hotplug.test.ts` and
+`tests/qw-j-audio-probe-timeout.test.ts`.
+
 **The retraction runs on the same evidence the source list already trusts, never
 on a timer.** A timeout would hide a genuinely-still-broken condition exactly as
 readily as it clears a resolved one, which is a worse bug than the one being

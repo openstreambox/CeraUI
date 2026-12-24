@@ -9,6 +9,7 @@ import {
 	updateAudioDevices,
 } from "../modules/streaming/audio.ts";
 import { createAudioDeviceWatcher } from "../modules/streaming/audio-watcher.ts";
+import { notificationExists } from "../modules/ui/notifications.ts";
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
@@ -131,6 +132,9 @@ describe("QW-E: audio device hotplug watcher", () => {
 			const dir = mkdtempSync(join(tmpdir(), "asrc-hotplug-probe-"));
 			try {
 				const probe = asrcProbe("hotplugcard");
+				expect(notificationExists("asrc_not_found")?.msg).toContain(
+					"'hotplugcard'",
+				);
 
 				// Card was absent at probe start; it arrives mid-wait. The watcher's
 				// re-enumeration repopulates the device map and wakes the probe.
@@ -139,6 +143,8 @@ describe("QW-E: audio device hotplug watcher", () => {
 
 				const resolved = await probe;
 				expect(resolved).toBe("hotplugcard");
+				// The stream starts now: no page may go on saying that it waits.
+				expect(notificationExists("asrc_not_found")).toBeUndefined();
 			} finally {
 				rmSync(dir, { recursive: true, force: true });
 			}
