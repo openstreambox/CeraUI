@@ -1027,7 +1027,8 @@ describe("StreamSetupChain — Start preflight", () => {
 		name: "Ethernet",
 		fix: "goWithout",
 	};
-	const MODEM_TEXT = "Modem A has no SIM. Insert one to use this modem.";
+	const MODEM_TEXT =
+		"No SIM found in Modem A. If one is in, unplug the modem and plug it back in, or restart the device.";
 	const LOST_TEXT =
 		"Ethernet is no longer connected. Reconnect it, or go without it.";
 

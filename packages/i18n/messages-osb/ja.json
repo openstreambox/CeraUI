@@ -676,7 +676,7 @@
 	"network.radio.next.sim": "プランと残りのデータ量を確認するか、SIM を別のモデムで試してください。",
 	"network.radio.next.data": "このモデムを抜いて、もう一度差し込んでください。約 1 分間オフラインになります。",
 	"network.radio.next.disturbed": "アンテナまたはモデム同士をもっと離してください。",
-	"network.radio.next.noSim": "無線を確認するには SIM を挿入してください。",
+	"network.radio.next.noSim": "無線を確認するには SIM を挿入してください。すでに入っている場合は、モデムを抜いてもう一度差し込むか、デバイスを再起動してください。",
 	"network.radio.next.unchecked": "次の測定で更新されます。",
 	"network.radio.nextStep": "次の手順",
 	"network.radio.registration": "登録",

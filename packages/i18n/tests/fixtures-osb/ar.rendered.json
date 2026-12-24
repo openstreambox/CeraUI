@@ -3,6 +3,7 @@
 	"live.networkIngest.infoBody": "انشر إلى هذا العنوان من تطبيق بث أو من مُشفِّر مثل OBS. يستقبله الجهاز عبر شبكتك المحلية ويُشفِّره للبث.",
 	"live.networkIngest.instructions": "وجِّه تطبيق البث أو المُشفِّر إلى هذا العنوان ثم ابدأ النشر.",
 	"live.networkIngest.subtitle": "صِل جهاز الإرسال بالشبكة التي ينتمي إليها عنوان النشر الظاهر في CeraUI.",
+	"network.modem.noSimHint": "أدخل بطاقة SIM لتكوين هذا المودم. إذا كانت البطاقة موجودة بالفعل، فافصل المودم ثم أعد توصيله، أو أعد تشغيل الجهاز.",
 	"network.view.totalBandwidth": "كل حركة البيانات",
 	"settings.deviceHealth.cores.headlineEncoding": "المُرمِّز مشغول",
 	"settings.dialogs.rebootConfirm": "سينقطع اتصال الجهاز لمدة دقيقة تقريباً أثناء إعادة التشغيل.",

@@ -2,6 +2,7 @@
 	"live.networkIngest.infoBody": "Publica a esta dirección desde una app de streaming o un codificador como OBS. El dispositivo recibe el vídeo por tu red local y lo codifica para transmitirlo.",
 	"live.networkIngest.instructions": "Apunta tu app de streaming o codificador a esta dirección y comienza a publicar.",
 	"live.networkIngest.subtitle": "Conecta el equipo emisor a la red de la dirección de publicación que muestra CeraUI.",
+	"network.modem.noSimHint": "Inserta una tarjeta SIM para configurar este módem. Si ya tiene una, desconecta el módem y vuelve a conectarlo, o reinicia el dispositivo.",
 	"network.view.totalBandwidth": "Todo el tráfico",
 	"settings.deviceHealth.cores.headlineEncoding": "Codificador ocupado",
 	"settings.dialogs.rebootConfirm": "El dispositivo se desconectará durante aproximadamente un minuto mientras se reinicia.",

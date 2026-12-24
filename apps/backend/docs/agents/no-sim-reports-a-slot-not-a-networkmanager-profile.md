@@ -40,6 +40,12 @@ inference from silence), and `unknown` (neither — the read could not answer).
 - **The failed-reason is consulted LAST**, so a modem reporting both a SIM object
   and a stale `sim-missing` failure resolves `present`: a card MM can NAME is a
   card that is physically there.
+- **`absent` describes the modem's start.** MM looks for a SIM for a few seconds
+  while the modem starts. Later it needs a report from the modem, which does not
+  work on every modem (never on the FM350-GL). So `absent` can still stand after
+  a SIM was put in, until the modem or the device restarts. The texts for a
+  missing SIM (`live.check.modemNoSim`, `network.modem.noSimHint`,
+  `network.radio.next.noSim`) therefore also say what to do when one is in.
 - **BOTH backends read the SAME three MM facts.** `dbus-view-fold.ts`
   `readSimPresence` is the D-Bus twin (`Modem.Sim` / `Modem.SimSlots` /
   `Modem.StateFailedReason`), so the mmcli and D-Bus paths cannot disagree about

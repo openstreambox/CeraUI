@@ -179,6 +179,48 @@
 			"text": "请将推流端连接到 CeraUI 所显示的推流地址所在的网络。"
 		}
 	},
+	"live.check.modemNoSim": {
+		"en": {
+			"upstream": "{name} has no SIM. Insert one to use this modem.",
+			"text": "No SIM found in {name}. If one is in, unplug the modem and plug it back in, or restart the device."
+		},
+		"ar": {
+			"upstream": "لا توجد شريحة SIM في {name}. أدخل شريحة لاستخدام هذا المودم.",
+			"text": "لم يُعثر على شريحة SIM في {name}. إذا كانت الشريحة موجودة، فافصل المودم ثم أعد توصيله، أو أعد تشغيل الجهاز."
+		},
+		"de": {
+			"upstream": "{name} hat keine SIM. Leg eine ein, um dieses Modem zu nutzen.",
+			"text": "Keine SIM in {name} gefunden. Wenn eine steckt, zieh das Modem ab und steck es wieder ein, oder starte das Gerät neu."
+		},
+		"es": {
+			"upstream": "{name} no tiene SIM. Inserta una para usar este módem.",
+			"text": "No se encontró ninguna SIM en {name}. Si tiene una, desconecta el módem y vuelve a conectarlo, o reinicia el dispositivo."
+		},
+		"fr": {
+			"upstream": "{name} n'a pas de SIM. Insérez-en une pour utiliser ce modem.",
+			"text": "Aucune SIM trouvée dans {name}. S'il y en a une, débranchez le modem puis rebranchez-le, ou redémarrez l'appareil."
+		},
+		"hi": {
+			"upstream": "{name} में SIM नहीं है। इस मॉडेम का उपयोग करने के लिए SIM लगाएँ।",
+			"text": "{name} में कोई SIM नहीं मिला। अगर SIM लगा है, तो मॉडेम को निकालकर फिर से लगाएँ, या डिवाइस पुनः चालू करें।"
+		},
+		"ja": {
+			"upstream": "{name} に SIM がありません。このモデムを使うには SIM を挿入してください。",
+			"text": "{name} に SIM が見つかりません。入っている場合は、モデムを抜いてもう一度差し込むか、デバイスを再起動してください。"
+		},
+		"ko": {
+			"upstream": "{name}에 SIM이 없습니다. 이 모뎀을 사용하려면 SIM을 넣으세요.",
+			"text": "{name}에서 SIM을 찾지 못했습니다. SIM이 들어 있으면 모뎀을 뽑았다가 다시 꽂거나 기기를 재시작하세요."
+		},
+		"pt-BR": {
+			"upstream": "{name} está sem SIM. Insira um para usar este modem.",
+			"text": "Nenhum SIM encontrado em {name}. Se houver um, desconecte o modem e conecte-o de novo, ou reinicie o dispositivo."
+		},
+		"zh": {
+			"upstream": "{name} 中没有 SIM 卡。请插入 SIM 卡以使用此调制解调器。",
+			"text": "在 {name} 中未找到 SIM 卡。如果卡已插入，请拔下调制解调器再重新插上，或重启设备。"
+		}
+	},
 	"live.startFailure.class.modem_transition_active": {
 		"en": {
 			"upstream": "A modem is switching USB mode, so its link is about to change. Wait for the switch to finish, then start again.",
@@ -261,6 +303,48 @@
 		"zh": {
 			"upstream": "为此调制解调器设置 5G 与 LTE 的优先级。更改后无线会重新注册，连接会短暂中断。",
 			"text": "选择此调制解调器可以使用的网络。该选择会针对此调制解调器保存在本设备上。更改后调制解调器会重新注册，连接会中断几秒钟。"
+		}
+	},
+	"network.modem.noSimHint": {
+		"en": {
+			"upstream": "Insert a SIM card to configure this modem.",
+			"text": "Insert a SIM card to configure this modem. If one is already in, unplug the modem and plug it back in, or restart the device."
+		},
+		"ar": {
+			"upstream": "أدخل بطاقة SIM لتكوين هذا المودم.",
+			"text": "أدخل بطاقة SIM لتكوين هذا المودم. إذا كانت البطاقة موجودة بالفعل، فافصل المودم ثم أعد توصيله، أو أعد تشغيل الجهاز."
+		},
+		"de": {
+			"upstream": "Legen Sie eine SIM-Karte ein, um dieses Modem zu konfigurieren.",
+			"text": "Legen Sie eine SIM-Karte ein, um dieses Modem zu konfigurieren. Wenn schon eine steckt, ziehen Sie das Modem ab und stecken Sie es wieder ein, oder starten Sie das Gerät neu."
+		},
+		"es": {
+			"upstream": "Inserta una tarjeta SIM para configurar este módem.",
+			"text": "Inserta una tarjeta SIM para configurar este módem. Si ya tiene una, desconecta el módem y vuelve a conectarlo, o reinicia el dispositivo."
+		},
+		"fr": {
+			"upstream": "Insérez une carte SIM pour configurer ce modem.",
+			"text": "Insérez une carte SIM pour configurer ce modem. S'il y en a déjà une, débranchez le modem puis rebranchez-le, ou redémarrez l'appareil."
+		},
+		"hi": {
+			"upstream": "इस मॉडेम को कॉन्फ़िगर करने के लिए SIM कार्ड डालें।",
+			"text": "इस मॉडेम को कॉन्फ़िगर करने के लिए SIM कार्ड डालें। अगर कार्ड पहले से लगा है, तो मॉडेम को निकालकर फिर से लगाएँ, या डिवाइस पुनः चालू करें।"
+		},
+		"ja": {
+			"upstream": "このモデムを設定するにはSIMカードを挿入してください。",
+			"text": "このモデムを設定するにはSIMカードを挿入してください。すでに入っている場合は、モデムを抜いてもう一度差し込むか、デバイスを再起動してください。"
+		},
+		"ko": {
+			"upstream": "이 모뎀을 구성하려면 SIM 카드를 삽입하세요.",
+			"text": "이 모뎀을 구성하려면 SIM 카드를 삽입하세요. 이미 들어 있으면 모뎀을 뽑았다가 다시 꽂거나 기기를 재시작하세요."
+		},
+		"pt-BR": {
+			"upstream": "Insira um cartão SIM para configurar este modem.",
+			"text": "Insira um cartão SIM para configurar este modem. Se já houver um, desconecte o modem e conecte-o de novo, ou reinicie o dispositivo."
+		},
+		"zh": {
+			"upstream": "请插入 SIM 卡以配置此调制解调器。",
+			"text": "请插入 SIM 卡以配置此调制解调器。如果卡已插入，请拔下调制解调器再重新插上，或重启设备。"
 		}
 	},
 	"network.ethRole.error.noConnection": {
