@@ -333,7 +333,7 @@
 	"notifications.audioSourceSilent": "لا يصل أي صوت من مصدر الصوت لديك. يستمر بث صورتك، ويعود الصوت تلقائيًا عند عودة المصدر.",
 	"notifications.cloudKeyRemoved": "لا يوجد اتصال بالسحابة: تعذّر على الجهاز التحقق من المفتاح البعيد فأزاله.",
 	"notifications.streamHealthReceiverUnreachable": "لا يصل البث إلى خادم الترحيل أو جهاز الاستقبال.",
-	"notifications.noInternetConnection": "لا يوجد اتصال بالإنترنت على الجهاز حاليًا. يواصل الجهاز البحث عن اتصال.",
+	"notifications.noInternetConnection": "لا يجد الجهاز اتصالًا بالإنترنت حاليًا. ويواصل البحث.",
 	"notifications.noInternetDefault": "الاتصال الرئيسي للجهاز بلا إنترنت. يجري فحص جميع الاتصالات من جديد.",
 	"notifications.hdmiNoSignal": "لا توجد إشارة HDMI. تأكد من تشغيل الكاميرا وتوصيل الكابل.",
 	"notifications.receiverConnectionLost": "انقطع الاتصال بجهاز الاستقبال.",

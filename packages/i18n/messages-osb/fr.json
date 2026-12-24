@@ -333,7 +333,7 @@
 	"notifications.audioSourceSilent": "Aucun son ne vient de votre source audio. Votre image continue d'être diffusée et le son revient tout seul dès que la source est rétablie.",
 	"notifications.cloudKeyRemoved": "Pas de connexion au cloud : le boîtier n'a pas pu vérifier la clé distante et l'a supprimée.",
 	"notifications.streamHealthReceiverUnreachable": "Votre flux n'atteint pas le serveur relais ou le récepteur.",
-	"notifications.noInternetConnection": "L'appareil n'a pas d'internet pour le moment. Il continue de chercher une connexion.",
+	"notifications.noInternetConnection": "L'appareil ne trouve pas de connexion internet pour le moment. Il continue de chercher.",
 	"notifications.noInternetDefault": "La connexion principale de l'appareil n'a pas d'internet. Toutes les connexions sont de nouveau vérifiées.",
 	"notifications.hdmiNoSignal": "Aucun signal HDMI. Vérifiez que la caméra est allumée et que le câble est branché.",
 	"notifications.receiverConnectionLost": "La connexion au récepteur a été perdue.",

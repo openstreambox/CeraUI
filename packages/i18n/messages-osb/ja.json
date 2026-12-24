@@ -333,7 +333,7 @@
 	"notifications.audioSourceSilent": "音声ソースから音が届いていません。映像の配信は続いており、ソースが復旧すると音声は自動的に戻ります。",
 	"notifications.cloudKeyRemoved": "クラウドに接続していません。端末がリモートキーを確認できなかったため、キーを削除しました。",
 	"notifications.streamHealthReceiverUnreachable": "配信がリレーサーバーまたは受信側に届いていません。",
-	"notifications.noInternetConnection": "デバイスは現在インターネットに接続されていません。接続先を探し続けています。",
+	"notifications.noInternetConnection": "デバイスは現在、インターネット接続を見つけられていません。引き続き探しています。",
 	"notifications.noInternetDefault": "デバイスのメイン接続がインターネットにつながっていません。すべての接続を確認し直しています。",
 	"notifications.hdmiNoSignal": "HDMI 信号がありません。カメラの電源が入っていて、ケーブルが接続されているか確認してください。",
 	"notifications.receiverConnectionLost": "受信側との接続が切れました。",
