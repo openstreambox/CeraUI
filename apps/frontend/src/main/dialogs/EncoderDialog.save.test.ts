@@ -342,19 +342,23 @@ describe("EncoderDialog — a bitrate typed digit by digit", () => {
 		}
 	}
 
-	// 1240, on the way to 12400, and 3333 lie between two steps of the slider.
-	it.each([8000, 3000, 650, 12400, 3333])("saves %i as typed", async (kbps) => {
-		const onSave = mount();
-		await type(String(kbps));
-		expect(field().value).toBe(String(kbps));
-		expect(
-			document.body.querySelector('[data-testid="bitrate-clamped"]'),
-		).toBeNull();
-		await fireEvent.change(field());
-		expect(field().value).toBe(String(kbps));
-		expect(await saveRequest(onSave)).toEqual({ max_br: kbps });
-		expect(updateMaxBitrate).toHaveBeenCalledWith(kbps, false);
-	});
+	// 610 and 1240, on the way to 6100 and 12400, and 3333 lie between two steps of
+	// the slider.
+	it.each([8000, 3000, 650, 6100, 12400, 3333])(
+		"saves %i as typed",
+		async (kbps) => {
+			const onSave = mount();
+			await type(String(kbps));
+			expect(field().value).toBe(String(kbps));
+			expect(
+				document.body.querySelector('[data-testid="bitrate-clamped"]'),
+			).toBeNull();
+			await fireEvent.change(field());
+			expect(field().value).toBe(String(kbps));
+			expect(await saveRequest(onSave)).toEqual({ max_br: kbps });
+			expect(updateMaxBitrate).toHaveBeenCalledWith(kbps, false);
+		},
+	);
 
 	it("leaves a saved number between two slider steps alone", async () => {
 		reactiveConfig.value = { ...SAVED, max_br: 3333 } as never;
@@ -367,6 +371,7 @@ describe("EncoderDialog — a bitrate typed digit by digit", () => {
 	it("moves the slider on from the step nearest to a typed number", async () => {
 		const onSave = mount();
 		await type("3333");
+		await fireEvent.change(field());
 		expect(thumb().getAttribute("aria-valuenow")).toBe("3350");
 		await fireEvent.keyDown(thumb(), { key: "ArrowRight" });
 		expect(field().value).toBe("3400");
