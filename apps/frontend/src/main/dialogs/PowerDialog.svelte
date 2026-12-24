@@ -103,6 +103,22 @@ const confirmBody = $derived(
 		: getStatus()?.phone_box ? m['live.phone.restartCost']() : m["settings.dialogs.rebootConfirm"](),
 );
 
+// On a phone the question's red button opens over the first "Power off", so the
+// second tap of a double tap would answer it. It takes taps only after this long.
+const POWEROFF_ARM_MS = 500;
+let powerOffArmed = $state(false);
+
+$effect(() => {
+	if (!confirmOpen) return;
+	const timer = setTimeout(() => {
+		powerOffArmed = true;
+	}, POWEROFF_ARM_MS);
+	return () => {
+		clearTimeout(timer);
+		powerOffArmed = false;
+	};
+});
+
 function request(action: PendingAction) {
 	if (action === 'poweroff' ? powerBlocked : blocked) return;
 	pending = action;
@@ -409,7 +425,7 @@ function dismissRecovery() {
 	bind:open={confirmOpen}
 	destructive
 	onPrimary={() => void confirmAction()}
-	primaryDisabled={busy || (pending === 'poweroff' ? powerBlocked : blocked)}
+	primaryDisabled={busy || (pending === 'poweroff' ? powerBlocked || !powerOffArmed : blocked)}
 	primaryLabel={confirmLabel}
 	title={m["dialogs.areYouSure"]()}
 >
