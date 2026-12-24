@@ -68,8 +68,9 @@ Host effect-port tests cover this boundary, not either board's provider/radio.
   systemd units and dials the system bus, so awaiting it would put a radio on the
   boot critical path. A dev host, a board with no controller and a masked
   `bluetoothd` all resolve to a typed `bt_unavailable` inside the stack, and the
-  payload is also seeded into the post-auth initial-state push
-  (`modules/ui/status.ts`) so a fresh client never waits for an edge.
+  payload is also seeded into both post-auth initial-state pushes (a page's
+  in `rpc/adapter.ts`, a remote client's in `modules/ui/status.ts`) so a fresh
+  client never waits for an edge.
 
 Coverage: `tests/bluetooth-wire.test.ts` (the explicit recoverable booleans, the
 omitted-vs-measured battery, the positive-evidence transport table, the claim

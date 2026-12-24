@@ -15,6 +15,10 @@ import type { ServerWebSocket, WebSocketHandler } from "bun";
 
 import { logger, logRedact } from "../helpers/logger.ts";
 import { getms } from "../helpers/time.ts";
+import {
+	BLUETOOTH_EVENT,
+	getBluetoothStatusMessage,
+} from "../modules/bluetooth/bluetooth-runtime.ts";
 import { isRuntimeConfigAvailable } from "../modules/config.ts";
 import { stopFollow } from "../modules/device-logs/follow.ts";
 import { replayAuthenticatedUsbDevices } from "../modules/devices/usb-devices-wire.ts";
@@ -281,6 +285,8 @@ function sendInitialStatusToClient(ws: AppWebSocket): void {
 		sendToClient(ws, DEVICE_STATS_EVENT, deviceStats);
 	}
 	sendToClient(ws, CPU_EVENT, initialStatus.cpu);
+	// Broadcast on change only, and no page asks for it.
+	sendToClient(ws, BLUETOOTH_EVENT, getBluetoothStatusMessage());
 	sendToClient(ws, "revisions", initialStatus.revisions);
 	sendToClient(ws, "acodecs", initialStatus.acodecs);
 	sendToClient(ws, "devices", initialStatus.devices);
