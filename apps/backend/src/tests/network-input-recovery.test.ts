@@ -142,7 +142,40 @@ describe("the camera leaves a running stream", () => {
 		await f.healthy();
 		f.state.frames = false;
 		f.state.publisher = { present: false };
-		await f.recovery.tick();
+		await f.run(GONE_CONFIRM_MS - 1_000);
+		expect(f.calls).toEqual([]);
+	});
+
+	test.each([1, 5, 12, 19])(
+		"a camera back after %d s: the engine reads it again and the stream goes on",
+		async (away) => {
+			const f = fixture();
+			await f.healthy();
+			f.state.frames = false;
+			f.state.publisher = { present: false };
+			await f.run(away * 1_000);
+			f.state.publisher = f.here();
+			// The picture follows the camera by a few seconds: the next dial, the
+			// next keyframe, the next engine status.
+			await f.run(6_000);
+			f.state.frames = true;
+			await f.run(60_000);
+			expect(f.calls).toEqual([]);
+		},
+	);
+
+	test("the camera's third short drop in a row is judged from its own start", async () => {
+		const f = fixture();
+		await f.healthy();
+		for (let drop = 0; drop < 3; drop++) {
+			f.state.frames = false;
+			f.state.publisher = { present: false };
+			await f.run(GONE_CONFIRM_MS - 1_000);
+			f.state.publisher = f.here();
+			await f.run(3_000);
+			f.state.frames = true;
+			await f.run(2_000);
+		}
 		expect(f.calls).toEqual([]);
 	});
 
@@ -180,7 +213,7 @@ describe("the camera leaves a running stream", () => {
 		f.state.frames = false;
 		f.state.publisher = { present: false };
 		f.state.stopResult = "held";
-		await f.run(3_000);
+		await f.run(GONE_CONFIRM_MS + 2_000);
 		const held = f.calls.length;
 		expect(held).toBeGreaterThan(1);
 		f.state.stopResult = "restarting";
@@ -253,38 +286,48 @@ describe("the camera is back under a stalled stream", () => {
 		f.state.frames = false;
 	};
 
-	test("one restart, after the stall is confirmed and the grace has passed", async () => {
-		const f = fixture();
-		await f.healthy();
-		await shortDrop(f);
-		await f.run(Math.max(STALL_CONFIRM_MS, RETURN_GRACE_MS.rtmp) - 1_000);
-		expect(f.calls).toEqual([]);
-		await f.run(1_000);
-		expect(f.calls).toEqual(["restart:1"]);
-		await f.run(60_000);
-		expect(f.calls).toEqual(["restart:1"]);
-	});
+	// The engine reads both kinds on the gateway's SRT side.
+	test.each(["rtmp", "srt"] as const)(
+		"%s: one restart, after the stall is confirmed and the grace has passed",
+		async (kind) => {
+			const f = fixture();
+			f.state.running = kind;
+			await f.healthy();
+			await shortDrop(f);
+			await f.run(Math.max(STALL_CONFIRM_MS, RETURN_GRACE_MS) - 1_000);
+			expect(f.calls).toEqual([]);
+			await f.run(1_000);
+			expect(f.calls).toEqual(["restart:1"]);
+			await f.run(60_000);
+			expect(f.calls).toEqual(["restart:1"]);
+		},
+	);
 
-	test("SRT: a stream that is about to show frames again is not restarted", async () => {
-		const f = fixture();
-		f.state.running = "srt";
-		await f.healthy();
-		// The engine reads the camera again by itself. It missed the first
-		// keyframe, and its next status, the one that shows the frames
-		// advancing, comes more than four seconds after the camera.
-		await shortDrop(f);
-		await f.run(4_000);
-		f.state.frames = true;
-		await f.run(60_000);
-		expect(f.calls).toEqual([]);
-	});
+	test.each(["rtmp", "srt"] as const)(
+		"%s: a stream that is about to show frames again is not restarted",
+		async (kind) => {
+			const f = fixture();
+			f.state.running = kind;
+			await f.healthy();
+			// The engine reads the camera again by itself. It missed the first
+			// keyframes, and its next status, the one that shows the frames
+			// advancing, comes nine seconds after the camera.
+			await shortDrop(f);
+			await f.run(RETURN_GRACE_MS - 1_000);
+			f.state.frames = true;
+			await f.run(60_000);
+			expect(f.calls).toEqual([]);
+		},
+	);
 
-	test("SRT: a stream that stays still gets its restart after the longer grace", async () => {
+	test("a camera back just before the stop was due still gets its whole grace", async () => {
 		const f = fixture();
-		f.state.running = "srt";
 		await f.healthy();
-		await shortDrop(f);
-		await f.run(RETURN_GRACE_MS.srt - 1_000);
+		f.state.frames = false;
+		f.state.publisher = { present: false };
+		await f.run(GONE_CONFIRM_MS - 1_000);
+		f.state.publisher = f.here();
+		await f.run(RETURN_GRACE_MS - 1_000);
 		expect(f.calls).toEqual([]);
 		await f.run(1_000);
 		expect(f.calls).toEqual(["restart:1"]);
@@ -303,7 +346,7 @@ describe("the camera is back under a stalled stream", () => {
 		const f = fixture();
 		await f.healthy();
 		await shortDrop(f);
-		await f.run(5_000);
+		await f.run(RETURN_GRACE_MS);
 		expect(f.calls).toEqual(["restart:1"]);
 		const first = f.state.now;
 		// The restart did not bring the frames back; the camera flaps.
@@ -320,7 +363,7 @@ describe("the camera is back under a stalled stream", () => {
 		await f.healthy();
 		await shortDrop(f);
 		f.state.restartResult = "held";
-		await f.run(6_000);
+		await f.run(RETURN_GRACE_MS + 2_000);
 		const held = f.calls.length;
 		expect(held).toBeGreaterThan(1);
 		f.state.restartResult = "restarting";
@@ -361,7 +404,7 @@ describe("the camera is back under a stalled stream", () => {
 		// The wall clock is set back an hour; the log line keeps its old time.
 		f.state.wallOffset -= 3_600_000;
 		f.state.now += 1_000;
-		await f.run(5_000);
+		await f.run(RETURN_GRACE_MS);
 		expect(f.calls).toEqual(["restart:1"]);
 	});
 
@@ -638,6 +681,86 @@ describe("emptyNow", () => {
 		expect(await f.recovery.emptyNow("rtmp")).toBe(false);
 		f.state.publisher = { present: true, since: f.wall() };
 		expect(await f.recovery.emptyNow("rtmp")).toBe(false);
+	});
+});
+
+describe("the engine's dials and the log that names the camera", () => {
+	const STAMP = "2026/12/06 15:17:50 INF";
+	const CAMERA = "[RTMP] [conn 192.0.2.40:50000]";
+	const READER = "[SRT] [conn 127.0.0.1:41000]";
+
+	/**
+	 * A camera leaves a running stream for a minute, and the engine's reader
+	 * asks the gateway for it `perSecond` times a second, two log lines each
+	 * time. When was the stream stopped, in ms after its frames stood still?
+	 */
+	const stopsWith = async (perSecond: number) => {
+		let now = 0;
+		let frames = true;
+		let stalledAt = 0;
+		let cursors = 0;
+		let lines = [
+			`${STAMP} ${CAMERA} is publishing to path 'publish/live', 2 tracks (H264, MPEG-4 Audio)`,
+		];
+		const stops: number[] = [];
+		const noop = () => {};
+		const recovery = createNetworkInputRecovery({
+			now: () => now,
+			wall: () => now,
+			runningInput: () => "rtmp",
+			onAirLeg: () => "network",
+			isStreaming: () => true,
+			generation: () => 1,
+			framesAdvancing: () => frames,
+			automatic: () => true,
+			savedIsRunning: () => true,
+			windowInput: () => undefined,
+			watch: createIngestPublisherWatch({
+				read: async () => {
+					const out = lines.map((message) => ({
+						at: now,
+						cursor: `c${++cursors}`,
+						stdout: true,
+						message,
+					}));
+					lines = [];
+					return out;
+				},
+			}),
+			restart: () => "not_current",
+			stop: () => {
+				stops.push(now - stalledAt);
+				return "restarting";
+			},
+			inputReturned: () => "ignored",
+			windowChanged: noop,
+			log: noop,
+		});
+		for (let second = 0; second < 15; second++) {
+			await recovery.tick();
+			now += 1_000;
+		}
+		frames = false;
+		stalledAt = now;
+		lines.push(`${STAMP} ${CAMERA} closed: EOF`);
+		for (let second = 0; second < 60; second++) {
+			await recovery.tick();
+			now += 1_000;
+			for (let dial = 0; dial < perSecond; dial++)
+				lines.push(
+					`${STAMP} ${READER} opened`,
+					`${STAMP} ${READER} closed: no stream is available on path 'publish/live'`,
+				);
+		}
+		return stops;
+	};
+
+	test("five a second leave it readable: the stop comes when it is due", async () => {
+		expect(await stopsWith(5)).toEqual([GONE_CONFIRM_MS]);
+	});
+
+	test("sixty a second drown it before the stop is due, and unknown stops nothing", async () => {
+		expect(await stopsWith(60)).toEqual([]);
 	});
 });
 

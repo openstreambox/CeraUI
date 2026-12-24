@@ -20576,7 +20576,7 @@
 		"apps/backend/src/modules/streaming/sources.ts": "a9a643aa8f8fe3c5fef478009e54452e4d8a9abb098c5bd5f3c14248718854b4",
 		"apps/backend/src/modules/streaming/stream-lifecycle-status.ts": "840d13ffdce2e9bfc9fb5fa268cbbcb109986deb03b354c42bcf666a74bc789c",
 		"apps/backend/src/modules/streaming/stream-reconnect-wiring.ts": "640365c2643c34c8f9c204e93331f059044875513daa9789a90b80f5eaa44362",
-		"apps/backend/src/modules/streaming/stream-reconnect.ts": "9b9cf7d719a17f4f8b9aab6c52924c11b681f257089175fea0a582a1d50ea808",
+		"apps/backend/src/modules/streaming/stream-reconnect.ts": "fbe5c6de27116d0c1cf7f717a15bb43b13e190f4e0fc8e9eb7fe3134ff522931",
 		"apps/backend/src/modules/streaming/streaming.ts": "9a4cdb413dec0a8740a006568af5f6300e3726226c670a8432678406eac48368",
 		"apps/backend/src/modules/system/apt-progress.ts": "9a0073cda343774232cb6cb4bd837154bc5f402c436568679699f5659225e6a2",
 		"apps/backend/src/modules/system/carrying-runtime.ts": "c0ac4cf65834c031f876f89c99bb2d8f0fda5a26bd356846762539b7df660ed3",
