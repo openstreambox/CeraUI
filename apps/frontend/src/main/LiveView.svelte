@@ -162,6 +162,7 @@ const audioSourceLost = $derived(isSelectedAudioLost(config?.asrc, getStatus()?.
 // so an operator on the Live cockpit saw nothing at all. Distinct from
 // `audioSourceLost`/`activeSourceLost`: the device never left, it went quiet.
 const videoSignalLost = $derived(isVideoSignalLost(getStreamHealthRollup()));
+const cameraAway = $derived(getStreamHealthRollup()?.reason?.component === 'camera');
 
 // Streaming optimism state (Task 6): reflects user intent immediately on click.
 const streamingOptimismState = $derived(getStreamingOptimismState());
@@ -1619,6 +1620,7 @@ const configRows = $derived<ConfigRow[]>([
 			hudLinks={linkTelemetry?.links.length ? getLinks() : undefined}
 			measuredBitrateKbps={liveBitrate.measuredKbps ?? undefined}
 			{audioSourceLost}
+			{cameraAway}
 			{videoSignalLost}
 			{isStreaming}
 			optimismState={deviceStopping ? 'stopping' : streamingOptimismState}

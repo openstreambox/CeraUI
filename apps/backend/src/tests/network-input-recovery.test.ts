@@ -5,6 +5,7 @@ import {
 	type IngestPublisher,
 } from "../modules/network/ingest-publisher.ts";
 import {
+	AWAY_SETTLE_MS,
 	createNetworkInputRecovery,
 	GONE_CONFIRM_MS,
 	LINGER_MS,
@@ -50,6 +51,7 @@ function fixture() {
 	let polls = 0;
 	let forgets = 0;
 	let changes = 0;
+	const away: boolean[] = [];
 	const recovery = createNetworkInputRecovery({
 		now: () => state.now,
 		wall,
@@ -83,6 +85,7 @@ function fixture() {
 			calls.push("input-returned");
 			return state.inputReturnedResult;
 		},
+		cameraAway: (next) => away.push(next),
 		windowChanged: () => {
 			changes++;
 		},
@@ -104,6 +107,7 @@ function fixture() {
 	return {
 		state,
 		calls,
+		away,
 		recovery,
 		run,
 		wall,
@@ -228,12 +232,13 @@ describe("the camera leaves a running stream", () => {
 	])("never judged while the leg on air is %s", async (_name, leg) => {
 		const f = fixture();
 		await f.healthy();
+		const read = f.polls();
 		f.state.leg = leg;
 		f.state.frames = false;
 		f.state.publisher = { present: false };
 		await f.run(30_000);
 		expect(f.calls).toEqual([]);
-		expect(f.polls()).toBe(0);
+		expect(f.polls()).toBe(read);
 	});
 
 	test("a stream launched from another source is never touched, whatever is saved now", async () => {
@@ -276,6 +281,111 @@ describe("the camera leaves a running stream", () => {
 			f.state.now += 1_000;
 		}
 		expect(f.calls).toEqual([]);
+	});
+});
+
+describe("the operator is told that the camera is away", () => {
+	const gone: IngestPublisher = { present: false };
+
+	test("on the first tick that sees it, long before anything is stopped", async () => {
+		const f = fixture();
+		await f.healthy();
+		expect(f.away).toEqual([]);
+		// The engine's frame verdict is seconds behind the log.
+		f.state.publisher = gone;
+		await f.recovery.tick();
+		expect(f.away).toEqual([true]);
+		expect(f.calls).toEqual([]);
+	});
+
+	test.each([1, 5, 12, 19])(
+		"one message for an absence of %d s, taken back when the picture is",
+		async (seconds) => {
+			const f = fixture();
+			await f.healthy();
+			f.state.publisher = gone;
+			await f.run(3_000);
+			f.state.frames = false;
+			await f.run(Math.max(0, seconds - 3) * 1_000);
+			f.state.publisher = f.here();
+			await f.run(3_000);
+			expect(f.away).toEqual([true]);
+			f.state.frames = true;
+			await f.run(30_000);
+			expect(f.away).toEqual([true, false]);
+			expect(f.calls).toEqual([]);
+		},
+	);
+
+	test("a wrong log is dropped once the frames prove it, and stays dropped", async () => {
+		const f = fixture();
+		await f.healthy();
+		f.state.publisher = gone;
+		await f.run(AWAY_SETTLE_MS - 1_000);
+		expect(f.away).toEqual([true]);
+		await f.run(60_000);
+		expect(f.away).toEqual([true, false]);
+	});
+
+	test("a camera that is back but not read is no longer called away", async () => {
+		const f = fixture();
+		await f.healthy();
+		f.state.frames = false;
+		f.state.publisher = gone;
+		await f.run(6_000);
+		f.state.publisher = f.here();
+		await f.run(RETURN_GRACE_MS);
+		expect(f.away).toEqual([true, false]);
+		// The old path takes over.
+		expect(f.calls).toEqual(["restart:1"]);
+	});
+
+	test("away again after a return is a new absence", async () => {
+		const f = fixture();
+		await f.healthy();
+		f.state.publisher = gone;
+		await f.run(2_000);
+		f.state.publisher = f.here();
+		await f.run(10_000);
+		expect(f.away).toEqual([true, false]);
+		f.state.publisher = gone;
+		await f.recovery.tick();
+		expect(f.away).toEqual([true, false, true]);
+	});
+
+	test.each([
+		["a log that is not sure", { publisher: { present: undefined } }],
+		["another leg on air", { leg: "synthetic" }],
+		["a source that is no network input", { running: undefined }],
+	] as const)("%s takes it back", async (_name, change) => {
+		const f = fixture();
+		await f.healthy();
+		f.state.publisher = gone;
+		await f.recovery.tick();
+		Object.assign(f.state, change);
+		await f.recovery.tick();
+		expect(f.away).toEqual([true, false]);
+	});
+
+	test("the end of the stream takes it back", async () => {
+		const f = fixture();
+		await f.healthy();
+		f.state.frames = false;
+		f.state.publisher = gone;
+		await f.run(GONE_CONFIRM_MS);
+		expect(f.calls).toEqual(["stop:1"]);
+		f.down();
+		await f.recovery.tick();
+		expect(f.away).toEqual([true, false]);
+	});
+
+	test("said with the automatic window off too", async () => {
+		const f = fixture();
+		f.state.automatic = false;
+		await f.healthy();
+		f.state.publisher = gone;
+		await f.recovery.tick();
+		expect(f.away).toEqual([true]);
 	});
 });
 
@@ -430,10 +540,10 @@ describe("the camera is back under a stalled stream", () => {
 });
 
 describe("reading the gateway's log", () => {
-	test("only while it could act, a while after, and then no more", async () => {
+	test("while the network leg is on air, a while after a stall, and then no more", async () => {
 		const f = fixture();
 		await f.healthy();
-		expect(f.polls()).toBe(0);
+		expect(f.polls()).toBeGreaterThan(0);
 		f.state.frames = false;
 		f.state.publisher = { present: false };
 		await f.run(2_000);
@@ -454,20 +564,18 @@ describe("reading the gateway's log", () => {
 		expect(f.polls()).toBe(after);
 	});
 
-	test("a stream that recovers ends the reading at once", async () => {
+	test("a healthy stream that ends ends the reading at once", async () => {
 		const f = fixture();
 		await f.healthy();
-		f.state.frames = false;
-		f.state.publisher = { present: undefined };
-		await f.run(2_000);
-		f.state.frames = true;
-		await f.run(1_000);
+		const read = f.polls();
+		f.down();
+		await f.run(30_000);
+		expect(f.polls()).toBe(read);
 		expect(f.forgets()).toBe(1);
 	});
 
-	test("no stalled stream and no window: nothing is read", async () => {
+	test("no stream and no window: nothing is read", async () => {
 		const f = fixture();
-		await f.run(5_000);
 		f.down();
 		await f.run(30_000);
 		expect(f.polls()).toBe(0);
@@ -733,6 +841,7 @@ describe("the engine's dials and the log that names the camera", () => {
 				return "restarting";
 			},
 			inputReturned: () => "ignored",
+			cameraAway: noop,
 			windowChanged: noop,
 			log: noop,
 		});
@@ -805,6 +914,7 @@ describe("the watch, the recovery and the window together", () => {
 			restart: () => "held",
 			stop: () => "held",
 			inputReturned: () => "ignored",
+			cameraAway: noop,
 			windowChanged: noop,
 			log: noop,
 		});

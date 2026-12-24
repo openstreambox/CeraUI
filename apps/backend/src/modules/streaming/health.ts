@@ -13,7 +13,10 @@ import {
 	getActiveEncodeFrameStartup,
 	getActiveEncodeLiveness,
 } from "./active-passthrough.ts";
-import { reportAllLinksDown } from "./lifecycle-indicators.ts";
+import {
+	noticeNetworkCameraAway,
+	reportAllLinksDown,
+} from "./lifecycle-indicators.ts";
 import { buildLinkTelemetry } from "./link-telemetry.ts";
 import { genSrtlaIpList } from "./srtla.ts";
 import { getIsStreaming } from "./streaming.ts";
@@ -45,6 +48,8 @@ export interface LivenessSources {
 	 * video for it: the feed arrives as audio alone.
 	 */
 	videoMissing?: true;
+	/** The gateway's log says the camera of a network input stopped sending. */
+	cameraAway?: true;
 	/**
 	 * The engine says its output is backed up (store and forward active): the
 	 * relay server or receiver is not taking what the box sends.
@@ -147,6 +152,12 @@ function deriveReason(s: LivenessSources): StreamHealthReason | undefined {
 				: "All cameras lost — stream on standby",
 		};
 	}
+	if (s.cameraAway) {
+		return {
+			component: "camera",
+			detail: "The camera stopped sending to the network input",
+		};
+	}
 	if (s.videoMissing) {
 		return {
 			component: "frames",
@@ -197,6 +208,7 @@ export function deriveStreamHealth(s: LivenessSources): StreamHealthOutput {
 		state = "dead";
 	} else if (
 		s.captureState === "standby" ||
+		s.cameraAway === true ||
 		s.videoMissing === true ||
 		s.framesAdvancing === false ||
 		(!s.bondActivityUnknown &&
@@ -269,6 +281,17 @@ export function reportStreamProcessExit(): void {
 
 export function clearStreamProcessExit(): void {
 	processExited = false;
+}
+
+// Said by the network-input watch (network-input-recovery.ts), which takes it
+// back when the stream ends or its camera is read again.
+let networkCameraAway = false;
+
+/** The camera of the running network-input stream went away, or is back. */
+export function reportNetworkCameraAway(away: boolean): void {
+	networkCameraAway = away;
+	noticeNetworkCameraAway(away);
+	broadcastHealthIfChanged();
 }
 
 // A roster (even one with fresh rates) doesn't establish connectivity. A
@@ -379,11 +402,13 @@ function collectRealLiveness(): LivenessSources {
 		isStreaming: true,
 		...(captureState !== undefined ? { captureState } : {}),
 		...(isNetworkSourceSelected(getConfig()) ? { networkInput: true } : {}),
+		...(networkCameraAway ? { cameraAway: true as const } : {}),
 		...(videoMissing ? { videoMissing: true as const } : {}),
 		...(engineEgressBlocked() ? { egressBlocked: true } : {}),
 		processAlive,
 		// No video is no frames, whatever the egress counter does.
-		framesAdvancing: videoMissing ? false : frames.framesAdvancing,
+		framesAdvancing:
+			videoMissing || networkCameraAway ? false : frames.framesAdvancing,
 		frameCount: frames.frameCount,
 		reconnecting: null,
 		reconnectCount: 0,

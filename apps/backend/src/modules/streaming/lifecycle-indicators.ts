@@ -306,3 +306,26 @@ export function reportEngineRecovery(streaming: boolean): void {
 		// Event history must not alter stream control.
 	}
 }
+
+/**
+ * The camera of a running network-input stream stopped sending, or is read
+ * again. Called on each change only. No toast of its own for the return: the
+ * health rollup already says it recovered.
+ */
+export function noticeNetworkCameraAway(away: boolean): void {
+	const name = "network-camera-away";
+	if (!away) {
+		indicatorDeps.removeNotification(name);
+		return;
+	}
+	indicatorDeps.notify(
+		name,
+		"warning",
+		"No video is arriving from the camera. Check its power, its connection and its app. The picture returns by itself when the camera sends again.",
+		0,
+		true,
+		false,
+		true,
+		"notifications.networkCameraAway",
+	);
+}

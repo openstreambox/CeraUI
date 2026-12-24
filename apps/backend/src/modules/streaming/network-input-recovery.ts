@@ -8,7 +8,10 @@
   sooner than a new session would. It cannot wait for ever: a stalled pipeline
   no longer answers the service watchdog, which ends it a minute and a half
   later. This module watches the gateway for the publisher
-  (ingest-publisher.ts) and does three things:
+  (ingest-publisher.ts) and does four things:
+
+  - THE CAMERA IS AWAY, as soon as the log says so: only said, on the page, in
+    the standing notice and so to a remote (health.ts). Nothing is stopped.
 
   - THE CAMERA IS GONE. The stream runs, the leg on air is the network input,
     its frames have stood still for GONE_CONFIRM_MS and the gateway's log says
@@ -53,9 +56,8 @@
   step later cannot make an old publisher look new or a new one old.
 
   CHEAP. Each tick reads a few cached values. The gateway's journal is read
-  only while this module could act on it or the window's end state may need
-  it: a stalled network-input stream and LINGER_MS after it, and a window that
-  retries or waits for the camera.
+  only while a stream has its network leg on air, LINGER_MS after one that
+  stalled, and while a window retries or waits for the camera.
 */
 
 import { getConfig } from "../config.ts";
@@ -95,6 +97,11 @@ export const STALL_CONFIRM_MS = 3_000;
 export const RETURN_GRACE_MS = 10_000;
 /** A stream still advancing this long into a publisher session reads it. */
 export const READ_PROOF_MS = 10_000;
+/**
+ * For how long after the camera left frames that still count as advancing say
+ * nothing: the engine reports them every 2 s and two reports make a verdict.
+ */
+export const AWAY_SETTLE_MS = 5_000;
 /** The least time between two restarts for a returning publisher. */
 export const RESTART_FLOOR_MS = 30_000;
 /**
@@ -190,6 +197,8 @@ export type NetworkInputRecoveryDeps = {
 	/** Requests the stop into the reconnect window; `restarting` when it runs. */
 	readonly stop: (generation: number) => "restarting" | "held" | "not_current";
 	readonly inputReturned: () => InputReturnResult;
+	/** The camera of the running stream went away, or is read again. */
+	readonly cameraAway: (away: boolean) => void;
 	/** The answer the window shows changed: publish it again. */
 	readonly windowChanged: () => void;
 	readonly log: (event: string, meta: Record<string, unknown>) => void;
@@ -200,6 +209,8 @@ type Seen = {
 	readonly generation: number | undefined;
 	/** The input to judge: the stalled stream's, or the window's. */
 	readonly input: NetworkInputKind | undefined;
+	/** The running stream's network leg is on air. */
+	readonly onAir: boolean;
 	readonly stalled: boolean;
 	readonly window: boolean;
 };
@@ -226,12 +237,53 @@ export function createNetworkInputRecovery(deps: NetworkInputRecoveryDeps) {
 	let leftAlone: number | undefined;
 	let shown: string | undefined;
 	let ticking = false;
+	/** When the running stream's camera was first seen gone, and back again. */
+	let goneAt: number | undefined;
+	let backAt: number | undefined;
+	let away = false;
 
 	const stopWatching = () => {
 		if (!watching) return;
 		watching = false;
 		session = undefined;
 		deps.watch.forget();
+	};
+
+	const sayAway = (next: boolean) => {
+		if (!next) goneAt = backAt = undefined;
+		if (next === away) return;
+		away = next;
+		deps.cameraAway(next);
+	};
+
+	/**
+	 * Is the camera away, as far as the operator is told? From the moment the
+	 * log is sure it left until the frames advance again, so one short drop is
+	 * one message. Frames that go on advancing without a publisher prove the
+	 * log wrong, and a camera that is back but not read is another fault.
+	 */
+	const judgeAway = (publisher: IngestPublisher) => {
+		const now = deps.now();
+		if (publisher.present === false) {
+			// Gone again after a return: a new absence.
+			if (backAt !== undefined) goneAt = backAt = undefined;
+			goneAt ??= now;
+		} else if (publisher.present === true && goneAt !== undefined)
+			backAt ??= now;
+		else return sayAway(false);
+		const settling = now - goneAt < AWAY_SETTLE_MS;
+		if (deps.framesAdvancing() === true && !settling) {
+			// Kept while the log still says gone, so this is not said again.
+			if (away) {
+				away = false;
+				deps.cameraAway(false);
+			}
+			if (backAt !== undefined) goneAt = backAt = undefined;
+			return;
+		}
+		if (backAt !== undefined && now - backAt >= RETURN_GRACE_MS)
+			return sayAway(false);
+		sayAway(true);
 	};
 
 	/** Reads the stream's state now and keeps this module's instants. */
@@ -242,6 +294,7 @@ export function createNetworkInputRecovery(deps: NetworkInputRecoveryDeps) {
 		if (gen !== generation) {
 			generation = gen;
 			stalledSince = undefined;
+			sayAway(false);
 			if (gen !== undefined) {
 				generationSince = now;
 				healthyAt = undefined;
@@ -254,7 +307,8 @@ export function createNetworkInputRecovery(deps: NetworkInputRecoveryDeps) {
 		if (frames === true) healthyAt = now;
 		// Only the leg the engine says is on air; a status that does not say
 		// which is not judged.
-		const stalled = frames === false && deps.onAirLeg() === "network";
+		const onAir = running !== undefined && deps.onAirLeg() === "network";
+		const stalled = frames === false && onAir;
 		if (stalled) {
 			stalledSince ??= now;
 			lingerUntil = now + LINGER_MS;
@@ -269,6 +323,7 @@ export function createNetworkInputRecovery(deps: NetworkInputRecoveryDeps) {
 			streaming,
 			generation: gen,
 			input,
+			onAir,
 			stalled,
 			window: windowInput !== undefined,
 		};
@@ -367,7 +422,9 @@ export function createNetworkInputRecovery(deps: NetworkInputRecoveryDeps) {
 	};
 
 	const tick = async (): Promise<void> => {
-		if (observe().input === undefined) {
+		const before = observe();
+		if (!before.onAir) sayAway(false);
+		if (before.input === undefined && !before.onAir) {
 			stopWatching();
 			shown = undefined;
 			return;
@@ -376,8 +433,10 @@ export function createNetworkInputRecovery(deps: NetworkInputRecoveryDeps) {
 		await deps.watch.poll();
 		// The read takes time: judge the stream as it is now, not as it was.
 		const seen = observe();
-		if (seen.input === undefined) return;
 		const publisher = deps.watch.publisher();
+		if (seen.onAir) judgeAway(publisher);
+		else sayAway(false);
+		if (seen.input === undefined) return;
 		if (seen.window) {
 			const answer = `${seen.input}:${publisher.present}:${publisher.lossy === true}`;
 			if (shown !== answer) deps.windowChanged();
@@ -497,7 +556,7 @@ export async function startNetworkInputRecovery(): Promise<void> {
 		{ getNetworkIngestInfo },
 		{ getIsStreaming },
 		{ currentSessionGeneration },
-		{ framesAdvancingNow },
+		{ framesAdvancingNow, reportNetworkCameraAway },
 		{ getActiveEncodeLiveness },
 		{
 			getStreamReconnectInput,
@@ -560,6 +619,7 @@ export async function startNetworkInputRecovery(): Promise<void> {
 		restart: request({ inputReturned: true }),
 		stop: request({ inputLost: true }),
 		inputReturned: noteInputReturnedForReconnect,
+		cameraAway: reportNetworkCameraAway,
 		windowChanged: republishStreamReconnect,
 		log,
 	});
