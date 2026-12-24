@@ -133,7 +133,9 @@ it.each([
 		const hdmi = notification({
 			name: "hdmi_error",
 			msg: "No HDMI signal detected",
+			key: "notifications.hdmiNoSignal",
 		});
+		const noSignal = en.notifications.hdmiNoSignal;
 		push(boot);
 		push(hdmi);
 		push(notification());
@@ -141,12 +143,12 @@ it.each([
 
 		expect(queryByText(/^Automatic stream start failed\./)).not.toBeNull();
 		expect(queryByText(DUP_IP_TEXT)).not.toBeNull();
-		expect(queryByText(hdmi.msg) === null).toBe(phase === "params");
+		expect(queryByText(noSignal) === null).toBe(phase === "params");
 
 		withdraw(removeFirst);
 		flushSync();
 		const bootRemoved = removeFirst === boot.name;
-		expect(queryByText(hdmi.msg) !== null).toBe(bootRemoved);
+		expect(queryByText(noSignal) !== null).toBe(bootRemoved);
 		expect(queryByText(/^Automatic stream start failed\./) === null).toBe(
 			bootRemoved,
 		);

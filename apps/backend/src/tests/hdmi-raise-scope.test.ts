@@ -264,6 +264,15 @@ describe("handleRk3588HdmiDmesg — the raise it is allowed to make", () => {
 			]);
 		});
 
+		test("names the page's own text, so every language reads it", () => {
+			const keys: (string | undefined)[] = [];
+			handleRk3588HdmiDmesg(NO_SIGNAL_LINE, {
+				...h.deps,
+				raise: (...notice) => keys.push(notice[7]),
+			});
+			expect(keys).toEqual(["notifications.hdmiNoSignal"]);
+		});
+
 		test("still refuses to overwrite a standing EMI advisory", () => {
 			const scoped = harness(true, { msg: "HDMI signal issues detected. …" });
 			handleRk3588HdmiDmesg(NO_SIGNAL_LINE, scoped.deps);

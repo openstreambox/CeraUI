@@ -28,6 +28,7 @@ import {
 	decideConnectivityClaim,
 	deviceBoundProbeExclusionReason,
 	eligibleProbeCandidates,
+	NO_INTERNET_KEYS,
 	type ProbeCandidate,
 	probeExclusionReason,
 } from "./connectivity-candidates.ts";
@@ -269,6 +270,8 @@ export async function updateGw(
 			10,
 			true,
 			false,
+			true,
+			NO_INTERNET_KEYS[claim.kind],
 		);
 	}
 

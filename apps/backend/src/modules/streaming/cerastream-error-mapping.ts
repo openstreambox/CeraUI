@@ -33,6 +33,8 @@ export type CerastreamErrorChannel = "srtla" | "cerastream";
 export interface ResolvedCerastreamError {
 	code: ProcessErrorCode;
 	message: string;
+	/** The page's own text for this error, when it has one. */
+	key?: string;
 	suppressIfSrtlaNotified: boolean;
 	channel: CerastreamErrorChannel;
 }
@@ -48,9 +50,11 @@ export function resolveCerastreamError(
 	source: ProcessErrorSource,
 	reason?: string,
 ): ResolvedCerastreamError {
+	const key = PROCESS_ERROR_MESSAGES[code]?.key;
 	return {
 		code,
 		message: messageFor(code, reason),
+		...(key === undefined ? {} : { key }),
 		suppressIfSrtlaNotified:
 			PROCESS_ERROR_MESSAGES[code]?.suppressIfSrtlaNotified ?? false,
 		channel: source === "srtla" ? "srtla" : "cerastream",

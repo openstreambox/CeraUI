@@ -93,6 +93,8 @@ export interface DeviceRegistryDeps {
 		duration: number,
 		isPersistent: boolean,
 		isDismissable: boolean,
+		authedOnly?: boolean,
+		key?: string,
 	) => void;
 	broadcast: (type: string, data: unknown) => void;
 	// Fired on a video-device SET change, carrying the list this scan actually
@@ -475,6 +477,8 @@ export function createDeviceRegistry(
 			5,
 			false,
 			true,
+			true,
+			"notifications.videoInputReset",
 		);
 	}
 

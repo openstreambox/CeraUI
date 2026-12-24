@@ -1121,7 +1121,16 @@ export async function asrcProbe(
 					return;
 				}
 				const msg = `Selected audio input '${asrc}' is unavailable. Waiting for it before starting the stream...`;
-				notificationBroadcast("asrc_not_found", "error", msg, 2, true, false);
+				notificationBroadcast(
+					"asrc_not_found",
+					"error",
+					msg,
+					2,
+					true,
+					false,
+					true,
+					"notifications.audioInputMissing",
+				);
 
 				// Sleep one poll interval, but wake early if a hotplug re-enumeration
 				// signals a device-list change (from updateAudioDevices).

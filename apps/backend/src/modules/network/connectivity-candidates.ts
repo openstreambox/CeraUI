@@ -169,6 +169,12 @@ export const NO_INTERNET_MSGS = {
 		"No connection is available to check for Internet access — every interface is unusable (no address, duplicate address, or hotspot).",
 } as const;
 
+/** The page's own text for each claim; the messages above are the raw English fallback. */
+export const NO_INTERNET_KEYS = {
+	"default-failed": "notifications.noInternetDefault",
+	"no-eligible": "notifications.noInternetConnection",
+} as const;
+
 /**
  * What the device may honestly say once a probe through the current default
  * route has failed.

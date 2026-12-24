@@ -79,8 +79,7 @@ describe("shared code → message catalog (Task-7 table)", () => {
 		},
 		{
 			code: PROCESS_ERROR_CODES.SRT_CONNECTION_LOST,
-			message:
-				"The SRT connection failed. No automatic reconnect is scheduled.",
+			message: "The connection to the receiver was lost.",
 		},
 	];
 

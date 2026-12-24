@@ -52,6 +52,8 @@ export interface ProcessErrorMessageEntry {
 	 * (cerastream-error-mapping.ts).
 	 */
 	message?: string;
+	/** The page's own text for this error; without it the page shows `message`. */
+	key?: string;
 	/**
 	 * When true, the caller must suppress the notification if an srtla error is
 	 * already on screen — avoids stacking a redundant engine-side SRT error on
@@ -91,7 +93,9 @@ export const PROCESS_ERROR_MESSAGES: Record<
 		suppressIfSrtlaNotified: true,
 	},
 	[PROCESS_ERROR_CODES.SRT_CONNECTION_LOST]: {
-		message: "The SRT connection failed. No automatic reconnect is scheduled.",
+		// The engine's own attempts are over. Whether CeraUI reconnects is a setting.
+		message: "The connection to the receiver was lost.",
+		key: "notifications.receiverConnectionLost",
 		suppressIfSrtlaNotified: true,
 	},
 	[PROCESS_ERROR_CODES.CAPTURE_UNRECOVERABLE]: {

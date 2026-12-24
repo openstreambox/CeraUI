@@ -393,11 +393,7 @@ export function selectPersistent(
 	);
 	return persistent
 		.filter(
-			(n) =>
-				!onboardHdmiBootFailure ||
-				n.name !== "hdmi_error" ||
-				n.key !== undefined ||
-				n.text !== "No HDMI signal detected",
+			(n) => !onboardHdmiBootFailure || n.key !== "notifications.hdmiNoSignal",
 		)
 		.sort((a, b) => b.receivedAt - a.receivedAt);
 }

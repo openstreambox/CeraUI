@@ -298,6 +298,8 @@ export function handleRk3588HdmiDmesg(
 				3,
 				true,
 				true,
+				true,
+				"notifications.hdmiNoSignal",
 			);
 		}
 	}

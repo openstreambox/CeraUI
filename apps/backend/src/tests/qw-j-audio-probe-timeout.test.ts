@@ -159,6 +159,8 @@ describe("QW-J: Audio Device Probe Timeout", () => {
 				const named = broadcast.mock.calls.map(([, , message]) => message);
 				expect(named[0]).toContain("'first-microphone'");
 				expect(named.at(-1)).toContain("'second-microphone'");
+				for (const call of broadcast.mock.calls)
+					expect(call[7]).toBe("notifications.audioInputMissing");
 
 				for (const id of ofCancelled) timers.get(id)?.();
 				await Promise.resolve();

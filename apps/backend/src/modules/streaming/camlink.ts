@@ -26,9 +26,9 @@ import {
 	notificationRemove,
 } from "../ui/notifications.ts";
 
-const deviceDir = setup.usb_device_dir ?? "/sys/bus/usb/devices";
-
-export async function checkCamlinkUsb2() {
+export async function checkCamlinkUsb2(
+	deviceDir = setup.usb_device_dir ?? "/sys/bus/usb/devices",
+) {
 	const devices = await readdirP(deviceDir);
 	let foundUsb2 = false;
 
@@ -63,7 +63,16 @@ export async function checkCamlinkUsb2() {
 	if (foundUsb2) {
 		const msg =
 			"Detected a Cam Link 4K connected via USB2. This will result in low framerate operation. Ensure that it's connected to a USB3.0 port and that you're using a USB3.0 extension cable.";
-		notificationBroadcast("camlink_usb2", "error", msg, 0, true, false);
+		notificationBroadcast(
+			"camlink_usb2",
+			"error",
+			msg,
+			0,
+			true,
+			false,
+			true,
+			"notifications.camlinkUsb2",
+		);
 		logger.info("Detected a Cam Link 4K connected via USB2.0");
 	} else {
 		notificationRemove("camlink_usb2");
