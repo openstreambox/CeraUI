@@ -8,6 +8,7 @@ import * as idPaths from "../modules/modems/modem-id-path-source.ts";
 import {
 	isModemPairAtStableKey,
 	type ModemPairReadDeps,
+	modemIdOfPairAtStableKey,
 	type ReadyModemSim,
 } from "../modules/modems/modem-registration.ts";
 import {
@@ -78,6 +79,38 @@ test("missing, unreadable and ambiguous pair observations fail closed", async ()
 	).toBe(false);
 });
 
+/** Number 0 answers as the modem; ModemManager restarts while 1 is read. */
+async function lookUpAcrossARestart(deviceAtNumber0Now: string) {
+	const { ready, deps } = fixture();
+	let restarted = false;
+	return modemIdOfPairAtStableKey(KEY, PAIR, {
+		...deps,
+		list: async () => [0, 1],
+		readSim: async (id) => {
+			if (id === 1) {
+				restarted = true;
+				return undefined;
+			}
+			if (!restarted) return ready;
+			return {
+				...ready,
+				modemInfo: {
+					...ready.modemInfo,
+					"modem.generic.device-identifier": deviceAtNumber0Now,
+				},
+			};
+		},
+	});
+}
+
+test("a number that another modem has after the scan is not told", async () => {
+	expect(await lookUpAcrossARestart("device-b")).toBeUndefined();
+});
+
+test("a number that is still the modem's after the scan is told", async () => {
+	expect(await lookUpAcrossARestart(PAIR.deviceId)).toBe(0);
+});
+
 /** Modem A, read while it had number 0, and an equal modem B on the next port. */
 const TARGET = {
 	id: 0,
@@ -101,6 +134,8 @@ function twoModems() {
 	};
 	/** Who has which ModemManager number; nothing moves on USB. */
 	let numbers: readonly ReadyModemSim[] = [a, b];
+	/** ModemManager restarts while this number is read, and lists B first. */
+	let restartsAt: number | undefined;
 	let refused = false;
 	const sent: string[] = [];
 	const paths = spyOn(idPaths, "readModemIdPaths").mockResolvedValue(
@@ -116,6 +151,7 @@ function twoModems() {
 		spyOn(fs, "readFile").mockResolvedValue(TARGET.ifindex as never),
 		spyOn(mmcli, "mmList").mockImplementation(async () => [...numbers.keys()]),
 		spyOn(mmcli, "mmGetModem").mockImplementation(async (id) => {
+			if (id === restartsAt) numbers = [b];
 			const modem = numbers[id]?.modemInfo;
 			const sim = `/org/freedesktop/ModemManager1/SIM/${id}`;
 			return modem && { ...modem, "modem.generic.sim": sim };
@@ -131,9 +167,12 @@ function twoModems() {
 	];
 	return {
 		sent,
-		becomes: (now: "b-first" | "none-yet" | "unreadable") => {
+		becomes: (
+			now: "b-first" | "b-first-midway" | "none-yet" | "unreadable",
+		) => {
 			if (now === "unreadable")
 				paths.mockRejectedValue(new Error("Synthetic timeout"));
+			else if (now === "b-first-midway") restartsAt = 1;
 			else numbers = now === "b-first" ? [b, a] : [];
 		},
 		refuse: () => {
@@ -156,6 +195,10 @@ for (const [what, command, argument] of [
 ] as const) {
 	for (const [when, now] of [
 		["a restarted ModemManager gave its number to another modem", "b-first"],
+		[
+			"ModemManager gives its number away while the other modem is read",
+			"b-first-midway",
+		],
 		["a restarted ModemManager lists no modem yet", "none-yet"],
 		["the USB paths cannot be read", "unreadable"],
 	] as const) {

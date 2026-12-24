@@ -1700,17 +1700,21 @@ export async function modemIdOfPairAtStableKey(
 		readSim: readReadyModemSim,
 	},
 ): Promise<ModemId | undefined> {
+	const readPair = async (id: ModemId) => {
+		const sim = await deps.readSim(id);
+		return sim &&
+			sim !== "unreadable" &&
+			sim.modemInfo["modem.generic.device-identifier"] === pair.deviceId &&
+			sim.simInfo["sim.properties.iccid"] === pair.simId
+			? sim
+			: undefined;
+	};
 	const paths = await deps.paths();
 	let pairMatches = 0;
 	let idAtKey: ModemId | undefined;
 	for (const id of (await deps.list()) ?? []) {
-		const sim = await deps.readSim(id);
-		if (!sim || sim === "unreadable") continue;
-		if (
-			sim.modemInfo["modem.generic.device-identifier"] !== pair.deviceId ||
-			sim.simInfo["sim.properties.iccid"] !== pair.simId
-		)
-			continue;
+		const sim = await readPair(id);
+		if (!sim) continue;
 		pairMatches++;
 		const interfaces = sim.modemInfo["modem.generic.ports"]
 			.filter((port) => port.endsWith(" (net)"))
@@ -1723,7 +1727,10 @@ export async function modemIdOfPairAtStableKey(
 		)
 			idAtKey = id;
 	}
-	return pairMatches === 1 ? idAtKey : undefined;
+	if (pairMatches !== 1 || idAtKey === undefined) return undefined;
+	// Read last: a ModemManager restarted during the other reads may have given
+	// the number to another modem.
+	return (await readPair(idAtKey)) ? idAtKey : undefined;
 }
 
 /** Fresh transport projection for recovery before roster hydration. */
