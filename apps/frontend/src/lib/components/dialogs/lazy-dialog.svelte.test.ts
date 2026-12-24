@@ -6,10 +6,15 @@ import {
 	lazyDialog,
 } from "./lazy-dialog.svelte";
 
+const reloadApp = vi.hoisted(() => vi.fn());
+vi.mock("$main/settings/reload-app", () => ({ reloadApp }));
+
 const STUB = (() => undefined) as unknown as LazyDialogComponent;
 
 afterEach(() => {
 	vi.useRealTimers();
+	vi.unstubAllGlobals();
+	reloadApp.mockClear();
 });
 
 describe("lazyDialog", () => {
@@ -99,6 +104,54 @@ describe("lazyDialog", () => {
 		await vi.waitFor(() => expect(registration.current).toBe(STUB));
 		expect(registration.failed).toBe(false);
 		expect(load).toHaveBeenCalledTimes(2);
+
+		expect(reloadApp).not.toHaveBeenCalled();
+		errorSpy.mockRestore();
+	});
+
+	// An update replaces every file name, so a page from before it can never fetch
+	// a dialog it has not opened yet: only a new page knows the new names.
+	it("gets a new page when the file is still missing on retry and the device answers", async () => {
+		const load = vi.fn(async () => {
+			throw new Error("not a script");
+		});
+		vi.stubGlobal("fetch", async () => new Response("<html></html>"));
+		const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+		const registration = lazyDialog(load);
+
+		registration.request();
+		await vi.waitFor(() => expect(registration.failed).toBe(true));
+		expect(reloadApp).not.toHaveBeenCalled();
+
+		registration.retry();
+		await vi.waitFor(() => expect(reloadApp).toHaveBeenCalledOnce());
+		expect(load).toHaveBeenCalledTimes(2);
+
+		errorSpy.mockRestore();
+	});
+
+	it("keeps the page when the device does not answer, and can be retried", async () => {
+		const load = vi
+			.fn<() => Promise<{ default: LazyDialogComponent }>>()
+			.mockRejectedValueOnce(new Error("offline"))
+			.mockRejectedValueOnce(new Error("offline"))
+			.mockResolvedValueOnce({ default: STUB });
+		vi.stubGlobal("fetch", async () => {
+			throw new TypeError("Failed to fetch");
+		});
+		const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+		const registration = lazyDialog(load);
+
+		registration.request();
+		await vi.waitFor(() => expect(registration.failed).toBe(true));
+		registration.retry();
+		expect(registration.failed).toBe(false);
+		await vi.waitFor(() => expect(registration.failed).toBe(true));
+		expect(registration.pending).toBe(true);
+		expect(reloadApp).not.toHaveBeenCalled();
+
+		registration.retry();
+		await vi.waitFor(() => expect(registration.current).toBe(STUB));
 
 		errorSpy.mockRestore();
 	});
