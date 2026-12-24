@@ -296,6 +296,8 @@ The function guarantees a finite, non-negative number for every input. `2^attemp
 
 `handleReconnect()` is called from `socket.onclose`. It computes the delay, increments `reconnectAttempts`, and schedules the next `connect()` call. The attempt counter resets to 0 on a successful `onopen`.
 
+The wait is not sat out when the device has just become reachable: `initSubscriptions()` calls `redialNow()` when the page is shown again (`visibilitychange`, `pageshow`) and when the browser has a network again (`online`). It only brings a waiting retry forward, so several such events are one dial and none opens a second socket. A dial made during the wait, also by Retry, starts the backoff over at 1 s.
+
 Socket callbacks retain the transport they belong to and act only while it owns
 `rpcClient.getSocket()`. Closing a socket releases that ownership. Reconnect
 harnesses must close the transport and wait for a new OPEN socket; invoking
@@ -325,7 +327,7 @@ The transport (`client.ts`) retries forever regardless of what the banner shows.
 
 An `immediate` request (a page load that could not reach its own origin, or the imperative `showOfflinePage()`) is never debounced: with no connection ever established there is no transient drop to wait out. A missing stamp fails closed on every surface, so absence can never be the reason something appears. No component owns a second timer.
 
-There is deliberately no connection-lost TOAST. The retired `showConnectionLostToast` was byte-identically `showOfflineBanner`, and `PWAStatus` renders that banner unconditionally, so the toast said nothing the band was not already saying, at the same instant. A socket that reconnects inside the window is silent across authenticated and pre-auth UI; a sustained drop reveals the existing treatments after the window.
+There is deliberately no connection-lost TOAST. The retired `showConnectionLostToast` was byte-identically `showOfflineBanner`, and `PWAStatus` renders that banner unconditionally, so the toast said nothing the band was not already saying, at the same instant. A socket that reconnects inside the window is silent across authenticated and pre-auth UI; a sustained drop reveals the existing treatments after the window. The "Connection restored" toast follows the same rule: `handleConnectionChange` keeps the shared loss stamp, and `runReconnectReauth` announces the end of a loss only if that loss outlasted the window.
 
 The band's visibility folds both losses into one verdict, but its wording does not. `getConnectionLossCause()` (pure core `deriveConnectionLossCause(browserOfflineSince)`) names the cause: `"browser-offline"` while the browser's own network is down shows "You're offline" (`pwa.offline`); otherwise `"device-unreachable"` shows "Not connected to the device · Trying again…" (`pwa.deviceNotConnected*`). A dropped socket on a working network only means the device cannot be reached from this browser; the device may still be streaming, so the band must not say the operator is offline or suggest the stream stopped.
 

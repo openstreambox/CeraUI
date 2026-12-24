@@ -120,7 +120,7 @@ Only a fresh `set_password: true` from the replacement can request setup again.
 
 ### Infinite-retry with jitter backoff
 
-The transport (`lib/rpc/reconnect.ts`) never stops retrying. Backoff formula: `min(~30s, base · 2^n) · (1 + random(-0.3, +0.3))` — jitter on every step, not only when capped. `MAX_RECONNECT_ATTEMPTS` is a UI threshold only: once exceeded, `connection-ux.svelte.ts` flips to the "failed" banner, but the transport keeps dialing. Failed-UI state and transport state are independent state machines.
+The transport (`lib/rpc/reconnect.ts`) never stops retrying. Backoff formula: `min(~30s, base · 2^n) · (1 + random(-0.3, +0.3))` — jitter on every step, not only when capped. `MAX_RECONNECT_ATTEMPTS` is a UI threshold only: once exceeded, `connection-ux.svelte.ts` flips to the "failed" banner, but the transport keeps dialing. Failed-UI state and transport state are independent state machines. `visibilitychange` to visible, `pageshow` and `online` bring a waiting retry forward (`redialNow()`), and any dial made during the wait starts the backoff over: `client.wake-dial.test.ts`.
 
 ### Reconnect-surface grace period [EXISTS]
 

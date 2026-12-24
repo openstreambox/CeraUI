@@ -127,6 +127,20 @@ async function reconnect(): Promise<void> {
 	await restoreLink();
 }
 
+/**
+ * The same, but two dials are refused first: the loss lasts about 7 s, longer
+ * than the page keeps quiet about one.
+ */
+async function reconnectAfterShownLoss(): Promise<void> {
+	dropLink();
+	for (let refused = 0; refused < 2; refused += 1) {
+		const dropped = socket();
+		while (socket() === dropped) await vi.advanceTimersByTimeAsync(250);
+		dropLink();
+	}
+	await restoreLink();
+}
+
 /** The `auth.login` requests the client sent on the CURRENT socket. */
 function loginsOnThisSocket(): unknown[] {
 	return socket()
@@ -423,18 +437,29 @@ describe("a re-auth that keeps stalling", () => {
 		expect(authStatusStore.value).toBe(false);
 	});
 
+	const restored = () =>
+		getActiveNotifications().some(
+			(notification) => notification.name === "connection-recovered",
+		);
+
 	it("announces the connection as restored only once the session is back", async () => {
 		await signInFromForm(false);
-		await reconnect();
-		const restored = () =>
-			getActiveNotifications().some(
-				(notification) => notification.name === "connection-recovered",
-			);
+		await reconnectAfterShownLoss();
 
 		expect(restored()).toBe(false);
 		answer("auth.login", { success: true });
 		await flush();
 		expect(restored()).toBe(true);
+	});
+
+	it("says nothing about a drop that healed before the page showed it", async () => {
+		await signInFromForm(false);
+		await reconnect();
+		answer("auth.login", { success: true });
+		await flush();
+
+		expect(authStatusStore.value).toBe(true);
+		expect(restored()).toBe(false);
 	});
 });
 

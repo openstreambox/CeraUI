@@ -70,7 +70,11 @@ import {
 	getSessionToken,
 } from "$lib/stores/auth-status.svelte";
 import { ingestBuffering } from "$lib/stores/buffering.svelte";
-import { markSessionExpired } from "$lib/stores/connection-ux.svelte";
+import {
+	getDisconnectedSince,
+	hasOutlastedBannerGrace,
+	markSessionExpired,
+} from "$lib/stores/connection-ux.svelte";
 import { noteHotspotRoster } from "$lib/stores/hotspot-joins.svelte";
 import {
 	dismiss as dismissNotification,
@@ -1732,6 +1736,10 @@ let reauthAgain = false;
 let reauthStalls = 0;
 const MAX_REAUTH_STALLS = 3;
 
+/** When the current connection loss began, and whether the page showed it. */
+let lossSince: number | null = null;
+let lossWasShown = false;
+
 /**
  * Whether a Stop still has something to stop. The lifecycle decides when the
  * device reports one: `is_streaming` is false while a stream is starting,
@@ -1795,16 +1803,18 @@ async function runReconnectReauth(): Promise<void> {
 				rpcClient.confirmSocketSignedIn();
 				observeWifiModes("reconnected");
 				reauthStalls = 0;
-				// Announced only now: an open socket is not a restored session.
-				pushNotification({
-					name: "connection-recovered",
-					type: "success",
-					key: "notifications.connectionRecovered",
-					msg: "Connection restored",
-					is_dismissable: true,
-					is_persistent: false,
-					duration: 3,
-				});
+				// Announced only now: an open socket is not a restored session. A
+				// drop no surface showed has nothing to report the end of.
+				if (lossWasShown)
+					pushNotification({
+						name: "connection-recovered",
+						type: "success",
+						key: "notifications.connectionRecovered",
+						msg: "Connection restored",
+						is_dismissable: true,
+						is_persistent: false,
+						duration: 3,
+					});
 			},
 			getConfig: () => rpc.streaming.getConfig(),
 			getStatus: () => pullStatusEvidence(isCurrent),
@@ -1894,6 +1904,8 @@ function handleConnectionChange(state: ConnectionState): void {
 	}
 	connectionState = state;
 	isConnectedState = state === "connected";
+	// The shared stamp is gone by the time the link is back: keep it from here.
+	if (!isConnectedState) lossSince = getDisconnectedSince();
 
 	// On the reconnect edge drop every still-pending OS-operation latch: the
 	// post-reconnect getStatus hydrate (kicked by runReconnectReauth below) is
@@ -1918,6 +1930,7 @@ function handleConnectionChange(state: ConnectionState): void {
 			// Only an unconfigured device sends a setup prompt on socket open.
 			// The previous socket's prompt is not evidence about this one.
 			clearPasswordSetup();
+			lossWasShown = hasOutlastedBannerGrace(lossSince, Date.now());
 		}
 		// Re-authenticate only for a CURRENT session of this tab: a page that
 		// signed out (or never signed in) has no token, and the initial connect
@@ -1959,6 +1972,18 @@ export function initSubscriptions(): void {
 		expireReactive();
 		settleDeferredConfig();
 	}, LOCK_EXPIRY_TICK_MS);
+
+	// A page back on screen and a browser with a network again are the moments the
+	// device can be reached: do not sit out a backoff that has grown to 39 s.
+	if (typeof window !== "undefined") {
+		const redial = () => {
+			if (!isConnectedState && document.visibilityState === "visible")
+				rpcClient.redialNow();
+		};
+		document.addEventListener("visibilitychange", redial);
+		window.addEventListener("pageshow", redial);
+		window.addEventListener("online", redial);
+	}
 
 	// Connect to server
 	rpcClient.connect();
