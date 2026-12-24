@@ -81,6 +81,9 @@ export function namedChunk(id: string): string | null {
 		// Keep it out of the vendor group loaded during startup.
 		if (id.includes("/jsqr/")) return "vendor-qr-reader";
 
+		// The bond animation starts with a stream, so its library waits until then.
+		if (id.includes("/gsap/")) return "vendor-motion";
+
 		// Only the lazy Raw logs list uses the virtualizer; matching "svelte" below would put it on the initial route.
 		if (
 			/\/node_modules\/@tanstack\/(?:svelte-virtual|virtual-core)\//.test(id)

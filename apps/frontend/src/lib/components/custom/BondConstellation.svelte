@@ -1,7 +1,4 @@
 <script lang="ts">
-import { gsap } from 'gsap';
-import { untrack } from 'svelte';
-
 import type { LinkSignal } from '$lib/types/hud';
 import { cn } from '$lib/utils';
 
@@ -13,14 +10,17 @@ import { cn } from '$lib/utils';
  * (and motion is allowed) packets flow link → core and the core emits outbound
  * pulse rings.
  *
+ * GSAP is fetched when the first timeline is due, not with the page: nothing
+ * moves before a stream runs. If it cannot be fetched, the parked topology stays.
+ *
  * Motion is GSAP-driven but transform/opacity ONLY (no width/height/x-attr/cx
  * tweens), so it stays on the compositor and holds 60fps on the Jetson SBC.
  * Three guards keep it honest:
  *   - reduced-motion: `gsap.matchMedia('(prefers-reduced-motion: no-preference)')`
  *     — the timeline is never built when the user asks for less motion.
- *   - e-ink (`frozen`): the matchMedia callback bails before creating tweens, so
- *     no rAF loop runs on an e-paper panel (the app.css `data-display=eink`
- *     freeze only kills CSS animation/transition, NOT GSAP's inline transforms).
+ *   - e-ink (`frozen`): no timeline is requested, so no rAF loop runs on an
+ *     e-paper panel (the app.css `data-display=eink` freeze only kills CSS
+ *     animation/transition, NOT GSAP's inline transforms).
  *   - not-live: a parked, static topology renders instead of animating.
  * In every static case the packets sit parked mid-flight via an SVG `transform`
  * attribute (GSAP writes CSS transform, which wins while animating and is
@@ -105,6 +105,7 @@ let animated = $state(false);
 // The gsap.matchMedia context for the CURRENT build, plus the key it was built
 // for. The effect below re-runs on every status push (Svelte can't skip it on a
 // value-equal derived), so the key guards against a mid-flight rebuild.
+let gsap: typeof import('gsap').gsap | undefined;
 let activeContext: gsap.MatchMedia | undefined;
 let activeKey: string | undefined;
 
@@ -115,19 +116,27 @@ function teardownTimeline(): void {
 	const targets = [...packetEls, ...pulseEls].filter(
 		(el): el is SVGCircleElement => el != null,
 	);
-	if (targets.length > 0) gsap.killTweensOf(targets);
+	if (targets.length > 0) gsap?.killTweensOf(targets);
 	activeContext?.revert();
 	activeContext = undefined;
 	animated = false;
 }
 
-function buildTimeline(isLive: boolean, isFrozen: boolean, geo: NodeGeo[]): void {
+async function startTimeline(key: string): Promise<void> {
+	try {
+		({ gsap } = await import('gsap'));
+	} catch (error) {
+		console.error('Animation library could not be loaded:', error);
+		return;
+	}
+	// The stream may have stopped, or its links changed, while the file was on its way.
+	if (key === activeKey && !activeContext) buildTimeline(gsap, nodes);
+}
+
+function buildTimeline(gsap: typeof import('gsap').gsap, geo: NodeGeo[]): void {
 	const mm = gsap.matchMedia();
 	activeContext = mm;
 	mm.add('(prefers-reduced-motion: no-preference)', () => {
-		// E-ink frozen or idle → render the static parked topology, no rAF loop.
-		if (isFrozen || !isLive || geo.length === 0) return;
-
 		// Packets: link node → bond core. x/y are CSS transforms (translate);
 		// opacity keyframes fade each packet in at the source and out at the core.
 		geo.forEach((node, i) => {
@@ -183,22 +192,23 @@ $effect(() => {
 	// Depend ONLY on liveness, freeze, and the topology fingerprint. A per-tick
 	// signal/throughput push churns `links`/`nodes` identity but leaves the key
 	// identical, so the guard early-returns and the in-flight timeline is NEVER
-	// restarted mid-flight (the reported "weird movement"). Geometry is read
-	// untracked. Cleanup is manual (NOT a return callback) because Svelte runs a
-	// return-cleanup before EVERY re-run — which would tear a live timeline down
-	// on an unchanged-topology tick.
-	const isLive = live;
-	const isFrozen = frozen;
-	const key = `${isLive}|${isFrozen}|${fingerprint}`;
+	// restarted mid-flight (the reported "weird movement"). Cleanup is manual
+	// (NOT a return callback) because Svelte runs a return-cleanup before EVERY
+	// re-run — which would tear a live timeline down on an unchanged-topology tick.
+	const key = `${live}|${frozen}|${fingerprint}`;
 	if (key === activeKey) return;
 	activeKey = key;
 
 	teardownTimeline();
-	buildTimeline(isLive, isFrozen, untrack(() => nodes));
+	// Idle, e-ink or no links: the static parked topology, no rAF loop.
+	if (live && !frozen && links.length > 0) void startTimeline(key);
 });
 
 // Unmount-only teardown: no tracked reads, so this cleanup runs solely on destroy.
-$effect(() => () => teardownTimeline());
+$effect(() => () => {
+	activeKey = undefined;
+	teardownTimeline();
+});
 
 const activeCount = $derived(links.filter((l) => l.isConnected).length);
 </script>

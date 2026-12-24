@@ -40,6 +40,16 @@ describe("chunk groups", () => {
 		);
 	});
 
+	it.each([
+		["jsqr/dist/jsQR.js", "vendor-qr-reader"],
+		["gsap/index.js", "vendor-motion"],
+	])(
+		"keeps %s out of the vendor chunks the page starts with",
+		(file, chunk) => {
+			expect(chunkOf(`/repo/node_modules/${file}`)).toBe(chunk);
+		},
+	);
+
 	it("takes the framework before a chunk that imports it can", () => {
 		const second = chunkGroups[1]?.name;
 		if (typeof second !== "function")
