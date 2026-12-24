@@ -331,6 +331,23 @@ export function oweModemDial(key: string, uuid: string, wasUp = true): void {
 	});
 }
 /**
+ * CeraUI changed what this profile connects with, so one that NetworkManager
+ * gave up is worth another dial. One that was taken down on request (device
+ * state reason 39) stays down. After CeraUI's own take-down the reason reads the
+ * same, but that dial is owed already.
+ */
+export async function oweModemDialAfterChange(
+	key: string,
+	uuid: string,
+): Promise<void> {
+	const device = await deps.resolveDevice(uuid);
+	const reason =
+		device === undefined
+			? undefined
+			: singleDeviceValue(await deps.readDevice(device, "GENERAL.REASON"));
+	if (!/^39(?: |$)/.test(reason ?? "")) oweModemDial(key, uuid, false);
+}
+/**
  * The dial `seen` stands for has been made, or the profile is up again. One
  * that came to be owed after `seen` was looked up stays owed.
  */

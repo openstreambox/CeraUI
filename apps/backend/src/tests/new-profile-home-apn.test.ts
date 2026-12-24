@@ -32,6 +32,7 @@ import {
 	resetGsmConnections,
 } from "../modules/modems/gsm-connections.ts";
 import {
+	oweModemDial,
 	runModemReadyActivations,
 	setModemReadyActivationDepsForTest,
 } from "../modules/modems/modem-ready-activation.ts";
@@ -1763,10 +1764,13 @@ describe("an existing profile on NetworkManager's lookup", () => {
 	const KEY = "platform-xhci-hcd.0.auto-usb-0:1.4.1";
 	/** NetworkManager has the SIM's profile up. */
 	let connected = false;
+	/** Its reason for the device's state. */
+	let reason = "";
 	let dialled: string[] = [];
 
 	beforeEach(() => {
 		connected = false;
+		reason = "0 (No reason given)";
 		dialled = [];
 		resetLifecycleInterlock();
 		resetRecoveryBarrier();
@@ -1802,6 +1806,7 @@ describe("an existing profile on NetworkManager's lookup", () => {
 			readDevice: async (_device, prop) => {
 				if (prop === "GENERAL.STATE")
 					return [connected ? "100 (connected)" : "30 (disconnected)"];
+				if (prop === "GENERAL.REASON") return [reason];
 				return [connected ? TEMPLATE_UUID : ""];
 			},
 			connect: async (uuid) => {
@@ -1937,6 +1942,60 @@ describe("an existing profile on NetworkManager's lookup", () => {
 		expect(await poll()).toEqual([]);
 		expect(saved[TEMPLATE_UUID]).toEqual(profile);
 		expect(dialled).toEqual([]);
+	});
+
+	/** `nmcli` commands on the profile that fail once, by what they do. */
+	function failOnce(...failing: Array<"write reply" | "read">) {
+		const scripted = spyOn(runner, "run");
+		const inner = scripted.getMockImplementation();
+		let written = false;
+		scripted.mockImplementation(async (binary, args, options) => {
+			if (!inner) throw new Error("not scripted");
+			const out = await inner(binary, args, options);
+			if (binary !== "nmcli" || !args.includes(TEMPLATE_UUID)) return out;
+			const write = args[1] === "modify";
+			if (write) written = true;
+			const next = failing[0];
+			if (written && next === (write ? "write reply" : "read")) {
+				failing.shift();
+				throw new Error("nmcli timed out");
+			}
+			return out;
+		});
+		return failing;
+	}
+
+	test.each([
+		["the read after it", "read"],
+		["its reply", "write reply"],
+	] as const)(
+		"takes over a write NetworkManager accepted when %s is lost",
+		async (_name, lost) => {
+			const board = await atHome("23415");
+			const left = failOnce(lost);
+			board.serving = "26202";
+			for (let i = 0; i < 3; i++) await poll();
+			expect(left).toEqual([]);
+			expect(saved[TEMPLATE_UUID]).toMatchObject(homeApn);
+			expect(getModem(0)?.config).toMatchObject({ apn: "web.example.uk" });
+			expect(dialled).toEqual([TEMPLATE_UUID]);
+		},
+	);
+
+	test.each([
+		["stays down when someone took it down", false, []],
+		["is brought back when CeraUI took it down", true, [TEMPLATE_UUID]],
+	] as const)("a connection %s", async (_name, ours, dials) => {
+		const board = await atHome("23415");
+		connected = true;
+		await poll();
+		connected = false;
+		reason = "39 (Device disconnected by user or client)";
+		if (ours) oweModemDial(KEY, TEMPLATE_UUID);
+		board.serving = "26202";
+		expect(await poll()).toEqual([0]);
+		expect(saved[TEMPLATE_UUID]).toMatchObject(homeApn);
+		expect(dialled).toEqual([...dials]);
 	});
 
 	test("keeps a running connection, and a later disconnect stays", async () => {
