@@ -63,7 +63,10 @@ are rediscovered by USB interface. The inhibition session is revoked if the
 service owner changes or its bus connection is lost. Preparation can reset a
 module, so it waits through stream starts as well as running streams. A start
 before the reset rewinds the QMAP/EPS record to its baseline phase, leaving the EPS attempt
-available for the next idle poll. A modem without a connection is still dialled
+available for the next idle poll. The same goes for the EPS record when
+ModemManager restarts before the EPS setter or its reset: it may number the modems
+differently then, and CeraUI sends the command only while the number is still this
+modem's, so that it never reaches another one. A modem without a connection is still dialled
 during a stream if this unit, SIM and profile completed preparation before, for
 example after a USB dropout or when the stream started before the modem was up.
 CeraUI sends the module nothing for this and sets only raw-IP again, on the box's
@@ -317,7 +320,10 @@ resuelve por la interfaz USB; perder el servicio o la conexión de control revoc
 la sesión. La preparación puede reiniciar un módulo, así que solo se ejecuta cuando no hay
 ninguna transmisión en curso ni iniciándose. Si una transmisión empieza antes
 del reinicio, el registro QMAP/EPS vuelve a su fase base y conserva el
-intento EPS para la próxima comprobación en reposo. Durante una transmisión, un
+intento EPS para la próxima comprobación en reposo. Lo mismo ocurre si
+ModemManager se reinicia antes del cambio EPS o del reinicio que le sigue: puede
+numerar los módems de otra forma, y CeraUI solo envía la orden mientras el número
+siga siendo el de ese módem, para que nunca llegue a otro. Durante una transmisión, un
 módem sin conexión se conecta igualmente si esa unidad, SIM y perfil ya
 completaron la preparación, por ejemplo tras una desconexión USB o cuando la
 transmisión empezó antes de que el módem estuviera listo. Para ello CeraUI no

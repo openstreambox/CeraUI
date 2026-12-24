@@ -736,6 +736,53 @@ for (const kind of ["qmap", "eps"] as const) {
 	}
 }
 
+// ModemManager restarted after the modem was read: its number may be another
+// modem's by now, so the command is not sent.
+for (const command of ["setEps", "reset"] as const) {
+	test(`EPS alignment starts again when its ${command === "reset" ? "reset" : "setter"} was not sent, and holds nothing`, async () => {
+		const f = fixture("000000000000041");
+		const run = (deps = f.deps) =>
+			prepareCellularActivation(UUID, f.target(), policy, f.current, deps);
+		const record = () =>
+			[...f.records.values()].find((entry) => entry.kind === "eps");
+		f.setQmap(0);
+		expect(await run()).toBe("pending");
+		const unsent = { ...f.deps, [command]: async () => undefined };
+		expect(await run(unsent)).toBe("pending");
+		expect(record()).toMatchObject({ phase: "baseline", attempted: false });
+		expect(f.calls).not.toContain("host-reset");
+		// Still the same USB epoch: no return is waited for, not even past 75 s.
+		f.age();
+		let outcome = await run();
+		for (let i = 0; i < 6 && outcome !== "ready"; i++) outcome = await run();
+		expect(outcome).toBe("ready");
+		expect(held(f.calls)).not.toContain("blocked");
+		expect(record()?.phase).toBe("verified");
+		// A setting that was written is read back, not written once more.
+		expect(f.calls.filter((call) => call === "eps-set")).toHaveLength(1);
+	});
+}
+
+test("a modem that leaves between the EPS setter and the reset spends its attempt", async () => {
+	const f = fixture("000000000000042");
+	const run = (deps = f.deps) =>
+		prepareCellularActivation(UUID, f.target(), policy, f.current, deps);
+	f.setQmap(0);
+	expect(await run()).toBe("pending");
+	const leaves = {
+		...f.deps,
+		reset: async () => {
+			f.move("left-on-its-own");
+			return undefined;
+		},
+	};
+	expect(await run(leaves)).toBe("waiting-usb");
+	expect(
+		[...f.records.values()].find((record) => record.kind === "eps"),
+	).toMatchObject({ phase: "awaiting-usb", attempted: true });
+	expect(held(f.calls)).not.toContain("blocked");
+});
+
 // A profile created with the provider database's APN keeps a pending automatic
 // intent expecting that APN, with a provenance record beside it, and no
 // carrier table row selects its SIM (`apn-provenance.ts`).
