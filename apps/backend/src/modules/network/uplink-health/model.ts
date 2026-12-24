@@ -46,6 +46,8 @@ export interface UplinkHealthRecord {
 	readonly probes: {
 		readonly successes: number;
 		readonly failures: number;
+		/** Rounds in a row answered with a web page instead of the expected answer. */
+		readonly pages?: number;
 	};
 	readonly signals: {
 		readonly activeAt?: number;
@@ -88,6 +90,16 @@ const reasonFor = (
 			return "definitive_loss";
 	}
 };
+
+/**
+ * Whatever is on this path keeps answering with its own page: as many rounds
+ * in a row as take a silent link down.
+ */
+export function answersWithPage(
+	record: UplinkHealthRecord | undefined,
+): boolean {
+	return (record?.probes.pages ?? 0) >= UPLINK_HEALTH_CONFIG.failedRoundsDown;
+}
 
 export class UplinkHealthEngine {
 	readonly #records = new Map<
@@ -231,6 +243,11 @@ export class UplinkHealthEngine {
 			case "failure":
 				return { successes: 0, failures: current.probes.failures + 1 };
 			case "captive_portal":
+				return {
+					successes: 0,
+					failures: 0,
+					pages: (current.probes.pages ?? 0) + 1,
+				};
 			case "passive_degraded":
 			case "definitive_loss":
 				return { successes: 0, failures: 0 };

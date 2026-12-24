@@ -5,7 +5,11 @@ import {
 	resetLinkTeardownPendingForTest,
 	setLinkTeardownPending,
 } from "../network/link-teardown-pending.ts";
-import type { UplinkHealthRecord } from "../network/uplink-health/model.ts";
+import {
+	UplinkHealthEngine,
+	type UplinkHealthOutcome,
+	type UplinkHealthRecord,
+} from "../network/uplink-health/model.ts";
 import { setForwardActive } from "../streaming/forward-activity.ts";
 import {
 	currentLifecycleHolder,
@@ -3264,6 +3268,183 @@ describe("runDeadBearerRecovery", () => {
 			expect(broadcasts).toEqual([[2]]);
 			expect(calls).toEqual([]);
 		});
+	});
+
+	/*
+	 * A used-up or blocked prepaid SIM: the carrier answers every request with a
+	 * redirect or its own page. Health's own engine judges the rounds here.
+	 */
+	describe("the row of a modem whose carrier answers with its own web page", () => {
+		let engine: UplinkHealthEngine;
+		let listener: (records: readonly UplinkHealthRecord[]) => void;
+		let unsubscribe: () => void;
+
+		beforeEach(() => {
+			engine = new UplinkHealthEngine();
+			healthFrozen = true;
+			unsubscribe = watchDataPathHealth((added) => {
+				listener = added;
+				return () => true;
+			});
+		});
+
+		afterEach(() => unsubscribe());
+
+		/** Health's rounds on the modem's link, one every 5 s, as the row sees them. */
+		async function rounds(
+			outcome: UplinkHealthOutcome,
+			count = 1,
+		): Promise<void> {
+			for (let round = 0; round < count; round++) {
+				now += 5_000;
+				wall += 5_000;
+				health = engine.observe({
+					iface: "wwan0",
+					kind: "cellular",
+					outcome,
+					now: wall,
+				});
+				listener([health]);
+				for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+			}
+		}
+
+		const lost = () => getModem(2)?.data_path_lost;
+
+		test("names the page once three rounds in a row got one", async () => {
+			await rounds("success", 5);
+			await rounds("captive_portal", 2);
+			expect(lost()).toBeUndefined();
+			expect(ownerReads).toBe(0);
+
+			await rounds("captive_portal");
+			expect(lost()).toBe("carrier_page");
+			expect(broadcasts).toEqual([[2]]);
+
+			// Unchanged: not published again, by the rounds or the poll.
+			await rounds("captive_portal", 60);
+			await runDeadBearerRecovery();
+			expect(lost()).toBe("carrier_page");
+			expect(broadcasts).toEqual([[2]]);
+		});
+
+		test("odd pages between good rounds say nothing", async () => {
+			for (let turn = 0; turn < 20; turn++) {
+				await rounds("captive_portal", 2);
+				await rounds("success");
+				await runDeadBearerRecovery();
+			}
+			expect(lost()).toBeUndefined();
+			expect(ownerReads).toBe(0);
+		});
+
+		test("stays through a round without any answer", async () => {
+			await rounds("captive_portal", 3);
+			await rounds("failure");
+			await runDeadBearerRecovery();
+			expect(lost()).toBe("carrier_page");
+			await rounds("captive_portal", 4);
+			await rounds("failure", 2);
+			await rounds("captive_portal", 4);
+			expect(lost()).toBe("carrier_page");
+			expect(broadcasts).toEqual([[2]]);
+		});
+
+		test("is taken back at once when the link reads up again", async () => {
+			await rounds("captive_portal", 3);
+			await rounds("success", 4);
+			expect(lost()).toBe("carrier_page");
+			await rounds("success");
+			expect(lost()).toBe(false);
+			expect(broadcasts).toEqual([[2], [2]]);
+		});
+
+		test("follows what the path does now: silence or a lost address is no page", async () => {
+			await rounds("captive_portal", 3);
+			await rounds("failure", 3);
+			expect(lost()).toBe(true);
+			await rounds("captive_portal", 2);
+			expect(lost()).toBe(true);
+			await rounds("captive_portal");
+			expect(lost()).toBe("carrier_page");
+			await rounds("definitive_loss");
+			expect(lost()).toBe(true);
+			expect(broadcasts).toEqual([[2], [2], [2], [2]]);
+		});
+
+		test("stands during a stream only while the link carries none of it", async () => {
+			streaming = true;
+			carrying = { wwan0: "not_carrying" };
+			await rounds("captive_portal", 3);
+			expect(lost()).toBe("carrier_page");
+			carrying = { wwan0: "carrying" };
+			await runDeadBearerRecovery();
+			expect(lost()).toBe(false);
+		});
+
+		test("goes when the modem has no profile any more", async () => {
+			await rounds("captive_portal", 3);
+			const { config: _profile, ...bare } = getModem(2) as Modem;
+			setModem(2, bare);
+			await runDeadBearerRecovery();
+			expect(lost()).toBe(false);
+		});
+
+		test("no reconnect and no ModemManager restart follows from it, also under a check", async () => {
+			others = [eth()];
+			requests.set(KEY, "network-type");
+			for (let poll = 0; poll < 240; poll++) {
+				await rounds("captive_portal", 3);
+				others = [eth()];
+				await runDeadBearerRecovery();
+			}
+			expect(now).toBe(3_600_000);
+			expect(calls).toEqual([]);
+			expect(runningDataPathCheck(KEY)).toBeUndefined();
+		});
+
+		test("an ordinary good path is never read for it", async () => {
+			await rounds("success", 20);
+			await rounds("failure", 2);
+			await rounds("success", 20);
+			await runDeadBearerRecovery();
+			expect(lost()).toBeUndefined();
+			expect(ownerReads).toBe(0);
+			expect(broadcasts).toEqual([]);
+		});
+
+		test("an ordinary dead path keeps its own reason, and its reconnect", async () => {
+			await rounds("success", 5);
+			await rounds("failure", 3);
+			expect(lost()).toBe(true);
+			for (let poll = 0; poll < 8; poll++) {
+				await rounds("failure", 3);
+				others = [eth()];
+				await runDeadBearerRecovery();
+			}
+			expect(lost()).toBe(true);
+			expect(calls).toEqual([`down ${UUID}`, `up ${UUID} 45`]);
+			await rounds("success", 5);
+			expect(lost()).toBe(false);
+		});
+	});
+
+	test("a neighbour that only reaches its carrier's page is no other uplink", async () => {
+		others = [
+			record(
+				{
+					iface: "wwan1",
+					state: "degraded",
+					reason: "captive_portal",
+					weight: 25,
+				},
+				wall,
+			),
+		];
+		health = dead();
+		expect(await pollUntil(DEAD_BEARER_ALONE_HOLD_MS + 15_000)).toEqual([
+			DEAD_BEARER_ALONE_HOLD_MS + 15_000,
+		]);
 	});
 
 	test("a hand-entered APN that never passed a probe is never reconnected", async () => {

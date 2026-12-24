@@ -133,6 +133,42 @@ describe("uplink health exceptional evidence", () => {
 		expect(engine.isClientSteeringEligible(IFACE)).toBe(true);
 	});
 
+	it("counts the rounds in a row that were answered with a web page, and only those", () => {
+		// Given
+		const engine = new UplinkHealthEngine();
+		let now = 0;
+		const probesAfter = (...outcomes: UplinkHealthOutcome[]) => {
+			for (const outcome of outcomes) {
+				now += UPLINK_HEALTH_CONFIG.probeRoundCadenceMs;
+				engine.observe({ iface: IFACE, kind: "cellular", outcome, now });
+			}
+			return engine.get(IFACE)?.probes;
+		};
+		const pages = (count: number) => ({
+			successes: 0,
+			failures: 0,
+			pages: count,
+		});
+
+		// Then
+		expect(probesAfter("success", "captive_portal")).toEqual(pages(1));
+		expect(probesAfter("captive_portal", "captive_portal")).toEqual(pages(3));
+		// Any other outcome ends the count; the next page starts it again.
+		expect(probesAfter("success")).toEqual({ successes: 1, failures: 0 });
+		expect(probesAfter("captive_portal", "failure")).toEqual({
+			successes: 0,
+			failures: 1,
+		});
+		expect(probesAfter("captive_portal")).toEqual(pages(1));
+		expect(probesAfter("definitive_loss")).toEqual({
+			successes: 0,
+			failures: 0,
+		});
+		// A link that is down counts them as well: it answers again, with a page.
+		expect(probesAfter("captive_portal", "captive_portal")).toEqual(pages(2));
+		expect(engine.get(IFACE)?.state).toBe("down");
+	});
+
 	it("degrades on passive congestion but removes steering only on definitive loss", () => {
 		// Given
 		const engine = new UplinkHealthEngine();

@@ -98,6 +98,7 @@
 	"live.startFailure.hdmiAudioNotDetected": "لم يتم اكتشاف صوت HDMI. إذا كانت الكاميرا متصلة وترسل الصوت، فهذه مشكلة معروفة عند بدء التشغيل ويجري إصلاحها.",
 	"live.summary.held": "إعداد البث",
 	"live.unconfirmedStream.stopFirst": "أوقف البث أعلاه أولًا",
+	"network.cellular.reason.carrierPage": "تردّ شبكة الهاتف بصفحة ويب خاصة بها بدلًا من الإنترنت. تحقّق من باقة شريحة SIM أو رصيدها.",
 	"network.cellular.reason.dataNotStarted": "هذا المودم متصل بالشبكة، لكن اتصال البيانات لم يبدأ. تحقّق من APN ومن باقة بيانات شريحة SIM.",
 	"network.cellular.reason.noData": "هذا المودم متصل بالشبكة، لكن لا تمر أي بيانات.",
 	"network.cellular.reason.notResponding": "توقف هذا المودم عن الاستجابة ولا ينقل أي بيانات. افصله ثم أعد توصيله.",

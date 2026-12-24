@@ -98,6 +98,7 @@
 	"live.startFailure.hdmiAudioNotDetected": "HDMI ऑडियो का पता नहीं चला। अगर कैमरा जुड़ा है और ऑडियो भेज रहा है, तो यह स्टार्ट-अप की एक जानी-पहचानी समस्या है जिसे ठीक किया जा रहा है।",
 	"live.summary.held": "स्ट्रीम सेटअप",
 	"live.unconfirmedStream.stopFirst": "पहले ऊपर स्ट्रीम रोकें",
+	"network.cellular.reason.carrierPage": "मोबाइल नेटवर्क इंटरनेट के बजाय अपना ही वेब पेज दिखा रहा है। सिम का प्लान या बैलेंस जाँचें।",
 	"network.cellular.reason.dataNotStarted": "यह मॉडेम नेटवर्क पर है, लेकिन इसका डेटा कनेक्शन शुरू नहीं हुआ। APN और सिम का डेटा प्लान जाँचें।",
 	"network.cellular.reason.noData": "यह मॉडेम नेटवर्क पर है, लेकिन कोई डेटा नहीं जा रहा।",
 	"network.cellular.reason.notResponding": "इस मॉडेम ने जवाब देना बंद कर दिया है और यह कोई डेटा नहीं भेज रहा। इसे निकालकर दोबारा लगाएँ।",

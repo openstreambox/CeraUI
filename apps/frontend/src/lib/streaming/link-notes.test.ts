@@ -177,22 +177,25 @@ describe("networks before going live", () => {
 		).toEqual([["modemNoSim", "Modem A", "goNetwork"]]);
 	});
 
-	it("names a modem that keeps its address but gets no data", () => {
-		const { see } = harness();
-		see(UP);
-		const stuck = modem("wwan0", {
-			stable_key: "port-1",
-			availability_reason: "modem_no_data",
-			status: { connection: "connected" } as Modem["status"],
-		});
-		expect(see(UP, { "0": stuck })).toEqual([
-			["modemNoData", "Modem A", "goNetwork"],
-		]);
-		// Switched off, it is not meant to carry anything.
-		const off = { tp: 0, enabled: false, ip: "10.0.2.2" };
-		expect(see({ ...UP, wwan0: off }, { "0": stuck })).toEqual([]);
-		expect(see(UP)).toEqual([]);
-	});
+	it.each(["modem_no_data", "modem_carrier_page"])(
+		"names a modem that keeps its address but gets no data (%s)",
+		(availability_reason) => {
+			const { see } = harness();
+			see(UP);
+			const stuck = modem("wwan0", {
+				stable_key: "port-1",
+				availability_reason,
+				status: { connection: "connected" } as Modem["status"],
+			});
+			expect(see(UP, { "0": stuck })).toEqual([
+				["modemNoData", "Modem A", "goNetwork"],
+			]);
+			// Switched off, it is not meant to carry anything.
+			const off = { tp: 0, enabled: false, ip: "10.0.2.2" };
+			expect(see({ ...UP, wwan0: off }, { "0": stuck })).toEqual([]);
+			expect(see(UP)).toEqual([]);
+		},
+	);
 
 	it("is quiet about a modem the device is restarting", () => {
 		const { see } = harness();

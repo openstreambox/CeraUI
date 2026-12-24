@@ -969,6 +969,7 @@ async function openAdminUi(rowId: string): Promise<void> {
 										network={carrier || undefined}
 										noSim={radioNoSim}
 										connected={state === 'connected'}
+										noData={state === 'no-data' && modem.status?.connection === 'connected'}
 										modemName={radioModemName}
 										restartSeconds={restartTarget?.expectedSeconds}
 										restartAction={restartTarget ? restartInPanel : undefined}

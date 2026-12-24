@@ -59,6 +59,7 @@ let {
 	network,
 	noSim = false,
 	connected = false,
+	noData = false,
 	modemName = (other: string) => m['network.radio.neighbour']({ id: other }),
 	restartAction,
 	restartSeconds,
@@ -70,6 +71,8 @@ let {
 	noSim?: boolean;
 	/** The row reports a data connection (bearer up). */
 	connected?: boolean;
+	/** The bearer is up, but the row says that no data gets through it. */
+	noData?: boolean;
 	/** How the cellular section names another modem's row. */
 	modemName?: (id: string) => string;
 	/**
@@ -188,7 +191,9 @@ const line = $derived.by(() => {
 				? m['network.radio.line.smsOnly']()
 				: connected
 					? m['network.radio.line.registeredConnected']()
-					: m['network.radio.line.registered']();
+					: noData
+						? m['network.radio.line.data']()
+						: m['network.radio.line.registered']();
 		case 'sim-account':
 			return network
 				? m['network.radio.line.sim']({ network })

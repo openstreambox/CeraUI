@@ -7,6 +7,7 @@ import {
 	netifMessageSchema,
 	setEthernetRoleInputSchema,
 	uplinkFlowsResetEventSchema,
+	uplinkHealthRecordSchema,
 	uplinkShaperStatusSchema,
 	uplinkSteeringStatusSchema,
 } from './network.schema';
@@ -115,6 +116,26 @@ describe('legacy netif payloads', () => {
 		).toEqual({
 			wlan1: { tp: 0, enabled: true, ip: '192.168.1.50' },
 		});
+	});
+});
+
+describe('uplink health records', () => {
+	test('keep the rounds in a row that were answered with a web page', () => {
+		const record = {
+			iface: 'wwan0',
+			kind: 'cellular',
+			state: 'degraded',
+			reason: 'captive_portal',
+			weight: 25,
+			lastTransition: 1_000,
+			staleAt: 26_000,
+			probes: { successes: 0, failures: 0, pages: 3 },
+			signals: { activeAt: 11_000 },
+		};
+		expect(uplinkHealthRecordSchema.parse(record).probes).toEqual(record.probes);
+		// Absent, not zero, on a record whose last round got none.
+		const answered = { ...record, probes: { successes: 1, failures: 0 } };
+		expect(uplinkHealthRecordSchema.parse(answered).probes).toEqual(answered.probes);
 	});
 });
 

@@ -22,6 +22,19 @@ export type DataPathCheckCause = "network-type" | "module-restart";
 export const NO_DATA_AVAILABILITY_REASON = "modem_no_data";
 
 /**
+ * The row's reason while the carrier answers every request with its own web
+ * page: a used-up or blocked prepaid SIM. Reconnecting does not help there.
+ */
+export const CARRIER_PAGE_AVAILABILITY_REASON = "modem_carrier_page";
+
+/** The row's reason for what `Modem.data_path_lost` holds. */
+export function dataPathLostReason(lost: true | "carrier_page"): string {
+	return lost === "carrier_page"
+		? CARRIER_PAGE_AVAILABILITY_REASON
+		: NO_DATA_AVAILABILITY_REASON;
+}
+
+/**
  * The row's reason while the modem is registered and its data connection was
  * refused or never started: a wrong APN, a plan without data, roaming turned
  * off. Without it such a row reads "Registered", which looks healthy.

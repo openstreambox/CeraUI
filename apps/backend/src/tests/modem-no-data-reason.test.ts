@@ -178,6 +178,47 @@ describe("the row reason of a bearer that carries nothing", () => {
 	});
 });
 
+describe("the row reason of a modem whose carrier answers with its own web page", () => {
+	const CARRIER_PAGE = "modem_carrier_page";
+	const row = (extra: Partial<Modem> = {}) =>
+		modem({ data_path_lost: "carrier_page", ...extra });
+
+	test("is stated on both backends, with the modem's own status left as reported", () => {
+		const source = fromMmcliModem(ID, row());
+		expect(source.additive?.availability_reason).toBe(CARRIER_PAGE);
+		expect(source.status?.connection).toBe("connected");
+		expect(dbusReason({ dataPathLost: "carrier_page" })).toBe(CARRIER_PAGE);
+	});
+
+	test("gives way to a reason that says more", () => {
+		expect(mmcliReason(row({ not_responding: true }))).toBe(
+			"modem_not_responding",
+		);
+		expect(
+			dbusReason({
+				dataPathLost: "carrier_page",
+				availabilityReason: "mm-restarting",
+			}),
+		).toBe("mm-restarting");
+	});
+
+	test("the D-Bus view takes it from the modem's stored state", () => {
+		setModem(ID, row());
+		const view = withConnectionConfig({ ...VIEW });
+		expect(fromDbusView(view).additive.availability_reason).toBe(CARRIER_PAGE);
+	});
+
+	test("a change between it and the ordinary reason is a change of the row", () => {
+		const ids = (next: Modem, prev: Modem) =>
+			reconcileModems({ [ID]: next }, { [ID]: prev }).changed.map(
+				(entry) => entry.id,
+			);
+		expect(ids(row(), modem({ data_path_lost: true }))).toEqual([ID]);
+		expect(ids(modem({ data_path_lost: true }), row())).toEqual([ID]);
+		expect(ids(row(), row())).toEqual([]);
+	});
+});
+
 describe("the row reason of a registered modem whose data call was refused", () => {
 	const registered = (extra: Partial<Modem> = {}): Modem => {
 		const row = modem({ data_connection_failed: true, ...extra });

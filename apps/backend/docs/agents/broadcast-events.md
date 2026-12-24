@@ -72,7 +72,9 @@ existing recovery streak and hold-down are met. RTT/NAK/staleness can degrade an
 path, while definitive carrier/route/disconnect/expiry evidence removes it from
 client steering. Captive interception degrades an up path but keeps an already-down
 path down with weight zero and resets its recovery streak, as does passive
-degradation. Missing down records reset their streaks and are retained for at most
+degradation. `probes.pages` counts the rounds in a row that were answered with a
+web page instead of the expected answer; it is absent when the last round was
+not. Missing down records reset their streaks and are retained for at most
 24 hours since last seen, with a cap of 32 evicting the longest-missing first.
 Normal health ticks prune them; a pruned interface reappears as brand-new.
 Modem signal is not an input.

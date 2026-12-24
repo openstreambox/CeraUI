@@ -203,6 +203,26 @@ describe("CellularSection: a connected modem that carries no data", () => {
 		).toBe(false);
 	});
 
+	it("says so when it is the carrier's own web page that answers", () => {
+		const { container, getAllByTestId, getByTestId } = renderSection({
+			modem: { ifname: "wwan0", availability_reason: "modem_carrier_page" },
+			netif: { wwan0: { tp: 0, enabled: true, ip: "192.0.2.7" } },
+		});
+		expect(getByTestId("modem-state-badge").textContent?.trim()).toBe(
+			"No data",
+		);
+		// One sentence, not a second one about missing data under it.
+		const notes = getAllByTestId("modem-note");
+		expect(notes.map((note) => note.textContent?.trim())).toEqual([
+			"The mobile network answers with its own web page instead of the internet. Check the SIM's plan or balance.",
+		]);
+		expect(container.textContent).not.toContain("Connected");
+		expect(container.textContent).not.toContain("modem_carrier_page");
+		expect(
+			(getByTestId("open-modem-config-dialog") as HTMLButtonElement).disabled,
+		).toBe(false);
+	});
+
 	it("reads connected again once the reason is retracted", () => {
 		const { getByTestId } = renderSection({
 			modem: { availability_reason: "" },

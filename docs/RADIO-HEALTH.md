@@ -46,17 +46,25 @@ Findings are informational, never admission or recovery commands:
 - **Data path** requires registration, attached packet service and at least two fresh failed path probes already owned by the host. No new traffic is generated.
 - **Possible disturbance** requires independent radio evidence of an idle neighbour becoming active, a healthy baseline and a subsequent USB event or comparable quality drop. Payload counter increases cannot establish this contrast. The deployed sampler has no independent radio-idle source, so it does not emit this finding. Synthetic evidence tests cover the positive and negative cases; correlation still cannot establish a cause.
 
+A carrier that answers every request with its own web page (a used-up or blocked
+SIM) is no **Data path** finding: its probes are answered. The modem's row reads
+**No data** and names that reason once three probe rounds in a row (about 10 to
+15 seconds) got a page, and takes it back when the link reads up again (five
+good rounds in a row, at least 15 seconds). A reconnect or restart would not
+help, so none is started because of it.
+
 The panel leads with a status chip (icon and word), one short line and the next
 step when there is one. A registered modem whose row is connected, with no
 finding, reads **OK**, and the line says the signal in one word ("Connected.
 Signal good.") or that there is no signal reading yet; registered without a data
-connection reads **Registered**; a missing or unknown registration reads **Not
-checked** ("No reading yet." before the first reading) with the same countdown;
-a modem without a SIM or still searching says so without blaming the SIM. A
-missing SIM outranks any cached finding. Registration and network type and band
-follow as label/value rows when they were read, plus USB events when there are
-any; the row's own network-type line is left out while the card names the
-network.
+connection reads **Registered**, and the line says that no data gets through
+while the row reads **No data** on a connection that is up; a missing or unknown
+registration reads **Not checked** ("No reading yet." before the first reading)
+with the same countdown; a modem without a SIM or still searching says so
+without blaming the SIM. A missing SIM outranks any cached finding. Registration
+and network type and band follow as label/value rows when they were read, plus
+USB events when there are any; the row's own network-type line is left out while
+the card names the network.
 
 The whole card opens a dialog with the same status line, the last reading's time
 and a countdown to the next one (the status poll runs about every 30 s; at zero
@@ -113,13 +121,22 @@ ciclo de lectura existente. Una denegación de una red ajena no se presenta como
 un problema de la SIM. Dos pruebas existentes fallidas, con registro y servicio
 de datos concedido, pueden indicar un problema de la ruta de datos. La actividad de datos y un evento USB no bastan para indicar interferencia. Sin una observación independiente de silencio de radio seguida de transmisión, el diagnóstico permanece desconocido.
 
+Un operador que responde a todo con su propia página web (una SIM sin saldo o
+bloqueada) no es un hallazgo de **ruta de datos**, porque las pruebas reciben
+respuesta. La fila del módem dice **Sin datos** y da ese motivo cuando tres
+rondas seguidas de pruebas (unos 10 a 15 segundos) reciben una página, y lo
+retira cuando el enlace vuelve a estar activo (cinco rondas buenas seguidas, al
+menos 15 segundos). Reconectar o reiniciar no ayudaría, así que no se inicia
+nada por este motivo.
+
 El panel empieza con una etiqueta de estado (icono y palabra), una frase corta y
 el siguiente paso cuando lo hay. Un módem registrado y conectado sin hallazgos
-dice **OK**; registrado sin conexión de datos dice **Registrado**; sin registro
-dice **Sin comprobar**. Después vienen el registro, el tipo de red y la banda,
-y los eventos USB cuando los hay; la señal queda en la fila del módem. Toda la
-tarjeta abre un diálogo con todas las mediciones, su fuente y hora, los otros
-módems y el historial con la evidencia de cada hallazgo.
+dice **OK**; registrado sin conexión de datos dice **Registrado**, y la frase
+indica que no pasan datos mientras la fila diga **Sin datos** con la conexión
+activa; sin registro dice **Sin comprobar**. Después vienen el registro, el tipo
+de red y la banda, y los eventos USB cuando los hay; la señal queda en la fila
+del módem. Toda la tarjeta abre un diálogo con todas las mediciones, su fuente y
+hora, los otros módems y el historial con la evidencia de cada hallazgo.
 
 Las acciones son sugerencias. La única excepción es un hallazgo de **ruta de
 datos** en un modelo con reinicio por software calificado en banco (DW5821e,
