@@ -193,10 +193,15 @@ function activationCooldown(key: string, takeover: boolean): number {
     state between NetworkManager's own steps never triggers a dial.
   - Dials per physical modem are spaced 30, 60, 120, 240, then 300 s apart,
     counted from the last dial of any kind (the first-activation cooldown uses
-    the same clock). After REDIAL_TAIL_AFTER dials without a lasting
-    connection the spacing becomes REDIAL_TAIL_MS (30 min): a SIM whose plan
-    has lapsed or whose APN is wrong is not dialled every five minutes forever.
-    The spacing resets once the link has stayed connected for REDIAL_STABLE_MS.
+    the same clock). The spacing resets once the link has stayed connected for
+    REDIAL_STABLE_MS.
+  - After REDIAL_TAIL_AFTER dials in a row that did not connect the spacing
+    becomes REDIAL_TAIL_MS (30 min): a SIM whose plan has lapsed or whose APN
+    is wrong is not dialled every five minutes forever. A dial that connected
+    never counts towards it, however soon the link dropped again.
+  - A modem that comes back from no coverage starts over: the half hour ends,
+    and where the link had been up before the gap, so does the spacing. A drive
+    through tunnels is not a SIM that does not work.
   - A profile CeraUI itself took down (a network scan, a dead-bearer reconnect
     whose `up` never went out) is owed a dial (`oweModemDial`), whoever keeps
     it up otherwise: NetworkManager takes that `down` for the operator's wish
@@ -234,7 +239,11 @@ const NOT_STARTED_PREPARING_MS = 180_000;
 
 interface RedialState {
 	/** Dials since the link last stayed connected for REDIAL_STABLE_MS. */
+	dials: number;
+	/** The dials among them, the latest in a row, that did not connect. */
 	failures: number;
+	/** The link was up since the modem last had no coverage. */
+	wasUp?: boolean;
 	disconnectedSince?: number;
 	connectedSince?: number;
 	/** Registered with the device at rest since then, whoever dials it. */
@@ -528,16 +537,19 @@ async function carriesAnotherSim(
 	return activeSim !== "" && activeSim !== iccid;
 }
 
-function redialDelay(failures: number): number {
+function redialDelay({ dials, failures }: RedialState): number {
 	if (failures >= REDIAL_TAIL_AFTER) return REDIAL_TAIL_MS;
 	return (
-		REDIAL_DELAYS_MS[Math.min(failures, REDIAL_DELAYS_MS.length - 1)] ?? 300_000
+		REDIAL_DELAYS_MS[Math.min(dials, REDIAL_DELAYS_MS.length - 1)] ?? 300_000
 	);
 }
 
 /** `disabled`: a failed enable left it there, and the dial enables it again. */
 const dialableForRedial = (state: string | undefined): boolean =>
 	state === "registered" || state === "connected" || state === "disabled";
+/** Read, enabled and on no network. An unreadable modem says nothing. */
+const outOfCoverage = (state: string | undefined): boolean =>
+	state === "searching" || state === "enabled";
 
 /**
  * The one value a device property read returned. The reader drops nmcli's
@@ -646,7 +658,7 @@ async function redialAutomaticProfile(
 		registration !== undefined &&
 		modemRegistrationToken(id) === registration &&
 		redialEligible(id, uuid, key);
-	const state: RedialState = redials.get(key) ?? { failures: 0 };
+	const state: RedialState = redials.get(key) ?? { dials: 0, failures: 0 };
 	redials.set(key, state);
 	const owed = owedDials.get(key);
 	const code = await readDeviceState(uuid);
@@ -660,8 +672,12 @@ async function redialAutomaticProfile(
 		delete state.disconnectedSince;
 		delete state.restingSince;
 		if (back) settleOwedDial(key, uuid, owed);
+		state.wasUp = true;
 		state.connectedSince ??= now;
-		if (now - state.connectedSince >= REDIAL_STABLE_MS) state.failures = 0;
+		if (now - state.connectedSince >= REDIAL_STABLE_MS) {
+			state.dials = 0;
+			state.failures = 0;
+		}
 		return;
 	}
 	delete state.connectedSince;
@@ -671,9 +687,15 @@ async function redialAutomaticProfile(
 		delete state.restingSince;
 		return;
 	}
-	if (!dialableForRedial(await deps.readRegistration(id))) {
+	const network = await deps.readRegistration(id);
+	if (!dialableForRedial(network)) {
 		delete state.disconnectedSince;
 		delete state.restingSince;
+		if (outOfCoverage(network)) {
+			if (state.wasUp) state.dials = 0;
+			state.failures = 0;
+			state.wasUp = false;
+		}
 		return;
 	}
 	state.restingSince ??= now;
@@ -692,8 +714,7 @@ async function redialAutomaticProfile(
 	const spaced = (): boolean => {
 		const previous = lastDispatch.get(key)?.at;
 		return (
-			previous === undefined ||
-			deps.now() - previous >= redialDelay(state.failures)
+			previous === undefined || deps.now() - previous >= redialDelay(state)
 		);
 	};
 	if (!spaced()) return;
@@ -710,11 +731,14 @@ async function redialAutomaticProfile(
 		if (backgroundModemRefusal(key) !== undefined) return;
 		if (still === "owed-once") owedDials.delete(key);
 		const stamp = stampDial(key);
+		state.dials += 1;
 		state.failures += 1;
 		delete state.disconnectedSince;
 		const result = await deps.connect(uuid, 45);
 		if (result === true) {
 			stamp.connected = true;
+			state.failures = 0;
+			state.wasUp = true;
 			// It is back. A disconnect from here on is somebody's wish.
 			owedDials.delete(key);
 		}
@@ -733,8 +757,8 @@ async function redialAutomaticProfile(
 			stableKey: key,
 			reason: still === "prepared" ? "prepared" : "owed",
 			result,
-			attempt: state.failures,
-			nextSpacingS: redialDelay(state.failures) / 1000,
+			attempt: state.dials,
+			nextSpacingS: redialDelay(state) / 1000,
 		});
 	});
 	if (!outcome.ok && currentSample())

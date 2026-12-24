@@ -1717,6 +1717,91 @@ test("redials that keep failing are spaced 30, 60, 120, 240, 300 s, then 30 min 
 	expect(getModem(2)?.data_connection_failed).toBe(true);
 }, 60_000);
 
+/** Hours of polls, with only the follow-up that dials. */
+async function dialUntil(until: number): Promise<void> {
+	while (now < until) {
+		now += 15_000;
+		await runModemReadyActivations();
+	}
+}
+
+test("a modem that loses coverage again and again is redialled after every return", async () => {
+	await connectAutomaticProfile();
+	let dialledAt = 0;
+	onConnect = async () => {
+		dialledAt = now;
+		nmState = "100 (connected)";
+		mmState = "connected";
+	};
+	const waits: number[] = [];
+	// An hour of 90 s tunnels with 60 s of coverage between them.
+	for (let tunnel = 0; tunnel < 24; tunnel++) {
+		nmState = "30 (disconnected)";
+		mmState = "searching";
+		await dialUntil(now + 90_000);
+		mmState = "registered";
+		const back = now;
+		await dialUntil(back + 60_000);
+		waits.push(dialledAt - back);
+	}
+	for (const wait of waits) {
+		expect(wait).toBeGreaterThan(0);
+		expect(wait).toBeLessThanOrEqual(45_000);
+	}
+}, 30_000);
+
+test("a link that keeps dropping after good dials is redialled at most five minutes apart", async () => {
+	await connectAutomaticProfile();
+	const dialTimes: number[] = [];
+	onConnect = async () => {
+		dialTimes.push(now);
+		nmState = "100 (connected)";
+	};
+	nmState = "30 (disconnected)";
+	while (now < 2 * 3_600_000) {
+		await dialUntil(now + 15_000);
+		// The network ends it after a minute; the modem stays registered.
+		if (now - (dialTimes.at(-1) ?? now) >= 60_000)
+			nmState = "30 (disconnected)";
+	}
+	const gaps = dialTimes.slice(1).map((time, index) => time - dialTimes[index]);
+	expect(gaps.length).toBeGreaterThan(20);
+	for (const gap of gaps) expect(gap).toBeLessThanOrEqual(300_000);
+	expect(gaps.at(-1)).toBe(300_000);
+}, 30_000);
+
+test("coverage that comes back ends the half hour after failed dials", async () => {
+	await connectAutomaticProfile();
+	nmState = "30 (disconnected)";
+	activationFails = true;
+	await dialUntil(now + 1_200_000);
+	const failed = activations().length;
+	mmState = "searching";
+	await dialUntil(now + 60_000);
+	mmState = "registered";
+	activationFails = false;
+	await dialUntil(now + 60_000);
+	expect(activations()).toHaveLength(failed + 1);
+}, 30_000);
+
+test("a profile that never connects is not dialled faster for losing coverage", async () => {
+	await connectAutomaticProfile();
+	nmState = "30 (disconnected)";
+	activationFails = true;
+	const dialTimes: number[] = [];
+	onConnect = async () => {
+		dialTimes.push(now);
+	};
+	while (now < 2 * 3_600_000) {
+		mmState = "searching";
+		await dialUntil(now + 30_000);
+		mmState = "registered";
+		await dialUntil(now + 90_000);
+	}
+	const gaps = dialTimes.slice(1).map((time, index) => time - dialTimes[index]);
+	for (const gap of gaps.slice(3)) expect(gap).toBeGreaterThanOrEqual(300_000);
+}, 30_000);
+
 test("five connected minutes reset the redial spacing", async () => {
 	await connectAutomaticProfile();
 	nmState = "30 (disconnected)";
