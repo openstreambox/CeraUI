@@ -61,7 +61,9 @@ late heartbeat still finds it; without an entry for its id the reservation
 stays. An older broker without `requests` only has its latest request, which
 counts only under the same id. The backend shows the broker's state on
 every heartbeat: waiting for the update, still waiting after 15 minutes, shutting
-down, no answer, or refused. The phone-only power-off exception waives only
+down, no answer, or refused. "Shutting down" starts with the broker's
+`submitting`: nothing is waited for then. A page that signs in after the restart
+is told to drop the notice. The phone-only power-off exception waives only
 the carrying restart hold; encoder uncertainty, an unexplained marker and client
 traffic that is still qualifying keep refusing.
 The dialog shows the emergency override only after a shutdown-lock refusal.

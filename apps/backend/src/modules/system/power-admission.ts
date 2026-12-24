@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import {
+	nextRevision,
 	notificationBroadcast,
+	notificationExists,
 	notificationRemove,
 } from "../ui/notifications.ts";
 
@@ -166,7 +168,10 @@ export function readPowerAdmissionState(
 	const parsed = readBrokerRecord(powerAdmissionStatePath(), read);
 	if (!parsed) return undefined;
 	const state = parsed.state;
-	if (state === "admitted" || state === "submitting") return "waiting";
+	if (state === "admitted") return "waiting";
+	// Nothing is waited for any more: the broker is asking logind, which can
+	// take seconds.
+	if (state === "submitting") return "submitted";
 	if (state === "waiting" || state === "stuck" || state === "submitted")
 		return state;
 	if (state === "uncertain") return "uncertain";
@@ -208,6 +213,8 @@ const NOTICES = {
 	},
 } as const;
 
+const POWER_NOTICE = "power-admission";
+
 let shown: keyof typeof NOTICES | undefined;
 
 /** A definite failure of the request this backend is answerable for releases
@@ -234,12 +241,12 @@ export function publishPowerAdmissionStatus(
 	if (state === shown) return;
 	shown = state;
 	if (state === undefined) {
-		notificationRemove("power-admission");
+		notificationRemove(POWER_NOTICE);
 		return;
 	}
 	const notice = NOTICES[state];
 	notificationBroadcast(
-		"power-admission",
+		POWER_NOTICE,
 		notice.type,
 		notice.msg,
 		0,
@@ -248,6 +255,22 @@ export function publishPowerAdmissionStatus(
 		true,
 		notice.key,
 	);
+}
+
+/**
+ * What a client that just signed in is told about the notice, after the replay
+ * of what is shown now. The replay only adds, and this process takes away only
+ * a notice it holds: a page that stayed open while the box restarted would keep
+ * the earlier process's "Shutting down", some of them without a close button.
+ * Typed, and in the form pages before #183 read, like
+ * autostartFailureNoticeAtSignIn().
+ */
+export function powerNoticeAtSignIn(): readonly unknown[] {
+	if (notificationExists(POWER_NOTICE)) return [];
+	return [
+		{ remove: [{ id: POWER_NOTICE, revision: nextRevision() }] },
+		{ remove: [POWER_NOTICE] },
+	];
 }
 
 export function resetPowerAdmissionStatusForTest(): void {

@@ -37,6 +37,7 @@ import { getIsStreaming } from "../modules/streaming/streaming.ts";
 import { autostartFailureNoticeAtSignIn } from "../modules/streaming/streamloop/autostart-failed-notice.ts";
 import { CPU_EVENT } from "../modules/system/cpu.ts";
 import { getDeviceStatsSnapshot } from "../modules/system/device-stats-snapshot.ts";
+import { powerNoticeAtSignIn } from "../modules/system/power-admission.ts";
 import {
 	createPreviewWebSocketHandler,
 	isPreviewSocket,
@@ -306,8 +307,12 @@ function sendInitialStatusToClient(ws: AppWebSocket): void {
 	// that. The legacy relay path has always replayed these.
 	sendToClient(ws, "notification", buildInitialNotifications());
 	// The replay only adds: a page that stayed open across a restart drops the
-	// Start at boot notice an earlier process left, unless this one holds it.
-	for (const frame of autostartFailureNoticeAtSignIn())
+	// Start at boot and the power notice an earlier process left, unless this one
+	// holds them.
+	for (const frame of [
+		...autostartFailureNoticeAtSignIn(),
+		...powerNoticeAtSignIn(),
+	])
 		sendToClient(ws, "notification", frame);
 	// A page from another build learns to reload before it tries a Live write.
 	void syncOutOfDateNotice(ws);
