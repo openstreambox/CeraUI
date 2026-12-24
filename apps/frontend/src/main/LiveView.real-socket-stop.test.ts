@@ -1159,14 +1159,25 @@ describe("Live bar Stop confirmation over the real socket", () => {
 });
 
 describe("what Live claims once the page lost the device", () => {
+	const live = { is_streaming: true, stream_lifecycle: "streaming" };
+	const idle = { is_streaming: false, stream_lifecycle: "idle" };
+
+	/** The device accepts the socket the client has dialled, and says nothing yet. */
+	async function acceptSocket(): Promise<void> {
+		socket().readyState = FakeWebSocket.OPEN;
+		socket().onopen?.();
+		await settle();
+	}
+
 	it("says nothing for a drop that heals, then names a running stream as the last known state until the device answers", async () => {
 		const { container } = render(LiveView);
-		const live = {
-			is_streaming: true,
-			stream_lifecycle: "streaming",
-		};
 		const summary = () =>
 			getByTestId(container, "live-summary-label").textContent?.trim();
+		const expectLastKnown = () => {
+			expect(header(container)).toContain("Last known: live");
+			expect(header(container)).not.toMatch(/streaming/i);
+			expect(summary()).toBe("Stream setup");
+		};
 		deliverStatus(live);
 		await settle();
 		expect(header(container)).toContain("Streaming");
@@ -1178,15 +1189,17 @@ describe("what Live claims once the page lost the device", () => {
 		expect(summary()).toBe("Now streaming");
 
 		await vi.advanceTimersByTimeAsync(1_000);
-		expect(header(container)).toContain("Last known: live");
-		expect(header(container)).not.toMatch(/streaming/i);
-		expect(summary()).toBe("Stream setup");
+		expectLastKnown();
+		await vi.advanceTimersByTimeAsync(2_500);
+		expectLastKnown();
 
-		// The client has dialled a new socket by now; the device accepts it.
-		socket().readyState = FakeWebSocket.OPEN;
-		socket().onopen?.();
-		await flush();
+		// Neither the open socket nor the sign-in says what the stream does.
+		await acceptSocket();
+		expectLastKnown();
 		answer("auth.login", { success: true });
+		await settle();
+		expectLastKnown();
+
 		deliverStatus(live);
 		await settle();
 		expect(header(container)).toContain("Streaming");
@@ -1210,6 +1223,69 @@ describe("what Live claims once the page lost the device", () => {
 			expect(header(container)).not.toMatch(/streaming|stopping|last known/i);
 		},
 	);
+
+	it.each([
+		["ended", live, idle, "Not streaming"],
+		["began", idle, live, "Streaming"],
+	])(
+		"claims nothing from before the loss when the stream %s meanwhile",
+		async (_, before, after, chip) => {
+			const { container } = render(LiveView);
+			deliverStatus(before);
+			await settle();
+			dropLink();
+			await vi.advanceTimersByTimeAsync(6_000);
+
+			await acceptSocket();
+			expect(header(container)).not.toMatch(/streaming/i);
+			answer("auth.login", { success: true });
+			await settle();
+			expect(header(container)).not.toMatch(/streaming/i);
+
+			deliverStatus(after);
+			await settle();
+			expect(header(container)).toContain(chip);
+			expect(header(container)).not.toContain("Last known");
+		},
+	);
+
+	it("shows nothing for a drop that heals, not even until the device answers", async () => {
+		const { container } = render(LiveView);
+		deliverStatus(live);
+		await settle();
+
+		dropLink();
+		await restoreLink();
+		await settle();
+		expect(header(container)).toContain("Streaming");
+		answer("auth.login", { success: true });
+		await settle();
+		expect(header(container)).toContain("Streaming");
+		await vi.advanceTimersByTimeAsync(4_000);
+		expect(header(container)).toContain("Streaming");
+	});
+
+	it("keeps the last known state when the link drops again before the device answered", async () => {
+		const { container } = render(LiveView);
+		deliverStatus(live);
+		await settle();
+		dropLink();
+		await vi.advanceTimersByTimeAsync(3_500);
+		await acceptSocket();
+
+		dropLink();
+		await settle();
+		expect(header(container)).toContain("Last known: live");
+		await restoreLink();
+		await settle();
+		expect(header(container)).toContain("Last known: live");
+
+		answer("auth.login", { success: true });
+		deliverStatus(live);
+		await settle();
+		expect(header(container)).toContain("Streaming");
+		expect(header(container)).not.toContain("Last known");
+	});
 });
 
 describe("the running audio label during sign-in hydration", () => {

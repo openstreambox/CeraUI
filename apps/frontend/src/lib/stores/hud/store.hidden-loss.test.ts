@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 /**
- * The connection ends while the phone is locked and the box is idle. When the
- * phone is unlocked the strip must say that it no longer hears the box, not go
- * on showing what the box last said.
+ * The strip must not go on showing what the box last said once the page no
+ * longer hears it: not when the connection ended behind a locked screen, and
+ * not on a new connection over which the box has not said anything yet.
  */
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 
@@ -11,6 +11,7 @@ import {
 	compileTab,
 	flushReplies,
 	resetTab,
+	ScriptedSocket,
 	start,
 } from "../../../tests/harness/scripted-socket";
 
@@ -56,5 +57,80 @@ it("says offline at once when the connection ended behind a locked screen", asyn
 
 	expect(getHudState().isConnected).toBe(false);
 	expect(getHudState().isFullyStale).toBe(true);
+	destroyHudStore();
+});
+
+/** A signed-in page whose box streams, with the strip's store running. */
+async function streamingTab() {
+	const { first, signIn } = await start();
+	await signIn();
+	const { destroyHudStore, getHudState } = await import(
+		"$lib/stores/hud.svelte"
+	);
+	first.push({
+		status: { is_streaming: true, stream_lifecycle: "streaming" },
+	});
+	await flushReplies();
+	expect(getHudState()).toMatchObject({
+		isStreaming: true,
+		isFullyStale: false,
+	});
+	return { destroyHudStore, first, getHudState };
+}
+
+/** The box accepts the socket the page has dialled, and says nothing yet. */
+async function acceptSocket(): Promise<ScriptedSocket> {
+	const next = ScriptedSocket.instances.at(-1);
+	if (next?.readyState !== ScriptedSocket.CONNECTING)
+		throw new Error("The page has not dialled");
+	next.open();
+	await flushReplies();
+	return next;
+}
+
+it("keeps a loss it has shown until the box says over the new connection what its stream does", async () => {
+	const { destroyHudStore, first, getHudState } = await streamingTab();
+	first.close();
+	await vi.advanceTimersByTimeAsync(6_000);
+	expect(getHudState().isFullyStale).toBe(true);
+
+	const second = await acceptSocket();
+	expect(getHudState()).toMatchObject({
+		isConnected: true,
+		isFullyStale: true,
+	});
+
+	// Gone again before it answered: still the same loss.
+	second.close();
+	await vi.advanceTimersByTimeAsync(0);
+	expect(getHudState().isFullyStale).toBe(true);
+	await vi.advanceTimersByTimeAsync(6_000);
+
+	const third = await acceptSocket();
+	third.reply("auth.login", { success: true });
+	await flushReplies();
+	expect(getHudState().isFullyStale).toBe(true);
+
+	third.push({ status: { is_streaming: false, stream_lifecycle: "idle" } });
+	await flushReplies();
+	expect(getHudState()).toMatchObject({
+		isStreaming: false,
+		isFullyStale: false,
+	});
+	destroyHudStore();
+});
+
+it("shows nothing of a short drop, also while the box has not answered yet", async () => {
+	const { destroyHudStore, first, getHudState } = await streamingTab();
+	first.close();
+	await vi.advanceTimersByTimeAsync(2_000);
+	expect(getHudState().isFullyStale).toBe(false);
+
+	await acceptSocket();
+	await vi.advanceTimersByTimeAsync(4_000);
+	expect(getHudState()).toMatchObject({
+		isConnected: true,
+		isFullyStale: false,
+	});
 	destroyHudStore();
 });

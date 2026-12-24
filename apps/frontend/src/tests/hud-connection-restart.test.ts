@@ -317,3 +317,30 @@ it("does not announce a stopped stream after losing the connection during a rest
 		vi.useRealTimers();
 	}
 });
+
+it.each([
+	["still runs", true, ""],
+	["has ended", false, m["hud.announceStreamStopped"]()],
+])(
+	"never announces a start when the device answers again and its stream %s",
+	async (_case, streaming, spoken) => {
+		vi.useFakeTimers();
+		try {
+			hudRestart.streaming = true;
+			render(HudBar);
+			flushSync();
+			hudRestart.offline = true;
+			flushSync();
+			await vi.advanceTimersByTimeAsync(2000);
+			hudRestart.offline = false;
+			hudRestart.streaming = streaming;
+			flushSync();
+			await vi.advanceTimersByTimeAsync(2000);
+			expect(
+				screen.getByTestId("hud-transition-status").textContent?.trim(),
+			).toBe(spoken);
+		} finally {
+			vi.useRealTimers();
+		}
+	},
+);

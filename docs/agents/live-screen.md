@@ -260,7 +260,8 @@ last known running stream then reads "Last known: live" (`live.lastKnownLive`)
 with the clock of a stale reading, neither in the live colour nor as an ended
 stream. Every other chip is withheld as above, the summary strip names the setup
 instead of "Now streaming", and the bands say what is wrong and that the page
-shows the last known state. The
+shows the last known state. The chip, the strip and the HUD keep to that on a new
+connection until the device has reported its stream over it. The
 preview's title row wraps, and below 640 px the toggle's own box is 44 px tall,
 so it takes no taps from the disclosure summary above. Its height must not
 animate across 640 px: that moves a page already scrolled past the row

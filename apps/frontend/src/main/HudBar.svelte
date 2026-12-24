@@ -405,7 +405,9 @@ $effect(() => {
 	} else if (live && seen && prevCarrying && seen !== prevCarrying) {
 		message = seen === 'streaming' ? m['carrying.active']() : seen === 'unknown' ? m['carrying.unknown']() : m['carrying.idle']();
 	}
-	prevLive = live;
+	// Out of sight is neither an end nor a start: a stream that still runs when
+	// the device answers again did not start.
+	if (!isOffline) prevLive = live;
 	prevActiveLinks = links;
 	prevCarrying = seen;
 	if (message === undefined) return;
