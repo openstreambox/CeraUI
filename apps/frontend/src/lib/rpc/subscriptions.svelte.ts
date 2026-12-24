@@ -53,6 +53,7 @@ import {
 	LOG_FOLLOW_EVENT,
 	logFollowMessageSchema,
 	notificationsMessageSchema,
+	parseNamespacedRelayId,
 	pipelineSchema,
 	setEthernetRoleInputSchema,
 	uplinkFlowsResetEventSchema,
@@ -1568,13 +1569,28 @@ function handleMessage(
 export const handleMessageForTest = handleMessage;
 
 /**
+ * A relay the device picked itself carries its provider ("ceralive:fra-1"),
+ * the relay list and a pick made on this page do not. To the device both name
+ * the same relay; here only the list's form is ever looked up.
+ */
+function withListedRelayIds(config: ConfigMessage): ConfigMessage {
+	const listed = { ...config };
+	for (const key of ["relay_server", "relay_account"] as const) {
+		const id = listed[key];
+		if (id !== undefined) listed[key] = parseNamespacedRelayId(id).serverId;
+	}
+	return listed;
+}
+
+/**
  * Merge one config frame. The first one since this link was admitted starts
  * from nothing (do not carry an omitted source or server from the previous
  * socket into it), except what a pending field lock guards: a value whose write
  * is still in flight, or one whose differing echo the lock ignores here. The
  * pull also keeps the keys it never speaks for. Any later frame is partial.
  */
-function mergeConfig(incoming: ConfigMessage, by: "pull" | "push"): void {
+function mergeConfig(frame: ConfigMessage, by: "pull" | "push"): void {
+	const incoming = withListedRelayIds(frame);
 	const link = getLinkEpoch();
 	const admission = getAdmissionEpoch();
 	const heard =
