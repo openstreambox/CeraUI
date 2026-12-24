@@ -16,11 +16,13 @@ import {
 	isPasetoVerificationActive,
 	REMOTE_REPAIR_STATUS,
 	resolveRemoteAuthDecision,
+	setRemoteConfig,
 } from "../modules/remote/remote.ts";
 import {
 	type DeviceDetectionDeps,
 	isRealDevice,
 } from "../modules/system/device-detection.ts";
+import { getPersistentNotifications } from "../modules/ui/notifications.ts";
 
 // D3 forced re-pair migration (ADR-0006): once real PASETO verification goes
 // live (PASETO_PUBLIC_KEY provisioned), a paired device whose stored credential
@@ -291,6 +293,26 @@ describe("forceRepairMigration — drops a tokenless device to the unpaired floo
 
 		expect(getConfig().remote_key).toBeUndefined();
 		expect(getConfig().device_id).toBeUndefined();
+	});
+
+	test("a notice says why the key is gone until a cloud is saved again", async () => {
+		getConfig().remote_key = "legacy-opaque-key";
+
+		forceRepairMigration("tokenless-on-paseto-activation");
+
+		expect(getPersistentNotifications(true).show).toEqual([
+			expect.objectContaining({
+				name: "cloud_key_removed",
+				type: "warning",
+				key: "notifications.cloudKeyRemoved",
+				is_dismissable: true,
+			}),
+		]);
+
+		// An empty key opens no connection.
+		await setRemoteConfig({ remote_key: "" });
+
+		expect(getPersistentNotifications(true).show).toEqual([]);
 	});
 
 	test("exposes a stable re-pair status code for clients", () => {
