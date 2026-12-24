@@ -63,7 +63,10 @@ import {
 	tryAcquireLifecycle,
 	tryAcquireModemMutation,
 } from "../modules/streaming/lifecycle-admission.ts";
-import { resetRecoveryBarrier } from "../modules/streaming/recovery-barrier.ts";
+import {
+	awaitRecoveryBarrier,
+	resetRecoveryBarrier,
+} from "../modules/streaming/recovery-barrier.ts";
 
 const KEY = "platform-xhci-hcd.0.auto-usb-0:1.4.1";
 const CONTROLLER = "/devices/platform/xhci-hcd.0.auto/usb1";
@@ -240,6 +243,30 @@ describe("a modem that returns after replay", () => {
 		await reconcileReturnedMutationBlocks();
 		await expectRetired();
 	});
+
+	test.each(["qmi", "mbim"] as const)(
+		"after an unidentified occupant, the original returns in %s mode",
+		async (mode) => {
+			useDevice("qmi");
+			const unitLinkId = await captureModemUnitLinkId(KEY);
+			expect(unitLinkId).toBeDefined();
+			await commitMutationEntry(inFlight("usb-mode", { unitLinkId }));
+			useDevice("qmi", "");
+			let now = 0;
+			await initMutationRecovery({
+				now: () => now,
+				sleep: async (ms) => {
+					now += ms;
+				},
+			});
+			await awaitRecoveryBarrier();
+			expect(await state()).toBe("device-absent-quarantine");
+			useDevice(mode);
+			await reconcileReturnedMutationBlocks();
+			if (mode === "qmi") await expectRetired();
+			else expect(await state()).toBe("failed");
+		},
+	);
 
 	test("a later boot still retires a row that reached failed before the fix", async () => {
 		await commitMutationEntry(returnedRow());

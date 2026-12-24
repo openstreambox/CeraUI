@@ -167,6 +167,9 @@ export function isArchivable(state: ModemMutationState): boolean {
 export const REPLAY_ABSENT_DETAIL =
 	"device absent when replay tried to roll it back";
 
+export const REPLAY_UNIDENTIFIED_DETAIL =
+	"device present but its unit could not be verified on replay or retry";
+
 /** Details of a `failed` record that only says the device came back. */
 export const RETURN_DETAILS: ReadonlySet<string> = new Set([
 	"device present after recovery",
@@ -179,7 +182,7 @@ export const RETURN_DETAILS: ReadonlySet<string> = new Set([
  * Whether a held row still owes the rollback a startup replay could not run.
  *
  * True only when the history shows the in-flight change, then replay finding
- * the device absent, then nothing but the device leaving and coming back. Any
+ * the device absent or unidentified, then nothing but the device leaving and coming back. Any
  * rollback attempt, decommission or other verdict after that ends the debt, and
  * a history too short to show the in-flight record owes nothing. Derived from
  * the history so a power cut at any point leaves the same answer on disk.
@@ -202,7 +205,8 @@ export function owesReplayRollback(
 	const absent = history[start + 1];
 	if (
 		absent?.state !== "device-absent-quarantine" ||
-		absent.detail !== REPLAY_ABSENT_DETAIL
+		(absent.detail !== REPLAY_ABSENT_DETAIL &&
+			absent.detail !== REPLAY_UNIDENTIFIED_DETAIL)
 	)
 		return false;
 	return history

@@ -390,7 +390,12 @@ Replay and block publication use the bounded, ten-second udev reader. A failed
 export or one with no USB device records is unknown presence, not an empty bus.
 Unknown presence preserves a settled quarantine or decommission record and its
 refusal without preventing replay completion. An armed or executing record
-whose rollback still needs that evidence keeps the recovery barrier raised.
+whose rollback still needs a readable census keeps the recovery barrier raised.
+When a readable census finds a device at the recorded port but cannot identify
+its unit, startup retries once. A second such observation for the same attempt
+quarantines the port and recorded unit. No rollback runs on an unidentified
+device. Other links may stream once publication succeeds. The original unit
+must still return and pass the normal verification before automatic retirement.
 When capture finds no match for an owed rollback, replay requires a fresh udev
 read with no matching identity and a confirmed empty kernel USB port or PCI
 address before quarantining it. USB absence requires an exact, unambiguous
