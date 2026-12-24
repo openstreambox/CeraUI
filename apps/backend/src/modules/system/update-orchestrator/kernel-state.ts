@@ -23,9 +23,10 @@ export const baseInstalledImageSchema = z
 export const kernelPackage = z
 	.string()
 	.regex(/^linux-image-[0-9]+\.[0-9]+\.[0-9]+-ceralive-[a-z0-9][a-z0-9_-]*$/);
+// The same form the image's kernel stager accepts: a fork build adds "+osb<n>".
 export const kernelVersion = z
 	.string()
-	.regex(/^[0-9]+\.[0-9]+\.[0-9]+-ceralive[1-9][0-9]*$/);
+	.regex(/^[0-9]+\.[0-9]+\.[0-9]+-ceralive[1-9][0-9]*(\+osb[1-9][0-9]*)?$/);
 export const kernelIdentitySchema = z
 	.object({
 		package: kernelPackage,

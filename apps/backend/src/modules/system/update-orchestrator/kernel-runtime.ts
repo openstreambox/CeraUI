@@ -199,8 +199,18 @@ export function createKernelRuntime(port: KernelRuntimePort) {
 		if (!boardUpdateAdmissionAllowed()) return;
 		const before = port.state();
 		const caps = await port.capabilities();
+		// Runs inside the package check. A kernel that cannot be read offers no
+		// kernel; it must not end the check before the system image is asked for.
 		const found = hasKernelAptStage(caps)
-			? await port.effects().discover(caps)
+			? await port
+					.effects()
+					.discover(caps)
+					.catch((error: unknown) => {
+						logger.warn("update-orchestrator: kernel discovery failed", {
+							error,
+						});
+						return null;
+					})
 			: null;
 		if (port.state() === before) candidate = found;
 	}

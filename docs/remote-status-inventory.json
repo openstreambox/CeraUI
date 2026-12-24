@@ -20633,7 +20633,7 @@
 		"packages/rpc/src/schemas/status.schema.ts": "d6ccf300e8dd290222fe353db3d5556d4a4b54e8d19d9660a1e63eb0eb987d7e",
 		"packages/rpc/src/schemas/streaming.schema.ts": "e3d38677cbc8262f32b918ebc7b405bed09a360e00bb3d2e2ba7ad81047f8818",
 		"packages/rpc/src/schemas/system.schema.ts": "f95a6fbecfcf1792a898fab63cd31312e756e9c392e59c17ed825ae1ddc6b1d6",
-		"packages/rpc/src/schemas/update-orchestrator.schema.ts": "cdb0cb54b9a5afb71289ca5cf60be12d23de8ca28527a1f6af7703366b710160",
+		"packages/rpc/src/schemas/update-orchestrator.schema.ts": "c78e470781f6edd77b12dc1fd27c286b81fc3fce34af969d9c5640bd631098c4",
 		"packages/rpc/src/schemas/usb-devices.schema.ts": "0d840933a0d31877d51fd2bf6b91469ec890e96103714c2ee9bf4aaa539cdb7c",
 		"packages/rpc/src/schemas/usb-helper.schema.ts": "08cbf5027f8a0b6ce74de10472ba28efacdd2dfb873846b7eaacf5aaa28713a0",
 		"packages/rpc/src/schemas/wifi.schema.ts": "534af056676dd8aacb0fb9bc6496b1f6714446b9c289028b16bce7c9f33bd20b"

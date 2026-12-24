@@ -145,7 +145,9 @@ export const updateOrchestratorPersistedStateSchema = z
 			.object({
 				id: z.uuid(),
 				package: z.string().regex(/^linux-image-[0-9]+\.[0-9]+\.[0-9]+-ceralive-rk3588$/),
-				version: z.string().regex(/^[0-9]+\.[0-9]+\.[0-9]+-ceralive[1-9][0-9]*$/),
+				version: z
+					.string()
+					.regex(/^[0-9]+\.[0-9]+\.[0-9]+-ceralive[1-9][0-9]*(\+osb[1-9][0-9]*)?$/),
 				deb_sha256: z.string().regex(/^[a-f0-9]{64}$/),
 				deb: z
 					.string()

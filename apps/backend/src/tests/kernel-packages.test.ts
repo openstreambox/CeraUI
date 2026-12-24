@@ -25,6 +25,7 @@ import {
 test.each([
 	["7.2.0-ceralive3", "linux-image-7.2.0-ceralive-rk3588"],
 	["7.3.0-ceralive1", "linux-image-7.3.0-ceralive-rk3588"],
+	["7.2.0-ceralive17+osb4", "linux-image-7.2.0-ceralive-rk3588"],
 ] as const)(
 	"discovers %s independently of the frozen 1001 candidate",
 	async (version, name) => {
@@ -98,6 +99,7 @@ test("unsorted kernel records select the highest version rather than the first o
 test.each([
 	["equal", "7.2.0-ceralive2"],
 	["older", "7.2.0-ceralive1"],
+	["same base", "7.2.0-ceralive1+osb9"],
 ])(
 	"kernel discovery offers nothing at the %s version boundary",
 	async (_boundary, version) => {

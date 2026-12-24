@@ -1602,6 +1602,7 @@ export const SUPPORT_LOG_TEMPLATES: readonly (readonly string[])[] = [
 	[
 		"update-orchestrator: interrupted download has no install unit; dropping the attempt and re-checking for updates",
 	],
+	["update-orchestrator: kernel discovery failed"],
 	["update-orchestrator: kernel recovery unit probe failed"],
 	[
 		"update-orchestrator: killing rauc.service for an admitted stream start did not exit cleanly",
