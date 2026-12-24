@@ -128,6 +128,18 @@ describe("pwa-status — the install banner", () => {
 		expect(setShowIOSInstallPrompt).toHaveBeenCalledWith(false);
 	});
 
+	it("stays dismissed when the page is loaded again", async () => {
+		setUserAgent(IPHONE_UA);
+		const visit = render(PwaStatus);
+		await fireEvent.click(
+			screen.getByRole("button", { name: m["pwa.installIosGotIt"]() }),
+		);
+		visit.unmount();
+
+		render(PwaStatus);
+		expect(installBanner()).toBeNull();
+	});
+
 	it("carries the iOS instruction copy on an iOS user agent", () => {
 		setUserAgent(IPHONE_UA);
 		render(PwaStatus);
