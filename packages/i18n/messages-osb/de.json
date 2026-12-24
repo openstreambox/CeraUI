@@ -725,7 +725,7 @@
 	"network.radio.next.sim": "Tarif und Restdatenvolumen prüfen oder die SIM in einem anderen Modem testen.",
 	"network.radio.next.data": "Modem abziehen und wieder einstecken. Es ist etwa eine Minute offline.",
 	"network.radio.next.disturbed": "Antennen oder Modems weiter auseinander stellen.",
-	"network.radio.next.noSim": "Eine SIM einlegen, um den Funk zu prüfen. Wenn schon eine steckt: Modem abziehen und wieder einstecken oder das Gerät neu starten.",
+	"network.radio.next.noSim": "Eine SIM einlegen, um den Funk zu prüfen. Wenn schon eine steckt: Modem abziehen und wieder einstecken. Wird die SIM weiterhin nicht gefunden, nach dem Stream das Gerät neu starten.",
 	"network.radio.next.unchecked": "Wird mit der nächsten Messung aktualisiert.",
 	"network.radio.nextStep": "Nächster Schritt",
 	"network.radio.registration": "Registrierung",

@@ -171,10 +171,27 @@ describe("a text for a missing SIM also says what to do when one is in", () => {
 		es: ["vuelve a conectarlo", "reinicia el dispositivo"],
 		fr: ["rebranchez-le", "redémarrez l'appareil"],
 		hi: ["फिर से लगाएँ", "डिवाइस पुनः चालू करें"],
-		ja: ["もう一度差し込む", "デバイスを再起動"],
-		ko: ["다시 꽂거나", "기기를 재시작"],
+		ja: ["もう一度差し込", "デバイスを再起動"],
+		ko: ["다시 꽂", "기기를 재시작"],
 		"pt-BR": ["conecte-o de novo", "reinicie o dispositivo"],
 		zh: ["重新插上", "重启设备"],
+	};
+	/** Both can be open during a stream, and a restart would end it. */
+	const SHOWN_WHILE_LIVE = [
+		"network.modem.noSimHint",
+		"network.radio.next.noSim",
+	];
+	const AFTER_THE_STREAM: Record<string, string> = {
+		ar: "بعد انتهاء البث",
+		de: "nach dem Stream",
+		en: "after the stream ends",
+		es: "después de la transmisión",
+		fr: "après le stream",
+		hi: "स्ट्रीम खत्म होने के बाद",
+		ja: "配信が終わってから",
+		ko: "스트림이 끝난 뒤",
+		"pt-BR": "depois da transmissão",
+		zh: "直播结束后",
 	};
 
 	it.each(Object.entries(SLOT_KEYS))("%s is shown by %s", (key, file) => {
@@ -190,4 +207,19 @@ describe("a text for a missing SIM also says what to do when one is in", () => {
 			}
 		}
 	});
+
+	it.each(Object.keys(CATALOGS))(
+		"%s offers the restart only for after the stream",
+		(locale) => {
+			const [, restart] = REPLUG_AND_RESTART[locale];
+			for (const key of SHOWN_WHILE_LIVE) {
+				const offers = (lookup(CATALOGS[locale], key) as string)
+					.split(/[.。।]/)
+					.filter((sentence) => sentence.includes(restart));
+				expect(offers, key).toEqual([
+					expect.stringContaining(AFTER_THE_STREAM[locale]),
+				]);
+			}
+		},
+	);
 });

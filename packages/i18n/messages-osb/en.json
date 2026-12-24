@@ -676,7 +676,7 @@
 	"network.radio.next.sim": "Check the plan and data left, or try the SIM in another modem.",
 	"network.radio.next.data": "Unplug this modem and plug it back in. It’s offline for about a minute.",
 	"network.radio.next.disturbed": "Move the antennas or modems further apart.",
-	"network.radio.next.noSim": "Insert a SIM to check the radio. If one is already in, unplug the modem and plug it back in, or restart the device.",
+	"network.radio.next.noSim": "Insert a SIM to check the radio. If one is already in, unplug the modem and plug it back in. If the SIM is still not found, restart the device after the stream ends.",
 	"network.radio.next.unchecked": "It updates with the next reading.",
 	"network.radio.nextStep": "Next step",
 	"network.radio.registration": "Registration",

@@ -673,7 +673,7 @@
 	"network.radio.next.sim": "Vérifiez le forfait et les données restantes, ou essayez la SIM dans un autre modem.",
 	"network.radio.next.data": "Débranchez ce modem puis rebranchez-le. Il est hors ligne environ une minute.",
 	"network.radio.next.disturbed": "Éloignez davantage les antennes ou les modems.",
-	"network.radio.next.noSim": "Insérez une SIM pour vérifier la radio. S'il y en a déjà une, débranchez le modem puis rebranchez-le, ou redémarrez l'appareil.",
+	"network.radio.next.noSim": "Insérez une SIM pour vérifier la radio. S'il y en a déjà une, débranchez le modem puis rebranchez-le. Si la SIM n'est toujours pas trouvée, redémarrez l'appareil après le stream.",
 	"network.radio.next.unchecked": "Mis à jour à la prochaine mesure.",
 	"network.radio.nextStep": "Étape suivante",
 	"network.radio.registration": "Enregistrement",

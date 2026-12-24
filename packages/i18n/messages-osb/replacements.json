@@ -308,43 +308,43 @@
 	"network.modem.noSimHint": {
 		"en": {
 			"upstream": "Insert a SIM card to configure this modem.",
-			"text": "Insert a SIM card to configure this modem. If one is already in, unplug the modem and plug it back in, or restart the device."
+			"text": "Insert a SIM card to configure this modem. If one is already in, unplug the modem and plug it back in. If the SIM is still not found, restart the device after the stream ends."
 		},
 		"ar": {
 			"upstream": "أدخل بطاقة SIM لتكوين هذا المودم.",
-			"text": "أدخل بطاقة SIM لتكوين هذا المودم. إذا كانت البطاقة موجودة بالفعل، فافصل المودم ثم أعد توصيله، أو أعد تشغيل الجهاز."
+			"text": "أدخل بطاقة SIM لتكوين هذا المودم. إذا كانت البطاقة موجودة بالفعل، فافصل المودم ثم أعد توصيله. وإذا لم يُعثر عليها رغم ذلك، فأعد تشغيل الجهاز بعد انتهاء البث."
 		},
 		"de": {
 			"upstream": "Legen Sie eine SIM-Karte ein, um dieses Modem zu konfigurieren.",
-			"text": "Legen Sie eine SIM-Karte ein, um dieses Modem zu konfigurieren. Wenn schon eine steckt, ziehen Sie das Modem ab und stecken Sie es wieder ein, oder starten Sie das Gerät neu."
+			"text": "Legen Sie eine SIM-Karte ein, um dieses Modem zu konfigurieren. Wenn schon eine steckt, ziehen Sie das Modem ab und stecken Sie es wieder ein. Wird die SIM weiterhin nicht gefunden, starten Sie nach dem Stream das Gerät neu."
 		},
 		"es": {
 			"upstream": "Inserta una tarjeta SIM para configurar este módem.",
-			"text": "Inserta una tarjeta SIM para configurar este módem. Si ya tiene una, desconecta el módem y vuelve a conectarlo, o reinicia el dispositivo."
+			"text": "Inserta una tarjeta SIM para configurar este módem. Si ya tiene una, desconecta el módem y vuelve a conectarlo. Si aun así no se encuentra la SIM, reinicia el dispositivo después de la transmisión."
 		},
 		"fr": {
 			"upstream": "Insérez une carte SIM pour configurer ce modem.",
-			"text": "Insérez une carte SIM pour configurer ce modem. S'il y en a déjà une, débranchez le modem puis rebranchez-le, ou redémarrez l'appareil."
+			"text": "Insérez une carte SIM pour configurer ce modem. S'il y en a déjà une, débranchez le modem puis rebranchez-le. Si la SIM n'est toujours pas trouvée, redémarrez l'appareil après le stream."
 		},
 		"hi": {
 			"upstream": "इस मॉडेम को कॉन्फ़िगर करने के लिए SIM कार्ड डालें।",
-			"text": "इस मॉडेम को कॉन्फ़िगर करने के लिए SIM कार्ड डालें। अगर कार्ड पहले से लगा है, तो मॉडेम को निकालकर फिर से लगाएँ, या डिवाइस पुनः चालू करें।"
+			"text": "इस मॉडेम को कॉन्फ़िगर करने के लिए SIM कार्ड डालें। अगर कार्ड पहले से लगा है, तो मॉडेम को निकालकर फिर से लगाएँ। अगर SIM फिर भी न मिले, तो स्ट्रीम खत्म होने के बाद डिवाइस पुनः चालू करें।"
 		},
 		"ja": {
 			"upstream": "このモデムを設定するにはSIMカードを挿入してください。",
-			"text": "このモデムを設定するにはSIMカードを挿入してください。すでに入っている場合は、モデムを抜いてもう一度差し込むか、デバイスを再起動してください。"
+			"text": "このモデムを設定するにはSIMカードを挿入してください。すでに入っている場合は、モデムを抜いてもう一度差し込んでください。それでもSIMが見つからない場合は、配信が終わってからデバイスを再起動してください。"
 		},
 		"ko": {
 			"upstream": "이 모뎀을 구성하려면 SIM 카드를 삽입하세요.",
-			"text": "이 모뎀을 구성하려면 SIM 카드를 삽입하세요. 이미 들어 있으면 모뎀을 뽑았다가 다시 꽂거나 기기를 재시작하세요."
+			"text": "이 모뎀을 구성하려면 SIM 카드를 삽입하세요. 이미 들어 있으면 모뎀을 뽑았다가 다시 꽂으세요. 그래도 SIM을 찾지 못하면 스트림이 끝난 뒤 기기를 재시작하세요."
 		},
 		"pt-BR": {
 			"upstream": "Insira um cartão SIM para configurar este modem.",
-			"text": "Insira um cartão SIM para configurar este modem. Se já houver um, desconecte o modem e conecte-o de novo, ou reinicie o dispositivo."
+			"text": "Insira um cartão SIM para configurar este modem. Se já houver um, desconecte o modem e conecte-o de novo. Se o SIM ainda não for encontrado, reinicie o dispositivo depois da transmissão."
 		},
 		"zh": {
 			"upstream": "请插入 SIM 卡以配置此调制解调器。",
-			"text": "请插入 SIM 卡以配置此调制解调器。如果卡已插入，请拔下调制解调器再重新插上，或重启设备。"
+			"text": "请插入 SIM 卡以配置此调制解调器。如果卡已插入，请拔下调制解调器再重新插上。如果仍未找到 SIM 卡，请在直播结束后重启设备。"
 		}
 	},
 	"network.ethRole.error.noConnection": {
