@@ -65,6 +65,7 @@ import {
 	resetEngineDeviceCache,
 } from "../modules/streaming/sources.ts";
 import { updateStatus } from "../modules/streaming/streaming.ts";
+import { addClient, removeClient } from "../rpc/events.ts";
 import { setConfigProcedure } from "../rpc/procedures/streaming.procedure.ts";
 import type { AppWebSocket, RPCContext } from "../rpc/types.ts";
 import {
@@ -444,17 +445,108 @@ describe("input_mode persistence + mode-aware validation (real setConfig)", () =
 		);
 	});
 
-	test("switching INTO a mode that cannot deliver the persisted axes is refused", async () => {
+	test("switching INTO a mode that cannot deliver the saved size lowers the size", async () => {
 		applyObservedEngineDevices([osmo()]);
 		await save({ source: "video1" });
 		await save({ input_mode: "mjpeg" });
 		await save({ resolution: "2160p", framerate: 30 });
 
-		// H.264 tops out at 1080p30, so the pending 2160p30 has nowhere to land.
+		// H.264 tops out at 1080p30. This save names a format, not a size, so the
+		// size saved for the other format gives way instead of refusing the pick.
 		const result = await save({ input_mode: "uvc_h264" });
+		expect(result.success).toBe(true);
+		expect(getConfig()).toMatchObject({
+			input_mode: "uvc_h264",
+			resolution: "1080p",
+			framerate: 30,
+		});
+	});
+
+	test("a format and a size it cannot deliver, picked together, are refused", async () => {
+		applyObservedEngineDevices([osmo()]);
+		await save({ source: "video1" });
+		await save({ input_mode: "mjpeg" });
+
+		const result = await save({
+			input_mode: "uvc_h264",
+			resolution: "2160p",
+			framerate: 30,
+		});
 		expect(result.success).toBe(false);
 		expect(result.error).toBe("device_mode_unsupported");
 		expect(getConfig().input_mode).toBe("mjpeg");
+	});
+
+	test("the size saved for one camera never refuses the pick of another", async () => {
+		applyObservedEngineDevices([osmo(), rode()]);
+		await save({ source: "video1" });
+		await save({ input_mode: "mjpeg" });
+		await save({ resolution: "1080p", framerate: 60 });
+
+		const result = await save({ source: "video2" });
+		expect(result.success).toBe(true);
+		expect(getConfig()).toMatchObject({
+			source: "video2",
+			pipeline: "libuvch264",
+			resolution: "1080p",
+			framerate: 30,
+		});
+		expect(getConfig().input_mode).toBeUndefined();
+	});
+
+	test("a format picked together with its camera keeps a size only that format has", async () => {
+		applyObservedEngineDevices([osmo(), rode()]);
+		await save({ source: "video2" });
+		getConfig().resolution = "1080p";
+		getConfig().framerate = 60;
+
+		const result = await save({ source: "video1", input_mode: "mjpeg" });
+		expect(result.success).toBe(true);
+		expect(result.applied).toMatchObject({
+			source: "video1",
+			input_mode: "mjpeg",
+		});
+		expect(getConfig()).toMatchObject({
+			source: "video1",
+			input_mode: "mjpeg",
+			pipeline: "usb_mjpeg",
+			resolution: "1080p",
+			framerate: 60,
+		});
+	});
+
+	test("the size follows the camera without a picked format too", async () => {
+		applyObservedEngineDevices([osmo(), rode()]);
+		getConfig().resolution = "1080p";
+		getConfig().framerate = 60;
+
+		expect((await save({ source: "video2" })).success).toBe(true);
+		expect(getConfig().framerate).toBe(30);
+	});
+
+	test("every open page learns the picked format with the save", async () => {
+		applyObservedEngineDevices([osmo()]);
+		await save({ source: "video1" });
+
+		const lists: StreamSource[][] = [];
+		const page = {
+			data: { isAuthenticated: true, lastActive: Date.now() },
+			send: (raw: string) => {
+				const frame = JSON.parse(raw);
+				if (frame.sources) lists.push(frame.sources.sources);
+				return raw.length;
+			},
+		} as unknown as AppWebSocket;
+		addClient(page);
+		try {
+			await save({ input_mode: "mjpeg" });
+		} finally {
+			removeClient(page);
+		}
+
+		expect(lists.at(-1)?.find((row) => row.id === "video1")).toMatchObject({
+			selectedInputMode: "mjpeg",
+		});
 	});
 
 	test("the H.264-only camera's validation is unchanged (negative control)", async () => {

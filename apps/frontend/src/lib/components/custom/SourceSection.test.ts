@@ -2140,6 +2140,62 @@ describe("SourceSection — capture-format selector (todo 23)", () => {
 		await waitFor(() => expect(getFieldState("input_mode")).toBe("failed"));
 	});
 
+	it.each([
+		["refused", async () => ({ success: false }) as unknown],
+		[
+			"lost",
+			async () => {
+				throw new Error("connection closed");
+			},
+		],
+	])(
+		"a %s camera change never sends the format to the camera chosen before",
+		async (_, answer) => {
+			setConfig.mockImplementationOnce(answer);
+			const { container } = mount({
+				sources: sourcesMsg([RODE, DUAL_FORMAT]),
+				config: { source: RODE.id },
+			});
+			await fireEvent.click(
+				container.querySelector<HTMLElement>(
+					'[data-testid="source-mode-usb-modes-mjpeg"]',
+				) as HTMLElement,
+			);
+			await waitFor(() => expect(getFieldState("source")).toBe("failed"));
+			expect(getFieldState("input_mode")).toBe("failed");
+			await tick();
+
+			expect(setConfig.mock.calls).toEqual([
+				[{ source: DUAL_FORMAT.id, input_mode: "mjpeg" }],
+			]);
+			expect(toastError).toHaveBeenCalledTimes(1);
+		},
+	);
+
+	it("a format picked on another camera's row chooses both in one save", async () => {
+		setConfig.mockResolvedValueOnce({
+			success: true,
+			applied: { source: DUAL_FORMAT.id, input_mode: "mjpeg" },
+		});
+		const { container } = mount({
+			sources: sourcesMsg([RODE, DUAL_FORMAT]),
+			config: { source: RODE.id },
+		});
+		await fireEvent.click(
+			container.querySelector<HTMLElement>(
+				'[data-testid="source-mode-usb-modes-mjpeg"]',
+			) as HTMLElement,
+		);
+		await waitFor(() => expect(getFieldState("input_mode")).toBe("applied"));
+		expect(getFieldState("source")).toBe("applied");
+
+		// One call: between two, the device would fit the saved size to the camera's
+		// first format and lose the 60 frames the picked one can deliver.
+		expect(setConfig.mock.calls).toEqual([
+			[{ source: DUAL_FORMAT.id, input_mode: "mjpeg" }],
+		]);
+	});
+
 	it("locks the selector while streaming — the format is baked into the graph", () => {
 		const { container } = mount({
 			sources: sourcesMsg([DUAL_FORMAT]),
