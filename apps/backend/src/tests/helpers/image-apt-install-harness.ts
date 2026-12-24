@@ -119,6 +119,7 @@ import {
 	initialOrchestratorState,
 	PACKAGE_INSTALL_REFUSED,
 } from "../../modules/system/update-orchestrator/types.ts";
+import * as updateSettings from "../../modules/system/update-settings.ts";
 import {
 	defaultUpdateTransportDeps,
 	selectUpdateTransport,
@@ -448,6 +449,7 @@ const NO_BOARD_FILES: DeviceDetectionDeps = {
 	readDmiBoardName: absent,
 };
 const readStoredStateFile = storedState.readStoredStateFile;
+const readPackageCellularConsent = updateSettings.readPackageCellularConsent;
 
 /** A line the device logged, and who logged it. */
 type Logged = {
@@ -737,6 +739,18 @@ export async function acceptedInstall(variant: Variant) {
 						`read the board capability ${capability}`,
 						() => pinned || (routed && capability === "os-updates"),
 					),
+		),
+		// A pinned install reads once whether packages may use a modem. A file
+		// that cannot be read counts as no; the only link here is a cable.
+		spyOn(updateSettings, "readPackageCellularConsent").mockImplementation(
+			(file) =>
+				sequencer.isOutside()
+					? readPackageCellularConsent(file)
+					: wait(
+							"read the packages-over-cellular switch",
+							() => true,
+							() => null,
+						),
 		),
 		// The space preflight's commands are spawned; its two looks at the
 		// archive directory are not.

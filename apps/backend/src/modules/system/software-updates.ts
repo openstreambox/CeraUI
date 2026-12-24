@@ -315,6 +315,13 @@ async function prepareAptNetwork(
 	return aptReachabilityProbe({ maxAgeMs: 0 });
 }
 
+// Whether packages may use a metered link. An unreadable or invalid setting
+// (null) counts as no; an install that has ended does not read it any more.
+async function consentsToMeteredLinks(owner?: EffectOwner): Promise<boolean> {
+	assertOwnerMayRead(owner, "the packages-over-cellular setting");
+	return (await readPackageCellularConsent()) === true;
+}
+
 // An image that routes `apt_uid` gets the OS transfers' per-transaction selector and pin.
 // `admission.owner` is the install this network is opened for (image apt
 // source): every command of its probes and routing is then run for it, and
@@ -334,8 +341,7 @@ async function openAptNetwork(
 		capabilities.features.includes("transport-uidrange")
 		? openPinnedAptTransaction(
 				admission,
-				// Unreadable or invalid consent (null) counts as no consent.
-				mayCost || (await readPackageCellularConsent()) === true,
+				mayCost || (await consentsToMeteredLinks(admission?.owner)),
 			)
 		: legacyAptTransaction(await prepareAptNetwork(options, admission?.owner));
 }
