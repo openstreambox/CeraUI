@@ -19,6 +19,7 @@ import {
 	waitFor,
 	within,
 } from "@testing-library/svelte";
+import { tick } from "svelte";
 import {
 	afterEach,
 	beforeAll,
@@ -98,9 +99,15 @@ async function confirm(label: string): Promise<void> {
 		within(powerDialog).getByRole("button", { name: label, exact: true }),
 	);
 	const confirmDialog = screen.getByRole("dialog", { name: CONFIRM_TITLE });
-	await fireEvent.click(
-		within(confirmDialog).getByRole("button", { name: label, exact: true }),
-	);
+	const answer = within(confirmDialog).getByRole("button", {
+		name: label,
+		exact: true,
+	});
+	// Power off takes its answer once it can no longer be a double tap.
+	if (label === POWEROFF_LABEL) {
+		await waitFor(() => expect(answer).toHaveProperty("disabled", false));
+	}
+	await fireEvent.click(answer);
 }
 
 beforeAll(() => {
@@ -201,6 +208,32 @@ describe("PowerDialog — poweroff async state", () => {
 
 		await confirm(POWEROFF_LABEL);
 		await waitFor(() => expect(poweroffRpc).toHaveBeenCalledTimes(2));
+	});
+
+	it("leaves the question open and sends nothing on a double tap", async () => {
+		poweroffRpc.mockResolvedValue({ success: true });
+
+		render(PowerDialog, { props: { open: true } });
+
+		await fireEvent.click(
+			within(screen.getByRole("dialog", { name: POWER_TITLE })).getByRole(
+				"button",
+				{ name: POWEROFF_LABEL, exact: true },
+			),
+		);
+		// The question's button now lies under the same finger.
+		const answer = within(
+			screen.getByRole("dialog", { name: CONFIRM_TITLE }),
+		).getByRole("button", { name: POWEROFF_LABEL, exact: true });
+		// `click()` leaves a disabled button alone, as a finger does; `fireEvent` does not.
+		answer.click();
+		await tick();
+		expect(poweroffRpc).not.toHaveBeenCalled();
+		expect(screen.getByRole("dialog", { name: CONFIRM_TITLE })).toBeTruthy();
+
+		await waitFor(() => expect(answer).toHaveProperty("disabled", false));
+		await fireEvent.click(answer);
+		await waitFor(() => expect(poweroffRpc).toHaveBeenCalledOnce());
 	});
 });
 
