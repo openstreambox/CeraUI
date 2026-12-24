@@ -518,6 +518,12 @@ and readback successful before explicit activation. Firmware effects whose
 restoration is unverified retain the existing mutation block and private baseline
 for explicit recovery. No automatic repeated reset is used to escape that state.
 
+None of these steps runs while a stream does. Because the profile is disarmed in
+NetworkManager, a modem without a connection then takes its dial grant from the
+completed records of the same unit, SIM and profile in any USB generation; only
+raw-IP is set again, under a background lease that delays no Start. Without
+completed records it waits for the end of the stream.
+
 The private JSON file primitive is shared with carrier intent: anchored directory,
 no-follow bounded reads, strict JSON/UTF-8, private ownership, atomic replacement
 and file/parent fsync. The required real-NM fixture includes disarmed creation and

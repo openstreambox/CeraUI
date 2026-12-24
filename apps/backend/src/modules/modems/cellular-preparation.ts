@@ -24,7 +24,10 @@ import {
 } from "./modems.ts";
 import { getModem, getModemIds } from "./modems-state.ts";
 import { modemStableKeyForId } from "./mutation-identity.ts";
-import { withJournaledModemMutation } from "./mutation-lease.ts";
+import {
+	withBackgroundModemLease,
+	withJournaledModemMutation,
+} from "./mutation-lease.ts";
 import { registerModemConfigInverse } from "./mutation-rollback.ts";
 import {
 	type CarrierPolicy,
@@ -79,6 +82,8 @@ export interface CellularPreparationDeps {
 	readonly intent: typeof readCarrierIntent;
 	readonly provenance: typeof readApnProvenance;
 	readonly journal: typeof withJournaledModemMutation;
+	/** Never delays a Start and writes no journal entry. */
+	readonly background: typeof withBackgroundModemLease;
 	readonly now: () => number;
 	readonly busy?: () => boolean;
 	readonly autoConfigSupported: () => boolean;
@@ -98,6 +103,7 @@ export const defaultCellularPreparationDeps: CellularPreparationDeps = {
 	intent: readCarrierIntent,
 	provenance: readApnProvenance,
 	journal: withJournaledModemMutation,
+	background: withBackgroundModemLease,
 	now: Date.now,
 	busy: () => getStreamLifecycleState() !== "idle",
 	autoConfigSupported: resolveGsmAutoconfigSupport,
@@ -155,6 +161,33 @@ async function automatic(
 		? { identity, values, intent }
 		: undefined;
 }
+/** A carrier-table APN whose row no longer selects the SIM is nobody's to dial. */
+const lostItsRow = (
+	selected: NonNullable<Awaited<ReturnType<typeof automatic>>>,
+	policy: CarrierPolicy | undefined,
+) => policy === undefined && selected.intent?.appliedApn !== undefined;
+/**
+ * NetworkManager's own lookup still has to be turned on for the profile. A
+ * pending intent can carry the provider database's APN for this SIM
+ * (`apn-provenance.ts`): that APN is the choice, never a placeholder to hand
+ * back to NetworkManager's own lookup.
+ */
+const needsGenericLookup = async (
+	selected: NonNullable<Awaited<ReturnType<typeof automatic>>>,
+	record: Extract<PreparationRecord, { kind: "profile" }>,
+	policy: CarrierPolicy | undefined,
+	deps: CellularPreparationDeps,
+) =>
+	!policy &&
+	record.birth &&
+	selected.intent?.phase === "pending" &&
+	selected.values[2] !== "yes" &&
+	resolveApnOrigin(
+		selected.intent,
+		await deps.provenance(selected.identity),
+		false,
+		selected.values[3] ?? "",
+	)?.origin !== "provider-database";
 /** Keep NM from submitting an early host call, including after process/USB return. */
 async function takeProfile(
 	uuid: string,
@@ -185,27 +218,13 @@ async function takeProfile(
 		await deps.write(record);
 	}
 	if (!(await current())) return "preserved";
-	if (policy === undefined && selected.intent?.appliedApn !== undefined)
-		return "preserved";
+	if (lostItsRow(selected, policy)) return "preserved";
 	if (
 		selected.values[4] !== "no" &&
 		!(await deps.setFields(uuid, { "connection.autoconnect": "no" }))
 	)
 		return "blocked";
-	// A pending intent can carry the provider database's APN for this SIM
-	// (`apn-provenance.ts`): that APN is the choice, never a placeholder to hand
-	// back to NetworkManager's own lookup.
-	const generic =
-		!policy &&
-		record.birth &&
-		selected.intent?.phase === "pending" &&
-		selected.values[2] !== "yes" &&
-		resolveApnOrigin(
-			selected.intent,
-			await deps.provenance(selected.identity),
-			false,
-			selected.values[3] ?? "",
-		)?.origin !== "provider-database";
+	const generic = await needsGenericLookup(selected, record, policy, deps);
 	if (generic && !deps.autoConfigSupported()) return "preserved";
 	const enableGeneric = generic && deps.autoConfigSupported();
 	if (
@@ -412,6 +431,31 @@ async function prepareEps(
 	}
 	return "waiting-usb";
 }
+/** Raw-IP is set on the host's own interface; its baseline is durable first. */
+async function prepareRawIp(
+	target: CellularControlTarget,
+	deps: CellularPreparationDeps,
+): Promise<boolean> {
+	const raw = await deps.raw(target);
+	if (raw === undefined) return false;
+	const key = preparationKey("raw", target.equipment, target.generation);
+	const record = await deps.read(key);
+	if (record && record.kind !== "raw")
+		throw new Error("Unexpected raw-IP authority");
+	const baseline = record ?? {
+		version: 1 as const,
+		kind: "raw" as const,
+		key,
+		original: raw,
+		epoch: epoch(target),
+		phase: "baseline" as const,
+	};
+	if (!record) await deps.write(baseline);
+	if (raw !== "Y" && !(await deps.writeRaw(target, "Y"))) return false;
+	if (baseline.phase !== "verified")
+		await deps.write({ ...baseline, phase: "verified" });
+	return true;
+}
 export async function prepareCellularActivation(
 	uuid: string,
 	target: CellularControlTarget,
@@ -491,32 +535,8 @@ export async function prepareCellularActivation(
 			if (eps !== "ready" && eps !== "as-is")
 				return { confirmed: eps !== "blocked", value: eps };
 			epsAsIs = eps === "as-is";
-			if (quirk.rawIpBeforeCall) {
-				const raw = await deps.raw(target);
-				if (raw === undefined)
-					return { confirmed: false, value: "blocked" as PreparationOutcome };
-				const rawKey = preparationKey(
-					"raw",
-					target.equipment,
-					target.generation,
-				);
-				const rawRecord = await deps.read(rawKey);
-				if (rawRecord && rawRecord.kind !== "raw")
-					throw new Error("Unexpected raw-IP authority");
-				const baseline = rawRecord ?? {
-					version: 1 as const,
-					kind: "raw" as const,
-					key: rawKey,
-					original: raw,
-					epoch: epoch(target),
-					phase: "baseline" as const,
-				};
-				if (!rawRecord) await deps.write(baseline);
-				if (raw !== "Y" && !(await deps.writeRaw(target, "Y")))
-					return { confirmed: false, value: "blocked" as PreparationOutcome };
-				if (baseline.phase !== "verified")
-					await deps.write({ ...baseline, phase: "verified" });
-			}
+			if (quirk.rawIpBeforeCall && !(await prepareRawIp(target, deps)))
+				return { confirmed: false, value: "blocked" as PreparationOutcome };
 			if (!(await current()) || !(await deps.present(target)))
 				return { confirmed: true, value: "pending" as PreparationOutcome };
 			return { confirmed: true, value: "ready" as PreparationOutcome };
@@ -531,6 +551,84 @@ export async function prepareCellularActivation(
 			epsAsIs,
 		});
 	return result.value;
+}
+/**
+ * What an earlier preparation left in this unit, for this SIM and profile, or
+ * undefined when something still has to be read back or written.
+ */
+async function preparedEarlier(
+	uuid: string,
+	target: CellularControlTarget,
+	policy: CarrierPolicy | undefined,
+	deps: CellularPreparationDeps,
+): Promise<{ readonly epsAsIs: boolean } | undefined> {
+	const selected = await automatic(uuid, target, deps);
+	if (selected?.values[4] !== "no" || lostItsRow(selected, policy))
+		return undefined;
+	const profile = await deps.read(profileKey(selected.identity));
+	if (
+		profile?.kind !== "profile" ||
+		(await needsGenericLookup(selected, profile, policy, deps))
+	)
+		return undefined;
+	if (!resolveTransportQuirk(target.identity)?.qmapReadback)
+		return { epsAsIs: false };
+	const unit = await deps.read(preparationKey("qmap", target.equipment));
+	if (
+		unit?.kind !== "qmap" ||
+		(unit.phase !== "verified" && unit.phase !== "blocked")
+	)
+		return undefined;
+	if (!policy) return { epsAsIs: false };
+	if (
+		decideInitialEps(
+			target.initialEps,
+			{ apn: policy.apn, family: policy.requestFamily },
+			true,
+			true,
+		) === "aligned"
+	)
+		return { epsAsIs: false };
+	const eps = await deps.read(
+		preparationKey("eps", target.equipment, target.simId),
+	);
+	return eps?.kind === "eps" && eps.phase === "blocked"
+		? { epsAsIs: true }
+		: undefined;
+}
+/**
+ * Preparation while a stream runs, for a modem without a connection: it came
+ * back over USB, or was found only after the Start. NetworkManager is disarmed
+ * for its profile and the grant ended with the last USB generation, so without
+ * a new one nobody dials it until the stream ends. The unit keeps its settings
+ * across a USB return: one that completed preparation is dialled with them.
+ * Nothing is sent to the module and nothing reset; anything still to be read
+ * back or written waits for the end of the stream.
+ */
+async function grantEarlierPreparation(
+	uuid: string,
+	target: CellularControlTarget,
+	policy: CarrierPolicy | undefined,
+	current: () => Promise<boolean>,
+	deps: CellularPreparationDeps = defaultCellularPreparationDeps,
+): Promise<void> {
+	const quirk = resolveTransportQuirk(target.identity);
+	if (quirk?.owner !== "network-manager") return;
+	const earlier = await preparedEarlier(uuid, target, policy, deps);
+	if (!earlier) return;
+	if (quirk.rawIpBeforeCall && (await deps.raw(target)) !== "Y") {
+		const written = await deps.background(target.key, () =>
+			prepareRawIp(target, deps),
+		);
+		if (!written.ok || !written.value) return;
+	}
+	if (!(await current()) || !(await deps.present(target))) return;
+	ready.set(uuid, {
+		target,
+		identity: { uuid, deviceId: target.deviceId, simId: target.simId },
+		policy: policy?.key ?? "unknown",
+		epsAsIs: earlier.epsAsIs,
+	});
 }
 export async function automaticActivationReady(uuid: string): Promise<boolean> {
 	const grant = ready.get(uuid);
@@ -594,12 +692,12 @@ export async function runCellularPreparation(
 	streaming: () => boolean = () => getStreamLifecycleState() !== "idle",
 	skip: readonly number[] = [],
 ): Promise<void> {
-	// Preparation can reset a module. Existing profiles may already carry a
-	// stream, so it waits until no stream runs; a new stream is not delayed.
-	if (streaming()) return;
 	for (const id of getModemIds()) {
-		if (streaming()) return;
 		if (skip.includes(id)) continue;
+		// Preparation can reset a module. A connected one may carry the stream, so
+		// it waits until no stream runs; a new stream is not delayed.
+		const live = streaming();
+		if (live && getModem(id)?.status?.connection === "connected") continue;
 		const config = getModem(id)?.config,
 			key = modemStableKeyForId(id);
 		if (!config?.conn || !config.autoconfig || !key) continue;
@@ -610,7 +708,10 @@ export async function runCellularPreparation(
 			if (selection.state === "not-qualified") continue;
 			const policy =
 				selection.state === "recognized" ? selection.policy : undefined;
-			await prepareCellularActivation(config.conn, target, policy, async () => {
+			const prepare = live
+				? grantEarlierPreparation
+				: prepareCellularActivation;
+			await prepare(config.conn, target, policy, async () => {
 				if (getModem(id)?.config !== config || modemStableKeyForId(id) !== key)
 					return false;
 				const fresh = await readCellularControlTarget(id, key);
