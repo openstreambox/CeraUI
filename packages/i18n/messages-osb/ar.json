@@ -394,6 +394,8 @@
 	"settings.index.autoReconnectError": "تعذّر حفظ إعداد إعادة الاتصال. حاول مرة أخرى.",
 	"settings.index.remoteAccess": "الوصول عن بُعد",
 	"settings.index.remoteAccessDesc": "الوصول إلى هذا الجهاز من أي مكان عبر Tailscale",
+	"settings.addons.emptyTitle": "لا توجد إضافات متاحة",
+	"settings.addons.emptyBody": "الإصدار المثبّت لا يتضمن أي إضافات.",
 	"settings.updates.checkFailed.dpkg_interrupted": "لم يكتمل تثبيت سابق للحزم، لذا لا يمكن للجهاز التحقق من التحديثات. أعد تشغيل الجهاز، ثم تحقق مرة أخرى.",
 	"settings.updates.packages.systemFirst": "ثبّت تحديث النظام أولاً. فهو يتضمن حزمه الخاصة، وأي حزم أحدث تُعرض بعده.",
 	"settings.updates.refusal.osRecoveryUnproven": "توقف تحديث للنظام، ولا يستطيع الجهاز بعد إثبات ما تركه على نسخة النظام الأخرى، لذلك تبقى تحديثات النظام متوقفة مؤقتًا. يمكنك مواصلة البث. تحقق مرة أخرى لاحقًا. إذا استمرت هذه الرسالة، فتواصل مع الدعم وأرفق سجل النظام.",

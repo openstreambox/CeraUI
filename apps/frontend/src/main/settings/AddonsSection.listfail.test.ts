@@ -4,6 +4,7 @@
  * (round-3 review C, minor): it renders "could not be read" with a retry,
  * never "No add-ons available".
  */
+import { setLocale } from "@ceraui/i18n/svelte";
 import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
@@ -42,6 +43,7 @@ beforeAll(() => {
 });
 
 afterEach(() => {
+	setLocale("en");
 	destroyAsyncOperations();
 	vi.clearAllMocks();
 	document.body.innerHTML = "";
@@ -78,5 +80,29 @@ describe("AddonsSection: a failed list read", () => {
 			expect(screen.queryByTestId("addons-empty")).not.toBeNull(),
 		);
 		expect(screen.queryByTestId("addons-list-failed")).toBeNull();
+	});
+});
+
+describe("AddonsSection: a version without add-ons", () => {
+	it("says so in the language of the page", async () => {
+		setLocale("de");
+		rpcMocks.list.mockResolvedValueOnce({ addons: [] });
+		rpcMocks.getMockHardware.mockResolvedValue({
+			hardware: null,
+			effectiveHardware: "n100",
+			availableHardware: ["n100"],
+		});
+
+		render(AddonsSection, { props: { open: true } });
+
+		const empty = await screen.findByTestId("addons-empty");
+		expect(empty.textContent).toContain("Keine Erweiterungen verfügbar");
+		expect(empty.textContent).toContain(
+			"Die installierte Version enthält keine.",
+		);
+		expect(document.body.textContent).toContain(
+			"Optionale Gerätefunktionen installieren und verwalten",
+		);
+		expect(document.body.textContent).not.toMatch(/add-on|optional device/i);
 	});
 });

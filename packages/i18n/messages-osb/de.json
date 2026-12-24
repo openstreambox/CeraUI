@@ -394,6 +394,8 @@
 	"settings.index.autoReconnectError": "Die Einstellung zum Neuverbinden konnte nicht gespeichert werden. Bitte versuche es erneut.",
 	"settings.index.remoteAccess": "Fernzugriff",
 	"settings.index.remoteAccessDesc": "Dieses Gerät über Tailscale von überall erreichen",
+	"settings.addons.emptyTitle": "Keine Erweiterungen verfügbar",
+	"settings.addons.emptyBody": "Die installierte Version enthält keine.",
 	"settings.updates.checkFailed.dpkg_interrupted": "Eine frühere Paketinstallation wurde nicht abgeschlossen, daher kann das Gerät nicht nach Updates suchen. Starte das Gerät neu und prüfe dann erneut.",
 	"settings.updates.packages.systemFirst": "Installiere zuerst das Systemupdate. Es bringt eigene Pakete mit; Neueres wird danach angeboten.",
 	"settings.updates.refusal.osRecoveryUnproven": "Ein Systemupdate wurde unterbrochen, und das Gerät kann noch nicht nachweisen, was es auf der anderen Systemkopie hinterlassen hat, daher bleiben Systemupdates pausiert. Du kannst weiter streamen. Prüfe später erneut. Wenn diese Meldung bleibt, wende dich an den Support und füge das Systemprotokoll bei.",
