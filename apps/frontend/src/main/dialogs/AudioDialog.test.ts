@@ -26,7 +26,10 @@ import { fromStore, writable } from "svelte/store";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { audioCodecAllowedForTransport } from "$lib/components/streaming/ValidationAdapter";
-import { noteStreamSessionBoundary } from "$lib/rpc/session-epoch.svelte";
+import {
+	noteLinkState,
+	noteStreamSessionBoundary,
+} from "$lib/rpc/session-epoch.svelte";
 import { sendSessionTransition } from "$lib/streaming/compositionWrites.svelte";
 
 // Mutable snapshot the mocked subscriptions read from — each test seeds it.
@@ -442,6 +445,69 @@ describe("Audio Settings while live", () => {
 			expect(setConfig).not.toHaveBeenCalled();
 		},
 	);
+
+	/** What Live hands this dialog across a drop: its own readiness goes with the link. */
+	const dropLink = async ({
+		rerender,
+	}: ReturnType<typeof openLive>["view"]) => {
+		noteLinkState("connected");
+		noteLinkState("disconnected");
+		await rerender({ liveReady: false });
+	};
+	const restoreLink = async ({
+		rerender,
+	}: ReturnType<typeof openLive>["view"]) => {
+		noteLinkState("connected");
+		await rerender({ liveReady: true });
+	};
+
+	it("locks the live delay while the connection is gone and offers it again, with the edit, once it is back", async () => {
+		reloadAudioDelay.mockResolvedValue({
+			success: true,
+			delay_ms: 150,
+			applied_and_saved: true,
+		});
+		const { slider, save, view } = openLive();
+		await fireEvent.input(slider, { target: { value: "150" } });
+
+		await dropLink(view);
+		expect(delaySlider().disabled).toBe(true);
+		expect(save.disabled).toBe(true);
+
+		await restoreLink(view);
+		expect(delaySlider().disabled).toBe(false);
+		expect(delaySlider().value).toBe("150");
+		await fireEvent.click(
+			screen.getByRole("button", { name: "Apply and save" }),
+		);
+		await waitFor(() =>
+			expect(screen.getByRole("status").textContent).toBe(
+				"Audio delay applied and saved.",
+			),
+		);
+		expect(reloadAudioDelay).toHaveBeenCalledOnce();
+	});
+
+	it("says that the result is open when the connection drops during a live Apply", async () => {
+		const reply = Promise.withResolvers<ReloadAudioDelayOutput>();
+		reloadAudioDelay.mockReturnValue(reply.promise);
+		const { slider, save, view } = openLive();
+		await fireEvent.input(slider, { target: { value: "150" } });
+		await fireEvent.click(save);
+
+		await dropLink(view);
+		reply.reject(new Error("Connection reset"));
+		expect((await screen.findByRole("alert")).textContent).toBe(
+			"Could not confirm the result. Check the saved delay after reconnecting.",
+		);
+
+		// The device had saved it: its next config says so, and the slider works.
+		await restoreLink(view);
+		deviceConfig.update((config) => config && { ...config, delay: 150 });
+		await waitFor(() => expect(delaySlider().value).toBe("150"));
+		expect(delaySlider().disabled).toBe(false);
+		expect(reloadAudioDelay).toHaveBeenCalledOnce();
+	});
 
 	it("shows a later saved delay instead of the last Apply receipt", async () => {
 		reloadAudioDelay.mockResolvedValue({
