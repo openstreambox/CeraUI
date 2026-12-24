@@ -71,7 +71,11 @@ generation, awaits bounded cleanup, and classifies the attempt as a retriable
 connect-phase `start_timeout` so a hung engine call cannot hold the lifecycle slot.
 The prior launch must settle after cleanup before backoff is armed; if it does not
 settle within the cleanup bound, `start_cleanup_timeout` is terminal and no later
-attempt is launched.
+attempt is launched. The retry bound and the reconnect window
+(`stream-reconnect-wiring.ts`) run on `performance.now()`, never on `Date.now()`: a
+device without a battery clock boots with an old time, and the first synchronization
+sets it forward by days within seconds of the first link, while the Start at boot is
+running (`tests/stream-start-clock-step.test.ts`).
 Cerastream stop is the deliberate exception to the backend IPC queue: it opens a
 fresh control connection and dispatches `stop` there before closing the session
 client. The engine serves only one request at a time per connection, so reusing the
@@ -93,8 +97,13 @@ state. User copy is keyed across all 10 locales, and terminal copy points at the
 in-app log viewer (Settings → System Logs) — never at `journalctl`, a systemd unit
 name, or any other shell command, and never at the engine's raw diagnostic string;
 that detail rides the structured record into the log the dialog downloads.
-Autostart's no-link loop is capped at five checks; permanent
-configuration/engine failures stop immediately with a visible reason.
+Autostart's own no-link loop is capped at five checks, about four seconds. With
+automatic reconnect on (the default) the reconnect window takes over then, and
+also after a Start at boot that failed for a cause that is not on the box
+(`isLocalStartFailure`): the page says that the stream starts and is tried
+again, and only the end of the window is a failure. With automatic reconnect
+off, and for permanent configuration/engine failures, it stops immediately with
+a visible reason.
 
 **A bounded pre-engine gate DEFERS the per-attempt deadline — it never loses to it.**
 The 10 s launch cap bounds engine work, but the audio-source probe

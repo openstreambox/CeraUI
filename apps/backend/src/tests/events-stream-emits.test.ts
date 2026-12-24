@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { getConfig } from "../modules/config.ts";
 import * as events from "../modules/events/emit.ts";
 import * as armed from "../modules/streaming/armed-stream-marker.ts";
 import {
@@ -535,6 +536,9 @@ test.each(["links", "config"] as const)(
 		const validate = spyOn(streaming, "validateConfig").mockRejectedValue(
 			new Error("secret URL"),
 		);
+		// With automatic reconnect on, a missing link is waited for instead
+		// (autostart-late-link.test.ts); a refused configuration never is.
+		if (scenario === "links") getConfig().auto_reconnect = false;
 		try {
 			await autoStartStream(AUTOSTART_MAX_LINK_ATTEMPTS);
 			expect(emit.mock.calls).toEqual([
@@ -573,6 +577,7 @@ test.each(["links", "config"] as const)(
 			});
 		} finally {
 			notificationRemove("stream_autostart_failed");
+			delete getConfig().auto_reconnect;
 			live.mockRestore();
 			links.mockRestore();
 			validate.mockRestore();
@@ -665,6 +670,9 @@ test("autostart whose start failed records the failure's class and leaves the no
 		spyOn(streaming, "validateConfig").mockResolvedValue({} as never),
 		spyOn(orchestrator, "startStreamSession").mockResolvedValue(failed),
 	];
+	// With automatic reconnect on, this Start is tried again first
+	// (autostart-late-link.test.ts).
+	getConfig().auto_reconnect = false;
 	try {
 		await autoStartStream(1, () => true);
 		// The session is asked to keep its own start notice to itself.
@@ -690,6 +698,7 @@ test("autostart whose start failed records the failure's class and leaves the no
 		});
 	} finally {
 		notificationRemove("stream_autostart_failed");
+		delete getConfig().auto_reconnect;
 		for (const spy of spies) spy.mockRestore();
 	}
 });
@@ -732,6 +741,8 @@ test("autostart whose start failed records it and leaves no notice when a stream
 		live = true;
 		return undefined;
 	});
+	// The window reads the running stream too, and does not open.
+	reconnectWiring.resetStreamReconnectForTest();
 	try {
 		await autoStartStream(1, () => true);
 		expect(check).toHaveBeenCalledTimes(1);
@@ -745,6 +756,7 @@ test("autostart whose start failed records it and leaves no notice when a stream
 		check.mockRestore();
 		storedAhead.mockRestore();
 		for (const spy of spies) spy.mockRestore();
+		reconnectWiring.resetStreamReconnectForTest();
 	}
 });
 
@@ -967,6 +979,7 @@ test("a later ending of a Start at boot replaces the notice of an earlier one, a
 		getPersistentNotifications(true)
 			.show.filter(({ name }) => name === "stream_autostart_failed")
 			.map(({ key, is_dismissable }) => ({ key, is_dismissable }));
+	getConfig().auto_reconnect = false;
 	try {
 		await autoStartStream(1, () => true);
 		expect(standing()).toEqual([
@@ -996,6 +1009,7 @@ test("a later ending of a Start at boot replaces the notice of an earlier one, a
 		expect(standing()).toEqual([]);
 	} finally {
 		notificationRemove("stream_autostart_failed");
+		delete getConfig().auto_reconnect;
 		for (const spy of spies) spy.mockRestore();
 	}
 });

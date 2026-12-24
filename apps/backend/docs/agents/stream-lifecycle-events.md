@@ -49,7 +49,10 @@ a launch refused as busy by a stream another Start runs or is starting.
 Autostart records `stream_autostart_failed` at every ending without a stream,
 with the reason: exhausted link checks (`network_links_unavailable`), invalid
 configuration (`start_invalid`), a refusal as busy (`session_busy`) and a start
-that failed (the failure's class). When the gateway confirms an empty network
+that failed (the failure's class). With automatic reconnect on, missing links
+and a failure whose cause is not on the box are no ending yet: the reconnect
+window takes them over (`afterBootStartFailed` in `stream-reconnect.ts`) and
+retries for its two minutes. When the gateway confirms an empty network
 input and automatic reconnect is disabled at the end of the read, the boot
 ending is `network_input_empty`. The notice names the input and asks the
 operator to start the camera or encoder and press Start Stream. A failed start
@@ -88,7 +91,8 @@ engine, stopping, or held by a failed stop. Nothing is recorded when a stream
 runs or is starting (a read adopted one, the stream restoration launched its
 own, a running one is being changed), when an operator Stop came first, or
 while the reconnect window waits for the network input after a failed start
-(`start-without-input.ts`). That wait takes no start notice back: the Start at
+(`start-without-input.ts`), for a link, or for the receiver. That wait takes no
+start notice back: the Start at
 boot raised none, and a Start from the page had its own held. When the window
 the Start at boot opened runs out without a stream, that is this Start's
 ending and is told once, like the others (`tellAutostartWaitEnded`): the
@@ -109,7 +113,7 @@ ran is never the Start at boot's, also when that Start joins it: the page says
 `tests/autostart-boot-restoration.test.ts`, `tests/events-stream-emits.test.ts`,
 `tests/events-emit.test.ts`, `tests/start-without-input.test.ts`,
 `tests/stream-reconnect-first-start.test.ts`,
-`tests/autostart-camera-wait-stop.test.ts`.
+`tests/autostart-camera-wait-stop.test.ts`, `tests/autostart-late-link.test.ts`.
 
 The engine indicator records loss and recovery edges while streaming. The
 reconnect loop records idle boot unavailability once and recovery when its heal

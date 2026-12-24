@@ -133,10 +133,17 @@ const NO_SUPPRESSION: SuppressionContext = {
 // the gate's own timeout always resolves first instead of tying with it.
 const GATE_DEFERRAL_SLACK_MS = 500;
 
+/**
+ * What a Start's budget is measured with when the caller hands over no clock.
+ * Not the wall clock: the device boots with an old time, and the first
+ * synchronization sets it forward by days while the Start at boot is running.
+ */
+const elapsedClock = (): number => performance.now();
+
 function remainingLaunchTime(deps: StartRetryRunDeps): number {
 	return deps.launchDeadlineAt === undefined
 		? Infinity
-		: deps.launchDeadlineAt - (deps.now ?? Date.now)();
+		: deps.launchDeadlineAt - (deps.now ?? elapsedClock)();
 }
 
 type LaunchOutcome =
@@ -287,7 +294,7 @@ export async function runStartWithRetry(
 	deps: StartRetryRunDeps,
 ): Promise<StartRetryRunResult> {
 	let policy = deps.retryPolicy ?? DEFAULT_START_RETRY_POLICY;
-	const now = deps.now ?? Date.now;
+	const now = deps.now ?? elapsedClock;
 	const startedAt = now();
 	let attempts = 0;
 

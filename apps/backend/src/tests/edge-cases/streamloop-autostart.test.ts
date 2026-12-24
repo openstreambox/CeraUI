@@ -108,6 +108,9 @@ describe("autostart: no links available yet (transient boot state)", () => {
 		const restoreLinks = withNoLinks();
 		const timers = captureTimers();
 		const observed: Scheduled[] = [];
+		// Its last check is the end only with automatic reconnect switched off;
+		// otherwise the reconnect window waits for a link, with its own bounds.
+		getConfig().auto_reconnect = false;
 		try {
 			expect(getIsStreaming()).toBe(false);
 			expect(genSrtlaIpList().length).toBe(0);
@@ -119,6 +122,7 @@ describe("autostart: no links available yet (transient boot state)", () => {
 				await scheduled.fn();
 			}
 		} finally {
+			delete getConfig().auto_reconnect;
 			timers.restore();
 			restoreLinks();
 		}

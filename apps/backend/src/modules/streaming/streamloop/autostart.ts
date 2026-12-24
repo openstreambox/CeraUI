@@ -41,6 +41,7 @@ import { captureOperatorStopIntent } from "../operator-stop-intent.ts";
 import { awaitRecoveryBarrier } from "../recovery-barrier.ts";
 import { genSrtlaIpList, resolveSrtla } from "../srtla.ts";
 import { acceptStartAudio } from "../start-audio.ts";
+import { isLocalStartFailure } from "../start-failure-cause.ts";
 import {
 	classifyStartFailure,
 	StreamStartFailure,
@@ -54,6 +55,7 @@ import { assertStreamLaunchOwnership } from "../stream-launch-ownership.ts";
 import type { NetworkInputKind } from "../stream-reconnect.ts";
 import {
 	type BootInputCheck,
+	reconnectAfterBootStartFailure,
 	reconnectAfterStartWithoutInput,
 } from "../stream-reconnect-wiring.ts";
 import { streamRestorationInFlight } from "../stream-restoration-flight.ts";
@@ -297,6 +299,15 @@ export async function autoStartStream(
 			);
 			return;
 		}
+		// A modem gets its address long after this backend is up, so a box with
+		// modems only has no link yet at the last check. The reconnect window
+		// waits for the link and starts the stream then.
+		if (await reconnectAfterBootStartFailure(current)) {
+			logger.info("autostart waits for a network link");
+			return;
+		}
+		// An operator Stop while the window was asked ended the Start at boot.
+		if (!current()) return;
 		logger.error("autostart failed", {
 			class: "network_links_unavailable",
 			attempt: linkAttempt,
@@ -424,6 +435,19 @@ export async function autoStartStream(
 			)) !== undefined
 		)
 			return;
+		// A link can have an address before anything is behind it (a modem in
+		// router mode, a travel router), and a receiver can come up after the
+		// box: the window tries again. A cause on the box is told now.
+		if (
+			!isLocalStartFailure(result.failure) &&
+			(await reconnectAfterBootStartFailure(current))
+		) {
+			logger.info("autostart keeps trying", {
+				attemptId: result.attemptId,
+				class: result.failure.class,
+			});
+			return;
+		}
 		logger.error("autostart failed", {
 			attemptId: result.attemptId,
 			phase: result.failure.phase,

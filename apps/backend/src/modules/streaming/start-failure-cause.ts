@@ -35,7 +35,7 @@ const NO_LINK = "no_available_network_connections";
 
 /**
  * Whether a failed Start's cause is on the box. One rule for every stream the
- * box starts again itself: restoration, a connection restart, a profile push.
+ * box starts itself: at boot, restoration, a connection restart, a profile push.
  */
 export function isLocalStartFailure(failure: {
 	readonly class?: StartFailureClass | undefined;

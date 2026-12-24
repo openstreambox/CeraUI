@@ -1,5 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import type { EventCode } from "@ceraui/rpc/events";
+import { getConfig } from "../modules/config.ts";
 import { LocalStopCleanupFailed } from "../modules/streaming/authority-stop.ts";
 import * as engine from "../modules/streaming/engine-reconnect.ts";
 import * as sources from "../modules/streaming/sources.ts";
@@ -305,9 +306,15 @@ async function runScenario(spec: (typeof cases)[number], throwing: boolean) {
 				const invalid = spyOn(streaming, "validateConfig").mockRejectedValue(
 					new Error("invalid config"),
 				);
+				// Both end without a stream; with automatic reconnect on, a missing
+				// link is waited for instead (autostart-late-link.test.ts).
+				getConfig().auto_reconnect = false;
 				h.restores.push(
 					() => links.mockRestore(),
 					() => invalid.mockRestore(),
+					() => {
+						delete getConfig().auto_reconnect;
+					},
 				);
 				await observe(() => autoStartStream(AUTOSTART_MAX_LINK_ATTEMPTS));
 				await observe(() => h.start());

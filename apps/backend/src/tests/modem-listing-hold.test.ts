@@ -1361,8 +1361,10 @@ describe("a modem's link waits for the modem list when it could be one that is s
 		expect(bonded()).toEqual([]);
 		const failed = spyOn(events, "emitEvent").mockImplementation(() => {});
 		const live = spyOn(streaming, "getIsStreaming").mockReturnValue(false);
-		// Whatever the list says after the wait, this Start ends at its last check.
+		// Whatever the list says after the wait, this Start ends at its last check:
+		// with automatic reconnect switched off nothing waits for a link after it.
 		const links = spyOn(srtla, "genSrtlaIpList").mockReturnValue([]);
+		getConfig().auto_reconnect = false;
 		try {
 			const started = autoStartStream(AUTOSTART_MAX_LINK_ATTEMPTS);
 			await tick();
@@ -1379,6 +1381,7 @@ describe("a modem's link waits for the modem list when it could be one that is s
 				["stream_autostart_failed", { reason: "network_links_unavailable" }],
 			]);
 		} finally {
+			delete getConfig().auto_reconnect;
 			failed.mockRestore();
 			live.mockRestore();
 			links.mockRestore();
@@ -1522,6 +1525,8 @@ describe("a modem's link waits for the modem list when it could be one that is s
 				);
 			try {
 				await boot([], false);
+				// With automatic reconnect on, it goes on waiting after its last check.
+				getConfig().auto_reconnect = false;
 				await replug(UPPER);
 				await atBoot(starts, async () => {
 					// Its later checks run by themselves, each from its own timer.
@@ -1548,6 +1553,7 @@ describe("a modem's link waits for the modem list when it could be one that is s
 				]);
 				expect(starts).toEqual([]);
 			} finally {
+				delete getConfig().auto_reconnect;
 				failed.mockRestore();
 				for (const spy of quiet) spy.mockRestore();
 			}

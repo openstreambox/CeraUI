@@ -146,7 +146,9 @@ async function build(): Promise<StreamReconnect> {
 	linkSourcesFor = (receiver) =>
 		receiver === undefined ? genSrtlaIpList() : receiverLinkSources(receiver);
 	return createStreamReconnect({
-		now: Date.now,
+		// Not the wall clock: the link this window waits for also brings the
+		// first time synchronization, which would end the window by days.
+		now: () => performance.now(),
 		schedule: (run, ms) => {
 			const timer = setTimeout(run, ms);
 			return () => clearTimeout(timer);
@@ -398,6 +400,19 @@ export async function reconnectAfterStartWithoutInput(
 	} finally {
 		removeStopListener();
 	}
+}
+
+/**
+ * The Start at boot found no link, or its receiver did not answer: the window
+ * retries it. `current` is that Start's fence, asked in the same turn the
+ * window opens, so no operator Stop falls between the two. False when nothing
+ * retries and the failure is told.
+ */
+export async function reconnectAfterBootStartFailure(
+	current: () => boolean,
+): Promise<boolean> {
+	const reconnect = await streamReconnect();
+	return current() && reconnect.afterBootStartFailed();
 }
 
 /** The reconnect settings were saved: an end state may say something else now. */
