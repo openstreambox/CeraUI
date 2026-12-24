@@ -329,7 +329,7 @@
 	"notifications.modemHeldOutUnknown": "Eine Einstellungsänderung an einem Modem wartet auf Wiederherstellung. Von der Bündelauswahl ausgeschlossene Verbindungen: {links}. Schließen Sie das ursprüngliche Modem wieder am ursprünglichen USB-Anschluss an, falls es verfügbar ist. Wenden Sie sich an den Support, wenn die Wiederherstellung weiter aussteht.",
 	"notifications.audioSourceSilent": "Von deiner Audioquelle kommt kein Ton. Dein Bild wird weiter gestreamt, und der Ton kehrt von selbst zurück, sobald die Quelle wieder da ist.",
 	"notifications.streamHealthReceiverUnreachable": "Dein Stream erreicht den Relay-Server oder Empfänger nicht.",
-	"notifications.noInternetConnection": "Das Gerät hat gerade kein Internet. Es sucht weiter nach einer Verbindung.",
+	"notifications.noInternetConnection": "Das Gerät findet gerade keine Internetverbindung. Es sucht weiter.",
 	"notifications.noInternetDefault": "Die Hauptverbindung des Geräts hat kein Internet. Alle Verbindungen werden neu geprüft.",
 	"notifications.hdmiNoSignal": "Kein HDMI-Signal. Prüfe, ob die Kamera eingeschaltet ist und das Kabel steckt.",
 	"notifications.receiverConnectionLost": "Die Verbindung zum Empfänger ist abgerissen.",

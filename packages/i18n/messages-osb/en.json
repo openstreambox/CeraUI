@@ -332,7 +332,7 @@
 	"notifications.modemHeldOutUnknown": "A modem setting change is pending recovery. Links held from bond selection: {links}. Reconnect the original modem to its original USB port if available. Contact support if recovery is still pending.",
 	"notifications.audioSourceSilent": "No sound is coming from your audio source. Your picture keeps streaming, and the sound returns by itself when the source is back.",
 	"notifications.streamHealthReceiverUnreachable": "Your stream isn't reaching the relay server or receiver.",
-	"notifications.noInternetConnection": "The device has no internet right now. It keeps looking for a connection.",
+	"notifications.noInternetConnection": "The device can't find an internet connection right now. It keeps looking.",
 	"notifications.noInternetDefault": "The device's main connection has no internet. It is checking all connections again.",
 	"notifications.hdmiNoSignal": "No HDMI signal. Check that the camera is switched on and the cable is plugged in.",
 	"notifications.receiverConnectionLost": "The connection to the receiver was lost.",

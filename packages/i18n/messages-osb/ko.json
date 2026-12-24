@@ -329,7 +329,7 @@
 	"notifications.modemHeldOutUnknown": "모뎀의 설정 변경에 대한 복구가 필요합니다. 본드 선택에서 보류 중인 링크: {links}. 기존 모뎀을 사용할 수 있으면 원래 USB 포트에 다시 연결하세요. 복구가 계속 대기 중이면 지원팀에 문의하세요.",
 	"notifications.audioSourceSilent": "오디오 소스에서 소리가 들어오지 않습니다. 영상은 계속 방송되며, 소스가 돌아오면 소리도 자동으로 돌아옵니다.",
 	"notifications.streamHealthReceiverUnreachable": "스트림이 릴레이 서버나 수신기에 도달하지 않습니다.",
-	"notifications.noInternetConnection": "기기가 현재 인터넷에 연결되어 있지 않습니다. 계속 연결을 찾고 있습니다.",
+	"notifications.noInternetConnection": "기기가 현재 인터넷 연결을 찾지 못하고 있습니다. 계속 찾고 있습니다.",
 	"notifications.noInternetDefault": "기기의 기본 연결에 인터넷이 없습니다. 모든 연결을 다시 확인하고 있습니다.",
 	"notifications.hdmiNoSignal": "HDMI 신호가 없습니다. 카메라가 켜져 있고 케이블이 연결되어 있는지 확인하세요.",
 	"notifications.receiverConnectionLost": "수신기와의 연결이 끊어졌습니다.",

@@ -329,7 +329,7 @@
 	"notifications.modemHeldOutUnknown": "एक मॉडेम की सेटिंग में किए गए बदलाव की रिकवरी बाकी है। बॉन्ड चयन से रोके गए लिंक: {links}। मूल मॉडेम उपलब्ध हो तो उसे उसके मूल USB पोर्ट से फिर जोड़ें। रिकवरी लंबित रहे तो सहायता से संपर्क करें।",
 	"notifications.audioSourceSilent": "आपके ऑडियो स्रोत से आवाज़ नहीं आ रही है। आपकी तस्वीर स्ट्रीम होती रहेगी, और स्रोत के लौटते ही आवाज़ अपने आप वापस आ जाएगी।",
 	"notifications.streamHealthReceiverUnreachable": "आपकी स्ट्रीम रिले सर्वर या रिसीवर तक नहीं पहुँच रही है।",
-	"notifications.noInternetConnection": "डिवाइस पर अभी इंटरनेट नहीं है। वह कनेक्शन ढूँढता रहता है।",
+	"notifications.noInternetConnection": "डिवाइस को अभी कोई इंटरनेट कनेक्शन नहीं मिल रहा है। खोज जारी है।",
 	"notifications.noInternetDefault": "डिवाइस के मुख्य कनेक्शन पर इंटरनेट नहीं है। सभी कनेक्शन फिर से जाँचे जा रहे हैं।",
 	"notifications.hdmiNoSignal": "HDMI सिग्नल नहीं है। देखें कि कैमरा चालू है और केबल लगी हुई है।",
 	"notifications.receiverConnectionLost": "रिसीवर से कनेक्शन टूट गया।",
