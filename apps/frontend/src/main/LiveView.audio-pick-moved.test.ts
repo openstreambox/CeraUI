@@ -143,6 +143,7 @@ describe("LiveView: a sound pick and the pick the box has saved", () => {
 		boxSaved("MINI");
 		expect(getByTestId("selected-audio").textContent).toBe("USB audio");
 
+		boxSaved("USB audio");
 		saved.resolve({ success: true });
 		await fireEvent.click(getByTestId("start-stream"));
 		await waitFor(() =>

@@ -23,9 +23,14 @@ import {
 	resetRememberedAudioIdentities,
 	updateAudioDevices,
 } from "../modules/streaming/audio.ts";
+import * as capabilities from "../modules/streaming/capabilities.ts";
 import * as sources from "../modules/streaming/sources.ts";
 import * as srtla from "../modules/streaming/srtla.ts";
-import { acceptStartAudio } from "../modules/streaming/start-audio.ts";
+import {
+	acceptStartAudio,
+	resolvePinnedLaunchAudio,
+	type StartAudio,
+} from "../modules/streaming/start-audio.ts";
 import * as orchestrator from "../modules/streaming/stream-session-orchestrator.ts";
 import * as streaming from "../modules/streaming/streaming.ts";
 import { autoStartStream } from "../modules/streaming/streamloop/autostart.ts";
@@ -84,10 +89,8 @@ async function soundFolder(cards: Cards): Promise<string> {
 	return sound;
 }
 
-/** Cards that came or went while the box runs. */
-async function plugged(cards: Cards) {
-	await updateAudioDevices(await soundFolder(cards));
-	await sources.refreshEngineDeviceCache({
+function engineAnswers(cards: Cards) {
+	return sources.refreshEngineDeviceCache({
 		fetchEngineDevices: async () => ({
 			devices: cards.map(([id, usb]) => ({
 				alsa_card_id: id,
@@ -102,6 +105,12 @@ async function plugged(cards: Cards) {
 			})),
 		}),
 	});
+}
+
+/** Cards that came or went while the box runs. */
+async function plugged(cards: Cards) {
+	await updateAudioDevices(await soundFolder(cards));
+	await engineAnswers(cards);
 	await broadcastAudioSources();
 }
 
@@ -129,6 +138,46 @@ function chosen(): string | undefined {
 	const { asrc } = acceptStartAudio().config;
 	return deriveAudioSources().find(({ id }) => id === asrc)?.label;
 }
+
+/** The sound the engine is sent for a Start pressed with this audio. */
+const launched = ({ config, audioEvidence }: StartAudio) =>
+	resolvePinnedLaunchAudio({ ...getConfig(), ...config }, audioEvidence, {
+		audioOff: false,
+		embedded: false,
+	});
+
+/** The audio the Start of a boot is frozen with, while `scan` is under way. */
+async function startedAtBoot(scan: Promise<void>): Promise<StartAudio[]> {
+	const started: StartAudio[] = [];
+	using _links = spyOn(srtla, "genSrtlaIpList").mockReturnValue(["192.0.2.1"]);
+	using _settings = spyOn(streaming, "validateConfig").mockImplementation(
+		async (_config, startAudio) => {
+			if (startAudio !== undefined) started.push(startAudio);
+			throw new Error("This test ends where the settings are checked");
+		},
+	);
+	using _session = spyOn(orchestrator, "startStreamSession").mockImplementation(
+		async (request) => {
+			await request.prepare?.("boot");
+			return { result: "cancelled", attemptId: "boot" };
+		},
+	);
+	await autoStartStream();
+	await scan;
+	return started;
+}
+
+const strip = (
+	id: string,
+	change: { mute?: boolean; delay_ms?: number } = {},
+) => ({
+	id,
+	tracks: [1],
+	gain_db: 0,
+	mute: false,
+	delay_ms: 0,
+	...change,
+});
 
 const before = { ...getConfig() };
 beforeEach(async () => {
@@ -201,25 +250,93 @@ test("a Start at boot waits for the scan that finds the receiver", async () => {
 	await boot(RECEIVER_FIRST);
 	await pick("USB audio");
 
-	const started: (string | undefined)[] = [];
-	using _links = spyOn(srtla, "genSrtlaIpList").mockReturnValue(["192.0.2.1"]);
-	using _settings = spyOn(streaming, "validateConfig").mockImplementation(
-		async ({ asrc }) => {
-			started.push(asrc);
-			throw new Error("This test ends where the settings are checked");
-		},
-	);
-	using _session = spyOn(orchestrator, "startStreamSession").mockImplementation(
-		async (request) => {
-			await request.prepare?.("boot");
-			return { result: "cancelled", attemptId: "boot" };
-		},
-	);
 	resetRememberedAudioIdentities();
-	const scan = updateAudioDevices(await soundFolder(STICK_FIRST));
-	await autoStartStream();
-	await scan;
-	expect(started).toEqual(["MINI"]);
+	const started = await startedAtBoot(
+		updateAudioDevices(await soundFolder(STICK_FIRST)),
+	);
+	expect(started.map(({ config }) => config.asrc)).toEqual(["MINI"]);
+});
+
+test("a Start at boot waits for the engine to name the receiver it opens", async () => {
+	await boot(RECEIVER_FIRST);
+	await pick("USB audio");
+
+	resetRememberedAudioIdentities();
+	const sound = await soundFolder(STICK_FIRST);
+	const asked = Promise.withResolvers<void>();
+	const answer = Promise.withResolvers<void>();
+	using _cards = spyOn(
+		alsaCardScan,
+		"resolveConfiguredAlsaCards",
+	).mockImplementation(() => alsaCardScan.scanAlsaCards(sound));
+	using _engine = spyOn(
+		sources,
+		"refreshEngineAudioDevices",
+	).mockImplementation(async () => {
+		asked.resolve();
+		await answer.promise;
+		await engineAnswers(STICK_FIRST);
+		return true;
+	});
+	const starting = startedAtBoot(updateAudioDevices());
+	await asked.promise;
+	// Time for a Start that does not wait for the answer.
+	await Bun.sleep(20);
+	answer.resolve();
+	expect((await starting).map(launched)).toMatchObject([
+		{ ok: true, asrc: "MINI" },
+	]);
+});
+
+test("a receiver that turns up while a Start runs is chosen when that Start has failed", async () => {
+	await boot(RECEIVER_FIRST);
+	await pick("USB audio");
+	const alone: Cards = [["usbaudio", STICK]];
+	await boot(alone);
+
+	const start = acceptStartAudio();
+	const attempt = Promise.withResolvers<void>();
+	const starting = start.whileInFlight(attempt.promise);
+	await plugged(STICK_FIRST);
+	// The page names what this Start opens.
+	expect(getConfig().asrc).toBe("USB audio");
+
+	attempt.reject(new Error("No link"));
+	await expect(starting).rejects.toThrow("No link");
+	expect(chosen()).toBe("DJI MIC MINI");
+});
+
+test("the chosen receiver keeps its own strip in the mix under its new name", async () => {
+	using _mix = spyOn(capabilities, "getLastCapabilities").mockReturnValue({
+		audio_mix: {
+			max_inputs: 4,
+			max_tracks: 4,
+			gain_db_min: -60,
+			gain_db_max: 12,
+			delay_ms_max: 2000,
+		},
+	} as ReturnType<typeof capabilities.getLastCapabilities>);
+	await boot(RECEIVER_FIRST);
+	await pick("USB audio");
+	const own = { mute: true, delay_ms: 120 };
+	getConfig().audio_inputs = [strip("USB audio", own), strip("RODE")];
+
+	await boot(STICK_FIRST);
+	expect(launched(acceptStartAudio())).toMatchObject({
+		ok: true,
+		asrc: "MINI",
+		audio_inputs: [strip("MINI", own)],
+	});
+});
+
+test("a name that has a strip of its own is not given to a second one", async () => {
+	await boot(RECEIVER_FIRST);
+	await pick("USB audio");
+	const mix = [strip("USB audio", { mute: true }), strip("MINI")];
+	getConfig().audio_inputs = mix;
+
+	await boot(STICK_FIRST);
+	expect(getConfig()).toMatchObject({ asrc: "USB audio", audio_inputs: mix });
 });
 
 test("a receiver that got another name during a stream is chosen again after it", async () => {

@@ -273,7 +273,8 @@ export async function autoStartStream(
 	const restoration = streamRestorationInFlight();
 	if (restoration !== undefined) await afterStreamRestoration(restoration);
 	// The audio below is frozen from the saved choice. The first card scan is
-	// what gives that choice the name its USB device has since this boot.
+	// what gives that choice the name its USB device has since this boot, and
+	// without the engine's answer to it a present microphone counts as unproven.
 	for (;;) {
 		const cardScan = audioCardScanInFlight();
 		if (cardScan === undefined) break;

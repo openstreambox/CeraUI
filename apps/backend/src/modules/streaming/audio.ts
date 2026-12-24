@@ -80,6 +80,7 @@ import {
 	getObservedEngineAudioDevices,
 	refreshEngineAudioDevices,
 } from "./sources.ts";
+import { startAudioInFlight } from "./start-audio.ts";
 import { getStreamLifecycleState } from "./stream-lifecycle-status.ts";
 import { getIsStreaming } from "./streaming.ts";
 import { getStreamingProcesses } from "./streamloop/process-runner.ts";
@@ -720,11 +721,11 @@ function saveFollowedAudioChoice(): void {
  *
  * Only the one card of the chosen model counts, and only under a name that did
  * not have this model at the last idle look: a second receiver of the same model
- * that stays plugged in is not the chosen one coming back. Never while streaming,
- * because the engine keeps the card it opened.
+ * that stays plugged in is not the chosen one coming back. Never while a Start or
+ * a stream runs: the engine keeps the card that one was pressed with.
  */
 export function followMovedUsbChoice(): void {
-	if (getStreamingProcesses().length > 0) return;
+	if (startAudioInFlight() || getStreamingProcesses().length > 0) return;
 	const before = idleUsbModels;
 	idleUsbModels = scannedUsbModels;
 
@@ -747,8 +748,16 @@ export function followMovedUsbChoice(): void {
 	);
 	if (found === undefined || others.length > 0) return;
 	if (before.get(scannedAudioCards[found] ?? "") === model) return;
+	const mix = config.audio_inputs;
+	// Two strips cannot share a name, and nobody knows whose level the other is.
+	if (mix?.some(({ id }) => id === found)) return;
 
 	config.asrc = found;
+	// Its level, mute and delay in the mix belong to the device, not to the name.
+	if (mix !== undefined)
+		config.audio_inputs = mix.map((input) =>
+			input.id === asrc ? { ...input, id: found } : input,
+		);
 	saveFollowedAudioChoice();
 	broadcastConfig(config);
 	logger.info("audio: the chosen USB device has another card name now", {
@@ -1045,8 +1054,9 @@ async function scanAudioCards(
 let cardScanInFlight: Promise<void> | undefined;
 
 /**
- * The card scan under way: resolves once its cards (and the sound choice that
- * follows them) are in, and never rejects. `undefined` when none is running.
+ * The card scan under way: resolves once its cards, the sound choice that follows
+ * them and the engine's answer about them are in, and never rejects. `undefined`
+ * when none is running.
  */
 export function audioCardScanInFlight(): Promise<void> | undefined {
 	return cardScanInFlight;
@@ -1064,16 +1074,17 @@ export function audioCardScanInFlight(): Promise<void> | undefined {
  */
 export async function updateAudioDevices(dir?: string) {
 	const completeScan = beginAudioCardScan();
-	const scan = scanAudioCards(completeScan, dir);
+	const scan = (async () => {
+		if (!(await scanAudioCards(completeScan, dir))) return false;
+		if (dir === undefined) await refreshEngineAudioDevices();
+		return completeScan();
+	})();
 	const settle = () => {
 		if (cardScanInFlight === settled) cardScanInFlight = undefined;
 	};
 	const settled: Promise<void> = scan.then(settle, settle);
 	cardScanInFlight = settled;
 	if (!(await scan)) return;
-
-	if (dir === undefined) await refreshEngineAudioDevices();
-	if (!completeScan()) return;
 	logger.debug("audio devices:", audioDevices);
 
 	// Migrate BEFORE the lost verdict below: a card that only changed ALSA id is
