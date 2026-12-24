@@ -18,7 +18,7 @@ import Layout from '$main/Layout.svelte';
 import ErrorBoundary from '$main/layout/ErrorBoundary.svelte';
 
 // Boot gate: Layout mounts immediately (optimistic shell — auth + offline logic
-// run underneath) while BootShell overlays "Connecting to device…" until the
+// run underneath) while BootShell overlays "Connecting…" until the
 // device first speaks. Event-driven via getConnectionReady(); yields to the
 // browser-offline page when that takes over so it never masks a real outage.
 const showBootShell = $derived(!getConnectionReady() && !getShouldShowOfflinePage());
