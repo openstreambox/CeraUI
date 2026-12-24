@@ -488,6 +488,8 @@
 	"hud.active": "Ativo",
 	"hud.checking": "Verificando",
 	"hud.linksDown": "{down} de {total} links fora do ar",
+	"hud.encoderDown": "Codificador parado",
+	"hud.receiverNotReached": "Não chega ao receptor",
 	"carrying.active": "Ativo · tráfego de clientes por esta caixa",
 	"carrying.unknown": "Verificando · tráfego de clientes por esta caixa",
 	"carrying.idle": "Nenhum tráfego de clientes por esta caixa",

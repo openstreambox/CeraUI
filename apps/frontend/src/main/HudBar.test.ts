@@ -692,9 +692,7 @@ describe("HudBar strip — the health reason is visible at EVERY width", () => {
 		render(HudBar);
 
 		const reason = screen.getByTestId("stream-health-reason");
-		expect(reason.textContent?.trim()).toBe(
-			"Your stream isn't reaching the relay server or receiver.",
-		);
+		expect(reason.textContent?.trim()).toBe("Receiver not reached");
 		expect(reason.getAttribute("title")).toBe(reason.textContent?.trim());
 	});
 
@@ -704,7 +702,7 @@ describe("HudBar strip — the health reason is visible at EVERY width", () => {
 			component: "process",
 			detail: "Streaming process not running",
 			bond: { linkCount: 3, activeLinks: 3 },
-			text: "Encoder-Prozess läuft nicht. Der Stream ist ausgefallen.",
+			text: "Encoder läuft nicht",
 		},
 		{
 			component: "capture",
@@ -728,13 +726,25 @@ describe("HudBar strip — the health reason is visible at EVERY width", () => {
 			component: "links",
 			detail: "1 of 3 links down",
 			bond: { linkCount: 3, activeLinks: 2 },
-			text: "1 von 3 Verbindungen weg",
+			text: "1 von 3 Links weg",
 		},
 		{
 			component: "links",
 			detail: "All 3 links down — no data can be sent",
 			bond: { linkCount: 3, activeLinks: 0 },
+			text: "3 von 3 Links weg",
+		},
+		{
+			component: "links",
+			detail: "No bonded links configured",
+			bond: { linkCount: 0, activeLinks: 0 },
 			text: "Alle gebündelten Verbindungen ausgefallen",
+		},
+		{
+			component: "receiver",
+			detail: "Nothing is reaching the relay server or receiver",
+			bond: { linkCount: 3, activeLinks: 3 },
+			text: "Empfänger nicht erreicht",
 		},
 	])(
 		'says "$detail" in the language of the page, in the bar and in Details',

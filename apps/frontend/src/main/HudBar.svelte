@@ -205,22 +205,23 @@ const rollupLabel = $derived(
 // failing subsystem and a short detail (e.g. "1 of 3 links down"). Surfaced as a
 // secondary label so an operator sees WHY at a glance, not just the dot.
 const healthReason = $derived(!isOffline && rollup && rollup.state !== 'healthy' ? rollup.reason : undefined);
-// The backend's detail is English: say each cause we know in the page's language.
+// The backend's detail is English: say each cause we know in the page's language,
+// short enough for the strip: a sentence cut before its "not" says the opposite.
 const healthReasonText = $derived.by(() => {
 	if (!rollup || !healthReason) return undefined;
 	const { linkCount, activeLinks } = rollup.bond;
 	switch (healthReason.component) {
 		case 'process':
-			return m["hud.healthExplainDead"]();
+			return m["hud.encoderDown"]();
 		case 'camera':
 			return m["live.source.cameraAwayTitle"]();
 		case 'capture':
 		case 'frames':
 			return m["live.source.signalLostStreamingTitle"]();
 		case 'receiver':
-			return m["notifications.streamHealthReceiverUnreachable"]();
+			return m["hud.receiverNotReached"]();
 		case 'links':
-			return activeLinks === 0
+			return linkCount === 0
 				? m["live.source.linksDownStreamingTitle"]()
 				: m["hud.linksDown"]({ down: linkCount - activeLinks, total: linkCount });
 		default:

@@ -488,6 +488,8 @@
 	"hud.active": "活跃",
 	"hud.checking": "检查中",
 	"hud.linksDown": "{total} 条链路中有 {down} 条断开",
+	"hud.encoderDown": "编码器未运行",
+	"hud.receiverNotReached": "未到达接收端",
 	"carrying.active": "活跃 · 客户端流量通过此设备",
 	"carrying.unknown": "检查中 · 客户端流量通过此设备",
 	"carrying.idle": "没有客户端流量通过此设备",

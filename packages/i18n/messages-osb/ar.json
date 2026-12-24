@@ -488,6 +488,8 @@
 	"hud.active": "نشط",
 	"hud.checking": "جارٍ التحقق",
 	"hud.linksDown": "الروابط المعطّلة: {down} من {total}",
+	"hud.encoderDown": "المُرمِّز متوقف",
+	"hud.receiverNotReached": "لا يصل إلى المستقبِل",
 	"carrying.active": "نشط · حركة العملاء عبر هذا الجهاز",
 	"carrying.unknown": "جارٍ التحقق · حركة العملاء عبر هذا الجهاز",
 	"carrying.idle": "لا توجد حركة عملاء عبر هذا الجهاز",

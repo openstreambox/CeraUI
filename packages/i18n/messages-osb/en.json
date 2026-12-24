@@ -488,6 +488,8 @@
 	"hud.active": "Active",
 	"hud.checking": "Checking",
 	"hud.linksDown": "{down} of {total} links down",
+	"hud.encoderDown": "Encoder not running",
+	"hud.receiverNotReached": "Receiver not reached",
 	"carrying.active": "Active · client traffic through this box",
 	"carrying.unknown": "Checking · client traffic through this box",
 	"carrying.idle": "No client traffic through this box",

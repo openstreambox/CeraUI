@@ -488,6 +488,8 @@
 	"hud.active": "활성",
 	"hud.checking": "확인 중",
 	"hud.linksDown": "링크 {total}개 중 {down}개 끊김",
+	"hud.encoderDown": "인코더 중지됨",
+	"hud.receiverNotReached": "수신기에 도달하지 않음",
 	"carrying.active": "활성 · 이 박스를 통한 클라이언트 트래픽",
 	"carrying.unknown": "확인 중 · 이 박스를 통한 클라이언트 트래픽",
 	"carrying.idle": "이 박스를 통한 클라이언트 트래픽이 없습니다",
