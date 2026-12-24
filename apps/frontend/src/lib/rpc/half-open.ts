@@ -7,8 +7,8 @@
  * the connection layer (`client.ts`) needs:
  *
  *   1. {@link shouldForceCloseHalfOpen} — given the tracker, the current time,
- *      and the socket's `readyState`, decide whether to force-close the socket
- *      (which triggers `onclose` → the Task 5 infinite-retry reconnect path).
+ *      and the socket's `readyState`, decide whether to give the socket up
+ *      (`recycleSocket()` → the Task 5 infinite-retry reconnect path).
  *   2. {@link parseServerPing} — recognise a server→client `{ ping: { t } }`
  *      frame (Task 3/8 schema) and return its validated payload.
  *

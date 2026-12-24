@@ -223,6 +223,58 @@ describe("RPCClient reconnect-timer race", () => {
 		expect(rpcClient.getConnectionState()).toBe("error");
 	});
 
+	it("reconnects from a silent link without waiting for the browser's close event", async () => {
+		const { rpcClient } = await import("$lib/rpc/client");
+		const states: string[] = [];
+		rpcClient.onConnectionChange((state) => states.push(state));
+		rpcClient.connect();
+		const silent = FakeWebSocket.instances[0];
+		if (!silent) throw new Error("missing initial socket");
+		silent.open();
+		const lateClose = silent.onclose;
+		// The peer is gone: a browser keeps the socket in CLOSING until its own
+		// closing timeout, a minute in Chromium.
+		silent.close = () => {
+			silent.readyState = FakeWebSocket.CLOSING;
+		};
+		const outcome = rpcClient.call(["streaming", "stop"]).then(
+			() => "answered",
+			(error: unknown) => (error as Error).name,
+		);
+
+		// 15 s without a frame, found at the next 10 s check, then one backoff.
+		vi.advanceTimersByTime(22_000);
+
+		expect(silent.readyState).toBe(FakeWebSocket.CLOSING);
+		expect(states).toContain("disconnected");
+		await expect(outcome).resolves.toBe("ConnectionResetError");
+		expect(FakeWebSocket.instances).toHaveLength(2);
+		const next = FakeWebSocket.instances[1];
+		next?.open();
+		expect(rpcClient.isConnected()).toBe(true);
+
+		// The browser's own event comes later and concerns nobody any more.
+		lateClose?.();
+		expect(rpcClient.getSocket()).toBe(next);
+		expect(rpcClient.isConnected()).toBe(true);
+	});
+
+	it("opens a fresh socket at once when a stalled one is recycled", async () => {
+		const { rpcClient } = await import("$lib/rpc/client");
+		rpcClient.connect();
+		const stalled = FakeWebSocket.instances[0];
+		if (!stalled) throw new Error("missing initial socket");
+		stalled.open();
+		stalled.close = () => {
+			stalled.readyState = FakeWebSocket.CLOSING;
+		};
+
+		rpcClient.recycleSocket();
+		vi.advanceTimersByTime(2000);
+
+		expect(FakeWebSocket.instances).toHaveLength(2);
+	});
+
 	it("does not let a delayed open announce the replacement before it opens", async () => {
 		const { rpcClient } = await import("$lib/rpc/client");
 		rpcClient.connect();
