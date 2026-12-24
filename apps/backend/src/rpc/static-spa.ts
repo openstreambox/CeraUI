@@ -105,6 +105,15 @@ export async function serveStatic(
 	try {
 		const file = Bun.file(filePath);
 		if (!(await file.exists())) {
+			// A page from before an update still asks for files the update
+			// removed. The page itself in their place would read as a broken
+			// script, and the service worker would keep it under that name.
+			if (filePath.startsWith(ASSETS_PREFIX)) {
+				return new Response("Not Found", {
+					status: 404,
+					headers: { "Cache-Control": "no-store" },
+				});
+			}
 			const indexFile = Bun.file(indexPath);
 			if (await indexFile.exists()) {
 				return await fileResponse(indexPath, indexFile, request);

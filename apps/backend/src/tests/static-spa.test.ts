@@ -48,6 +48,7 @@ async function get(pathname: string, acceptEncoding: string | null = "gzip") {
 	);
 	if (!response) throw new Error(`No response for ${pathname}`);
 	return {
+		status: response.status,
 		header: (name: string) => response.headers.get(name),
 		body: new Uint8Array(await response.arrayBuffer()),
 	};
@@ -97,10 +98,17 @@ test("only files with a content hash may be kept without asking again", async ()
 	}
 });
 
-test("the page sent for a missing asset is not kept under its name", async () => {
-	const { header, body } = await get("/assets/old-AbCd1234.js");
+test("a missing asset is reported missing instead of answered with the page", async () => {
+	const { status, header, body } = await get("/assets/old-AbCd1234.js");
+	expect(status).toBe(404);
+	expect(header("cache-control")).toBe("no-store");
+	expect(text(body)).not.toContain("<!doctype html>");
+});
+
+test("an address inside the app still gets the page", async () => {
+	const { status, header, body } = await get("/network");
+	expect(status).toBe(200);
 	expect(header("content-type")).toBe("text/html");
-	expect(header("cache-control")).toBe("no-cache");
 	expect(text(gunzipSync(body))).toBe(PAGE);
 });
 
