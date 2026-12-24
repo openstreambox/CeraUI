@@ -143,6 +143,8 @@ let senderRows: BondEntry[] = [];
 const timedOut = new Set<string>();
 const silent = new Set<string>();
 const sentBytes = new Map<string, number>();
+/** A sender that runs without a bind map names no device in its rows. */
+let hasBindMap = true;
 let push: Parameters<TelemetryControlClient["subscribeStats"]>[0] | undefined;
 
 /** One `stats.update`, then one second passes. */
@@ -157,8 +159,7 @@ function report(): void {
 			sentBytes.set(key, bytes);
 			return {
 				conn_id,
-				iface: entry.iface,
-				link_id: entry.linkId,
+				...(hasBindMap ? { iface: entry.iface, link_id: entry.linkId } : {}),
 				ip: entry.ip,
 				connected: !dead,
 				timed_out: dead,
@@ -236,6 +237,14 @@ async function launchSender(options: { sameStream?: boolean } = {}) {
 	await subscribed.promise;
 }
 
+/** The sender starts again on the list it had, four seconds later. */
+async function relaunch(options?: { sameStream: boolean }): Promise<void> {
+	stopLinkTelemetry();
+	clock += 4_000;
+	registerSrtlaBond(senderRows);
+	await launchSender(options);
+}
+
 /** A stream that has been sending on `ifnames` for ten seconds. */
 async function runningStream(...ifnames: string[]): Promise<void> {
 	senderRows = ifnames.map((name) =>
@@ -263,6 +272,7 @@ beforeEach(async () => {
 	plugged.set("wwan1", MODEM_B);
 	timedOut.clear();
 	silent.clear();
+	hasBindMap = true;
 	configDir = mkdtempSync(join(tmpdir(), "lost-links-"));
 	realConfigPath = getConfigFilePath();
 	setConfigFilePath(join(configDir, "config.json"));
@@ -495,20 +505,57 @@ test("a restarted sender still knows what the stream lost, a new stream does not
 	publish("wwan1", "wlan0");
 	run(8);
 
-	const relaunch = async (options?: { sameStream: boolean }) => {
-		stopLinkTelemetry();
-		clock += 4_000;
-		registerSrtlaBond(senderRows);
-		await launchSender(options);
-		run(3);
-	};
 	await relaunch({ sameStream: true });
+	run(3);
 	expect(verdict()).toBe("1 of 3 links down");
 	expect(lost()).toHaveLength(1);
 
 	await relaunch();
+	run(3);
 	expect(verdict()).toBe("healthy");
 	expect(lost()).toBeUndefined();
+});
+
+test("a sender that names no row says nothing about a lost modem", async () => {
+	await runningStream("wwan0", "wwan1", "wlan0");
+
+	// Started again without a bind map: all three send, no row says which it is.
+	hasBindMap = false;
+	await relaunch({ sameStream: true });
+	run(10);
+	expect(lost()).toBeUndefined();
+	expect(broadcastHealthIfChanged().bond).toEqual({
+		linkCount: 3,
+		activeLinks: 3,
+	});
+
+	// The next one has its map again. By then one modem has left the list.
+	hasBindMap = true;
+	senderRows = senderRows.filter((row) => row.iface !== "wwan0");
+	await relaunch({ sameStream: true });
+	run(4);
+	expect(verdict()).toBe("healthy");
+	expect(lost()).toBeUndefined();
+	run(1);
+	expect(verdict()).toBe("1 of 3 links down");
+	expect(lost()).toMatchObject([
+		{ link_id: linkIdOf(MODEM_A), iface: "wwan0" },
+	]);
+});
+
+test("a stream that loses its only modem still names it", async () => {
+	await runningStream("wwan0");
+
+	publish();
+	run(8);
+	expect(lost()).toMatchObject([
+		{ link_id: linkIdOf(MODEM_A), iface: "wwan0" },
+	]);
+	expect(broadcastHealthIfChanged().bond).toEqual({
+		linkCount: 1,
+		activeLinks: 0,
+		lostLinks: 1,
+	});
 });
 
 test.each([

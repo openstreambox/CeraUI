@@ -365,7 +365,10 @@ counts them in `bond.linkCount` and `bond.lostLinks`. The record outlasts a
 restart of the sender within one stream and starts empty with the next. Left out
 are a modem that never carried and one that is opted out of the bond. A Wi-Fi
 network or a cable the box moves away from is not counted, and neither is a
-tethered phone: a stream that goes on over its modems is healthy. Coverage:
+tethered phone: a stream that goes on over its modems is healthy. A sender that
+runs without a bind map echoes no `link_id`, so any of its rows can be one of
+these modems: nothing is called lost then, nor in the five seconds after the
+first report that names every row again. Coverage:
 `tests/stream-lost-links.test.ts`.
 
 **conn_id → iface mapping is backend-only.** `srtla_send` assigns each link a

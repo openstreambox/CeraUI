@@ -19,6 +19,10 @@
   Not missed: a modem the streamer switched off, and one that never carried. The
   record lives in memory, outlasts a restart of the sender within one stream and
   starts empty with the next.
+
+  A sender that runs without a bind map echoes no id. Any of its rows can be a
+  modem from this record, so nothing is missed until its reports name every row
+  again.
 */
 
 import type { SenderStats } from "@ceraui/srtla-send/control";
@@ -54,8 +58,12 @@ interface StreamLink {
 
 const links = new Map<string, StreamLink>();
 
+/** When the current run of reports that name every row began. */
+let namedSinceMs = Number.NEGATIVE_INFINITY;
+
 export function forgetStreamLinks(): void {
 	links.clear();
+	namedSinceMs = Number.NEGATIVE_INFINITY;
 }
 
 const isCellular = (iface: string): boolean =>
@@ -68,6 +76,11 @@ export function observeStreamLinks(
 	states: SenderStats["links"] | undefined,
 	nowMs: number,
 ): void {
+	if (rows.some((row) => row.link_id === undefined)) {
+		namedSinceMs = Number.POSITIVE_INFINITY;
+		return;
+	}
+	namedSinceMs = Math.min(namedSinceMs, nowMs);
 	const listed = new Set<string>();
 	const added = new Set<string>();
 	for (const [position, row] of rows.entries()) {
@@ -144,9 +157,10 @@ function isOnAnotherPort(
 /**
  * The modems without a row that the stream is missing. One that was up until
  * then is given the dwell of a listed link that stops carrying, so a short
- * reload or redial says nothing.
+ * reload or redial says nothing. After reports without ids it starts again.
  */
 export function lostLinks(nowMs: number): LostLinkEntry[] {
+	if (nowMs - namedSinceMs < LINK_CARRYING_SHOW_MS) return [];
 	const lost: LostLinkEntry[] = [];
 	for (const [id, link] of links) {
 		if (link.listed) continue;
