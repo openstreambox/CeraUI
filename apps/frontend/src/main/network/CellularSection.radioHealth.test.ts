@@ -80,6 +80,7 @@ async function openRow(entry: Modem) {
 	await fireEvent.click(view.getByTestId("modem-details-toggle"));
 	return {
 		status: view.getByTestId("radio-health").dataset.status,
+		summary: view.getByTestId("radio-health-summary").textContent?.trim(),
 		detail: view.queryByTestId("modem-detail")?.textContent ?? "",
 	};
 }
@@ -105,5 +106,35 @@ describe("radio health SIM verdict follows the slot reading", () => {
 	it("a backend that sends only the legacy no_sim fold still reads as No SIM", async () => {
 		const { status } = await openRow(modem({ no_sim: true }));
 		expect(status).toBe("no-sim");
+	});
+});
+
+describe("radio health beside a row that says no data", () => {
+	const registered = (connection: string, reason: string) =>
+		modem({
+			status: { ...modem({}).status, connection },
+			availability_reason: reason,
+			radio_health: {
+				...radio,
+				registration: { ...absent, value: "home", unit: "state" },
+			},
+		} as Partial<Modem>);
+
+	it.each(["modem_no_data", "modem_carrier_page"])(
+		"a data connection that carries nothing (%s) is not called missing",
+		async (reason) => {
+			const { status, summary } = await openRow(
+				registered("connected", reason),
+			);
+			expect(status).toBe("registered");
+			expect(summary).toBe("Registered, but no data gets through.");
+		},
+	);
+
+	it("a data connection that never started still is", async () => {
+		const { summary } = await openRow(
+			registered("registered", "modem_data_not_started"),
+		);
+		expect(summary).toBe("Registered, but no data connection yet.");
 	});
 });

@@ -89,7 +89,7 @@ import type {
 import { modemTac } from "../system/support-export.ts";
 import {
 	DATA_NOT_STARTED_AVAILABILITY_REASON,
-	NO_DATA_AVAILABILITY_REASON,
+	dataPathLostReason,
 } from "./data-path-check.ts";
 import { NOT_RESPONDING_AVAILABILITY_REASON } from "./lost-modem-rows.ts";
 import { isHimiUfiRouter, modemHardwareName } from "./modem-identity.ts";
@@ -249,11 +249,11 @@ export function fromMmcliModem(
 	// Its bearer reads connected while nothing gets through: the row must not
 	// say "Connected". Any other reason above speaks first.
 	if (
-		modem.data_path_lost === true &&
+		modem.data_path_lost &&
 		(additive.availability_reason === undefined ||
 			additive.availability_reason === "")
 	) {
-		additive.availability_reason = NO_DATA_AVAILABILITY_REASON;
+		additive.availability_reason = dataPathLostReason(modem.data_path_lost);
 	} else if (
 		modem.data_path_lost === false &&
 		additive.availability_reason === undefined
@@ -430,7 +430,7 @@ export interface DbusModemView {
 	/** Composition-root enrichment from the existing activation result and netif cache. */
 	readonly dataConnectionFailed?: boolean;
 	/** `Modem.data_path_lost`, joined by the wire producer. */
-	readonly dataPathLost?: boolean;
+	readonly dataPathLost?: Modem["data_path_lost"];
 	readonly hasAddress?: boolean;
 	readonly esim?: ModemEsim;
 	readonly cellInfo?: ModemCellInfo;
@@ -565,11 +565,11 @@ function buildDbusAdditive(
 		observed = true;
 	}
 	if (
-		view.dataPathLost === true &&
+		view.dataPathLost &&
 		(additive.availability_reason === undefined ||
 			additive.availability_reason === "")
 	) {
-		additive.availability_reason = NO_DATA_AVAILABILITY_REASON;
+		additive.availability_reason = dataPathLostReason(view.dataPathLost);
 		observed = true;
 	} else if (
 		view.dataPathLost === false &&

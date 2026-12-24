@@ -221,6 +221,42 @@ describe("a modem whose bearer carries nothing", () => {
 	});
 });
 
+describe("a modem whose carrier answers with its own web page", () => {
+	const page = (connection: string, overrides: Partial<Modem> = {}) =>
+		modem({
+			status: { connection, signal: 70, roaming: false, network_type: "4G" },
+			availability_reason: "modem_carrier_page",
+			...overrides,
+		} as Partial<Modem>);
+	const SENTENCE = "network.cellular.reason.carrierPage";
+
+	it.each(["connected", "registered"])(
+		"reads `no-data` instead of the reported %s, with its own sentence",
+		(connection) => {
+			const m = page(connection);
+			expect(carriesNoData(m)).toBe(true);
+			expect(resolveRowState(m, "mm-managed")).toBe("no-data");
+			expect(rowAvailabilityKey(m, "mm-managed")).toBe(SENTENCE);
+		},
+	);
+
+	it.each(["connecting", "searching", "disabled"])(
+		"keeps the reported %s: no data is expected there yet",
+		(connection) => {
+			expect(carriesNoData(page(connection))).toBe(false);
+			expect(resolveRowState(page(connection), "mm-managed")).toBe(connection);
+		},
+	);
+
+	it("points at the SIM's plan, not at another modem: data gets as far as the carrier", () => {
+		const m = page("connected", {
+			model: "FM350-GL",
+			sim_network: "Verizon",
+		} as Partial<Modem>);
+		expect(rowAvailabilityKey(m, "mm-managed")).toBe(SENTENCE);
+	});
+});
+
 describe("a registered modem whose data call was refused", () => {
 	const refused = (connection = "registered"): Modem =>
 		modem({

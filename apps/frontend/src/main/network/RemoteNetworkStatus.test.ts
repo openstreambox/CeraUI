@@ -38,9 +38,11 @@ it("says no data for a connected modem whose bearer carries nothing", () => {
 		}).container.textContent;
 
 	expect(row({ "0": modem } as unknown as ModemList)).toContain("Connected");
-	const lost = row({
-		"0": { ...modem, availability_reason: "modem_no_data" },
-	} as unknown as ModemList);
-	expect(lost).toContain("No data");
-	expect(lost).not.toContain("Connected");
+	for (const availability_reason of ["modem_no_data", "modem_carrier_page"]) {
+		const lost = row({
+			"0": { ...modem, availability_reason },
+		} as unknown as ModemList);
+		expect(lost).toContain("No data");
+		expect(lost).not.toContain("Connected");
+	}
 });

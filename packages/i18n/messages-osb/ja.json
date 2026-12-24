@@ -101,6 +101,7 @@
 	"live.startFailure.hdmiAudioNotDetected": "HDMI音声が検出されません。カメラが接続されて音声を送っている場合、これは修正中の既知の起動時の問題です。",
 	"live.summary.held": "配信の設定",
 	"live.unconfirmedStream.stopFirst": "先に上のストリームを停止してください",
+	"network.cellular.reason.carrierPage": "モバイル回線がインターネットの代わりに独自のウェブページを返しています。SIM のプランか残高を確認してください。",
 	"network.cellular.reason.dataNotStarted": "このモデムはネットワークにつながっていますが、データ接続を開始できませんでした。APN と SIM のデータプランを確認してください。",
 	"network.cellular.reason.noData": "このモデムはネットワークにつながっていますが、データが通りません。",
 	"network.cellular.reason.notResponding": "このモデムは応答しなくなり、データを送受信していません。いったん抜いて、もう一度差し込んでください。",

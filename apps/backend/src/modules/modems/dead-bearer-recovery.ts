@@ -167,6 +167,10 @@
   of data. A modem listed again under a new id carries the state over
   (`carryDataPathLost`); until its stored state is there, the D-Bus view of
   a modem on that port reads the port's last answer (`dataPathLostOnPort`).
+
+  A carrier that answers every probe with its own web page (a used-up or
+  blocked SIM) marks it `carrier_page`: the row says "No data" with that
+  reason. It is no outage, since a reconnect gets the same page again.
 */
 
 import { createHash } from "node:crypto";
@@ -186,7 +190,10 @@ import {
 	nmConnGetFields,
 	nmDisconnect,
 } from "../network/network-manager.ts";
-import type { UplinkHealthRecord } from "../network/uplink-health/model.ts";
+import {
+	answersWithPage,
+	type UplinkHealthRecord,
+} from "../network/uplink-health/model.ts";
 import {
 	getUplinkHealthEngine,
 	onUplinkHealthChange,
@@ -509,15 +516,17 @@ function outageSinceStep(
 /**
  * Pure: the bearer reads connected (NetworkManager activated, ModemManager
  * registered or connected) while health reads the link down on fresh failed
- * probes, or because its interface holds no address, and no stream traffic
- * says otherwise. The row then must not say "Connected". Saying so takes
- * nothing down, so it does not wait for the DEAD_BEARER_MIN_FAILURES a
- * reconnect needs.
+ * probes, or because its interface holds no address, or while round after
+ * round gets the carrier's own web page, and no stream traffic says otherwise.
+ * The row then must not say "Connected". Saying so takes nothing down, so it
+ * does not wait for the DEAD_BEARER_MIN_FAILURES a reconnect needs.
  */
 export function dataPathLost(input: DeadBearerInput): boolean {
 	return (
 		input.recordFresh !== false &&
-		(downOnProbes(input.record) || downWithoutAddress(input.record)) &&
+		(downOnProbes(input.record) ||
+			downWithoutAddress(input.record) ||
+			answersWithPage(input.record)) &&
 		!input.nativeAnswers &&
 		input.carriedBeforeDecision !== true &&
 		(input.stream === "idle" || input.stream === "not_carrying") &&
@@ -1189,11 +1198,13 @@ async function readInput(
 		...(check !== undefined ? { check } : {}),
 	};
 	const { record } = base;
-	// Only a path that health calls down, one under a check, or one whose row
-	// reads "No data" needs the owner reads. A missing address counts only on
-	// a modem listed as connected: a modem that is simply offline has none.
+	// Only a path that health calls down, one that answers with the carrier's
+	// page, one under a check, or one whose row reads "No data" needs the owner
+	// reads. A missing address counts only on a modem listed as connected: a
+	// modem that is simply offline has none.
 	if (
 		!downOnProbes(record) &&
+		!answersWithPage(record) &&
 		!(downWithoutAddress(record) && modem.status?.connection === "connected") &&
 		check === undefined &&
 		!lostSeen.has(key)
@@ -1417,7 +1428,7 @@ function noteDataPathLost(
 ): boolean {
 	const modem = getModem(id);
 	if (modem === undefined) return false;
-	let lost = dataPathLost(input);
+	let lost: boolean | "carrier_page" = dataPathLost(input);
 	// A missing address is taken as a loss only on its second sight.
 	if (lost && downWithoutAddress(input.record) && !lostSeen.has(key)) {
 		const first = noAddressSeen.get(key) ?? input.now;
@@ -1425,16 +1436,21 @@ function noteDataPathLost(
 		lost = input.now - first >= NO_ADDRESS_CONFIRM_MS;
 	} else noAddressSeen.delete(key);
 	if (lost) {
+		if (answersWithPage(input.record)) lost = "carrier_page";
 		lostSeen.set(key, input.now);
 		const identity = deps.identity(id);
 		if (identity === undefined) lostIdentity.delete(key);
 		else lostIdentity.set(key, identity);
 	} else {
 		const seenAt = lostSeen.get(key);
-		lost = seenAt !== undefined && dataPathStillLost(input, seenAt);
+		// While the loss stands, so does the reason the row gives for it.
+		lost =
+			seenAt !== undefined &&
+			dataPathStillLost(input, seenAt) &&
+			(modem.data_path_lost || true);
 		if (!lost) lostSeen.delete(key);
 	}
-	if (lost === (modem.data_path_lost === true)) return false;
+	if (lost === (modem.data_path_lost ?? false)) return false;
 	// `false`, not absent, once it was set: a status-only frame has to carry
 	// the cleared reason.
 	setModem(id, { ...modem, data_path_lost: lost });
@@ -1458,7 +1474,7 @@ function dropDataPathLostWithoutProfile(id: ModemId, key: string): boolean {
 	if (modem === undefined || (modem.config?.conn && modem.ifname)) return false;
 	lostSeen.delete(key);
 	noAddressSeen.delete(key);
-	if (modem.data_path_lost !== true) return false;
+	if (!modem.data_path_lost) return false;
 	setModem(id, { ...modem, data_path_lost: false });
 	return true;
 }
@@ -1520,24 +1536,31 @@ export async function refreshDataPathLost(): Promise<void> {
 }
 
 /**
- * The links health reads down, each with its reason, as one comparable string.
- * The reason is part of it: a link that lost its interface over a ModemManager
- * restart is down for another reason by the time it answers again, and that
- * return must be seen as well.
+ * The links health does not read up, each with what a row goes by, as one
+ * comparable string. The reason of a down link is part of it: a link that lost
+ * its interface over a ModemManager restart is down for another reason by the
+ * time it answers again, and that return must be seen as well. A carrier's
+ * page leaves its link degraded, so that state counts too.
  */
-function downLinksSignature(records: readonly UplinkHealthRecord[]): string {
+function notUpLinksSignature(records: readonly UplinkHealthRecord[]): string {
 	return records
-		.filter((record) => record.state === "down")
-		.map((record) => `${record.iface}:${record.reason ?? ""}`)
+		.filter((record) => record.state !== "up")
+		.map((record) =>
+			[
+				record.iface,
+				record.state === "down" ? record.reason : record.state,
+				answersWithPage(record),
+			].join(":"),
+		)
 		.sort()
 		.join(",");
 }
 
 /**
- * Re-judge the rows as soon as health reads a link down or up again, rather
- * than at the next status poll up to 30 s later. Edge-triggered on the set of
- * down links and their reasons, one run at a time with at most one queued. Returns the
- * unsubscribe.
+ * Re-judge the rows as soon as health reads a link down or up again, or as
+ * answering with the carrier's page, rather than at the next status poll up to
+ * 30 s later. Edge-triggered on {@link notUpLinksSignature}, one run at a time
+ * with at most one queued. Returns the unsubscribe.
  */
 export function watchDataPathHealth(
 	subscribe: typeof onUplinkHealthChange = onUplinkHealthChange,
@@ -1561,7 +1584,7 @@ export function watchDataPathHealth(
 		}
 	};
 	return subscribe((records) => {
-		const signature = downLinksSignature(records);
+		const signature = notUpLinksSignature(records);
 		if (signature === last) return;
 		last = signature;
 		void refresh();

@@ -104,6 +104,17 @@ because a failed activation (for example a SIM without a data plan) looks the
 same. It recommends router (USB network) mode or a regular modem and names the
 cellular modem docs page.
 
+**Carrier page [EXISTS].** A carrier whose SIM is used up or blocked answers every
+probe with a redirect or its own page. Health counts these rounds in a row
+(`probes.pages`), and from the third on (`answersWithPage`,
+`uplink-health/model.ts`) the modem holds `data_path_lost: "carrier_page"` and
+the row publishes `availability_reason: "modem_carrier_page"`. A single missed
+round keeps it, silence or a lost address brings back `modem_no_data`, and a link
+that reads `up` again or carries the stream takes it off. It is no outage: neither
+a reconnect nor a ModemManager restart follows from it.
+Coverage: `modules/modems/dead-bearer-recovery.test.ts`,
+`tests/modem-no-data-reason.test.ts`, `tests/uplink-health.test.ts`.
+
 **Data connection not started [EXISTS].** Any other modem whose data call failed
 publishes `availability_reason: "modem_data_not_started"`, and only while it is
 `registered` without an address. The flag behind it is `data_connection_failed`:

@@ -101,6 +101,7 @@
 	"live.startFailure.hdmiAudioNotDetected": "HDMI-Audio nicht erkannt. Wenn die Kamera angeschlossen ist und Audio sendet, ist das ein bekanntes Startproblem, das gerade behoben wird.",
 	"live.summary.held": "Stream-Einstellungen",
 	"live.unconfirmedStream.stopFirst": "Zuerst oben den Stream stoppen",
+	"network.cellular.reason.carrierPage": "Das Mobilfunknetz antwortet mit einer eigenen Webseite statt mit dem Internet. Prüf den Tarif oder das Guthaben der SIM.",
 	"network.cellular.reason.dataNotStarted": "Dieses Modem ist im Netz, aber die Datenverbindung kam nicht zustande. Prüf den APN und den Datentarif der SIM.",
 	"network.cellular.reason.noData": "Dieses Modem ist im Netz, aber es kommen keine Daten durch.",
 	"network.cellular.reason.notResponding": "Dieses Modem antwortet nicht mehr und überträgt keine Daten. Zieh es ab und steck es wieder ein.",

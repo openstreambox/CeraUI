@@ -101,6 +101,7 @@
 	"live.startFailure.hdmiAudioNotDetected": "Audio HDMI non détecté. Si la caméra est branchée et envoie du son, il s'agit d'un problème de démarrage connu en cours de correction.",
 	"live.summary.held": "Réglages de la diffusion",
 	"live.unconfirmedStream.stopFirst": "Arrêtez d'abord la diffusion ci-dessus",
+	"network.cellular.reason.carrierPage": "Le réseau mobile répond avec sa propre page web au lieu d'internet. Vérifiez le forfait ou le crédit de la SIM.",
 	"network.cellular.reason.dataNotStarted": "Ce modem est sur le réseau, mais sa connexion de données n'a pas démarré. Vérifiez l'APN et le forfait de données de la SIM.",
 	"network.cellular.reason.noData": "Ce modem est sur le réseau, mais aucune donnée ne passe.",
 	"network.cellular.reason.notResponding": "Ce modem ne répond plus et ne transmet aucune donnée. Débranchez-le puis rebranchez-le.",

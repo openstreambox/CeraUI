@@ -192,6 +192,9 @@ const AVAILABILITY_REASON_KEYS: Readonly<Record<string, string>> = {
 	// The bearer reads connected while its probes fail and no stream traffic
 	// says otherwise: the row must not say "Connected".
 	modem_no_data: "network.cellular.reason.noData",
+	// The same, but the carrier's own web page answers: the SIM is used up or
+	// blocked, and a reconnect gets the same page.
+	modem_carrier_page: "network.cellular.reason.carrierPage",
 	// Registered, but the data call was refused or never started. With roaming
 	// turned off on a partner network {@link rowAvailabilityKey} names that.
 	modem_data_not_started: "network.cellular.reason.dataNotStarted",
@@ -210,6 +213,7 @@ const UNDRIVEABLE_REASON = "undriveable";
 const NOT_RESPONDING_REASON = "modem_not_responding";
 export const RESTARTING_REASON = "modem_restarting";
 const NO_DATA_REASON = "modem_no_data";
+const CARRIER_PAGE_REASON = "modem_carrier_page";
 const DATA_NOT_STARTED_REASON = "modem_data_not_started";
 
 /**
@@ -523,16 +527,17 @@ export function resolveRowState(
 
 /**
  * The radio reads registered or connected, but the backend found its bearer
- * carrying nothing (probes on its interface fail and no stream traffic says
- * otherwise), or its data call was refused and there is no bearer. Every surface
- * that would say "Connected" or "Registered" says no data instead.
+ * carrying nothing (probes on its interface fail or only get the carrier's own
+ * web page, and no stream traffic says otherwise), or its data call was refused
+ * and there is no bearer. Every surface that would say "Connected" or
+ * "Registered" says no data instead.
  */
 export function carriesNoData(modem: Modem): boolean {
 	const connection = modem.status?.connection;
-	if (modem.availability_reason === DATA_NOT_STARTED_REASON)
-		return connection === "registered";
+	const reason = modem.availability_reason;
+	if (reason === DATA_NOT_STARTED_REASON) return connection === "registered";
 	return (
-		modem.availability_reason === NO_DATA_REASON &&
+		(reason === NO_DATA_REASON || reason === CARRIER_PAGE_REASON) &&
 		connection !== undefined &&
 		DATA_EXPECTED_STATES.has(connection)
 	);
