@@ -22,6 +22,8 @@
   • Start never dispatches directly (#413): it opens `HotspotActivationConfirm`,
     which shows the exact credentials the AP will broadcast (or stores the
     operator's own) and needs an explicit acknowledgement.
+  • Stop asks first in the footer, with the mode picker's own words: every joined
+    device loses its connection, often the phone that shows this page.
   • While the hotspot is off, the live form is NOT rendered (`hotspotConfigure`
     only reconfigures a live AP). `HotspotOffEditor` edits the name and password
     instead, through `hotspotPrepare` with the chosen pair: it modifies the
@@ -85,7 +87,7 @@ import {
 	mayCarryStream,
 	newHotspotPasswordFields,
 } from '$main/network/hotspot-new-password';
-import { generateHotspotPassword } from '$main/network/hotspot-password';
+import { generateHotspotPassword, hotspotPasswordIsPrintable } from '$main/network/hotspot-password';
 import WifiCode from '$main/network/WifiCode.svelte';
 import WifiModeBadge from '$main/network/WifiModeBadge.svelte';
 import WifiModeSelector from '$main/network/WifiModeSelector.svelte';
@@ -275,6 +277,9 @@ $effect(() => {
 let toggleTarget = $state<'hotspot' | 'station' | null>(null);
 // The credential gate is open; the start is dispatched only from its confirm.
 let confirmingStart = $state(false);
+// Turn Off asks first, like the mode picker for the same loss: the phone that
+// shows this page may be joined to this hotspot, and a stopped one stays off.
+let confirmingStop = $state(false);
 let confirmingMode = $state<WifiModeConfirmation>();
 let modePanel = $state<HTMLDivElement>();
 let toggleButton = $state<HTMLButtonElement | null>(null);
@@ -409,6 +414,7 @@ $effect.pre(() => {
 		// holds the AP that is up now, never one that is gone.
 		const replaced = active && prevActive && shownLifetime !== undefined &&
 			lifetime !== undefined && lifetime !== shownLifetime;
+		if (!opened || !active || changed || replaced) confirmingStop = false;
 		if (opened && ((!prevOpen) || (active && !prevActive) || changed || replaced)) {
 			bindingUnsupported = false;
 			radioNotice = formBinding !== undefined && (changed || !prevOpen);
@@ -458,8 +464,12 @@ const channelLabel = $derived(
 
 // ── Schema-driven validation ──
 const nameValid = $derived(name.length >= bounds.name.min && name.length <= bounds.name.max);
+// The start gate's character rule. An older password outside it may stay.
+const passwordPrintable = $derived(
+	password === iface?.hotspot?.password || hotspotPasswordIsPrintable(password),
+);
 const passwordValid = $derived(
-	password.length >= bounds.password.min && password.length <= bounds.password.max,
+	passwordPrintable && password.length >= bounds.password.min && password.length <= bounds.password.max,
 );
 const isFormValid = $derived(nameValid && passwordValid);
 
@@ -479,9 +489,11 @@ const nameError = $derived(
 const passwordError = $derived(
 	password.length === 0 || passwordValid
 		? ''
-		: password.length < bounds.password.min
-			? m["hotspotConfigurator.validation.passwordMinLength"]()
-			: m["hotspotConfigurator.validation.passwordMaxLength"](),
+		: !passwordPrintable
+			? m["hotspotConfirm.passwordCharacters"]()
+			: password.length < bounds.password.min
+				? m["hotspotConfigurator.validation.passwordMinLength"]()
+				: m["hotspotConfigurator.validation.passwordMaxLength"](),
 );
 
 // ── New Wi-Fi password: the live setup with only the password changed ──
@@ -637,19 +649,7 @@ async function writeConfig(
 async function handleToggle() {
 	if (stationLock.locked) return;
 	if (isActive) {
-		const binding = capture();
-		toggleTarget = 'station';
-		await osCommand({
-			key: toggleKey,
-			target: 'station',
-			rpc: () => wifiModeRpc.hotspotStop({
-				device: binding.device,
-				...(binding.incarnation !== undefined ? { incarnation: binding.incarnation } : {}),
-			}),
-			isCurrent: () => current(binding),
-			failMessage: () => m["network.os.operationFailed"](),
-			busyMessage: () => m["network.os.deviceBusy"](),
-		});
+		confirmingStop = true;
 	} else if (!modeOwnsConsent) {
 		bindingUnsupported = false;
 		ownerSession += 1;
@@ -657,6 +657,24 @@ async function handleToggle() {
 		focusRecoveredStart = false;
 		confirmingStart = true;
 	}
+}
+
+async function stopConfirmed() {
+	if (stationLock.locked || !isActive) return;
+	confirmingStop = false;
+	const binding = capture();
+	toggleTarget = 'station';
+	await osCommand({
+		key: toggleKey,
+		target: 'station',
+		rpc: () => wifiModeRpc.hotspotStop({
+			device: binding.device,
+			...(binding.incarnation !== undefined ? { incarnation: binding.incarnation } : {}),
+		}),
+		isCurrent: () => current(binding),
+		failMessage: () => m["network.os.operationFailed"](),
+		busyMessage: () => m["network.os.deviceBusy"](),
+	});
 }
 
 async function startConfirmed(incarnation: string) {
@@ -1094,6 +1112,39 @@ async function copyPassword() {
 	</div>
 
 	{#snippet actions()}
+		{#if confirmingStop && isActive}
+		<div
+			class="border-status-warning/30 bg-status-warning/10 w-full space-y-2 rounded-lg border px-2.5 py-2"
+			data-testid="hotspot-stop-confirm"
+			role="status"
+		>
+			<p class="text-status-warning text-xs font-semibold">
+				{m["network.wifiMode.confirm.dropsHotspotTitle"]()}
+			</p>
+			<p class="text-muted-foreground text-xs">{m["network.wifiMode.confirm.dropsHotspotBody"]()}</p>
+			<div class="flex flex-wrap gap-2">
+				<Button
+					class="h-8 min-h-[var(--touch-target-min)] px-2.5"
+					data-testid="hotspot-stop-apply"
+					disabled={stationLock.locked}
+					onclick={stopConfirmed}
+					size="sm"
+					variant="destructive"
+				>
+					{m["network.wifiMode.confirm.dropsHotspotAction"]()}
+				</Button>
+				<Button
+					class="h-8 min-h-[var(--touch-target-min)] px-2.5"
+					data-testid="hotspot-stop-cancel"
+					onclick={() => { confirmingStop = false; }}
+					size="sm"
+					variant="secondary"
+				>
+					{m["dialog.cancel"]()}
+				</Button>
+			</div>
+		</div>
+		{:else}
 		{#if !confirmingStart && isActive && radioReason !== 'permanent-mac-unresolved'}
 		<Button class="sm:min-w-24" data-testid="hotspot-save" disabled={!canEditNow || !isFormValid || configuring} onclick={handleSave}>
 			{#if configuring}
@@ -1123,6 +1174,7 @@ async function copyPassword() {
 			{/if}
 			{isActive ? m["network.status.turnOff"]() : m["hotspotConfirm.activate"]()}
 		</Button>
+		{/if}
 		{/if}
 	{/snippet}
 </AppDialog>

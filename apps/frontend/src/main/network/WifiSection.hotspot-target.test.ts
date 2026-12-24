@@ -256,6 +256,7 @@ it.each([undefined, "permanent-mac-unresolved"] as const)(
 			document.querySelector<HTMLInputElement>("#hotspot-name")?.readOnly,
 		).toBe(true);
 		await fireEvent.click(screen.getByRole("button", { name: /turn off/i }));
+		await fireEvent.click(screen.getByRole("button", { name: "Stop Hotspot" }));
 		expect(stop).toHaveBeenCalledWith({ device: "0" });
 		expect(prepare).not.toHaveBeenCalled();
 		expect(start).not.toHaveBeenCalled();

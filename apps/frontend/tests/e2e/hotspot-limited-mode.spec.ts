@@ -22,6 +22,7 @@ test("limited radio keeps details, Copy and Stop while refusing hotspot changes"
 		success: false, error: "radio-unverified",
 	});
 	await dialog.getByRole("button", { name: "Turn Off", exact: true }).click();
+	await dialog.getByRole("button", { name: "Stop Hotspot", exact: true }).click();
 	await expect(dialog.getByRole("button", { name: "Turn Off", exact: true })).toHaveCount(0);
 	await expect(dialog.getByTestId("hotspot-toggle")).toHaveCount(0);
 	await expect(dialog.getByRole("button", { name: "Save", exact: true })).toHaveCount(0);
