@@ -26,8 +26,8 @@
  *   - writes are atomic (temp file → fsync → rename), so a crash mid-write can
  *     never truncate the committed file.
  *   - ordinary keys are LRU-capped at 256, evicting the oldest ordinary key.
- *     update:os-rollback:<version> keys are exempt: at most one per recorded OS
- *     rollback, matching quarantine.json os[] history.
+ *     update:os-rollback:<version> keys are exempt: at most one per OS version
+ *     the device fell back from.
  *   - an unparseable/wrong-shape file is QUARANTINED (renamed aside), the store
  *     starts fresh, and the event is logged — a corrupt file never crashes boot.
  */

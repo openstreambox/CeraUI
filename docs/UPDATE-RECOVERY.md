@@ -153,7 +153,7 @@ receipt is gone. The existing semantic dismissal store
 operator's acknowledgement under that exact notice name. Rollback acknowledgement
 keys are exempt from ordinary dismissal eviction, so other notices cannot make an
 old rollback reappear. No agent/quarantine schema or protection is changed by
-dismissal. Without readable valid OS quarantine, no rollback notice is invented;
+dismissal. Without readable valid OS quarantine, none of these notices is invented;
 read damage is logged and does not crash startup. Restarts clear only the in-memory
 map; valid history recreates the same undismissed notice, never a duplicate. This
 is host-tested restart/dismissal behavior, not a new board or power-loss proof.
@@ -172,6 +172,22 @@ update phase open. Repair allows a later access/startup to load acknowledgements
 this does not add an automatic notice-retry timer.
 Lost/damaged acknowledgement storage can lose a dismissal, as with other stored
 preferences; update details still do not expose quarantine history.
+
+### A version left after its confirmation
+
+Once an update is confirmed its receipt is retired. If its slot runs out of boot
+attempts later (three starts cut off before the healthcheck, for example), the
+bootloader starts the other slot and no receipt says that this was a fallback.
+Startup therefore reads RAUC's slot status. An inactive slot that is `bad`, was
+activated no earlier than it was installed, and was activated later than the running
+slot is one the device left on its own. Its version gets the same
+`update:os-rollback:<version>` notice at every startup until it is dismissed. An
+image that still waits for its first start has no `activated` stamp, and a return
+with `rauc status mark-active` makes the running slot the newest activation, so
+neither is announced. The version did run, so it is not added to OS quarantine;
+manifest admission still refuses its consumed pointer as a replay. An activation
+stamped before the install (the clock was behind) or an unreadable slot status gives
+no notice. Host-tested only.
 
 Startup and tick migrate the older exact `quarantined / os_version_mismatch`
 snapshot only when its staged receipt version has a matching OS quarantine entry.

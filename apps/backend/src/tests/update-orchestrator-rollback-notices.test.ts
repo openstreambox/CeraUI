@@ -16,6 +16,7 @@ import {
 	setOrchestratorStateForTest,
 	startUpdateOrchestrator,
 } from "../modules/system/update-orchestrator/runtime.ts";
+import { parseBothSlotStatus } from "../modules/system/update-orchestrator/slot-status.ts";
 import { initialOrchestratorState } from "../modules/system/update-orchestrator/types.ts";
 import {
 	DEFAULT_MAX_DISMISSALS,
@@ -202,3 +203,98 @@ test.each(["absent", "empty", "package-only", "corrupt", "non-file"] as const)(
 		expect(getOrchestratorState().phase).toBe("idle");
 	},
 );
+
+// The slots of a device that runs slot B; slot A is the one it left.
+const raucStatus = await Bun.file(
+	`${import.meta.dir}/fixtures/rauc/status-detailed-rock-5b-plus-rauc-1.15-crash-armed.txt`,
+).text();
+
+function startBesideSlot(
+	f: Awaited<ReturnType<typeof fixture>>,
+	left: {
+		readonly bootStatus: "good" | "bad";
+		readonly installed: string;
+		readonly activated?: string;
+		readonly version?: string;
+	},
+) {
+	const document = JSON.parse(raucStatus);
+	const slot = document.slots[1]["rootfs.0"];
+	slot.boot_status = left.bootStatus;
+	slot.slot_status = {
+		...slot.slot_status,
+		bundle: { version: left.version ?? badVersion },
+		installed: { timestamp: left.installed, count: 1 },
+		...(left.activated
+			? { activated: { timestamp: left.activated, count: 1 } }
+			: {}),
+	};
+	return startUpdateOrchestrator({
+		...f.deps,
+		loadCapabilities: async () => ({
+			mode: "capable",
+			features: ["rauc-verity-streaming"],
+		}),
+		// The confirmed version's receipt was retired long ago.
+		readOsReceipt: async () => undefined,
+		readRootSlots: async () =>
+			parseBothSlotStatus(JSON.stringify(document), undefined),
+	});
+}
+
+test("a version that was confirmed once and left later is announced, not set aside", async () => {
+	// Given a confirmed update whose slot then ran out of boot attempts.
+	const f = await fixture();
+	// When the older version starts again.
+	await startBesideSlot(f, {
+		bootStatus: "bad",
+		installed: "2026-09-30T08:38:53Z",
+		activated: "2026-09-30T08:41:10Z",
+	});
+	// Then the operator hears about it, and the version is not set aside.
+	expect(rollbackNotices()).toMatchObject([
+		{ key: "notifications.updateRollback", params: { version: badVersion } },
+	]);
+	expect(await f.quarantine.isOsVersionQuarantined(badVersion)).toBe(false);
+	expect(getOrchestratorState().phase).toBe("idle");
+});
+
+test.each([
+	[
+		"still waits for its activation",
+		{ bootStatus: "bad", installed: "2026-09-30T08:38:53Z" },
+	],
+	[
+		"was selected but has not been tried",
+		{
+			bootStatus: "good",
+			installed: "2026-09-30T08:38:53Z",
+			activated: "2026-09-30T08:41:10Z",
+		},
+	],
+	[
+		"was activated before the running one",
+		{
+			bootStatus: "bad",
+			installed: "2026-09-29T08:38:53Z",
+			activated: "2026-09-29T08:41:10Z",
+		},
+	],
+	[
+		"holds the running version",
+		{
+			bootStatus: "bad",
+			installed: "2026-09-30T08:38:53Z",
+			activated: "2026-09-30T08:41:10Z",
+			version: bootedVersion,
+		},
+	],
+] as const)("no rollback notice when the other slot %s", async (_, left) => {
+	const f = await fixture();
+	await startBesideSlot(f, left);
+	expect(
+		getPersistentNotifications(true).show.filter((notice) =>
+			notice.name.startsWith("update:os-rollback:"),
+		),
+	).toEqual([]);
+});
