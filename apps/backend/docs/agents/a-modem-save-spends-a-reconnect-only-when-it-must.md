@@ -312,6 +312,15 @@ the guarantee:
   right values; classifying from the PRE-demotion audit means step 2 cannot
   manufacture the evidence step 3 acts on. A prune that fails costs nothing,
   because step 1 already holds.
+- **Automatic APN reaches a duplicate in the same two writes as the saved
+  profile** (`writeLookupOverPassword`): first the password goes, then the
+  settings are written, or NetworkManager turns the lookup off again. The audit
+  reads no secrets, so every duplicate gets both. An entered APN is one write.
+- **The saved profile stays the selected one.** When NetworkManager holds none
+  of them, `preferGsmConnection` takes the one with a carrier record before the
+  lowest uuid; a save writes that record and removes the duplicates' own. After
+  a replug a duplicate would otherwise be selected and the saved profile
+  disarmed next to it, so that nothing dials.
 - **Deletion is now permitted — todo 50's "demote, never delete" is SUPERSEDED
   by decision, not by drift — but only on positive evidence.** Todo 50 stopped
   because "created by us" was inferred from a shared device+SIM alone; this adds
@@ -353,9 +362,10 @@ which is what covers a duplicate that appeared, or drifted, since the last save.
 The registration call sanitizes a COPY of the config; normalizing the live one
 there would rewrite state the operator did not touch.
 
-**Todo 50 and todo 57 are unaffected.** `preferGsmConnection`'s ranking is
-untouched (pruning only shrinks its candidate set), and `decideModemReactivation`
-still reads the SELECTED profile's hold — enforcement adds no `nmcli conn down`.
+**Todo 50 and todo 57 are unaffected.** `preferGsmConnection` still puts the
+profile NetworkManager is using first (pruning only shrinks its candidate set),
+and `decideModemReactivation` still reads the SELECTED profile's hold —
+enforcement adds no `nmcli conn down`.
 An unchanged save still reconnects nothing and still re-asserts the answer
 everywhere, which costs no bearer interruption and is exactly the case a drifted
 duplicate needs.

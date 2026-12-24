@@ -118,6 +118,17 @@ describe("which duplicate profile wins", () => {
 		expect(preferGsmConnection(second, first).uuid).toBe("aaaa");
 	});
 
+	test("with no candidate in use the one that was saved wins", () => {
+		const duplicate = conn("aaaa", "");
+		const saved = conn("ffff", "", { recorded: true });
+
+		expect(preferGsmConnection(duplicate, saved).uuid).toBe("ffff");
+		expect(preferGsmConnection(saved, duplicate).uuid).toBe("ffff");
+		// NetworkManager's own choice still comes first.
+		const used = conn("aaaa", "activated");
+		expect(preferGsmConnection(saved, used).uuid).toBe("aaaa");
+	});
+
 	test("two equally-used profiles still resolve deterministically", () => {
 		const a = conn("ffff", "activated");
 		const b = conn("aaaa", "activated");

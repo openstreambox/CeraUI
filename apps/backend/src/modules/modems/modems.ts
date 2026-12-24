@@ -108,7 +108,10 @@ import {
 } from "./mmcli.ts";
 import { noteModeSetInModemSettings } from "./mode-choice-saved.ts";
 import { modemNetworkScan } from "./modem-network-scan.ts";
-import { sanitizeModemConfigForNetworkManager } from "./modem-nm-config.ts";
+import {
+	sanitizeModemConfigForNetworkManager,
+	writeLookupOverPassword,
+} from "./modem-nm-config.ts";
 import {
 	noteModemDial,
 	noteModemDialConnected,
@@ -425,10 +428,7 @@ async function updateModemConnection(
 			? await automaticProfileConnectionFlags(identity, config.autoconfig)
 			: {}),
 	};
-	// NetworkManager merges the stored password into a write that clears it and,
-	// finding one, turns its own lookup off again: the profile would end with no
-	// APN at all. So the password goes first, in a write of its own, and these
-	// settings come back when either write fails.
+	// The settings that come back when either write over a password fails.
 	const entered =
 		config.autoconfig && selected.password
 			? {
@@ -459,15 +459,15 @@ async function updateModemConnection(
 				: newCarrierIntent(identity, "manual"),
 		);
 	try {
-		const cleared =
-			!entered ||
-			(await nmConnSetFields(connectionUuid, {
-				"gsm.password": "",
-				"gsm.password-flags": "4",
-			}));
-		if (cleared) await beforeWrite?.();
-		const written =
-			cleared && (await nmConnSetFields(connectionUuid, nmConfig));
+		if (!entered) await beforeWrite?.();
+		const written = entered
+			? await writeLookupOverPassword(
+					connectionUuid,
+					nmConfig,
+					nmConnSetFields,
+					beforeWrite,
+				)
+			: await nmConnSetFields(connectionUuid, nmConfig);
 		if (!written) await undo();
 		// The new intent no longer carries the recorded APN, so neither may its
 		// provenance; a record left by a failed removal no longer matches it.
@@ -505,16 +505,28 @@ async function enforceModemConfigAcrossProfiles(
 	connectionUuid: ConnectionUUID,
 	config: ModemConfig,
 ): Promise<number> {
-	const selected = (await getGsmConnections())?.byUuid[connectionUuid];
-	if (!selected?.deviceId || !selected.simId) return 0;
+	const profiles = (await getGsmConnections())?.byUuid ?? {};
+	const { deviceId, simId } = profiles[connectionUuid] ?? {};
+	if (!deviceId || !simId) return 0;
 
 	const result = await reconcileDuplicateGsmProfiles(
-		selected.deviceId,
-		selected.simId,
+		deviceId,
+		simId,
 		connectionUuid,
 		sanitizeModemConfigForNetworkManager({ ...config }),
 	);
-	if (result.pruned > 0) resetGsmConnections();
+	// A duplicate's own record is about an earlier save: these settings would
+	// read as that choice, and the duplicate would count as saved too.
+	const recorded = Object.values(profiles).filter(
+		(profile) =>
+			profile.recorded &&
+			profile.uuid !== connectionUuid &&
+			profile.deviceId === deviceId &&
+			profile.simId === simId,
+	);
+	for (const duplicate of recorded)
+		await writeCarrierIntent(duplicate, undefined);
+	if (result.pruned > 0 || recorded.length > 0) resetGsmConnections();
 	return result.duplicates;
 }
 

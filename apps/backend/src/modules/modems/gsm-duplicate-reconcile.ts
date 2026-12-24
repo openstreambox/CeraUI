@@ -27,6 +27,7 @@ import {
 } from "../network/network-manager.ts";
 import type { BearerIpFamilyFields } from "./bearer-ip-family.ts";
 import { isProfileParked } from "./gsm-sim-park-store.ts";
+import { writeLookupOverPassword } from "./modem-nm-config.ts";
 
 /**
  * One gsm profile as NetworkManager describes it RIGHT NOW.
@@ -252,8 +253,17 @@ export async function reconcileDuplicateGsmProfiles(
 	let demoted = 0;
 	let pruned = 0;
 
+	// The audit reads no secrets, so every duplicate may hold a password.
+	const lookup = fields["gsm.auto-config"] === "yes";
 	for (const duplicate of duplicates) {
-		if (await deps.setFields(duplicate.uuid, { ...fields })) enforced += 1;
+		const written = lookup
+			? await writeLookupOverPassword(
+					duplicate.uuid,
+					{ ...fields },
+					deps.setFields,
+				)
+			: await deps.setFields(duplicate.uuid, { ...fields });
+		if (written) enforced += 1;
 	}
 
 	for (const duplicate of duplicates) {
