@@ -28,6 +28,11 @@ export interface UplinkHealthRuntimeCoreDeps {
 	 */
 	readonly resolveTarget: ConnectivityTargetResolver;
 	/**
+	 * The IP family a candidate is checked over; its address's by default. Asked
+	 * once a round, before the target lookup, whose wait can change the answer.
+	 */
+	readonly checkFamily?: (candidate: ProbeCandidate) => 4 | 6;
+	/**
 	 * One device-bound probe. `remoteAddr` is the RESOLVED connectivity-check
 	 * address, never a hardcoded literal and never a gateway: the probe asserts
 	 * `internet.ts`'s 204-with-empty-body contract, so it has to be aimed at
@@ -170,17 +175,24 @@ export class UplinkHealthRuntimeCore {
 				this.#deps.exclusionReason(entry) === undefined
 			);
 		};
+		const families = new Map(
+			active.map((candidate): [ProbeCandidate, 4 | 6] => [
+				candidate,
+				this.#deps.checkFamily?.(candidate) ??
+					(candidate.ip.includes(":") ? 6 : 4),
+			]),
+		);
 		// An unresolvable check address is a statement about DNS, not about any
 		// uplink, so the ACTIVE round is skipped whole rather than recording a
 		// failure nothing measured. The passive telemetry and address-loss
 		// observations above are independent evidence and still stand.
 		const targets = new Map<4 | 6, string>();
-		for (const family of new Set(
-			active.map((candidate): 4 | 6 => (candidate.ip.includes(":") ? 6 : 4)),
-		)) {
+		for (const family of new Set(families.values())) {
 			const target = await this.#deps.resolveTarget(family);
 			if (target !== undefined) targets.set(family, target);
 		}
+		const targetOf = (candidate: ProbeCandidate) =>
+			targets.get(families.get(candidate) as 4 | 6);
 		const observed: Array<{
 			candidate: ProbeCandidate;
 			outcome: UplinkHealthOutcome;
@@ -195,8 +207,7 @@ export class UplinkHealthRuntimeCore {
 					.slice(offset, offset + UPLINK_HEALTH_CONFIG.maxConcurrentProbes)
 					.filter(
 						(candidate) =>
-							isCurrent(candidate) &&
-							targets.has(candidate.ip.includes(":") ? 6 : 4),
+							isCurrent(candidate) && targetOf(candidate) !== undefined,
 					);
 				const outcomes = await Promise.all(
 					batch.map(async (candidate) => {
@@ -205,7 +216,7 @@ export class UplinkHealthRuntimeCore {
 							if (!isCurrent(candidate)) return undefined;
 							return await this.#deps.probe(
 								candidate,
-								targets.get(candidate.ip.includes(":") ? 6 : 4) as string,
+								targetOf(candidate) as string,
 							);
 						} catch (error) {
 							if (this.#deps.replaced?.(error)) return undefined;

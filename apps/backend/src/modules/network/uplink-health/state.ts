@@ -1,3 +1,4 @@
+import { clatTunForParent } from "../clat-translation.ts";
 import { onNetdevRetired } from "../netdev-lifetime.ts";
 import { UplinkHealthEngine, type UplinkHealthRecord } from "./model.ts";
 
@@ -14,8 +15,16 @@ export function getUplinksMessage(): readonly UplinkHealthRecord[] {
 	return engine.list();
 }
 
+/**
+ * A translated modem has two records, its own interface's and its
+ * translation's. IPv4 runs over the translation only, so that record speaks for
+ * the modem as a client uplink and in the link count.
+ */
+const translated = (iface: string): boolean =>
+	clatTunForParent(iface) !== undefined;
+
 export function isUplinkClientSteeringEligible(iface: string): boolean {
-	return engine.isClientSteeringEligible(iface);
+	return !translated(iface) && engine.isClientSteeringEligible(iface);
 }
 
 export function onUplinkHealthChange(
@@ -40,7 +49,10 @@ export function setUplinkHealthEngineForTest(
 export function getPhoneLinkCounts() {
 	return {
 		ready: getUplinksMessage().filter(
-			(link) => link.state === "up" && link.staleAt > Date.now(),
+			(link) =>
+				link.state === "up" &&
+				link.staleAt > Date.now() &&
+				!translated(link.iface),
 		).length,
 		sending: null,
 	};
