@@ -82,6 +82,12 @@ def local_addresses():
     return sorted(found)
 
 
+def hotel_nets(c):
+    """The hotel's own net: a page or resolver in it answers directly, not through the gateway."""
+    return {route['dst'] for route in json.loads(run(
+        'ip', '-j', '-4', 'route', 'show', 'dev', c['wan'], 'scope', 'link', 'src', c['address']))}
+
+
 def rules(c, local=()):
     validate(c)
     ingress, wan, phone, mac, dns, seconds = (
@@ -165,6 +171,7 @@ def open_window(c):
         raise ValueError('rule priority occupied')
     pinned(c)
     local = local_addresses()
+    nets = hotel_nets(c)
     run('nft', '--check', '-f', '-', data=rules(c, local))
     try:
         # Publish ownership before the first route write. Even a hard stop between
@@ -172,6 +179,8 @@ def open_window(c):
         run('nft', '-f', '-', data=f'table inet {TABLE} {{ set phone {{ type ipv4_addr . ether_addr; flags timeout; }}; set reply {{ type ipv4_addr; flags timeout; }}; }}\n')
         run('ip', '-4', 'route', 'add', 'table', ROUTE_TABLE, 'default',
             'via', c['gateway'], 'dev', c['wan'], 'onlink')
+        for net in nets:
+            run('ip', '-4', 'route', 'add', 'table', ROUTE_TABLE, net, 'dev', c['wan'], 'scope', 'link')
         run('ip', '-4', 'rule', 'add', 'priority', PRIORITY, 'iif', c['ap'],
             'from', c['phone'], 'fwmark', MARK, 'lookup', ROUTE_TABLE)
         clear_flows(c)
@@ -189,10 +198,6 @@ def absent_ok(*args, **kwargs):
     try:
         return run(*args, **kwargs)
     except subprocess.CalledProcessError as error:
-        if (args[:4] == ('ip', '-4', 'route', 'del') and
-                'Cannot find device' in (error.stderr or '') and
-                not absent_ok('ip', '-4', 'route', 'show', 'table', ROUTE_TABLE)):
-            return ''
         if not any(text in (error.stderr or '') for text in
                    ('No such file or directory', 'No such process', 'does not exist')):
             raise
@@ -207,8 +212,7 @@ def close_window(c):
     clear_flows(c)
     absent_ok('ip', '-4', 'rule', 'del', 'priority', PRIORITY, 'iif', c['ap'],
               'from', c['phone'], 'fwmark', MARK, 'lookup', ROUTE_TABLE)
-    absent_ok('ip', '-4', 'route', 'del', 'table', ROUTE_TABLE, 'default',
-              'via', c['gateway'], 'dev', c['wan'])
+    absent_ok('ip', '-4', 'route', 'flush', 'table', ROUTE_TABLE)
     absent_ok('nft', 'delete', 'table', 'inet', TABLE)
 
 
@@ -246,7 +250,7 @@ def sweep(_config):
         absent_ok('ip', '-4', 'rule', 'del', 'priority', PRIORITY, 'iif', rule['iif'],
                   'from', rule['src'], 'fwmark', MARK, 'lookup', ROUTE_TABLE)
     if owned or table:
-        run('ip', '-4', 'route', 'flush', 'table', ROUTE_TABLE)
+        absent_ok('ip', '-4', 'route', 'flush', 'table', ROUTE_TABLE)
     absent_ok('nft', 'delete', 'table', 'inet', TABLE)
 
 

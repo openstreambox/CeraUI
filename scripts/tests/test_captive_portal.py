@@ -112,6 +112,7 @@ class IngressLifetimeTests(unittest.TestCase):
         closed = []
         with patch.object(portal, 'run', return_value=''), patch.object(portal, 'clear_flows'), \
                 patch.object(portal, 'local_addresses', return_value=[]), \
+                patch.object(portal, 'hotel_nets', return_value=[]), \
                 patch.object(portal, 'ifindex', side_effect=[7, 8]), \
                 patch.object(portal, 'close_window', side_effect=closed.append):
             with self.assertRaises(ValueError):
@@ -121,10 +122,32 @@ class IngressLifetimeTests(unittest.TestCase):
     def test_unchanged_ap_opens(self):
         with patch.object(portal, 'run', return_value=''), patch.object(portal, 'clear_flows'), \
                 patch.object(portal, 'local_addresses', return_value=[]), \
+                patch.object(portal, 'hotel_nets', return_value=[]), \
                 patch.object(portal, 'ifindex', return_value=7), \
                 patch.object(portal, 'close_window') as close:
             portal.open_window(WindowTests().config())
         close.assert_not_called()
+
+
+class HotelNetTests(unittest.TestCase):
+    def test_what_stands_beside_the_gateway_is_reached_directly(self):
+        config = WindowTests().config()
+        calls = []
+        def run(*args, data=None, check=True):
+            calls.append(args)
+            if args[:5] == ('ip', '-j', '-4', 'route', 'show'):
+                self.assertEqual(args[5:], ('dev', 'wan1', 'scope', 'link', 'src', '198.51.100.1'))
+                return json_dump([{'dst': '198.51.100.0/24', 'protocol': 'kernel', 'flags': []}])
+            return '[]' if '-j' in args else ''
+        with patch.object(portal, 'run', side_effect=run), patch.object(portal, 'clear_flows'), \
+                patch.object(portal, 'ifindex', return_value=config['ap_ifindex']):
+            portal.open_window(config)
+        self.assertEqual([call for call in calls if call[0] == 'ip' and 'add' in call], [
+            ('ip', '-4', 'route', 'add', 'table', '16413', 'default',
+             'via', '198.51.100.2', 'dev', 'wan1', 'onlink'),
+            ('ip', '-4', 'route', 'add', 'table', '16413', '198.51.100.0/24', 'dev', 'wan1', 'scope', 'link'),
+            ('ip', '-4', 'rule', 'add', 'priority', '90', 'iif', 'ap0', 'from', '10.42.0.2',
+             'fwmark', portal.MARK, 'lookup', '16413')])
 
 
 # Every word the helper's ruleset may use. Core nf_tables words need nothing
@@ -254,8 +277,10 @@ class LocalExemptionTests(unittest.TestCase):
         config = WindowTests().config()
         loaded = []
         def run(*args, data=None, check=True):
-            if args[:3] == ('ip', '-j', '-4'):
+            if args[:4] == ('ip', '-j', '-4', 'address'):
                 return json_dump([{'ifname': 'ap0', 'addr_info': [{'family': 'inet', 'local': '10.42.0.1'}]}])
+            if args[:4] == ('ip', '-j', '-4', 'route'):
+                return '[]'
             if data and 'table inet ceralive_portal {' in data and 'chain pre' in data:
                 loaded.append(data)
             return ''
@@ -285,12 +310,18 @@ class CleanupTests(unittest.TestCase):
         self.assertEqual(calls[0][:2], ('nft', '-f'))
 
 
+# What iproute2 answers while a routing table never had a route since boot.
+NO_ROUTE_TABLE = 'Error: ipv4: FIB table does not exist.\nFlush terminated\n'
+
+
 class RecoveryTests(unittest.TestCase):
     def test_missing_route_and_repeated_close_converge(self):
         calls = []
         def run(*a, **kw):
             calls.append(a)
-            if a[:4] == ('ip', '-4', 'route', 'del') or a[:4] == ('ip', '-4', 'rule', 'del') or a[:3] == ('nft', 'delete', 'table'):
+            if a[:4] == ('ip', '-4', 'route', 'flush'):
+                raise subprocess.CalledProcessError(2, a, stderr=NO_ROUTE_TABLE)
+            if a[:4] == ('ip', '-4', 'rule', 'del') or a[:3] == ('nft', 'delete', 'table'):
                 raise subprocess.CalledProcessError(2, a, stderr='No such file or directory')
             return ''
         with patch.object(portal, 'run', side_effect=run), patch.object(portal, 'clear_flows'):
@@ -308,6 +339,18 @@ class RecoveryTests(unittest.TestCase):
         with patch.object(portal, 'run', side_effect=run), patch.object(portal.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, '', '')):
             portal.sweep({})
         self.assertIn(('ip', '-4', 'route', 'flush', 'table', '16413'), calls)
+
+    def test_sweep_ends_a_window_that_stopped_before_its_first_route(self):
+        calls = []
+        def run(*a, **kw):
+            calls.append(a)
+            if a[:4] == ('ip', '-4', 'route', 'flush'):
+                raise subprocess.CalledProcessError(2, a, stderr=NO_ROUTE_TABLE)
+            return {('ip', '-j', '-4', 'rule', 'show'): '[]',
+                    ('nft', 'list', 'table', 'inet', portal.TABLE): 'table inet ceralive_portal {}'}.get(a, '')
+        with patch.object(portal, 'run', side_effect=run), patch.object(portal.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, '', '')):
+            portal.sweep({})
+        self.assertEqual(calls[-1], ('nft', 'delete', 'table', 'inet', portal.TABLE))
 
     def test_sweep_refuses_foreign_rules_before_mutation(self):
         import json
@@ -334,13 +377,14 @@ class RecoveryTests(unittest.TestCase):
                     portal.sweep({})
             self.assertEqual(len(calls), 1)
 
-    def test_vanished_device_is_closed_only_when_private_routes_are_absent(self):
-        def run(*a, **kw):
-            if a[:4] == ('ip', '-4', 'route', 'del'):
-                raise subprocess.CalledProcessError(2, a, stderr='Cannot find device "wan1"')
-            return ''
-        with patch.object(portal, 'run', side_effect=run), patch.object(portal, 'clear_flows'):
+    def test_close_takes_every_private_route_and_names_no_hotel_device(self):
+        # A station that vanished took its routes along; naming it would fail the close.
+        calls = []
+        with patch.object(portal, 'run', side_effect=lambda *a, **k: calls.append(a) or ''), \
+                patch.object(portal, 'clear_flows'):
             portal.close_window(WindowTests().config())
+        self.assertIn(('ip', '-4', 'route', 'flush', 'table', '16413'), calls)
+        self.assertFalse(any('wan1' in call for call in calls))
 
     def test_real_cleanup_errors_are_not_silenced(self):
         def run(*a, **kw):

@@ -73,6 +73,9 @@ are needed. Existing IPv4 forwarding must already be enabled by AP sharing.
 Foreign rule priority 90 or route table 16413 causes refusal. Only
 `inet ceralive_portal`, that priority's exact source/iif/mark rule and that private
 table are owned. Sharing and physical source-routing tables remain separate.
+The private table sends the selected traffic to the venue's gateway. A page or a
+resolver that stands in the venue's own net is reached directly, as any guest's
+device reaches it, because a gateway need not pass that traffic back.
 
 A kernel timed set binds the selected source IP and MAC to the AP. Only TCP
 80/443, the port of the page the venue redirects to, every TCP port of the
