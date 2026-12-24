@@ -1,6 +1,11 @@
+import asyncio
+import base64
 import importlib.util
+import itertools
 import pathlib
 import re
+import socket
+import threading
 import unittest
 import subprocess
 from unittest.mock import patch
@@ -50,6 +55,25 @@ class WindowTests(unittest.TestCase):
             config[field] = value
             with self.assertRaises(ValueError):
                 portal.rules(config)
+
+    def test_the_page_may_live_on_its_own_port(self):
+        rules = portal.rules(self.config(page_port=8443))
+        self.assertIn('ip saddr . ether saddr @phone tcp dport { 80, 443, 8443 } jump selected', rules)
+        # Any port of the hotel's gateway, and of no other address.
+        self.assertIn('ip saddr . ether saddr @phone ip daddr 198.51.100.2 tcp dport 1-65535 jump selected', rules)
+        self.assertEqual(rules.count('1-65535'), 1)
+        for port in [0, 65536, '8443', True, 80.0, '80 }; accept']:
+            with self.assertRaises(ValueError):
+                portal.rules(self.config(page_port=port))
+
+    def test_open_and_close_forget_exactly_the_selected_connections(self):
+        calls = []
+        with patch.object(portal.subprocess, 'run', side_effect=lambda args, **_: calls.append(args[4:]) or
+                          subprocess.CompletedProcess(args, 0, '', '')):
+            portal.clear_flows(self.config(page_port=8443))
+        phone = ['-s', '10.42.0.2', '-p']
+        self.assertEqual(calls, [[*phone, 'tcp', '--dport', port, '--src-nat'] for port in ('53', '80', '443', '8443')] + [
+            [*phone, 'tcp', '-d', '198.51.100.2', '--src-nat'], [*phone, 'udp', '--dport', '53', '--src-nat']])
 
     def test_ingress_is_bound_to_the_pinned_interface_lifetime(self):
         rules = portal.rules(self.config())
@@ -326,6 +350,173 @@ class RecoveryTests(unittest.TestCase):
         with patch.object(portal, 'run', side_effect=run), patch.object(portal, 'clear_flows'):
             with self.assertRaises(subprocess.CalledProcessError):
                 portal.close_window(WindowTests().config())
+
+
+class RelayTests(unittest.TestCase):
+    """Loopback stands in for the hotel's radio."""
+    def ask(self, *replies):
+        asked = []
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as receiver:
+            receiver.bind(('127.0.0.1', 0))
+            receiver.settimeout(5)
+            def answer():
+                for reply in replies:
+                    question, peer = receiver.recvfrom(2048)
+                    asked.append(question)
+                    receiver.sendto(reply, peer)
+            thread = threading.Thread(target=answer)
+            thread.start()
+            result = portal.relay(dict(wan='lo', address='127.0.0.1', relay='127.0.0.1', port=receiver.getsockname()[1]))
+            thread.join()
+        return result, asked
+
+    def test_a_receiver_that_answers(self):
+        result, asked = self.ask(b'\x92\x11')
+        self.assertEqual(result, {'answered': True})
+        self.assertEqual((len(asked[0]), asked[0][:2]), (258, b'\x92\x01'))
+
+    def test_each_question_names_a_group_nobody_has(self):
+        self.assertNotEqual(self.ask(b'\x92\x11')[1], self.ask(b'\x92\x11')[1])
+
+    def test_something_else_on_that_port_is_no_receiver(self):
+        result, asked = self.ask(b'?', b'', b'HTTP/1.1 400')
+        self.assertEqual((result, len(asked)), ({'answered': False}, 3))
+
+    def test_nobody_there(self):
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.bind(('127.0.0.1', 0))
+            port = s.getsockname()[1]
+        self.assertEqual(portal.relay(dict(wan='lo', address='127.0.0.1', relay='127.0.0.1', port=port)), {'answered': False})
+
+
+class ProxyTests(unittest.IsolatedAsyncioTestCase):
+    """One device, one password, the hotel's radio only. Loopback stands in for both sides."""
+    async def asyncSetUp(self):
+        self.heard, self.config = [], dict(wan='lo', address='127.0.0.1', dns='127.0.0.1', peer='127.0.0.1', token='r4cept10n')
+        async def hotel(reader, writer):
+            head = await reader.readuntil(b'\r\n\r\n')
+            size = re.search(rb'content-length: (\d+)', head, re.I)
+            self.heard.append(head + await reader.readexactly(int(size[1]) if size else 0))
+            writer.write(b'HTTP/1.1 302 Found\r\nLocation: /in\r\nKeep-Alive: timeout=5\r\nConnection: keep-alive\r\nContent-Length: 2\r\n\r\nhi')
+            writer.close()
+        misses = itertools.count(1)
+        self.page = await self.listen(hotel)
+        self.port = await self.listen(lambda reader, writer: portal.serve_one(self.config, misses, reader, writer))
+        # The page is on this machine too, which the proxy rightly refuses otherwise.
+        self.own = patch.object(portal, 'is_own', return_value=False)
+        self.own.start()
+        self.addCleanup(patch.stopall)
+
+    async def listen(self, handler):
+        server = await asyncio.start_server(handler, '127.0.0.1', 0, limit=portal.HEAD)
+        self.addAsyncCleanup(server.wait_closed)
+        self.addCleanup(server.close)
+        return server.sockets[0].getsockname()[1]
+
+    async def ask(self, first, *lines, password='r4cept10n', body=b''):
+        if password:
+            lines = [*lines, 'Proxy-Authorization: Basic ' + base64.b64encode(f'box:{password}'.encode()).decode()]
+        reader, writer = await asyncio.open_connection('127.0.0.1', self.port)
+        try:
+            writer.write('\r\n'.join([first, *lines, '', '']).encode() + body)
+            async with asyncio.timeout(5):
+                return await reader.read()
+        except ConnectionResetError:
+            return b'reset'
+        finally:
+            writer.close()
+
+    async def test_nothing_happens_without_the_password(self):
+        url = f'GET http://127.0.0.1:{self.page}/ HTTP/1.1'
+        for password in [None, 'wrong', 'r4cept10n1', '']:
+            self.assertTrue((await self.ask(url, password=password)).startswith(b'HTTP/1.1 407 '))
+        self.assertTrue((await self.ask(url, 'Proxy-Authorization: Bearer r4cept10n', password=None)).startswith(b'HTTP/1.1 407 '))
+        self.assertEqual(self.heard, [])
+        # A phone's keyboard likes a capital first letter.
+        self.assertTrue((await self.ask(url, password='R4cept10n')).startswith(b'HTTP/1.1 302 '))
+
+    async def test_guessing_ends_the_proxy(self):
+        with patch.object(portal.os, '_exit') as end:
+            await self.ask('CONNECT 127.0.0.1:1 HTTP/1.1', password=None)
+            for _ in range(19):
+                await self.ask('CONNECT 127.0.0.1:1 HTTP/1.1', password='wrong')
+            end.assert_not_called()
+            await self.ask('CONNECT 127.0.0.1:1 HTTP/1.1', password='wrong')
+            end.assert_called_once_with(0)
+
+    async def test_another_device_gets_no_answer(self):
+        self.config['peer'] = '127.0.0.2'
+        self.assertIn(await self.ask(f'GET http://127.0.0.1:{self.page}/ HTTP/1.1'), (b'', b'reset'))
+        self.assertEqual(self.heard, [])
+
+    async def test_the_hotel_sees_the_request_and_nothing_of_the_proxy(self):
+        body = b'code=2468&' + b'x' * 200000
+        reply = await self.ask(f'POST http://127.0.0.1:{self.page}/guest?id=1 HTTP/1.1', 'Host: elsewhere.test', 'Cookie: a=b',
+                               'Proxy-Connection: keep-alive', 'Connection: keep-alive', f'Content-Length: {len(body)}', body=body)
+        head, _, passed_on = self.heard[0].partition(b'\r\n\r\n')
+        self.assertEqual(head.split(b'\r\n'), [b'POST /guest?id=1 HTTP/1.1', f'Host: 127.0.0.1:{self.page}'.encode(), b'Cookie: a=b',
+                                               f'Content-Length: {len(body)}'.encode(), b'Connection: close'])
+        self.assertEqual(passed_on, body)
+        # One answer per connection: a second request could carry the password on to the hotel.
+        self.assertEqual(reply, b'HTTP/1.1 302 Found\r\nLocation: /in\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi')
+
+    async def test_encrypted_pages_pass_untouched(self):
+        async def echo(reader, writer):
+            while data := await reader.read(100):
+                writer.write(data[::-1])
+            writer.close()
+        reader, writer = await asyncio.open_connection('127.0.0.1', self.port)
+        secret = base64.b64encode(b'box:r4cept10n').decode()
+        writer.write(f'CONNECT 127.0.0.1:{await self.listen(echo)} HTTP/1.1\r\nProxy-Authorization: Basic {secret}\r\n\r\n'.encode())
+        async with asyncio.timeout(5):
+            self.assertEqual(await reader.readuntil(b'\r\n\r\n'), b'HTTP/1.1 200 OK\r\n\r\n')
+            writer.write(b'\x16\x03\x01')
+            self.assertEqual(await reader.readexactly(3), b'\x01\x03\x16')
+            writer.write_eof()
+            self.assertEqual(await reader.read(), b'')
+        writer.close()
+
+    async def test_the_box_itself_is_out_of_reach(self):
+        self.own.stop()
+        for address in ['127.0.0.1', '0.0.0.0', '127.8.8.8', '224.0.0.1']:
+            self.assertTrue((await self.ask(f'CONNECT {address}:{self.page} HTTP/1.1')).startswith(b'HTTP/1.1 403 '), address)
+        self.assertEqual(self.heard, [])
+        self.assertFalse(portal.is_own('240.0.0.1'))
+
+    async def test_what_it_cannot_do_is_refused(self):
+        with socket.socket() as s:
+            s.bind(('127.0.0.1', 0))
+            closed = s.getsockname()[1]
+        for status, first, *lines in [
+                (b'400', 'GET /status HTTP/1.1'), (b'400', 'GET ftp://127.0.0.1/ HTTP/1.1'), (b'400', 'CONNECT [::1]:443 HTTP/1.1'),
+                (b'400', 'nonsense'), (b'400', f'GET http://127.0.0.1:{self.page}/ HTTP/1.1', 'Content-Length: many'),
+                (b'400', f'GET http://user@127.0.0.1:{self.page}/ HTTP/1.1'),
+                (b'501', f'POST http://127.0.0.1:{self.page}/ HTTP/1.1', 'Transfer-Encoding: chunked'),
+                (b'502', f'CONNECT 127.0.0.1:{closed} HTTP/1.1')]:
+            self.assertEqual((await self.ask(first, *lines))[9:12], status, first)
+        self.assertEqual(self.heard, [])
+
+    def test_names_come_from_the_hotels_own_resolver(self):
+        question = b'\6portal\5hotel\4test\0\0\1\0\1'
+        alias = b'\xc0\x0c\0\5\0\1\0\0\0\5\0\4\1a\xc0\x13'
+        address = b'\1a\xc0\x13\0\1\0\1\0\0\0\5\0\4\xc6\x33\x64\2'
+        reply = b'id\x81\x80\0\1\0\2\0\0\0\0' + question + alias + address
+        self.assertEqual(portal.first_address(reply), '198.51.100.2')
+        for broken in [reply[:-1], reply[:20], b'id\x81\x83\0\1\0\0\0\0\0\0' + question]:
+            with self.assertRaises((ValueError, IndexError, OSError, portal.struct.error)):
+                portal.first_address(broken)
+
+    def test_a_grant_has_limits(self):
+        grant = dict(via='ap0', listen='10.42.0.1', peer='10.42.0.2', wan='wan1', address='198.51.100.1', dns='198.51.100.2',
+                     token='r4cept10n', seconds=600)
+        served = []
+        with patch.object(portal, 'serve', served.append), patch.object(portal.asyncio, 'run'), patch.object(portal.signal, 'signal'):
+            portal.proxy(grant)
+            for change in [dict(seconds=601), dict(seconds=0), dict(token='short'), dict(token='R4cept10n'), dict(token='r4cept10n\n'),
+                           dict(via='wan1'), dict(wan='wan1; reboot'), dict(listen='::1'), dict(peer='any'), dict(dns='')]:
+                with self.assertRaises(ValueError):
+                    portal.proxy({**grant, **change})
+        self.assertEqual(served, [grant])
 
 if __name__ == '__main__':
     unittest.main()
