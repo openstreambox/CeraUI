@@ -42,6 +42,7 @@ import {
 	resetMutationJournalDeps,
 	setMutationJournalDeps,
 } from "../modules/modems/mutation-journal.ts";
+import { owesReplayRollback } from "../modules/modems/mutation-journal-state.ts";
 import { withJournaledModemMutation } from "../modules/modems/mutation-lease.ts";
 import { initMutationRecovery } from "../modules/modems/mutation-replay.ts";
 import {
@@ -351,6 +352,46 @@ describe("a journaled unit is replaced only when one enumeration identifies anot
 		useUdevDevice("fixture-original-5b2");
 		expect((await initMutationRecovery()).rolledBack).toBe(1);
 		expect(await readMutationEntry(KEY)).toBeUndefined();
+	});
+
+	test("a port that still cannot identify its occupant after retry holds only that modem", async () => {
+		const entry = await journalOriginal();
+		await commitMutationEntry({ ...entry, history: seed("executing").history });
+		useUdevDevice(undefined);
+		const retry = Promise.withResolvers<void>();
+		const waitedAgain = Promise.withResolvers<void>();
+		const waits: number[] = [];
+		await initMutationRecovery({
+			sleep: async (ms) => {
+				waits.push(ms);
+				if (waits.length === 1) return retry.promise;
+				waitedAgain.resolve();
+				await new Promise<void>(() => {});
+			},
+		});
+		expect(isRecoveryPending()).toBe(true);
+		retry.resolve();
+		await Promise.race([awaitRecoveryBarrier(), waitedAgain.promise]);
+		expect(waits).toEqual([1000]);
+		expect(isRecoveryPending()).toBe(false);
+		expect(globalStreamHold()).toBeUndefined();
+		expect(tryAcquireModemMutation(KEY)).toEqual({
+			admitted: false,
+			refusal: "mutation_blocked",
+		});
+		const other = tryAcquireModemMutation("other-port");
+		expect(other.admitted).toBe(true);
+		if (other.admitted) other.lease.release();
+		expect(await readMutationEntry(KEY)).toMatchObject({
+			state: "device-absent-quarantine",
+			unitLinkId: entry.unitLinkId,
+			preState: entry.preState,
+		});
+		useUdevDevice("fixture-original-5b2");
+		await initMutationRecovery();
+		const returned = await readMutationEntry(KEY);
+		expect(returned?.state).toBe("failed");
+		expect(returned && owesReplayRollback(returned)).toBe(true);
 	});
 
 	test("a census that missed the original is not paired with a later one that sees it", async () => {

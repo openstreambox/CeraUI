@@ -68,6 +68,7 @@ import {
 import {
 	presenceRecheckTarget,
 	REPLAY_ABSENT_DETAIL,
+	REPLAY_UNIDENTIFIED_DETAIL,
 	replayActionFor,
 } from "./mutation-journal-state.ts";
 import {
@@ -124,6 +125,7 @@ async function replayEntry(
 		quarantined: number;
 	},
 	revision: bigint,
+	unidentified: Set<string>,
 ): Promise<void> {
 	assertMutationJournalRevision(revision);
 	const action = replayActionFor(entry.state);
@@ -186,9 +188,20 @@ async function replayEntry(
 		tally.rolledBack += 1;
 		return;
 	}
-	// A device whose unit one enumeration could not establish may be the
-	// original: retry, like any presence that could not be read.
-	if (outcome === "presence-unknown") throw new ReplayPresenceUnknownError();
+	// A readable census found a device at this port. Give enumeration one
+	// retry to supply its identity. If it still cannot, keep the port and
+	// original unit out of the bond without stalling every other link.
+	if (outcome === "presence-unknown") {
+		if (!unidentified.has(entry.attemptId)) {
+			unidentified.add(entry.attemptId);
+			throw new ReplayPresenceUnknownError();
+		}
+		await fenced(entry, revision, () =>
+			advance(entry, "device-absent-quarantine", REPLAY_UNIDENTIFIED_DETAIL),
+		);
+		tally.quarantined += 1;
+		return;
+	}
 	if (outcome === "absent" || outcome === "replaced") {
 		// A different unit identified at the port shows the original is not
 		// there; an empty port still needs the kernel's absence proof.
@@ -227,6 +240,7 @@ type ObserveCompleteCensus = (damaged: readonly string[]) => void;
 
 export async function runMutationReplay(
 	observe?: ObserveCompleteCensus,
+	unidentified = new Set<string>(),
 ): Promise<ReplaySummary> {
 	const damaged = new Set<string>();
 	const tally = { rolledBack: 0, pruned: 0, blocked: 0, quarantined: 0 };
@@ -264,7 +278,7 @@ export async function runMutationReplay(
 				const entry = await readMutationEntry(hint.stableKey);
 				assertMutationJournalRevision(revision);
 				if (entry === undefined) continue;
-				await replayEntry(entry, tally, revision);
+				await replayEntry(entry, tally, revision, unidentified);
 			} catch (err) {
 				// Lost authority is an incomplete pass, never a verdict about the slot.
 				otherFailures++;
@@ -339,10 +353,11 @@ export async function initMutationRecovery(
 	beginRecoveryBarrier();
 	consumeRecoveryBarrierRaise();
 	const damage = startMutationDamageMonitor(requestMutationRecoveryCheck);
-	const summary = await runMutationReplay(damage.observe);
+	const unidentified = new Set<string>();
+	const summary = await runMutationReplay(damage.observe, unidentified);
 	const deps: MutationRecoveryDeps = {
 		replay: async () =>
-			(await runMutationReplay(damage.observe)).unreadable === 0,
+			(await runMutationReplay(damage.observe, unidentified)).unreadable === 0,
 		verify: () => journalReadsCompletely(damage.observe),
 		sleep: options.sleep ?? sleepUnlessAborted,
 	};
