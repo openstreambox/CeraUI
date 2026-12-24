@@ -655,8 +655,10 @@ rule in the maintenance probes.
   does not prove the run finished: settle only when the re-probe again reads one
   of those shapes AND RAUC, read before `SYNC_SUCCEEDED`, reports the receipt's
   target as the one inactive rootfs slot with `boot_status` `good`. A `bad`
-  target fails as `slot-sync-incomplete` (mark-good interrupted); unreadable or
-  undecidable RAUC gives no verdict. The healthy record names the booted slot
+  target means mark-good was interrupted: a run this process started fails as
+  `slot-sync-incomplete`, a run resumed from disk is released on the refusal
+  back-off and copied again; unreadable or undecidable RAUC gives no verdict.
+  The healthy record names the booted slot
   only when its `boot_id` is this boot's; in the poll an `unknown` identity
   (e.g. the previous boot's record right after a reboot) stays a candidate and
   RAUC decides, while a receipt RAUC shows naming the booted slot is handled as

@@ -640,7 +640,7 @@ gaps for overlap with the independent legacy launcher. Transition table from
 | `failed` with exact `commit_unit_absent_on_resume` | root-only `HISTORICAL_COMMIT_ADJUDICATED` after durable receipt and plan archive | `idle` |
 | `failed` with exact `commit_unit_absent_on_resume` and recorded attempt boot/slot | `COMMIT_RESUME_SETTLED_CONSISTENT`, fresh absence/process/lock/dpkg and reboot-or-fallback proof | `idle`, old pending plan cleared, package check due immediately, recovered notice |
 | `failed` with a recorded slot-sync failure | `SYNC_FAILURE_SUPERSEDED`, later matching receipt, clean unit and both rootfs slots good | `idle`, recovered notice, retry count reset, no mirror/cleanup replay |
-| `failed` with exact `slot-sync-unit-absent` or `slot-sync-incomplete`, no later proven mirror | `SYNC_FAILURE_RETRY_SCHEDULED`, clean unit on both probes, persisted state unchanged | `idle`, mirror due after the refusal back-off, `consecutiveRefusals` + 1 |
+| `failed` with exact `slot-sync-unit-absent`, no later proven mirror | `SYNC_FAILURE_RETRY_SCHEDULED`, clean unit on both probes, persisted state unchanged | `idle`, mirror due after the refusal back-off, `consecutiveRefusals` + 1 |
 | `failed` with a settled `unsafe` OS record (`activeAttemptId:null`), reason matching `failureReason` and exactly `rauc_recovery_unproven` or `os_stage_outcome_unknown_after_restart` | `OS_STAGE_RECOVERY_CONFIRMED` at startup, on a paced `failed` tick or from a manual check, after positive OS evidence including a proven slot layout and the attempt's recorded origin ([dropped download](UPDATE-RECOVERY.md#unproven-os-record-after-a-dropped-download-partial-fixture-proven-board-re-drill-owed)) | `idle`, OS check due now, next round operator-only; notice cleared only on acceptance |
 | `failed` with exact `rauc_install_failed` and no recovery record (persisted by an older build) | `OS_STAGE_LEGACY_FAILURE_MIGRATED`, after positive OS evidence | `idle`, OS check due in 15 min |
 | `failed` with settled confirmable unsafe OS record and persisted attempt identity | `OS_UNLAUNCHED_STAGE_SETTLED`, exact current-boot/candidate/attempt witness plus fresh readiness | `os-available`, failed-round count unchanged, `rauc_install_failed` / operator-only; matching unresolved notice replaced |
@@ -1800,12 +1800,12 @@ next poll's first probe decides. The receipt alone
 is not enough, because the unit writes it before `rauc status mark-good other`:
 before `synced` is persisted, RAUC must report exactly one booted and one
 inactive rootfs slot, with the receipt's `target_slot` naming the inactive one
-and that slot `good`. A `bad` target is an interrupted mark-good and fails as
-`slot-sync-incomplete` (unless a re-probe shows the unit running again); an
-unreadable or undecidable RAUC answer leaves the phase `syncing` with no
-verdict. Because RAUC names this boot's slots, a resumed `syncing` phase whose
-healthy record is still the previous boot's is judged by RAUC rather than
-failed for lack of an identity.
+and that slot `good`. A `bad` target is an interrupted mark-good and, for a run
+this process started, fails as `slot-sync-incomplete` (unless a re-probe shows
+the unit running again); an unreadable or undecidable RAUC answer leaves the
+phase `syncing` with no verdict. Because RAUC names this boot's slots, a resumed
+`syncing` phase whose healthy record is still the previous boot's is judged by
+RAUC rather than failed for lack of an identity.
 A `syncing` phase this process resumed from `agent.json` instead of starting
 itself belongs to an earlier process, usually an earlier boot. A reboot within
 seconds of the start takes the unit's refusal or exit status with it, so a
@@ -1814,7 +1814,10 @@ re-probe after the grace reads `inactive-clean` and the receipt still does not
 match, the run is released to `idle` on the refusal back-off (`SYNC_REFUSED`)
 rather than failed as `slot-sync-unit-absent`. A retained `succeeded` still
 waits, and an `absent` probe still fails, for resumed runs as for any other. A
-run this process started keeps the failure verdict above.
+resumed run whose receipt matches but whose target RAUC still calls `bad` lost
+only its last step; it is released the same way, so the slot is copied again
+instead of staying unusable until the next system image. A run this process
+started keeps the failure verdicts above.
 The parser's `running`, `failed` and `refused` verdicts are kept unchanged; a
 failed unit is retained and read from systemd.
 
@@ -2476,8 +2479,8 @@ Not proven, and not claimed:
   commit with recorded boot/slot provenance, and a recorded slot-sync failure
   superseded by a later proven mirror, now return to idle by themselves under the
   proof rules in the transition table above, and a transient slot-sync failure
-  (`slot-sync-unit-absent`, `slot-sync-incomplete`) returns to idle with a mirror
-  retry; anything those rules cannot prove stays failed. Other exceptions are root-only
+  (`slot-sync-unit-absent`) returns to idle with a mirror retry; anything those
+  rules cannot prove stays failed. Other exceptions are root-only
   `commit_unit_absent_on_resume` adjudication through the local recovery CLI
   described above (it preserves a durable receipt and requires a fresh
   discovery) and the two OS staging exits above, which need positive OS
