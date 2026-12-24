@@ -1,8 +1,8 @@
 /*
- * What a package install started from the page restarts once it has ended:
- * the service, and the whole box only for the packages of a Jetson's own
- * system (`nvidia-l4t-…`). Debian 13 calls curl's library `libcurl4t64`,
- * whose name has the same letters in it.
+ * What a package install started from the page restarts once it has ended, by
+ * two examples: a package of a Jetson's own system (`nvidia-l4t-…`) restarts
+ * the whole box, curl only the service. Debian 13 calls curl's library
+ * `libcurl4t64`, whose name has the same letters in it.
  */
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 
