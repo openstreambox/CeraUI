@@ -13,8 +13,10 @@
 import { untrack } from "svelte";
 
 import {
+	getHeardAt,
 	getLifecycleDelivery,
 	getLinkEpoch,
+	getSensorsHeardAt,
 } from "$lib/rpc/session-epoch.svelte";
 import {
 	getConfig,
@@ -45,6 +47,7 @@ import {
 	createStalenessClock,
 	type InterfaceFreshnessMap,
 	interfaceFingerprints,
+	isTimestampStale,
 	shouldClockRun,
 	staleInterfaceIds,
 	trackInterfaceFreshness,
@@ -97,9 +100,9 @@ function readSources(): HudSources {
  * functions above directly.
  */
 function createHudStore(): HudStore {
-	const timestamps = $state<HudTimestamps>({
-		streaming: null,
-		sensors: null,
+	// Without `streaming` and `sensors`: those say when the device was last heard,
+	// not when a value changed, so `snapshot()` reads them where messages arrive.
+	const timestamps = $state<Omit<HudTimestamps, "streaming" | "sensors">>({
 		modems: null,
 		wifi: null,
 		connectionLostAt: null,
@@ -107,9 +110,6 @@ function createHudStore(): HudStore {
 	let nowTick = $state(Date.now());
 
 	// Previous references for change detection (plain — not reactive).
-	let prevStreaming: boolean | undefined;
-	let prevConfig: unknown;
-	let prevSensors: unknown;
 	let prevModems: unknown;
 	let prevWifi: unknown;
 	// What `timestamps.connectionLostAt` holds, for the effect that writes it.
@@ -156,9 +156,10 @@ function createHudStore(): HudStore {
 	// `connectionLostAt` never sets and the gated clock stays parked) must still dim
 	// live SoC values once they age past STALE_THRESHOLD_MS. Gating the interval clock
 	// on sensor freshness would re-tick forever (the foot-gun `isClockTickNeeded`
-	// avoids), so this is a single deferred check, not an interval: each new sensor
-	// frame reschedules it (perpetually deferred in steady state); the instant frames
-	// stop it fires exactly once, advancing `nowTick` so `isSensorsStale` flips.
+	// avoids), so this is a single deferred check, not an interval: each sensor
+	// frame reschedules it, also one with the same values (perpetually deferred in
+	// steady state); the instant frames stop it fires exactly once, advancing
+	// `nowTick` so `isSensorsStale` flips.
 	// Disconnect staleness stays covered by the gated clock via `isFullyStale`.
 	let sensorStaleLatch: ReturnType<typeof setTimeout> | null = null;
 	const clearSensorStaleLatch = (): void => {
@@ -181,21 +182,6 @@ function createHudStore(): HudStore {
 	const stopRoot = $effect.root(() => {
 		$effect(() => {
 			const t = Date.now();
-
-			const isStreaming = getIsStreaming();
-			const config = getConfig();
-			if (isStreaming !== prevStreaming || config !== prevConfig) {
-				timestamps.streaming = t;
-				prevStreaming = isStreaming;
-				prevConfig = config;
-			}
-
-			const sensors = getSensors();
-			if (sensors !== prevSensors) {
-				timestamps.sensors = t;
-				prevSensors = sensors;
-				armSensorStaleLatch(t);
-			}
 
 			const modems = getModems();
 			if (modems !== prevModems) {
@@ -231,6 +217,11 @@ function createHudStore(): HudStore {
 			timestamps.connectionLostAt = lostAt;
 		});
 
+		$effect(() => {
+			const sensorsAt = getSensorsHeardAt();
+			if (sensorsAt !== null) armSensorStaleLatch(sensorsAt);
+		});
+
 		// Resume/stop the clock when a reactive gate input changes: `sync()` reads
 		// `getIsStreaming()` + `timestamps.connectionLostAt`, so this re-runs on
 		// streaming flips and link drops/recoveries (visibility is listener-driven).
@@ -239,10 +230,17 @@ function createHudStore(): HudStore {
 		});
 	});
 
+	// The same reading again redraws nothing, unless the values show grey: only
+	// then does the snapshot watch for the next one.
+	const sensorsAt = (): number | null => {
+		const at = untrack(getSensorsHeardAt);
+		return isTimestampStale(at, nowTick) ? getSensorsHeardAt() : at;
+	};
+
 	const snapshot = (): HudState =>
 		deriveHudState(
 			readSources(),
-			timestamps,
+			{ ...timestamps, streaming: getHeardAt(), sensors: sensorsAt() },
 			nowTick,
 			staleInterfaceIds(freshness, nowTick),
 			getLinkNames(),

@@ -204,6 +204,38 @@ export function noteLifecycleDelivered(
 	};
 }
 
+/**
+ * When the device was last heard, and when it last sent its sensor readings.
+ * A message that says the same as before counts too. The ingestion keeps the
+ * old object for one, so comparing objects cannot tell a device that repeats
+ * itself from a silent one. A dropped link keeps both: how long the device has
+ * been away is exactly what they then say.
+ */
+// Plain: it moves several times a second and must redraw nothing.
+let heardAt: number | null = null;
+let sensorsHeardAt = $state<number | null>(null);
+
+export function noteHeard(): void {
+	heardAt = Date.now();
+}
+
+export function getHeardAt(): number | null {
+	return heardAt;
+}
+
+export function noteSensorsHeard(): void {
+	sensorsHeardAt = Date.now();
+}
+
+export function getSensorsHeardAt(): number | null {
+	return sensorsHeardAt;
+}
+
+export function forgetHeard(): void {
+	heardAt = null;
+	sensorsHeardAt = null;
+}
+
 /** Post-horizon current-link evidence: pull dispatch, or push receipt. */
 export function lifecycleDeliveredSince(mark: number): boolean {
 	return (

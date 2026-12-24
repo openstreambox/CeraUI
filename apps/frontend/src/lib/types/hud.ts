@@ -174,7 +174,12 @@ export interface HudState {
 	// Update status -----------------------------------------------------------
 	isUpdating: boolean;
 
-	// Last-updated timestamps per data source (epoch ms, or null if never). ---
+	/**
+	 * Per data source, epoch ms or null if never. `streaming` is when the device
+	 * was last heard at all: it reports a change of its stream at once, so what
+	 * is shown of the stream is as fresh as its last message. `sensors` is its
+	 * last reading, `modems` the last change.
+	 */
 	lastUpdatedAt: {
 		streaming: number | null;
 		sensors: number | null;
@@ -218,8 +223,9 @@ export interface HudSources {
 }
 
 /**
- * Per-source "last fresh data" timestamps (epoch ms) plus the moment the WS
- * connection was lost. Drives all staleness computation against a clock.
+ * Per-source "last fresh data" timestamps (epoch ms, see
+ * {@link HudState.lastUpdatedAt}) plus the moment the WS connection was lost.
+ * Drives all staleness computation against a clock.
  */
 export interface HudTimestamps {
 	streaming: number | null;

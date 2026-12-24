@@ -61,8 +61,13 @@ const detailsDescriptionId = $props.id();
 
 let open = $state(false);
 
+// When the ages in the open sheet were read: they grow without any message.
+let agesAt = $state(0);
 // Full reactive HUD snapshot — re-derives as getters / staleness clock change.
-const hud = $derived(getHudState());
+const hud = $derived.by(() => {
+	void agesAt;
+	return getHudState();
+});
 const loc = $derived(getLocale());
 
 // Connection / streaming state machine for the lead badge.
@@ -310,6 +315,17 @@ function lastSeen(ts: number | null): string | null {
 // Relative "last seen" for the streaming signal — reused by the offline verdict
 // ("No signal · last seen …") and the live/idle subtitle ("Last updated …").
 const streamingLastSeen = $derived(lastSeen(hud.lastUpdatedAt.streaming));
+
+$effect(() => {
+	if (!open) return;
+	agesAt = Date.now();
+	// E-paper keeps the ages of the moment the sheet was opened.
+	if (isEink) return;
+	const timer = setInterval(() => {
+		agesAt = Date.now();
+	}, 1000);
+	return () => clearInterval(timer);
+});
 
 // Polite live-region announcement of the HUD telemetry. The raw values change
 // every tick; announcing each one would flood a screen reader, so a single
