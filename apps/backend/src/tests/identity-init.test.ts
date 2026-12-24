@@ -71,6 +71,16 @@ describe("initIdentity when the device has never been paired", () => {
 		expect(getIdentity()).toEqual(UNPAIRED_IDENTITY);
 	});
 
+	test("takes an emptied key for no pairing", async () => {
+		const identity = await initIdentity({
+			readConfig: readConfig({ remote_key: "", device_id: DEVICE_ID }),
+			logger: silent,
+		});
+
+		expect(identity).toEqual(UNPAIRED_IDENTITY);
+		expect(canDialControlChannel()).toBe(false);
+	});
+
 	test("leaves the control-channel gate flag false", async () => {
 		await initIdentity({ readConfig: readConfig({}), logger: silent });
 

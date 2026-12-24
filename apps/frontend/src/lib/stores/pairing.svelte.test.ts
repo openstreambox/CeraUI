@@ -84,6 +84,12 @@ describe("pairing reads — multi-cloud safe", () => {
 		expect(isPairedToCloud()).toBe(false);
 	});
 
+	it("treats an empty remote_key as not paired", () => {
+		subs.config = { remote_key: "", remote_provider: "ceralive" };
+		expect(isPairedToCloud()).toBe(false);
+		expect(getRemoteControlStatus()).toBe("not-paired");
+	});
+
 	it("never defaults the provider to ceralive when it is absent", () => {
 		subs.config = { remote_key: "k" };
 		expect(getRemoteProvider()).toBeUndefined();

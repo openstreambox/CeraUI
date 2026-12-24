@@ -78,7 +78,8 @@ export async function initIdentity(
 
 	try {
 		const config = deps.readConfig();
-		const paired = config.remote_key !== undefined;
+		// A Save without a key stores an empty one, which pairs nothing.
+		const paired = Boolean(config.remote_key);
 		const deviceId = paired ? config.device_id : undefined;
 
 		currentIdentity = { deviceId, paired };
