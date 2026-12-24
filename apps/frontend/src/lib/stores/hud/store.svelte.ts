@@ -29,6 +29,7 @@ import {
 	getUpdating,
 	getWifi,
 } from "$lib/rpc/subscriptions.svelte";
+import { getConnectionLost } from "$lib/stores/connection-ux.svelte";
 import { onDisplayRefresh } from "$lib/stores/display-refresh.svelte";
 import { getLinkNames } from "$lib/stores/link-names.svelte";
 import type {
@@ -78,6 +79,7 @@ function readSources(): HudSources {
 		isStreaming: getIsStreaming(),
 		isConnected: getIsConnected(),
 		connectionState: getConnectionState() as HudConnectionState,
+		connectionLost: getConnectionLost(),
 		config: getConfig(),
 		modems: getModems(),
 		wifi: getWifi(),
@@ -220,7 +222,8 @@ function createHudStore(): HudStore {
 				lostAt !== null &&
 				// An open socket is no answer yet. A loss that was on screen stays there
 				// until the device has said on this link what its stream does.
-				(untrack(() => nowTick) - lostAt < STALE_THRESHOLD_MS ||
+				((untrack(() => nowTick) - lostAt < STALE_THRESHOLD_MS &&
+					!getConnectionLost()) ||
 					getLifecycleDelivery().link === getLinkEpoch())
 			) {
 				lostAt = null;

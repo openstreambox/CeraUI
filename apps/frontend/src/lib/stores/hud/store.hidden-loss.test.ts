@@ -134,3 +134,56 @@ it("shows nothing of a short drop, also while the box has not answered yet", asy
 	});
 	destroyHudStore();
 });
+
+it("shows and ends a loss together with the header, also one of under five seconds", async () => {
+	const { destroyHudStore, first, getHudState } = await streamingTab();
+	const { getConnectionLost } = await import(
+		"$lib/stores/connection-ux.svelte"
+	);
+	const lost = () => ({
+		header: getConnectionLost(),
+		strip: getHudState().isFullyStale,
+	});
+	first.close();
+	await vi.advanceTimersByTimeAsync(2_000);
+	expect(lost()).toEqual({ header: false, strip: false });
+	await vi.advanceTimersByTimeAsync(2_000);
+	expect(lost()).toEqual({ header: true, strip: true });
+
+	const second = await acceptSocket();
+	await vi.advanceTimersByTimeAsync(2_500);
+	expect(lost()).toEqual({ header: true, strip: true });
+	second.reply("auth.login", { success: true });
+	await flushReplies();
+	expect(lost()).toEqual({ header: true, strip: true });
+
+	second.push({ status: { is_streaming: false, stream_lifecycle: "idle" } });
+	await flushReplies();
+	expect(lost()).toEqual({ header: false, strip: false });
+	expect(getHudState().isStreaming).toBe(false);
+	destroyHudStore();
+});
+
+it("goes on showing what the box says while only the browser calls itself offline", async () => {
+	const { destroyHudStore, first, getHudState } = await streamingTab();
+	const { getConnectionLost } = await import(
+		"$lib/stores/connection-ux.svelte"
+	);
+	window.dispatchEvent(new Event("offline"));
+	await vi.advanceTimersByTimeAsync(4_000);
+	expect(getConnectionLost()).toBe(true);
+	expect(getHudState()).toMatchObject({
+		isConnected: true,
+		isStreaming: true,
+		isFullyStale: false,
+	});
+
+	first.push({ status: { is_streaming: false, stream_lifecycle: "idle" } });
+	await flushReplies();
+	expect(getHudState()).toMatchObject({
+		isStreaming: false,
+		isFullyStale: false,
+	});
+	window.dispatchEvent(new Event("online"));
+	destroyHudStore();
+});

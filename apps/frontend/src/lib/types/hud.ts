@@ -164,8 +164,10 @@ export interface HudState {
 	// Connection --------------------------------------------------------------
 	isConnected: boolean;
 	/**
-	 * True once the WS has been down longer than `STALE_THRESHOLD_MS`, and from
-	 * then on until the device has reported its stream over the next one.
+	 * True from the moment the page shows that it has lost the device
+	 * (`connectionLost`), at the latest once the WS has been down for
+	 * `STALE_THRESHOLD_MS`, until the device has reported its stream over the
+	 * next one.
 	 */
 	isFullyStale: boolean;
 
@@ -189,6 +191,12 @@ export interface HudSources {
 	isStreaming: boolean;
 	isConnected: boolean;
 	connectionState: HudConnectionState;
+	/**
+	 * What the Live header and the bands go by (`getConnectionLost()`). It only
+	 * counts for a socket that was down: a browser that calls itself offline may
+	 * still hear the device.
+	 */
+	connectionLost?: boolean;
 	config: ConfigMessage | undefined;
 	modems: ModemList | undefined;
 	wifi: WifiStatus | undefined;
@@ -220,7 +228,7 @@ export interface HudTimestamps {
 	wifi: number | null;
 	/**
 	 * Epoch ms when `isConnected` flipped to `false`; null while up. After a loss
-	 * of `STALE_THRESHOLD_MS` or more it is kept until the device has answered.
+	 * the page has shown it is kept until the device has answered.
 	 */
 	connectionLostAt: number | null;
 }

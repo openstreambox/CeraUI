@@ -107,9 +107,12 @@ export function deriveHudState(
 	const isConnected =
 		sources.isConnected && sources.connectionState === "connected";
 
+	// The header's word for a loss counts here too, or the two contradict each
+	// other between its three seconds and these five.
 	const isFullyStale =
 		timestamps.connectionLostAt != null &&
-		now - timestamps.connectionLostAt >= STALE_THRESHOLD_MS;
+		(sources.connectionLost === true ||
+			now - timestamps.connectionLostAt >= STALE_THRESHOLD_MS);
 
 	// Cadence-aware: only sensors (~1s push) dim on age; modems (~30s), wifi and
 	// config (on-change) are connection-backed and dim solely on disconnect, so
