@@ -15,6 +15,10 @@ outlasts a single deadline. `src/main.ts` clears all startup overlays at mount, 
 Timers and script errors must respect `window.__ceraAppMounted`: after mount,
 the app owns connection recovery. See `src/tests/pwa-boot.test.ts`.
 
+The retry screen says "Waiting for the device" and names the device's network or
+hotspot. At that point the page cannot tell a slow link from a missing one, and it
+needs the device, not the internet, so it claims neither.
+
 ### Stream-read ordering and watchdog ownership [EXISTS; host-tested]
 
 Reconnect consumes config/status independently, while restoration still waits
