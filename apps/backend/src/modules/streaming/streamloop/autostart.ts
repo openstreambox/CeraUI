@@ -37,6 +37,7 @@ import {
 } from "../../ui/notifications.ts";
 import { closeAdapterLeases } from "../adapter-leases.ts";
 import { RESTORATION_BOUND_MS } from "../armed-stream-marker.ts";
+import { audioCardScanInFlight } from "../audio.ts";
 import { captureOperatorStopIntent } from "../operator-stop-intent.ts";
 import { awaitRecoveryBarrier } from "../recovery-barrier.ts";
 import { genSrtlaIpList, resolveSrtla } from "../srtla.ts";
@@ -271,6 +272,13 @@ export async function autoStartStream(
 	// No run in flight: no wait at all, not even a tick.
 	const restoration = streamRestorationInFlight();
 	if (restoration !== undefined) await afterStreamRestoration(restoration);
+	// The audio below is frozen from the saved choice. The first card scan is
+	// what gives that choice the name its USB device has since this boot.
+	for (;;) {
+		const cardScan = audioCardScanInFlight();
+		if (cardScan === undefined) break;
+		await cardScan;
+	}
 
 	if (!current() || getIsStreaming() || isUpdating()) {
 		logger.info("autostart aborted");

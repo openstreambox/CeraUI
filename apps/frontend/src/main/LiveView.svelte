@@ -870,6 +870,21 @@ $effect(() => {
 		audioOverride = otherAudio;
 	}
 });
+// The box can move the saved pick itself (a USB card that has another name after a
+// restart), and so can another page. A pick made here must not outlive that: Start
+// would send the old name again.
+let savedAudioSource: string | undefined;
+$effect(() => {
+	const saved = config?.asrc;
+	untrack(() => {
+		if (saved === undefined || saved === savedAudioSource) return;
+		savedAudioSource = saved;
+		// While a pick is being saved, this can still be the choice before it.
+		if (pendingAudioPick || !audioOverride?.asrc) return;
+		const { asrc: _asrc, ...otherAudio } = audioOverride;
+		audioOverride = otherAudio;
+	});
+});
 let audioPickRefusalCount = 0;
 let startWaitingForAudioPick = $state(false);
 

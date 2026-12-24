@@ -35,6 +35,23 @@ restore path. Checking the actual open after a port move or when a stale report
 still looks plausible requires cerastream's verified route check and a receiver
 qualified for that route. This change enables neither.
 
+**A card name is a place in the plug order, not a device.**
+`98-ceralive-audio.rules` renames the first USB sound card to `usbaudio`; every
+later one keeps its own id, and under PipeWire the engine's `card:<id>` names
+the same place again. `config.asrc_usb_model` keeps the USB vendor:product of
+the card `asrc` named when it was picked (`savedAudioChoice`). A choice saved
+without it takes the model of the card that has the name at the next idle scan.
+`followMovedUsbChoice` moves `asrc` to the one card of that model when the saved
+name belongs to another device or to none. It runs only while nothing streams,
+at the end of a card scan, and at the end of a stream for a card that moved
+during it. It never picks a name that already had this model at the last idle
+look, because a second unit that stayed plugged in is not the chosen one coming
+back. Two units of one model are not told apart. Start at boot waits for a card
+scan under way before it freezes its audio. An open page drops its own copy of
+the pick when the box reports another saved one. Regression:
+`tests/audio-usb-slot-identity.test.ts` and the frontend's
+`LiveView.audio-pick-moved.test.ts`.
+
 A model or port token can open an unchanged address on a fresh Start, but the
 armed marker records that it cannot identify that input after engine loss.
 Legacy address-only markers stay on their existing address-based restore path:
