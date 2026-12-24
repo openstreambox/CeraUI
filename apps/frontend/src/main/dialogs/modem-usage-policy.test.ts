@@ -67,6 +67,11 @@ describe("isThresholdInvalid", () => {
 		expect(isThresholdInvalid("0")).toBe(false);
 	});
 
+	it("accepts the comma of a German phone, but not as a thousands mark", () => {
+		expect(isThresholdInvalid("7,5")).toBe(false);
+		expect(isThresholdInvalid("1,000")).toBe(true);
+	});
+
 	it("rejects a negative limit and anything that is not a number", () => {
 		expect(isThresholdInvalid("-1")).toBe(true);
 		expect(isThresholdInvalid("ten")).toBe(true);
@@ -87,6 +92,15 @@ describe("toUsagePolicyWireFields", () => {
 		expect(toUsagePolicyWireFields({ cycleDay: "", thresholdGb: "" })).toEqual({
 			data_usage_cycle_day: null,
 			data_usage_threshold_bytes: null,
+		});
+	});
+
+	it("a decimal comma means the same as a point", () => {
+		expect(
+			toUsagePolicyWireFields({ cycleDay: "", thresholdGb: "7,5" }),
+		).toEqual({
+			data_usage_cycle_day: null,
+			data_usage_threshold_bytes: 7.5 * GB,
 		});
 	});
 

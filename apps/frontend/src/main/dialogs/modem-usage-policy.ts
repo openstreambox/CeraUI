@@ -78,7 +78,7 @@ export function formatThresholdGb(bytes: number): string {
 export function isThresholdInvalid(thresholdGb: string): boolean {
 	const trimmed = thresholdGb.trim();
 	if (trimmed === "") return false;
-	const parsed = Number(trimmed);
+	const parsed = parseGb(trimmed);
 	return !Number.isFinite(parsed) || parsed < 0;
 }
 
@@ -182,7 +182,15 @@ function parseCycleDay(raw: string): number | null | typeof INVALID {
 	return parsed;
 }
 
+/**
+ * A German phone offers the comma as its only decimal key. At most two digits
+ * may follow it, so "1,000" stays invalid instead of turning into 1 GB.
+ */
+function parseGb(raw: string): number {
+	return Number(raw.replace(/,(\d{1,2})$/, ".$1"));
+}
+
 function parseThresholdBytes(raw: string): number | null {
 	const threshold = raw.trim();
-	return threshold === "" ? null : Math.round(Number(threshold) * GB);
+	return threshold === "" ? null : Math.round(parseGb(threshold) * GB);
 }

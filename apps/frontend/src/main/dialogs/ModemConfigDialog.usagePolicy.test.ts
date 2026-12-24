@@ -189,6 +189,22 @@ describe("ModemConfigDialog — the usage policy is a tri-state write", () => {
 		expect(input).not.toHaveProperty("data_usage_cycle_day");
 	});
 
+	it("a limit typed with a decimal comma can be saved", async () => {
+		await mount(modem({ supported: true }));
+
+		await fireEvent.input(screen.getByTestId("modem-usage-threshold-input"), {
+			target: { value: "7,5" },
+		});
+		expect(screen.getByRole("button", { name: /save/i })).toHaveProperty(
+			"disabled",
+			false,
+		);
+		await save();
+
+		const input = await dispatched();
+		expect(input.data_usage_threshold_bytes).toBe(7.5 * GB);
+	});
+
 	it("a save that touched neither bound mentions neither", async () => {
 		await mount(
 			modem({ supported: true, cycle_day: 17, threshold_bytes: 10 * GB }),
