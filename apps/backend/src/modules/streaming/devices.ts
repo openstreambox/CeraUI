@@ -448,13 +448,17 @@ export function createDeviceRegistry(
 	// SECOND consecutive engine-authored observation to become one. Every other
 	// kind keeps the byte-identical clear-on-first-absence behaviour, because for
 	// them a missing node genuinely is a disconnect.
-	function reconcileSelectedInput(engineDevices: CaptureDevice[]): void {
+	function reconcileSelectedInput(
+		engineDevices: CaptureDevice[],
+		deferAbsence: boolean,
+	): void {
 		const selected = deps.getSelectedVideoInput();
 		if (!selected || captureWritePending()) return;
 		if (engineDevices.some((d) => d.input_id === selected)) {
 			unconfirmedAbsentSelection = undefined;
 			return;
 		}
+		if (deferAbsence) return;
 		if (releasesV4l2Node(deps.getRememberedDeviceKind(selected))) {
 			if (unconfirmedAbsentSelection !== selected) {
 				unconfirmedAbsentSelection = selected;
@@ -494,9 +498,11 @@ export function createDeviceRegistry(
 			// On the unreachable→reachable transition, reconcile the persisted
 			// selection against the engine's newly-reported device list.
 			if (!engineWasReachable) {
-				engineWasReachable = true;
-				if (!restarting && !isConnectionRestarting())
-					reconcileSelectedInput(engineDevices);
+				// Seeing the camera still breaks a run of absences. Leave the
+				// edge pending for the first scan outside the restart.
+				const deferAbsence = restarting || isConnectionRestarting();
+				engineWasReachable = !deferAbsence;
+				reconcileSelectedInput(engineDevices, deferAbsence);
 			}
 			return engineDevices;
 		}

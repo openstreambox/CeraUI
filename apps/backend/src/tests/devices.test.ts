@@ -332,6 +332,52 @@ describe("reconcileSelectedInput — the libuvc release gap is not a disconnect"
 		expect(clearSelectedVideoInput).toHaveBeenCalledTimes(1);
 	});
 
+	test("the first scan after a reconnect checks a still missing camera even if the engine stayed up", async () => {
+		const clearSelectedVideoInput = mock(() => undefined);
+		const registry = createDeviceRegistry(
+			makeDeps({
+				getEngineDevices: engineSequence([null, [], []]),
+				getSelectedVideoInput: () => OSMO.input_id,
+				getRememberedDeviceKind: () => "usb",
+				clearSelectedVideoInput,
+			}),
+		);
+		const end = beginConnectionRestart(() => {});
+		try {
+			await registry.rescan();
+			await registry.rescan();
+			expect(clearSelectedVideoInput).not.toHaveBeenCalled();
+		} finally {
+			end();
+		}
+		await registry.rescan();
+		expect(clearSelectedVideoInput).toHaveBeenCalledTimes(1);
+	});
+
+	test("seeing the selected camera during a retry breaks consecutive release gaps", async () => {
+		const clearSelectedVideoInput = mock(() => undefined);
+		const registry = createDeviceRegistry(
+			makeDeps({
+				getEngineDevices: engineSequence([null, [], null, [OSMO], null, []]),
+				getSelectedVideoInput: () => OSMO.input_id,
+				getRememberedDeviceKind: () => OSMO.kind,
+				clearSelectedVideoInput,
+			}),
+		);
+		await registry.rescan();
+		await registry.rescan();
+		const end = beginConnectionRestart(() => {});
+		try {
+			await registry.rescan();
+			await registry.rescan();
+		} finally {
+			end();
+		}
+		await registry.rescan();
+		await registry.rescan();
+		expect(clearSelectedVideoInput).not.toHaveBeenCalled();
+	});
+
 	test("a uvc_h264 selection absent for ONE observation is NOT cleared", async () => {
 		const clearSelectedVideoInput = mock(() => undefined);
 		const notify = mock(() => undefined);
