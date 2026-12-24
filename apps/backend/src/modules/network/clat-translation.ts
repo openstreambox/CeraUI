@@ -440,6 +440,12 @@ export function resetClatTranslationStateForTest(): void {
 	rowLeftOut = false;
 }
 
+/** Does the lease the last poll read still hold? */
+function leaseHolds(known: ClatTranslation): boolean {
+	const now = boottime();
+	return now !== undefined && now + UPTIME_RESOLUTION_S < known.expiresAt;
+}
+
 /** The bond list was written without a translation the next poll may find unchanged. */
 export function noteClatRowLeftOut(): void {
 	rowLeftOut = true;
@@ -470,7 +476,9 @@ export async function refreshClatTranslations(
 		if (!next.has(tun)) lastGeneration.delete(tun);
 	const key = (m: ReadonlyMap<string, ClatTranslation>) =>
 		JSON.stringify([...m].map(([t, v]) => [t, v.generation, v.ipv4]).sort());
-	const changed = rowLeftOut || key(admitted) !== key(current);
+	// Every list written since a known lease ran out lacks its row.
+	const ranOut = [...current.values()].some((known) => !leaseHolds(known));
+	const changed = rowLeftOut || ranOut || key(admitted) !== key(current);
 	rowLeftOut = false;
 	current = admitted;
 	boottime = deps.boottime;
@@ -508,10 +516,7 @@ export function clatTranslationFor(
 ): ClatTranslation | undefined {
 	const translation = current.get(name);
 	if (!translation || ip !== translation.ipv4) return undefined;
-	const now = boottime();
-	return now !== undefined && now + UPTIME_RESOLUTION_S < translation.expiresAt
-		? translation
-		: undefined;
+	return leaseHolds(translation) ? translation : undefined;
 }
 
 /** Own polling independently of interface events; a refresh error withdraws. */

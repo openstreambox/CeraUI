@@ -393,6 +393,25 @@ test("a translated link whose known lease runs out at the last look is written a
 	expect(await refreshClatTranslations(renewed)).toBe(false);
 });
 
+test("a translated link whose known lease had run out before the write is written again after the next poll", async () => {
+	await scanBox();
+	dir = mkdtempSync(join(tmpdir(), "clat-lease-over-"));
+	const ips = join(dir, "ips.txt");
+	let now = OBSERVED_AT + 5;
+	const box = { ...clatDeps(now), boottime: () => now };
+	expect(await refreshClatTranslations(box)).toBe(false);
+	expect(await writeList(ips, box)).toBe("10.254.0.2");
+
+	// The poll is late: the lease has been renewed, but nobody has read that yet.
+	now = OBSERVED_AT + 30.5;
+	const renewed = { ...box, read: async () => renewedAt(OBSERVED_AT + 29) };
+	// Only the modem's own address is left, and no IPv4 receiver is reached by it.
+	expect(await writeList(ips, renewed)).toBe("2001:db8:1::100");
+	expect(await refreshClatTranslations(renewed)).toBe(true);
+	expect(await writeList(ips, renewed)).toBe("10.254.0.2");
+	expect(await refreshClatTranslations(renewed)).toBe(false);
+});
+
 test("an ordinary lease renewal does not publish the list again", async () => {
 	const now = OBSERVED_AT + 12;
 	await scanBox({ now });
