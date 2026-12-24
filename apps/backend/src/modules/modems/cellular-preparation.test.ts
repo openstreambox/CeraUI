@@ -3,7 +3,10 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+	isModemMutationHeld,
+	type LifecycleLease,
 	resetLifecycleInterlock,
+	tryAcquireLifecycle,
 	tryAcquireModemMutation,
 } from "../streaming/lifecycle-admission.ts";
 import { resetRecoveryBarrier } from "../streaming/recovery-barrier.ts";
@@ -29,7 +32,10 @@ import {
 	resetMutationJournalDeps,
 	setMutationJournalDeps,
 } from "./mutation-journal.ts";
-import { withJournaledModemMutation } from "./mutation-lease.ts";
+import {
+	withBackgroundModemLease,
+	withJournaledModemMutation,
+} from "./mutation-lease.ts";
 import {
 	resetMutationCaptureDeps,
 	setMutationCaptureDeps,
@@ -54,6 +60,7 @@ function fixture(equipment = "000000000000001") {
 		serialReset: "returns" | "refused" = "returns",
 		port: "answers" | "silent" | "garbled" = "answers",
 		subscriber = "000000000000001",
+		state: string | undefined = "registered",
 		now = 0;
 	const records = new Map<string, PreparationRecord>();
 	/** What the module held before each SIM's first write. */
@@ -82,6 +89,7 @@ function fixture(equipment = "000000000000001") {
 		}) as CellularControlTarget;
 	const deps: CellularPreparationDeps = {
 		target: async () => target(),
+		state: async () => state,
 		present: async (value) => value.generation === generation && live,
 		acquire: async () => {
 			calls.push("acquire");
@@ -174,6 +182,14 @@ function fixture(equipment = "000000000000001") {
 			calls.push(result.confirmed ? "confirmed" : "blocked");
 			return { ok: true, value: result.value };
 		},
+		background: async (key, run) => ({
+			ok: true,
+			value: await run({
+				stableKey: key ?? "",
+				tryUpgrade: () => true,
+				release: () => {},
+			}),
+		}),
 		now: () => now,
 		autoConfigSupported: () => true,
 	};
@@ -209,6 +225,10 @@ function fixture(equipment = "000000000000001") {
 		},
 		setSubscriber: (value: string) => {
 			subscriber = value;
+		},
+		/** What ModemManager says now, whatever the last status poll saw. */
+		setState: (value: typeof state) => {
+			state = value;
 		},
 		setQmap: (v: number) => {
 			qmap = v;
@@ -653,12 +673,20 @@ test("a replacement unit never inherits another unit's QMAP readback or baseline
 
 test("a start during QMAP takeover prevents commands and reset", async () => {
 	const f = fixture("000000000000007");
+	let busy = false;
 	const result = await prepareCellularActivation(
 		UUID,
 		f.target(),
 		policy,
 		f.current,
-		{ ...f.deps, busy: () => true },
+		{
+			...f.deps,
+			busy: () => busy,
+			acquire: async (target) => {
+				busy = true;
+				return f.deps.acquire(target);
+			},
+		},
 	);
 	expect(result).toBe("pending");
 	expect(f.calls).not.toContain("qmap-fix");
@@ -928,8 +956,10 @@ function onThePoll(
 	model: "RM520N-GL" | "DW5821e" = "RM520N-GL",
 ) {
 	const status = { connection: "registered" };
+	let number = 1;
 	const target = () => ({
 		...f.target(),
+		id: number,
 		sim: {
 			simInfo: { "sim.properties.operator-code": "310260" },
 			modemInfo: { "modem.3gpp.registration-state": "home" },
@@ -946,6 +976,7 @@ function onThePoll(
 	});
 	let reads = 0;
 	const replaced = [
+		"state",
 		"present",
 		"acquire",
 		"raw",
@@ -963,16 +994,16 @@ function onThePoll(
 		"autoConfigSupported",
 	] as const;
 	const stubs = [
-		spyOn(modemRoster, "getModemIds").mockReturnValue([1]),
+		spyOn(modemRoster, "getModemIds").mockImplementation(() => [number]),
 		spyOn(modemRoster, "getModem").mockReturnValue({
 			status,
 			config: { conn: UUID, autoconfig: true },
 		} as never),
 		spyOn(modemKeys, "modemStableKeyForId").mockReturnValue(target().key),
 		spyOn(modemReads, "readCellularControlTarget").mockImplementation(
-			async () => {
+			async (id) => {
 				reads++;
-				return target();
+				return id === number ? target() : undefined;
 			},
 		),
 		spyOn(modemReads, "cellularTargetPresent").mockImplementation(
@@ -1002,6 +1033,11 @@ function onThePoll(
 			f.age(f.deps.now() + 30_000);
 			await runCellularPreparation(() => false);
 		},
+		/** ModemManager lists the modem anew, which stayed on USB. */
+		renumber: (value: number) => {
+			number = value;
+			f.calls.length = 0;
+		},
 		/** The same module, SIM and port in a new USB generation. */
 		comeBack: () => {
 			f.move("returned-during-the-stream");
@@ -1022,6 +1058,23 @@ const forget = (
 };
 
 for (const model of ["RM520N-GL", "DW5821e"] as const) {
+	test(`a prepared ${model} that ModemManager numbers anew may be dialled again`, async () => {
+		const f = fixture("000000000000041");
+		const poll = onThePoll(f, model);
+		try {
+			f.setQmap(0);
+			await poll.prepare();
+			poll.renumber(2);
+			expect(await automaticActivationReady(UUID)).toBe(false);
+			await poll.next();
+			expect(await automaticActivationReady(UUID)).toBe(true);
+			// The module keeps what was verified: its port is not opened again.
+			expect(f.calls).toEqual([]);
+		} finally {
+			poll.restore();
+		}
+	});
+
 	test(`a prepared ${model} that comes back while a stream runs may be dialled again`, async () => {
 		const f = fixture("000000000000031");
 		const poll = onThePoll(f, model);
@@ -1223,40 +1276,56 @@ test("a port that never answers is read ever more rarely, and at once when the S
 	}
 });
 
+/** The real leases and the real journal, in a directory of its own. */
+async function realLeases(f: ReturnType<typeof fixture>) {
+	const dir = await mkdtemp(join(tmpdir(), "cellular-preparation-"));
+	const reset = () => {
+		resetMutationJournalDeps();
+		resetMutationCaptureDeps();
+		resetMutationBlockDeps();
+		resetLifecycleInterlock();
+		resetRecoveryBarrier();
+	};
+	reset();
+	setMutationJournalDeps({ dir });
+	setMutationCaptureDeps({ enumerate: async () => [] });
+	setMutationBlockDeps({
+		presentStableKeys: async () => new Set([f.target().key]),
+	});
+	const deps: CellularPreparationDeps = {
+		...f.deps,
+		journal: withJournaledModemMutation,
+		background: withBackgroundModemLease,
+	};
+	return {
+		deps,
+		entry: async () => (await readMutationEntry(f.target().key))?.state,
+		restore: async () => {
+			reset();
+			await rm(dir, { recursive: true, force: true });
+		},
+	};
+}
+
 for (const change of ["works", "fails"] as const) {
 	test(`the durable journal is armed after the QMAP read and before the change, which ${change}`, async () => {
 		const f = fixture(
 			change === "works" ? "000000000000044" : "000000000000045",
 		);
-		const dir = await mkdtemp(join(tmpdir(), "cellular-preparation-"));
-		const reset = () => {
-			resetMutationJournalDeps();
-			resetMutationCaptureDeps();
-			resetMutationBlockDeps();
-			resetLifecycleInterlock();
-			resetRecoveryBarrier();
-		};
-		reset();
-		setMutationJournalDeps({ dir });
-		setMutationCaptureDeps({ enumerate: async () => [] });
-		setMutationBlockDeps({
-			presentStableKeys: async () => new Set([f.target().key]),
-		});
-		const entry = async () => (await readMutationEntry(f.target().key))?.state;
+		const leases = await realLeases(f);
 		const seen: unknown[] = [];
 		const deps: CellularPreparationDeps = {
-			...f.deps,
-			journal: withJournaledModemMutation,
+			...leases.deps,
 			acquire: async (target) => {
 				const control = await f.deps.acquire(target);
 				return {
 					...control,
 					readAutoConnect: async () => {
-						seen.push(await entry());
+						seen.push(await leases.entry());
 						return control.readAutoConnect();
 					},
 					disableAutoConnect: async () => {
-						seen.push(await entry());
+						seen.push(await leases.entry());
 						return change === "works" && control.disableAutoConnect();
 					},
 				};
@@ -1267,7 +1336,9 @@ for (const change of ["works", "fails"] as const) {
 		try {
 			expect(await run()).toBe(change === "works" ? "waiting-usb" : "blocked");
 			expect(seen).toEqual([undefined, "executing"]);
-			expect(await entry()).toBe(change === "works" ? undefined : "failed");
+			expect(await leases.entry()).toBe(
+				change === "works" ? undefined : "failed",
+			);
 			// A change that failed holds the modem: nothing more is read or sent.
 			f.move("power-cycled");
 			expect(await run()).toBe("pending");
@@ -1276,11 +1347,295 @@ for (const change of ["works", "fails"] as const) {
 				acquired(f),
 			);
 		} finally {
-			reset();
-			await rm(dir, { recursive: true, force: true });
+			await leases.restore();
 		}
 	});
 }
+
+/** Whether a stream would be let in now. Its admission ends at once. */
+const startAdmitted = () => {
+	const start = tryAcquireLifecycle("streaming");
+	if (start.admitted) start.lease.release();
+	return start.admitted;
+};
+
+test("a stream may start while a port that does not answer is read", async () => {
+	const f = fixture("000000000000048");
+	const leases = await realLeases(f);
+	const { key } = f.target();
+	const starts: boolean[] = [];
+	const run = () =>
+		prepareCellularActivation(UUID, f.target(), policy, f.current, {
+			...leases.deps,
+			acquire: async (target) => {
+				starts.push(startAdmitted());
+				// Reserved all the same: nobody else changes the modem meanwhile.
+				expect(tryAcquireModemMutation(key)).toMatchObject({
+					refusal: "mutation_in_progress",
+				});
+				const control = await f.deps.acquire(target);
+				return {
+					...control,
+					readAutoConnect: async () => {
+						starts.push(startAdmitted());
+						return control.readAutoConnect();
+					},
+				};
+			},
+		});
+	try {
+		// No answer to the first command, then on a later poll to the second one.
+		f.port("silent");
+		await expect(run()).rejects.toThrow("Synthetic silence");
+		f.age();
+		f.port("garbled");
+		expect(await run()).toBe("pending");
+		expect(starts).toEqual([true, true, true]);
+		expect(isModemMutationHeld(key)).toBe(false);
+		expect(await leases.entry()).toBeUndefined();
+	} finally {
+		await leases.restore();
+	}
+});
+
+for (const stream of ["is being let in", "runs"] as const) {
+	test(`nothing is changed when a stream ${stream} since the port was read`, async () => {
+		const f = fixture(
+			stream === "runs" ? "000000000000049" : "000000000000050",
+		);
+		const leases = await realLeases(f);
+		let running = false;
+		let start: LifecycleLease | undefined;
+		const heldAtRelease: boolean[] = [];
+		const run = (deps: Partial<CellularPreparationDeps> = {}) =>
+			prepareCellularActivation(UUID, f.target(), policy, f.current, {
+				...leases.deps,
+				busy: () => running,
+				...deps,
+			});
+		try {
+			expect(
+				await run({
+					acquire: async (target) => {
+						const control = await f.deps.acquire(target);
+						return {
+							...control,
+							readAutoConnect: async () => {
+								const admission = tryAcquireLifecycle("streaming");
+								if (!admission.admitted) throw new Error(admission.refusal);
+								start = admission.lease;
+								if (stream === "runs") {
+									start.release();
+									running = true;
+								}
+								return control.readAutoConnect();
+							},
+							close: async () => {
+								heldAtRelease.push(isModemMutationHeld(f.target().key));
+								await control.close();
+							},
+						};
+					},
+				}),
+			).toBe("pending");
+			expect(f.calls.slice(f.calls.indexOf("acquire"))).toEqual([
+				"acquire",
+				"qmap-read",
+				"persist-qmap-baseline",
+				"release",
+			]);
+			// ModemManager has the modem back before anyone else may change it.
+			expect(heldAtRelease).toEqual([true]);
+			expect(await leases.entry()).toBeUndefined();
+			start?.release();
+			running = false;
+			expect(await run()).toBe("waiting-usb");
+		} finally {
+			await leases.restore();
+		}
+	});
+}
+
+test("the profile is not changed when a stream runs since it was read", async () => {
+	const f = fixture("000000000000053");
+	let running = false;
+	expect(
+		await prepareCellularActivation(UUID, f.target(), policy, f.current, {
+			...f.deps,
+			busy: () => running,
+			write: async (record) => {
+				running = true;
+				await f.deps.write(record);
+			},
+		}),
+	).toBe("pending");
+	expect(f.calls).toEqual(["persist-profile-baseline"]);
+});
+
+test("a journal that does not commit hands the modem back while it is still reserved", async () => {
+	const f = fixture("000000000000054");
+	const leases = await realLeases(f);
+	const heldAtRelease: boolean[] = [];
+	const run = () =>
+		prepareCellularActivation(UUID, f.target(), policy, f.current, {
+			...leases.deps,
+			acquire: async (target) => {
+				const control = await f.deps.acquire(target);
+				return {
+					...control,
+					close: async () => {
+						heldAtRelease.push(isModemMutationHeld(f.target().key));
+						await control.close();
+					},
+				};
+			},
+		});
+	try {
+		f.setQmap(0);
+		expect(await run()).toBe("pending");
+		f.move("power-cycled");
+		f.setQmap(1);
+		setMutationJournalDeps({ dir: "/dev/null/journal" });
+		expect(await run()).toBe("pending");
+		expect(f.calls).not.toContain("qmap-fix");
+		expect(heldAtRelease).toEqual([true, true]);
+		expect(isModemMutationHeld(f.target().key)).toBe(false);
+	} finally {
+		await leases.restore();
+	}
+});
+
+test("no stream starts while a setting is written or the module reset", async () => {
+	const f = fixture("000000000000051");
+	const leases = await realLeases(f);
+	const starts: Record<string, boolean> = {};
+	const during =
+		<A extends unknown[], R>(what: string, effect: (...args: A) => R) =>
+		(...args: A) => {
+			starts[what] = startAdmitted();
+			return effect(...args);
+		};
+	try {
+		let outcome = "";
+		for (let i = 0; i < 8 && outcome !== "ready"; i++)
+			outcome = await prepareCellularActivation(
+				UUID,
+				f.target(),
+				policy,
+				f.current,
+				{
+					...leases.deps,
+					setFields: during("profile", f.deps.setFields),
+					acquire: async (target) => {
+						const control = await f.deps.acquire(target);
+						return {
+							...control,
+							disableAutoConnect: during("QMAP", control.disableAutoConnect),
+							reset: during("QMAP reset", control.reset),
+						};
+					},
+					setEps: during("EPS", f.deps.setEps),
+					reset: during("EPS reset", f.deps.reset),
+				},
+			);
+		expect(outcome).toBe("ready");
+		expect(starts).toEqual({
+			profile: false,
+			QMAP: false,
+			"QMAP reset": false,
+			EPS: false,
+			"EPS reset": false,
+		});
+	} finally {
+		await leases.restore();
+	}
+});
+
+test("no stream starts while a connected modem is read, which ends its connection", async () => {
+	const f = fixture("000000000000052");
+	const leases = await realLeases(f);
+	const starts: boolean[] = [];
+	const run = (streaming: boolean) =>
+		prepareCellularActivation(UUID, f.target(), policy, f.current, {
+			...leases.deps,
+			busy: () => streaming,
+			acquire: async (target) => {
+				starts.push(startAdmitted());
+				return f.deps.acquire(target);
+			},
+		});
+	f.setQmap(0);
+	f.setState("connected");
+	try {
+		expect(await run(false)).toBe("pending");
+		// Nor is it read again while a stream runs, which may use it.
+		f.move("power-cycled");
+		expect(await run(true)).toBe("pending");
+		expect(starts).toEqual([false]);
+		expect(await leases.entry()).toBeUndefined();
+	} finally {
+		await leases.restore();
+	}
+});
+
+for (const state of ["connected", "connecting"] as const) {
+	test(`a modem that is ${state} since the last status poll is left alone once a stream is being let in`, async () => {
+		const f = fixture(
+			state === "connected" ? "000000000000055" : "000000000000056",
+		);
+		const leases = await realLeases(f);
+		const { key, equipment } = f.target();
+		const roster = spyOn(modemRoster, "getModem").mockReturnValue({
+			status: { connection: "registered" },
+		} as never);
+		let start: LifecycleLease | undefined;
+		const run = (deps: Partial<CellularPreparationDeps> = {}) =>
+			prepareCellularActivation(UUID, f.target(), policy, f.current, {
+				...leases.deps,
+				...deps,
+			});
+		f.setQmap(0);
+		f.setState(state);
+		try {
+			expect(
+				await run({
+					read: async (record) => {
+						if (record === preparationKey("qmap", equipment)) {
+							const admission = tryAcquireLifecycle("streaming");
+							if (!admission.admitted) throw new Error(admission.refusal);
+							start = admission.lease;
+						}
+						return f.deps.read(record);
+					},
+				}),
+			).toBe("pending");
+			expect(start).toBeDefined();
+			expect(f.calls).not.toContain("acquire");
+			expect(isModemMutationHeld(key)).toBe(false);
+			// No answer was waited for, so the next idle poll reads at once.
+			start?.release();
+			expect(await run()).toBe("pending");
+			expect(f.calls).toContain("qmap-read");
+		} finally {
+			roster.mockRestore();
+			await leases.restore();
+		}
+	});
+}
+
+test("a modem whose state ModemManager does not tell is left alone until the next poll", async () => {
+	const f = fixture("000000000000057");
+	const run = () =>
+		prepareCellularActivation(UUID, f.target(), policy, f.current, f.deps);
+	f.setQmap(0);
+	f.setState(undefined);
+	expect(await run()).toBe("pending");
+	expect(f.calls).not.toContain("acquire");
+	expect(held(f.calls)).not.toContain("blocked");
+	f.setState("registered");
+	expect(await run()).toBe("pending");
+	expect(f.calls).toContain("qmap-read");
+});
 
 test("a journal that does not commit lets the modem go before anything is written", async () => {
 	const f = fixture("000000000000046");

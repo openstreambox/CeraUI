@@ -555,7 +555,12 @@ the pathname effect is awaited after the check.
   entry for same-key exclusion but is excluded from the stream interlock count:
   acknowledging a modem never refuses Go Live, exactly as before this exclusion.
 - The background lease (`withBackgroundModemLease`: first activation, redial,
-  dead-bearer reconnect) is journal-only too. The one exception inside it is the dead-bearer `down`: the
+  dead-bearer reconnect, the reads of the cellular preparation) is journal-only too.
+  Two things inside it keep a stream out. The preparation makes the same key the full
+  lease (`tryUpgrade`, refused once a stream is being admitted) before it reads a
+  connected modem and before each write; a write goes through
+  `withJournaledModemMutation`, which then arms the entry, and the release stays with
+  the owner of the background lease. The other is the dead-bearer `down`: the
   reconnect rechecks the stream state and takes the lifecycle interlock
   (`tryAcquireLinkTeardown`) until NetworkManager shows the device settled, at most
   6 s, and keeps an unsettled link out of the bond, so no stream is admitted onto a

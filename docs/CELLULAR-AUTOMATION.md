@@ -75,7 +75,10 @@ CeraUI sends the module nothing for this and sets only raw-IP again, on the box'
 own interface. A setting that still has to be read back or written waits for the
 end of the stream.
 
-Reading alone never holds the modem. A read that fails or is cut short, for
+Reading alone never holds the modem, and you can start a stream meanwhile. A modem
+that is still connected or just connecting is the exception: reading it ends its
+connection, so no stream can start until the read is over, and it is not read once
+a stream is starting. A read that fails or is cut short, for
 example by a power cut or a USB dropout, is repeated at the next idle poll. A
 modem that still does not answer is asked less and less often, down to once every
 15 minutes, and at once when it comes back over USB. It is not dialled until a
@@ -337,13 +340,17 @@ transmisión empezó antes de que el módem estuviera listo. Para ello CeraUI no
 envía nada al módulo y solo vuelve a ajustar raw-IP en la interfaz del propio
 equipo. Un ajuste que falte leer o escribir espera al final de la transmisión.
 
-Una lectura por sí sola nunca retiene el módem. Si falla o se interrumpe, por
-ejemplo por un corte de corriente o una desconexión USB, se repite en la próxima
-comprobación en reposo. A un módem que sigue sin responder se le pregunta cada
-vez con menos frecuencia, hasta una vez cada 15 minutos, y de inmediato cuando
-vuelve por USB. No se conecta hasta que una lectura funcione, salvo durante una
-transmisión como se describe arriba. Si no se puede ajustar raw-IP, eso también se
-vuelve a intentar en la próxima comprobación en reposo.
+Una lectura por sí sola nunca retiene el módem, y mientras tanto puedes iniciar
+una transmisión. La excepción es un módem que aún está conectado o se está
+conectando: leerlo corta su conexión, así que no se puede iniciar ninguna
+transmisión hasta que termine la lectura, y no se lee cuando una transmisión ya
+está empezando. Si una lectura falla o se interrumpe, por ejemplo por un corte de
+corriente o una desconexión USB, se repite en la próxima comprobación en reposo. A
+un módem que sigue sin responder se le pregunta cada vez con menos frecuencia,
+hasta una vez cada 15 minutos, y de inmediato cuando vuelve por USB. No se conecta
+hasta que una lectura funcione, salvo durante una transmisión como se describe
+arriba. Si no se puede ajustar raw-IP, eso también se vuelve a intentar en la
+próxima comprobación en reposo.
 
 Un cambio rechazado o un reinicio fallido sigue bloqueando la preparación y
 retiene el módem hasta la recuperación explícita. Cuando se libera el módem en la

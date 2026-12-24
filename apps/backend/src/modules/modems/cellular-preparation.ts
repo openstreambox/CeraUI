@@ -3,6 +3,7 @@ import {
 	nmConnGetFields,
 	nmConnSetFields,
 } from "../network/network-manager.ts";
+import type { ModemJournalLease } from "../streaming/lifecycle-admission.ts";
 import { getStreamLifecycleState } from "../streaming/stream-lifecycle-status.ts";
 import { readApnProvenance, resolveApnOrigin } from "./apn-provenance.ts";
 import {
@@ -12,6 +13,7 @@ import {
 } from "./automatic-carrier-intent.ts";
 import { accessCellularAuthority } from "./cellular-authority-store.ts";
 import { resolveGsmAutoconfigSupport } from "./gsm-autoconfig.ts";
+import { readModemRegistrationState } from "./modem-registration.ts";
 import {
 	acquireCellularControl,
 	type CellularControlTarget,
@@ -69,6 +71,7 @@ async function writeRecord(record: PreparationRecord) {
 }
 export interface CellularPreparationDeps {
 	readonly target: typeof readCellularControlTarget;
+	readonly state: typeof readModemRegistrationState;
 	readonly present: typeof cellularTargetPresent;
 	readonly acquire: typeof acquireCellularControl;
 	readonly raw: typeof readCellularRawIp;
@@ -90,6 +93,7 @@ export interface CellularPreparationDeps {
 }
 export const defaultCellularPreparationDeps: CellularPreparationDeps = {
 	target: readCellularControlTarget,
+	state: readModemRegistrationState,
 	present: cellularTargetPresent,
 	acquire: acquireCellularControl,
 	raw: readCellularRawIp,
@@ -122,8 +126,9 @@ export type PreparationOutcome =
  */
 type StepOutcome = PreparationOutcome | "as-is";
 /**
- * Reads first. A `yield` stands where the next step writes: the durable journal
- * entry is armed there and not before, since a read leaves nothing to restore.
+ * Reads first, without holding up a Stream Start. A `yield` stands where the next
+ * step writes: Starts are refused from there on and the durable journal entry is
+ * armed, not before, since a read leaves nothing to restore.
  */
 type PreparationPart<T extends StepOutcome = StepOutcome> = AsyncGenerator<
 	void,
@@ -300,6 +305,7 @@ function mayRead(
 async function* prepareUnit(
 	target: CellularControlTarget,
 	deps: CellularPreparationDeps,
+	lease: ModemJournalLease,
 ): PreparationPart {
 	const quirk = resolveTransportQuirk(target.identity);
 	if (quirk?.owner !== "network-manager") return "preserved";
@@ -322,6 +328,15 @@ async function* prepareUnit(
 		await deps.write({ ...record, phase: "blocked" });
 		return "blocked";
 	}
+	// Reading ends a connection the modem has or is making: no stream runs or
+	// starts. Asked right here, since the roster is as old as the last poll.
+	const state = await deps.state(target.id);
+	if (
+		state === undefined ||
+		((state === "connected" || state === "connecting") &&
+			(deps.busy?.() || !lease.tryUpgrade()))
+	)
+		return "pending";
 	if (!mayRead(key, target, deps.now())) return "pending";
 	const control = await deps.acquire(target);
 	try {
@@ -517,8 +532,9 @@ async function* prepareTransport(
 	policy: CarrierPolicy | undefined,
 	current: () => Promise<boolean>,
 	deps: CellularPreparationDeps,
+	lease: ModemJournalLease,
 ): PreparationPart {
-	const unit = yield* prepareUnit(target, deps);
+	const unit = yield* prepareUnit(target, deps, lease);
 	// Inhibition deliberately removes the MM object. Release and let its fresh
 	// subscription/transport projection reappear before any initial-EPS request.
 	if (unit !== "ready" && unit !== "as-is") return unit;
@@ -548,6 +564,8 @@ export async function prepareCellularActivation(
 	const cached = ready.get(uuid);
 	if (
 		cached &&
+		// The number the grant is read back with; ModemManager may give a new one.
+		cached.target.id === target.id &&
 		cached.policy === (policy?.key ?? "unknown") &&
 		cached.target.subscriber === target.subscriber &&
 		JSON.stringify(cached.target.identity) ===
@@ -581,20 +599,24 @@ export async function prepareCellularActivation(
 	)
 		return "pending";
 	const transact = async <T extends StepOutcome>(
-		part: PreparationPart<T | "pending">,
+		steps: (lease: ModemJournalLease) => PreparationPart<T | "pending">,
 	): Promise<T | "pending"> => {
-		try {
-			const result = await deps.journal<T | "pending">(
-				target.key,
-				"modem-config",
-				async () => {
+		const result = await deps.background(
+			target.key,
+			async (lease): Promise<T | "pending"> => {
+				const part = steps(lease);
+				try {
 					if (!(await current()) || !(await deps.present(target)))
-						return { value: "pending" };
+						return "pending";
 					const { done, value } = await part.next();
 					// Nothing was written, so nothing is held: a later poll reads again.
-					if (done) return { value: value === "blocked" ? "pending" : value };
-					return {
-						preState: {
+					if (done) return value === "blocked" ? "pending" : value;
+					// A stream may have started since.
+					if (deps.busy?.()) return "pending";
+					const written = await deps.journal<T | "pending">(
+						target.key,
+						"modem-config",
+						{
 							format: FORMAT,
 							uuid,
 							deviceId: target.deviceId,
@@ -602,28 +624,30 @@ export async function prepareCellularActivation(
 							equipmentKey: preparationKey("unit", target.equipment),
 							epoch: epoch(target),
 						},
-					};
-				},
-				async (mutation) => {
-					await mutation.markExecuting();
-					let step = await part.next();
-					while (!step.done) step = await part.next();
-					return { confirmed: step.value !== "blocked", value: step.value };
-				},
-			);
-			return result.ok ? result.value : "pending";
-		} finally {
-			// An entry that was not armed leaves the part at its `yield`, with the
-			// modem still off ModemManager.
-			await part.return("pending");
-		}
+						async (mutation) => {
+							await mutation.markExecuting();
+							let step = await part.next();
+							while (!step.done) step = await part.next();
+							return { confirmed: step.value !== "blocked", value: step.value };
+						},
+						lease,
+					);
+					return written.ok ? written.value : "pending";
+				} finally {
+					// A write that was not admitted leaves the part at its `yield`, with the
+					// modem still off ModemManager: handed back before the lease is released.
+					await part.return("pending");
+				}
+			},
+		);
+		return result.ok ? result.value : "pending";
 	};
-	const profile = await transact(
+	const profile = await transact(() =>
 		takeProfile(uuid, target, current, deps, policy),
 	);
 	if (profile !== "ready") return profile;
-	const transport = await transact(
-		prepareTransport(target, policy, current, deps),
+	const transport = await transact((lease) =>
+		prepareTransport(target, policy, current, deps, lease),
 	);
 	if (transport !== "ready" && transport !== "as-is") return transport;
 	ready.set(uuid, {
