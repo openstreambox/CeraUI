@@ -396,7 +396,8 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 			const input = awaited(ep);
 			return {
 				state: "reconnecting",
-				remaining_ms: Math.max(0, ep.deadline - deps.now()),
+				// Whole milliseconds on the wire; the clock counts fractions.
+				remaining_ms: Math.ceil(Math.max(0, ep.deadline - deps.now())),
 				...(input !== undefined ? { input } : {}),
 				...(ep.firstStart ? { first_start: true as const } : {}),
 				token: ep.token,
