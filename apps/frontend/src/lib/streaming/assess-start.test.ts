@@ -165,6 +165,30 @@ describe("assessStart notes", () => {
 		});
 	});
 
+	it("does not take another camera on the same node for the chosen one", () => {
+		const other = {
+			stableId: "usb:2222:0002:second",
+			displayName: "Second camera",
+		} as Partial<StreamSource>;
+		const cameras = [camera(other)];
+		const config = { source_stable_id: "usb:1111:0001:first" } as never;
+		const knownNames = createDeviceNames().observe(
+			{ hardware: "generic", sources: cameras },
+			[],
+			() => "",
+		);
+		expect(assess({ config, cameras, knownNames }).decision).toEqual({
+			state: "blocked",
+			blockers: [
+				{
+					id: "source",
+					reasonKey: "live.check.sourceMissingUnnamed",
+					fix: "openSource",
+				},
+			],
+		});
+	});
+
 	it("still asks for a choice when none was made", () => {
 		const { decision } = assess({
 			config: { source: undefined } as Partial<ConfigMessage>,

@@ -60,6 +60,7 @@ import {
 import * as sourcesModule from "../modules/streaming/sources.ts";
 import { resolvePreviewStartFrame } from "../modules/ui/preview-proxy.ts";
 import {
+	getConfigProcedure,
 	setConfigProcedure,
 	setStreamingProcedureDepsForTest,
 } from "../rpc/procedures/streaming.procedure.ts";
@@ -315,6 +316,27 @@ describe("W4A4-F5 — the operator's selection carries an identity anchor", () =
 		expect(saved.success).toBe(true);
 		expect(getConfig().source).toBe("/dev/video3");
 		expect(getConfig().source_stable_id).toBe(RODE_STABLE);
+	});
+
+	test("getConfig names the camera the node was chosen for, until the one that took the node is picked", async () => {
+		const context = makeContext();
+		const pick = () =>
+			call(setConfigProcedure, { source: "/dev/video3" }, { context });
+		const pulled = () => call(getConfigProcedure, undefined, { context });
+
+		procedureView = sourcesFrom(preDevices(), "/dev/video3", []);
+		await pick();
+		procedureView = sourcesFrom(osmoOnlyDevices(), "/dev/video3", []);
+		expect(await pulled()).toMatchObject({
+			source: "/dev/video3",
+			source_stable_id: RODE_STABLE,
+		});
+
+		expect((await pick()).success).toBe(true);
+		expect(await pulled()).toMatchObject({
+			source: "/dev/video3",
+			source_stable_id: OSMO_STABLE,
+		});
 	});
 
 	test("a selection with no stable identity CLEARS a stale anchor", async () => {

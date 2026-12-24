@@ -196,6 +196,20 @@ describe("deriveCapabilitySummary — active-source truthfulness (Todo 11)", () 
 		expect(summary?.audioSupported).toBe(false);
 	});
 
+	it("does not read the modes of another camera on the chosen one's device node", () => {
+		const config: ConfigMessage = {
+			pipeline: "usb",
+			source: "/dev/video0",
+			source_stable_id: "usb:1111:0001:first",
+		};
+		const modesOf = (stableId: string) =>
+			deriveCapabilitySummary(CAPS_4K_USB, config, [
+				{ ...USB_CAPTURE_1080P60, stableId },
+			])?.maxResolution;
+		expect(modesOf("usb:1111:0001:first")).toBe("1080p");
+		expect(modesOf("usb:2222:0002:second")).toBe("2160p");
+	});
+
 	it("normalizes an override-capable active source to the platform ceiling (hdmi on 4K → 2160p)", () => {
 		const config: ConfigMessage = { selected_video_input: "hdmi" };
 		const summary = deriveCapabilitySummary(CAPS, config);

@@ -10,7 +10,7 @@ import {
 } from "@ceraui/rpc/schemas";
 import type { StreamingOptimismState } from "$lib/rpc/streaming-optimism.svelte";
 import { isSelectedAudioLost } from "./audioLost";
-import { reconcileStartSource } from "./effective-source";
+import { isChosenNodeTaken, reconcileStartSource } from "./effective-source";
 import {
 	deriveGoLiveGates,
 	GATE_FIX_ORDER,
@@ -174,10 +174,14 @@ function missingSource(
 	entry: StreamSource | undefined,
 ): Pick<StartBlocker, "reasonKey" | "name"> | undefined {
 	if (id === undefined || (entry !== undefined && entry.lost !== true)) return;
+	// Names are remembered by id: with another camera on the chosen one's node,
+	// the id answers with the other one's name.
 	const name =
 		entry?.origin === "capture"
 			? entry.displayName
-			: input.knownNames?.source(id);
+			: isChosenNodeTaken(input.config, input.sources?.sources)
+				? undefined
+				: input.knownNames?.source(id);
 	return name
 		? { reasonKey: "live.check.sourceMissing", name }
 		: { reasonKey: "live.check.sourceMissingUnnamed" };

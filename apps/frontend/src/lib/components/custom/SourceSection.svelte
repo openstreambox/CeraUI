@@ -90,7 +90,7 @@ import {
 	inputModeLabelKey,
 } from '$lib/streaming/capture-modes';
 import { deriveCoarseUnboundState } from '$lib/streaming/coarse-source-hint';
-import { hasEffectiveSource } from '$lib/streaming/effective-source';
+import { hasEffectiveSource, isSelectedSource } from '$lib/streaming/effective-source';
 import { planAudioSelectionForSource } from '$lib/streaming/embedded-audio-selection';
 import { captureModeCodecs } from '$lib/streaming/passthrough';
 import {
@@ -301,7 +301,7 @@ const orderedSources = $derived(sources?.sources ?? []);
 // consumers because the degraded-state and capture-format derivations below read
 // it too, and a `$derived` may not reference a binding declared after it.
 const activeSource = $derived(
-	config?.source ? orderedSources.find((s) => s.id === config.source) : undefined,
+	orderedSources.find((s) => isSelectedSource(s, config)),
 );
 const audioOff = $derived(
 	(isStreaming ? audioStatus?.audio_off_active : undefined) ??
@@ -344,7 +344,7 @@ const hasSources = $derived(visibleSources.length > 0);
 // The selected option hosts the summary; it stands alone above the options only
 // while no option on screen is the selection (none yet, or a legacy config).
 const selectedRowVisible = $derived(
-	visibleSources.some((source) => source.id === config?.source),
+	visibleSources.some((source) => isSelectedSource(source, config)),
 );
 // A network option has its own audio badge, including when audio is off.
 const capAudioShown = $derived(
@@ -440,7 +440,7 @@ async function handleSelectMode(source: StreamSource, mode: InputMode): Promise<
 	// The mode is SCOPED to the selected source, so picking a format on a row that
 	// is not selected has to select it too — otherwise the backend would apply the
 	// mode to whichever device `config.source` still names.
-	if (source.id !== config?.source) await handleSelectSource(source);
+	if (!isSelectedSource(source, config)) await handleSelectSource(source);
 	pendingInputMode = mode;
 	beginFieldSync(INPUT_MODE_FIELD, mode);
 	markFieldApplying(INPUT_MODE_FIELD);
@@ -589,7 +589,7 @@ function rowIcon(source: StreamSource) {
 // applied value (result.applied), never the optimistic id.
 const SOURCE_FIELD = 'source';
 async function handleSelectSource(source: StreamSource): Promise<void> {
-	if (rowDisabled(source) || source.id === config?.source) return;
+	if (rowDisabled(source) || isSelectedSource(source, config)) return;
 	beginFieldSync(SOURCE_FIELD, source.id);
 	markFieldApplying(SOURCE_FIELD);
 	// A source that brings its own audio has no device to pick, so the device pick
@@ -899,7 +899,7 @@ const showEmbedded = $derived(
 			<div class="space-y-2" data-testid="source-list" tabindex={-1}>
 				<ul class="space-y-2">
 					{#each visibleSources as source (source.id)}
-						{const selected = $derived(config?.source === source.id)}
+						{const selected = $derived(isSelectedSource(source, config))}
 						{const disabled = $derived(rowDisabled(source))}
 						{const RowIcon = $derived(rowIcon(source))}
 						<!-- A selected coarse row has no device behind it, so the lime

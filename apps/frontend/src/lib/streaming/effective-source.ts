@@ -82,6 +82,33 @@ export function hasEffectiveSource(
 }
 
 /**
+ * Whether `source` is the row the saved choice names. Another camera can sit on
+ * the chosen camera's device node; the backend refuses to start that one in its
+ * place, so it is not the selection. Without both identities the id decides.
+ */
+export function isSelectedSource(
+	source: StreamSource,
+	config: ConfigMessage | undefined,
+): boolean {
+	if (source.id !== config?.source) return false;
+	const chosen = config.source_stable_id;
+	const live = source.origin === "capture" ? source.stableId : undefined;
+	return !chosen || !live || chosen === live;
+}
+
+/** Whether another camera sits on the chosen camera's device node. */
+export function isChosenNodeTaken(
+	config: ConfigMessage | undefined,
+	sources: readonly StreamSource[] | undefined,
+): boolean {
+	return (
+		sources?.some(
+			(row) => row.id === config?.source && !isSelectedSource(row, config),
+		) === true
+	);
+}
+
+/**
  * Project selection, the resolved row and Start config together so the
  * readiness source gate cannot disagree with payload assembly.
  *
@@ -103,9 +130,9 @@ export function reconcileStartSource(
 	config: ConfigMessage | undefined;
 } {
 	const effective = deriveEffectiveSource(config, sources);
-	const entry = sources?.sources.find(
-		({ id }) => id === effective.effectiveSourceId,
-	);
+	const entry = config?.source
+		? sources?.sources.find((source) => isSelectedSource(source, config))
+		: effective.soleCamera;
 	if (config === undefined || sources === undefined)
 		return { effective, entry, config };
 	if (entry === undefined) {

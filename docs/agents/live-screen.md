@@ -314,6 +314,9 @@ rollup visible after Stop even if Details was never opened.
   saw earlier (`pre-live.svelte.ts`, which watches from app start). The device
   keeps no record of an unplugged link, so a link that was gone before the page
   loaded cannot be listed. A chosen source is then reported without its name.
+  So is a chosen camera whose device node another camera has taken: that one is
+  not shown as selected, neither the settings line nor the encoder row names it
+  as the saved source, and a tap selects it (`isSelectedSource`).
 - While an automatic start waits, its message keeps the line, and notes are
   behind “Show all”. Starting, stopping, checking and unconfirmed show no notes.
 - Power is not in the list. The device publishes no power reading with a verdict,
