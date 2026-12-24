@@ -72,15 +72,22 @@ export function getSensors() {
 	return { ...sensors, ...getPowerSensors() };
 }
 
-async function updateSensorThermal(id: number, name: string) {
+export async function updateSensorThermal(
+	id: number,
+	name: string,
+	path = `/sys/class/thermal/thermal_zone${id}/temp`,
+) {
 	try {
-		const socTempStr = await Bun.file(
-			`/sys/class/thermal/thermal_zone${id}/temp`,
-		).text();
+		const socTempStr = await Bun.file(path).text();
 		const socTemp = Number.parseInt(socTempStr, 10) / 1000.0;
+		if (!Number.isFinite(socTemp)) {
+			delete sensors[name];
+			return;
+		}
 		sensors[name] = `${socTemp.toFixed(1)} °C`;
 	} catch (_err) {
-		// missing /sys thermal path → leave the signal unset rather than crash
+		// Drop a reading whose source stopped answering rather than keeping an old value on screen.
+		delete sensors[name];
 	}
 }
 
@@ -92,7 +99,7 @@ async function updateSensorsJetson() {
 		const socVoltage = Number.parseInt(socVoltageStr, 10) / 1000.0;
 		sensors["SoC voltage"] = `${socVoltage.toFixed(3)} V`;
 	} catch (_err) {
-		// absent ina3221x rail → skip this signal rather than crash sampling
+		delete sensors["SoC voltage"];
 	}
 
 	try {
@@ -102,7 +109,7 @@ async function updateSensorsJetson() {
 		const socCurrent = Number.parseInt(socCurrentStr, 10) / 1000.0;
 		sensors["SoC current"] = `${socCurrent.toFixed(3)} A`;
 	} catch (_err) {
-		// absent ina3221x rail → skip this signal rather than crash sampling
+		delete sensors["SoC current"];
 	}
 
 	await updateSensorThermal(0, "SoC temperature");

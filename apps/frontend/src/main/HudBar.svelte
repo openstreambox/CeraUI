@@ -61,8 +61,13 @@ const detailsDescriptionId = $props.id();
 
 let open = $state(false);
 
+// When the ages in the open sheet were read: they grow without any message.
+let agesAt = $state(0);
 // Full reactive HUD snapshot — re-derives as getters / staleness clock change.
-const hud = $derived(getHudState());
+const hud = $derived.by(() => {
+	void agesAt;
+	return getHudState();
+});
 const loc = $derived(getLocale());
 
 // Connection / streaming state machine for the lead badge.
@@ -309,7 +314,35 @@ function lastSeen(ts: number | null): string | null {
 
 // Relative "last seen" for the streaming signal — reused by the offline verdict
 // ("No signal · last seen …") and the live/idle subtitle ("Last updated …").
-const streamingLastSeen = $derived(lastSeen(hud.lastUpdatedAt.streaming));
+// Under e-ink, freeze both relative ages when the sheet opens (and on manual
+// display refresh) so a still-running live staleness clock cannot repaint them.
+let frozenStreamingLastSeen = $state<string | null>(null);
+let frozenSensorsLastSeen = $state<string | null>(null);
+$effect(() => {
+	void getDisplayRefreshNonce();
+	if (!open || !isEink) return;
+	untrack(() => {
+		frozenStreamingLastSeen = lastSeen(hud.lastUpdatedAt.streaming);
+		frozenSensorsLastSeen = lastSeen(hud.lastUpdatedAt.sensors);
+	});
+});
+const streamingLastSeen = $derived(
+	isEink && open ? frozenStreamingLastSeen : lastSeen(hud.lastUpdatedAt.streaming),
+);
+const sensorsLastSeen = $derived(
+	isEink && open ? frozenSensorsLastSeen : lastSeen(hud.lastUpdatedAt.sensors),
+);
+
+$effect(() => {
+	if (!open) return;
+	agesAt = Date.now();
+	// E-paper keeps the ages of the moment the sheet was opened.
+	if (isEink) return;
+	const timer = setInterval(() => {
+		agesAt = Date.now();
+	}, 1000);
+	return () => clearInterval(timer);
+});
 
 // Polite live-region announcement of the HUD telemetry. The raw values change
 // every tick; announcing each one would flood a screen reader, so a single
@@ -1020,8 +1053,8 @@ $effect(() => () => clearTimeout(pendingTransition));
 						{hud.current != null ? formatCurrent(loc)(hud.current) : '—'}
 					</span>
 				</div>
-				{#if lastSeen(hud.lastUpdatedAt.sensors)}
-					<p class="text-muted-foreground/70 mt-1 text-xs">{m["hud.lastUpdated"]()} {lastSeen(hud.lastUpdatedAt.sensors)}</p>
+				{#if sensorsLastSeen}
+					<p class="text-muted-foreground/70 mt-1 text-xs" data-testid="hud-sensors-last-updated">{m["hud.lastUpdated"]()} {sensorsLastSeen}</p>
 				{/if}
 			</section>
 		</div>

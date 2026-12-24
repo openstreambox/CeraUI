@@ -132,14 +132,17 @@ import { pullStatusEvidence } from "./pulled-status";
 import { type ReauthOutcome, reauthenticateAndHydrate } from "./reconnect";
 import { createSeqTracker } from "./seq-guard";
 import {
+	forgetHeard,
 	getAdmissionEpoch,
 	getLifecycleDelivery,
 	getLinkEpoch,
 	getStreamSessionEpoch,
 	noteAuthenticatedLink,
 	noteCompositionRevision,
+	noteHeard,
 	noteLifecycleDelivered,
 	noteLinkState,
+	noteSensorsHeard,
 	noteSessionRestored,
 	noteStreamActivity,
 	noteStreamSessionBoundary,
@@ -760,6 +763,7 @@ function handleMessage(
 		return;
 	}
 
+	noteHeard();
 	if (!connectionReadyState) connectionReadyState = true;
 
 	switch (type) {
@@ -1342,6 +1346,7 @@ function handleMessage(
 			break;
 
 		case "sensors":
+			noteSensorsHeard();
 			sensorsState = preserveWireIdentity(sensorsState, data as SensorsStatus);
 			break;
 
@@ -2069,6 +2074,7 @@ export function resetState(): void {
 	audioLevelState = undefined;
 	configChangeState = undefined;
 	sensorsState = undefined;
+	forgetHeard();
 	deviceStatsState = undefined;
 	encoderLoadState = undefined;
 	fanState = undefined;

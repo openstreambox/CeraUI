@@ -24,6 +24,7 @@ import {
 	initRevisions,
 	setEngineVersionProbe,
 } from "../modules/system/revisions.ts";
+import { getSensors, updateSensorThermal } from "../modules/system/sensors.ts";
 import { createWebSocketHandler, handleORPCMessage } from "../rpc/adapter.ts";
 import { removeClient } from "../rpc/events.ts";
 import { statusClient } from "./helpers/status-client.ts";
@@ -85,6 +86,16 @@ describe("sensors.ts — Bun.file().text() read + numeric parse", () => {
 			threw = true;
 		}
 		expect(threw).toBe(true);
+	});
+
+	test("a failed thermal read drops the previous reading instead of re-broadcasting a cached temperature", async () => {
+		const path = await writeTmp("thermal-drop", "48100\n");
+		await updateSensorThermal(0, "SoC temperature", path);
+		expect(getSensors()["SoC temperature"]).toBe("48.1 °C");
+
+		await Bun.file(path).delete();
+		await updateSensorThermal(0, "SoC temperature", path);
+		expect(getSensors()["SoC temperature"]).toBeUndefined();
 	});
 });
 
