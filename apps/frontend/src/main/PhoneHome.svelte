@@ -9,6 +9,7 @@
 		StatusResponse,
 	} from '@ceraui/rpc/schemas';
 	import { onMount } from 'svelte';
+	import { copyToClipboard } from '$lib/helpers/clipboard';
 	import type { AsyncOpPhase } from '$lib/rpc/async-operation.svelte';
 	import type { HotspotOwner } from '$lib/stores/hotspot-joins.svelte';
 	import WifiCode from './network/WifiCode.svelte';
@@ -140,12 +141,7 @@
 		}
 	}
 	async function copy(value: string) {
-		try {
-			await navigator.clipboard.writeText(value);
-			result = m['live.phone.copied']();
-		} catch {
-			result = m['live.phone.copyFailed']();
-		}
+		result = (await copyToClipboard(value)) ? m['live.phone.copied']() : m['live.phone.copyFailed']();
 	}
 	const lastWay = $derived(settings?.way ?? null);
 	const last = $derived(

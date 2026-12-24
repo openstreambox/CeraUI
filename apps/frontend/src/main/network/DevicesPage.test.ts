@@ -1,9 +1,14 @@
 // @vitest-environment jsdom
 import type { UsbDevicesWire } from "@ceraui/rpc/schemas";
-import { fireEvent, render } from "@testing-library/svelte";
-import { describe, expect, it } from "vitest";
+import { fireEvent, render, waitFor } from "@testing-library/svelte";
+import { toast } from "svelte-sonner";
+import { describe, expect, it, vi } from "vitest";
 
 import DevicesPage from "./DevicesPage.svelte";
+
+vi.mock("svelte-sonner", () => ({
+	toast: { error: vi.fn(), success: vi.fn() },
+}));
 
 const WIRE: UsbDevicesWire = {
 	status: "ok",
@@ -107,6 +112,31 @@ describe("Devices page", () => {
 		expect(rows[0]?.textContent).toContain("USB port 1");
 		expect(rows[1]?.textContent).toContain("unplugged");
 		expect(rows[0]?.textContent).not.toContain("0000:");
+	});
+
+	it("copies the events on a page without the Clipboard API, as over the box's hotspot, and says so", async () => {
+		expect(navigator.clipboard).toBeUndefined();
+		const execCommand = vi.fn(() => true);
+		document.execCommand = execCommand;
+		const view = render(DevicesPage, {
+			props: {
+				wire: WIRE,
+				events: [
+					{
+						seq: 1,
+						at: Date.UTC(2026, 10, 19, 12, 40),
+						reason: "left",
+						kind: "wifi",
+						socketName: "USB port 1",
+					},
+				],
+				onBack: () => undefined,
+			},
+		});
+		await fireEvent.click(view.getByTestId("device-events-copy"));
+
+		await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Copied"));
+		expect(execCommand).toHaveBeenCalledWith("copy");
 	});
 
 	it("names a fixture state the reader does not produce yet", () => {

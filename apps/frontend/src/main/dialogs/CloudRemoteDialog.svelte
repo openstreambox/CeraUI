@@ -319,7 +319,7 @@ async function save() {
 		open = false;
 	} catch (error) {
 		console.error('Failed to save remote config:', error);
-		toast.error(m["advanced.copyFailed"]());
+		toast.error(m["notifications.saveFailed"]());
 	} finally {
 		saving = false;
 	}

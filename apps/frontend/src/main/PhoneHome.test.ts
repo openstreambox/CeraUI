@@ -112,6 +112,29 @@ it("offers Just internet at both SRT dead ends with the SRT hint", async () => {
 	).toBeTruthy();
 	expect(screen.getByRole("button", { name: "Set your server" })).toBeTruthy();
 });
+it("copies the passphrase on a page without the Clipboard API, as over the box's hotspot", async () => {
+	expect(navigator.clipboard).toBeUndefined();
+	const execCommand = vi.fn(() => true);
+	document.execCommand = execCommand;
+	render(PhoneHome, {
+		carrying: "idle",
+		settings: {
+			way: null,
+			srt: { address: "srt://box.example:4000", passphrase: "made-up" },
+		},
+	});
+	await fireEvent.click(
+		screen.getByRole("button", { name: "Connect a device" }),
+	);
+	await fireEvent.click(
+		screen.getByRole("button", { name: "IRL Pro", exact: true }),
+	);
+	const [, passphrase] = screen.getAllByRole("button", { name: "Copy" });
+	await fireEvent.click(passphrase as HTMLElement);
+
+	expect(await screen.findByText("Copied")).toBeTruthy();
+	expect(execCommand).toHaveBeenCalledWith("copy");
+});
 it("does not claim to be checking internet while carrying", () => {
 	render(PhoneHome, {
 		carrying: "streaming",
