@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { updateOrchestratorPhaseSchema } from "@ceraui/rpc/schemas";
 import { createKernelRuntime } from "../modules/system/update-orchestrator/kernel-runtime.ts";
 import {
 	type KernelState,
@@ -192,3 +193,26 @@ test("frozen rollback reader still rejects the attempt-2-only nested field", asy
 		await rm(directory, { recursive: true });
 	}
 });
+
+test.each(updateOrchestratorPhaseSchema.options)(
+	"old strict reader accepts %s saved with a stream end",
+	async (phase) => {
+		const directory = await mkdtemp(join(tmpdir(), "restart-rollback-reader-"));
+		try {
+			const file = join(directory, "agent.json");
+			const state: OrchestratorState = {
+				...initialOrchestratorState(0),
+				phase,
+				enteredAt: 10,
+				restartStreamEndedAt: 5,
+			};
+			saveOrchestratorState(state, file);
+			expect((await oldLoad(file))?.phase).toBe(phase);
+			expect((await loadOrchestratorState(file))?.restartStreamEndedAt).toBe(
+				phase === "restarting-services" ? 5 : undefined,
+			);
+		} finally {
+			await rm(directory, { recursive: true });
+		}
+	},
+);

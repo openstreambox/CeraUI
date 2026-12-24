@@ -10,6 +10,7 @@
 
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import {
+	existsSync,
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
@@ -40,6 +41,7 @@ afterEach(() => {
 	setOrchestratorStateFilePathForTest(null);
 	rmSync(file, { force: true });
 	rmSync(`${file}.inactive-slot`, { recursive: true, force: true });
+	rmSync(`${file}.restart-handoff`, { force: true });
 });
 
 async function expectMaintenanceLatch(): Promise<void> {
@@ -65,6 +67,43 @@ describe("update-orchestrator persistence", () => {
 			saveOrchestratorState({ ...state, inactiveSlotFailure: warning }, file);
 			expect(await loadOrchestratorState(file)).toEqual(state);
 		}
+	});
+
+	test("a restart hand-off stays out of agent.json and belongs to one restart", async () => {
+		const state = {
+			...initialOrchestratorState(42),
+			phase: "restarting-services" as const,
+			restartStreamEndedAt: 7,
+		};
+		saveOrchestratorState(state, file);
+		const record = JSON.parse(readFileSync(file, "utf8"));
+		expect(record).not.toHaveProperty("restartStreamEndedAt");
+		expect(await loadOrchestratorState(file)).toEqual(state);
+
+		// Another restart was written without its hand-off reaching the disk.
+		writeFileSync(file, JSON.stringify({ ...record, enteredAt: 43 }), "utf8");
+		expect((await loadOrchestratorState(file))?.restartStreamEndedAt).toBe(
+			undefined,
+		);
+
+		const { restartStreamEndedAt: _spent, ...spent } = state;
+		saveOrchestratorState(spent, file);
+		expect(existsSync(`${file}.restart-handoff`)).toBe(false);
+		expect(await loadOrchestratorState(file)).toEqual(spent);
+	});
+
+	test("a hand-off stored inside agent.json still counts and moves out", async () => {
+		const state = {
+			...initialOrchestratorState(42),
+			phase: "restarting-services" as const,
+			restartStreamEndedAt: 7,
+		};
+		writeFileSync(file, JSON.stringify(toPersisted(state)), "utf8");
+		const loaded = await loadOrchestratorState(file);
+		expect(loaded).toEqual(state);
+		saveOrchestratorState(state, file);
+		expect(readFileSync(file, "utf8")).not.toContain("restartStreamEndedAt");
+		expect(await loadOrchestratorState(file)).toEqual(state);
 	});
 
 	test("loadOrchestratorState returns null when the file does not exist", async () => {
