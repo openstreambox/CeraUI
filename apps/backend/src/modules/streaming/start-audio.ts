@@ -5,6 +5,7 @@ import {
 	type AudioIdentityEvidence,
 	audioAddressForEvidence,
 	audioIdentitySuccessor,
+	followMovedUsbChoice,
 	liveAudioIdentityEvidence,
 	NO_AUDIO_ID,
 	refreshBluetoothAudioDevices,
@@ -51,7 +52,10 @@ export interface StartAudio {
 	 * press, and no pick that only restates the saved one.
 	 */
 	readonly unsaved: () => Partial<StartAudioConfig>;
-	/** Keeps the pressed backend's microphones listed until `start` is done. */
+	/**
+	 * Until `start` is done, the pressed backend's microphones stay listed and the
+	 * saved choice keeps the device this Start opens.
+	 */
 	readonly whileInFlight: <T>(start: Promise<T>) => Promise<T>;
 }
 
@@ -61,6 +65,11 @@ const inFlight = new Set<StartAudio>();
 export function audioBackendInUse(): RuntimeConfig["audio_backend"] {
 	const [starting] = inFlight;
 	return (starting?.config ?? getConfig()).audio_backend;
+}
+
+/** Is a Start under way whose audio is already frozen? */
+export function startAudioInFlight(): boolean {
+	return inFlight.size > 0;
 }
 
 /**
@@ -131,6 +140,8 @@ export function acceptStartAudio(
 				return await start;
 			} finally {
 				inFlight.delete(startAudio);
+				// For a Start that failed; a running stream does this at its end.
+				followMovedUsbChoice();
 				if (getConfig().audio_backend !== pressed.audio_backend)
 					await refreshBluetoothAudioDevices();
 			}

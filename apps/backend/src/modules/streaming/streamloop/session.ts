@@ -48,7 +48,11 @@ import { isUpdating } from "../../system/software-updates.ts";
 import { sendStatus } from "../../ui/status.ts";
 import { getSocketSenderId } from "../../ui/websocket-server.ts";
 import { closeAdapterLeases } from "../adapter-leases.ts";
-import { clearAsrcProbeReject, isAsrcProbeRejectResolved } from "../audio.ts";
+import {
+	clearAsrcProbeReject,
+	followMovedUsbChoice,
+	isAsrcProbeRejectResolved,
+} from "../audio.ts";
 import { LocalStopCleanupFailed, type StopRequest } from "../authority-stop.ts";
 import { setPendingAudioFollowAsrc } from "../auto-audio.ts";
 import { clearBindMapReport } from "../bind-map-disposition.ts";
@@ -576,6 +580,8 @@ export async function retireGenerationResources(
 	await Promise.all(getStreamingProcesses().map(stopProcessAndWait));
 	// An overlapping retirement can outlive the stopped sender, not its successor.
 	if (sessionResources !== undefined) return;
+	// A USB sound card that got another name during the stream: no scan follows.
+	followMovedUsbChoice();
 	stopLinkTelemetry();
 	clearBindMapReport();
 	announceBindMapReport();
