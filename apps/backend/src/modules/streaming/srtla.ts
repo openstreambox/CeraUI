@@ -24,6 +24,7 @@ import { logger } from "../../helpers/logger.ts";
 import {
 	clatTranslationFor,
 	isClatTunName,
+	noteClatRowLeftOut,
 	readClatTranslations,
 } from "../network/clat-translation.ts";
 import {
@@ -416,6 +417,8 @@ export async function revalidateClatBondEntries(
 	return entries.filter((e) => {
 		if (e.clatGeneration === undefined) return true;
 		const live = fresh.get(e.iface);
+		// The next poll may find it unchanged and still has to republish.
+		if (!live) noteClatRowLeftOut();
 		const int = getNetworkInterfaces()[e.iface];
 		const current = describeBondEntry(e.iface, e.ip, false);
 		return (

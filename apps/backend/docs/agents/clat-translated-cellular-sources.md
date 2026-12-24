@@ -36,7 +36,9 @@ generation includes boot, invocation, `generation`, both ifindices, the parent
 name, translated IPv4 and physical modem key; a changed
 generation withdraws the link for one poll before it is offered again, so the
 sender's reload path sees a withdrawal, never a silent swap. A poll that changes
-the set offered to the bond republishes the interfaces.
+the set offered to the bond republishes the interfaces. So does the first poll
+after a write that left a row out because its own read did not list the
+translation: one failed read does not keep the modem out of the bond.
 
 `isBondCandidate` admits a `clat<N>` interface only while such a translation
 exists for it with the same IPv4, and never while its modem interface is opted

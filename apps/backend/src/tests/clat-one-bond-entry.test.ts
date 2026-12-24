@@ -293,6 +293,47 @@ test("the published sidecar has one row per link id, so the sender keeps the map
 	expect(sidecar.links.map((row) => row.iface)).toEqual(["clat2"]);
 });
 
+/** Write the list with that recheck; answers the addresses on disk. */
+async function writeList(ips: string, deps: ClatReadDeps): Promise<string> {
+	await publishBondMapping(genSrtlaBondEntries(), {
+		...defaultBindMapWriterDeps(ips, `${ips}.bindmap.json`),
+		prepareEntries: (submitted) =>
+			revalidateClatBondEntries(submitted, () => readClatTranslations(deps)),
+	});
+	return readFileSync(ips, "utf8").trim();
+}
+
+test("a translated link left out by one failed read is written again after the next poll", async () => {
+	await scanBox();
+	dir = mkdtempSync(join(tmpdir(), "clat-left-out-"));
+	const ips = join(dir, "ips.txt");
+	const box = clatDeps(OBSERVED_AT + 5);
+	expect(await writeList(ips, box)).toBe("10.254.0.2");
+	expect(await refreshClatTranslations(box)).toBe(false);
+
+	// `systemctl show` runs into its time limit for this one read.
+	const unanswered = { ...box, unit: async () => undefined };
+	expect(await writeList(ips, unanswered)).toBe("");
+	// The poll finds the translation as it was; only its change republishes.
+	expect(await refreshClatTranslations(box)).toBe(true);
+	expect(await writeList(ips, box)).toBe("10.254.0.2");
+	expect(await refreshClatTranslations(box)).toBe(false);
+});
+
+test("a translation that stays unreadable is withdrawn once, not at every poll", async () => {
+	await scanBox();
+	dir = mkdtempSync(join(tmpdir(), "clat-unreadable-"));
+	const ips = join(dir, "ips.txt");
+	const unanswered = {
+		...clatDeps(OBSERVED_AT + 5),
+		unit: async () => undefined,
+	};
+	expect(await writeList(ips, unanswered)).toBe("");
+	expect(await refreshClatTranslations(unanswered)).toBe(true);
+	await writeList(ips, unanswered);
+	expect(await refreshClatTranslations(unanswered)).toBe(false);
+});
+
 test("the local sender keeps a translated subnet route through write-time revalidation", async () => {
 	await scanBox();
 	const receiver = "10.254.0.2";
