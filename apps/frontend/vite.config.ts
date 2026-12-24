@@ -22,6 +22,7 @@ import {
 	PARAGLIDE_OUTDIR,
 	PARAGLIDE_STRATEGY,
 } from "./vite.i18n.ts";
+import { languagePreloadPlugin } from "./vite.language-preload.ts";
 import { PERSIST_RUNTIME_ALIAS } from "./vite.persist.ts";
 import {
 	SPA_SOURCEMAP_OUT_DIR,
@@ -213,6 +214,7 @@ export default defineConfig(({ mode }) => {
 					holdMode: true,
 				},
 			}),
+			languagePreloadPlugin(),
 			VitePWA(pwaConfig),
 			spaSourcemapRelocationPlugin({
 				outDir: SPA_OUT_DIR,

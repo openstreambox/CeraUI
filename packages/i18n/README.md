@@ -151,6 +151,8 @@ made a phone download ten languages to show one.
 
 - **Everything is there or nothing is.** `main.ts` awaits the file before it mounts, so
   no view has to ask whether its copy has arrived, and no string can show as its key.
+- **The build preloads it.** `apps/frontend/vite.language-preload.ts` puts a small script
+  into `index.html` that requests the saved language along with the page's own files.
 - **The service worker precaches English**, the fallback. Other languages are kept from
   the first time they are used (`languages` in `apps/frontend/pwa.config.ts`).
 - **A language file imports only `i18n-runtime`.** Anything else in that chunk would
