@@ -396,10 +396,15 @@ token, then notifies mode reconciliation. A failed pass withholds that
 publication and schedules the existing bounded discovery retry.
 
 Moving a known adapter to a new port preserves its credentials; its old path
-does not autoconnect there. Bound restore refuses a contradictory saved port
-pin and leaves it unchanged. A moved USB adapter with a stale pin needs a
-fresh hotspot Start to bind the new port. Hybrid and pathless restore depend
-on CeraUI starting.
+does not autoconnect there. The kernel numbers some USB 3 controllers anew at
+each boot (`xhci-hcd.5.auto`, then `.9.auto`), so an adapter that never moved
+can read as moved after a reboot. Boot restore therefore rebinds a plain
+profile's stale port pin with the proof an explicit Start needs: autoconnect is
+off, the profile carries this adapter's MAC, that MAC is unique, and every
+present radio's port is known and differs from the old one. Without that proof,
+and for hybrid and same-MAC twins, it leaves the pin unchanged and only a fresh
+hotspot Start can bind the new port. Hybrid and pathless restore depend on
+CeraUI starting.
 Verified hybrid restore checks both interface selectors and the port before
 allocating a leg and rechecks before creating it or setting its device
 autoconnect policy. A stale AP-leg name can be rebound only if a live

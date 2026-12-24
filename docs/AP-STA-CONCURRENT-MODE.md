@@ -195,9 +195,10 @@ Station profiles and AP profiles without persisted CeraUI ownership are untouche
 Exclusive APs may autoconnect only with a permanent MAC and literal
 NetworkManager `match.path` pin, with the address unique among present physical
 radios and persisted owner keys. Missing or unsafe paths leave autoconnect off
-and use the same intent restore. A moved adapter keeps its credentials but must
-be restored at the new port. An older backend retains the path pin after a
-rollback, so a moved USB adapter may need a fresh Start.
+and use the same intent restore. A moved adapter keeps its credentials; the
+intent restore rebinds an exclusive AP to the new port once the old port is
+known to be empty. An older backend retains the path pin after a rollback, so a
+moved USB adapter may need a fresh Start there.
 
 Arming autoconnect also requires saved `hotspot` or `hybrid` intent. Choosing
 station disables autoconnect on every current and historical owned AP profile,

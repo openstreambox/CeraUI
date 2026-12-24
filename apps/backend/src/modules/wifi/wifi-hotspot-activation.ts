@@ -1598,7 +1598,7 @@ export async function startHotspotLocked(
 		if (!identity.conn && binding?.bootRestore === "require-port-pin")
 			return rollback();
 		let conn = identity.conn;
-		// Boot may repair an eligible leg name, but never repins a saved physical port.
+		// Boot may repair an eligible leg name; a port pin only once a move is proven below.
 		if (binding?.bootRestore && conn) {
 			delete bindingFields["match.path"];
 			for (const field of Object.keys(bindingFields))
@@ -1796,6 +1796,8 @@ export async function startHotspotLocked(
 			if (profileMatches && !match) return rollback();
 			const staleMatch = match ? match.staleMatch : undefined;
 			if (staleMatch) bindingFields["match.interface-name"] = activationIfname;
+			const movedPort = match ? match.movedPort : undefined;
+			if (movedPort && port) bindingFields["match.path"] = port;
 			const stillOwned = () =>
 				owned(existingUuid, identity.profileMac) &&
 				hasSavedHotspotProfile(deps.credentials.get(owner), existingUuid);
