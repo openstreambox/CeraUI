@@ -20604,7 +20604,7 @@
 		"apps/backend/src/modules/wifi/wifi-hotspot-outcome.ts": "8e599c2a0b7b2fc1772892d89ef51346eb88b77371bf458074b8f1da6f96aea7",
 		"apps/backend/src/modules/wifi/wifi-hotspot-types.ts": "b3caa62d8ef0bba08f19a21f19bd8e6c4014b313dbde001354c96ebed39a5706",
 		"apps/backend/src/modules/wifi/wifi-interfaces.ts": "f380d017252f1b05167a255b3bb3dfbe8c6053bb0b91134c7e8ed39b86cf8059",
-		"apps/backend/src/modules/wifi/wifi.ts": "5b1395ad838b14bee2db59831759ff8f57ae0a7150002019489319cd7f5a85e5",
+		"apps/backend/src/modules/wifi/wifi.ts": "c4d61fa9f95d4c121ddd176a26066a2de289875c2c230561ec36e65b75bf493c",
 		"apps/backend/src/rpc/compat.ts": "72b36615b97ab0a66ff668280a088fcef088de4dbf9c4546bd8694bf0373969c",
 		"apps/backend/src/rpc/config-broadcast.ts": "9301d4256ee85dc5f0fe1a1d5af1f058ad39aa085bf4e9cccb007ecbf0f22e77",
 		"apps/backend/src/rpc/procedures/network.procedure.ts": "a44dfdcbe37ac32f9c65392671072332b072e50b841344e13dc467954d207640",
@@ -20636,6 +20636,6 @@
 		"packages/rpc/src/schemas/update-orchestrator.schema.ts": "cdb0cb54b9a5afb71289ca5cf60be12d23de8ca28527a1f6af7703366b710160",
 		"packages/rpc/src/schemas/usb-devices.schema.ts": "0d840933a0d31877d51fd2bf6b91469ec890e96103714c2ee9bf4aaa539cdb7c",
 		"packages/rpc/src/schemas/usb-helper.schema.ts": "08cbf5027f8a0b6ce74de10472ba28efacdd2dfb873846b7eaacf5aaa28713a0",
-		"packages/rpc/src/schemas/wifi.schema.ts": "534af056676dd8aacb0fb9bc6496b1f6714446b9c289028b16bce7c9f33bd20b"
+		"packages/rpc/src/schemas/wifi.schema.ts": "0878cbbc228990c370cb39e52e6b831d95ca684b097f7f45da79e3c1996959dc"
 	}
 }

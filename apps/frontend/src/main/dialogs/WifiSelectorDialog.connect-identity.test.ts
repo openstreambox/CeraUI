@@ -314,7 +314,11 @@ describe("WifiSelectorDialog — selected-radio connect ownership", () => {
 					screen.getByRole("button", { name: `Connect ${OTHER_SSID}` }),
 				);
 				await settle();
-				expect(connect).toHaveBeenLastCalledWith({ uuid: OTHER_UUID });
+				// The device joins the network on the radio this dialog is open for.
+				expect(connect).toHaveBeenLastCalledWith({
+					uuid: OTHER_UUID,
+					device: "1",
+				});
 				expect(getOperationPhase(OTHER_CONNECT_KEY)).toBe("pending");
 				expect(getOperationPhase(CONNECT_KEY)).toBe("pending");
 				publishWifi({
@@ -630,7 +634,10 @@ describe("WifiSelectorDialog — identity-keyed connect confirmation", () => {
 				expect(fresh.disabled).toBe(false);
 				expect(screen.queryByText(reason)).toBeNull();
 				await fireEvent.click(saved);
-				expect(connect).toHaveBeenCalledExactlyOnceWith({ uuid: CHOSEN_UUID });
+				expect(connect).toHaveBeenCalledExactlyOnceWith({
+					uuid: CHOSEN_UUID,
+					device: "0",
+				});
 			} finally {
 				clearOperation(key);
 			}
@@ -744,7 +751,10 @@ describe("WifiSelectorDialog — identity-keyed connect confirmation", () => {
 			screen.getByRole("button", { name: `Connect ${OPEN_SSID}` }),
 		);
 
-		expect(connect).toHaveBeenCalledExactlyOnceWith({ uuid: CHOSEN_UUID });
+		expect(connect).toHaveBeenCalledExactlyOnceWith({
+			uuid: CHOSEN_UUID,
+			device: "0",
+		});
 		expect(connectNew).not.toHaveBeenCalled();
 	});
 
@@ -798,7 +808,7 @@ describe("WifiSelectorDialog — identity-keyed connect confirmation", () => {
 			screen.getByRole("button", { name: `Connect ${SHARED_SSID}` }),
 		);
 		await settle();
-		expect(connect).toHaveBeenCalledWith({ uuid: CHOSEN_UUID });
+		expect(connect).toHaveBeenCalledWith({ uuid: CHOSEN_UUID, device: "0" });
 		expect(getOperationPhase(CONNECT_KEY)).toBe("pending");
 
 		// …and the device brings up a DIFFERENT profile carrying the SAME SSID.

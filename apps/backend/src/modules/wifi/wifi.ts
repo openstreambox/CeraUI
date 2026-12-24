@@ -66,6 +66,7 @@ import {
 	nmConnDelete,
 	nmConnect,
 	nmConnGetFields,
+	nmConnSetFields,
 	nmConnSetWifiMacAddress,
 	nmConnsGet,
 	nmcliParseSep,
@@ -184,7 +185,8 @@ const errorText = (err: unknown) =>
 	err instanceof Error ? err.message : String(err);
 
 type WifiConnectMessage = {
-	connect: ConnectionUUID;
+	/** With `device`, only on that adapter ({@link wifiConnectRadio}). */
+	connect: ConnectionUUID | { uuid: ConnectionUUID; device: string };
 };
 
 type WifiDisconnectMessage = {
@@ -884,19 +886,23 @@ export async function wifiUpdateSavedConns(
 }
 
 /*
-  The one radio a saved Connect of `uuid` activates on: the radio it is already
-  active on, else the first radio (by published id) that lists it. A profile
-  with no bound MAC is listed on every radio, so the procedure's lock and the
-  handler's activation must both use this one answer.
+  The one radio a saved Connect of `uuid` activates on: the adapter the operator
+  connects on (`device`) if it lists the network. A request that names none gets
+  the radio the profile is already active on, else the first radio (by published
+  id) that lists it. A profile with no bound MAC, or with the MAC of an absent
+  radio, is listed on every radio, so the procedure's lock and the handler's
+  activation must both use this one answer.
 */
 export function wifiConnectRadio(
 	uuid: string,
+	device?: string,
 ): { deviceId: string; macAddress: MacAddress; ifname: string } | undefined {
 	const wifiInterfacesByMacAddress = getWifiInterfacesByMacAddress();
 	let first:
 		| { deviceId: string; macAddress: MacAddress; ifname: string }
 		| undefined;
 	for (const id in getWifiIdToMacAddress()) {
+		if (device !== undefined && id !== device) continue;
 		const macAddress = getMacAddressForWifiInterface(Number.parseInt(id, 10));
 		if (!macAddress) continue;
 		const wifiInterface = wifiInterfacesByMacAddress[macAddress];
@@ -907,7 +913,13 @@ export function wifiConnectRadio(
 			Object.values(savedWithActive(wifiInterface)).includes(uuid)
 		)
 			return radio;
-		if (!first && Object.values(wifiInterface.saved).includes(uuid))
+		// The page offers no saved network on a radio that runs the hotspot, and
+		// joining one there would end the hotspot.
+		if (
+			!first &&
+			!isApMode(wifiInterface) &&
+			Object.values(wifiInterface.saved).includes(uuid)
+		)
 			first = radio;
 	}
 	return first;
@@ -992,7 +1004,11 @@ async function wifiForget(uuid: ConnectionUUID) {
 	// Read in the same tick the caller took its locks, so a profile published
 	// by a refresh while the mode is read cannot be deleted without its radio's
 	// lock.
-	const listed = wifiConnectRadio(uuid) !== undefined;
+	const listed = Object.values(getWifiInterfacesByMacAddress()).some(
+		(row) =>
+			Object.values(row.saved).includes(uuid) ||
+			Object.values(savedWithActive(row)).includes(uuid),
+	);
 	const targets = wifiSiblingConnections(uuid);
 	// AP profiles are managed only through the owned hotspot lifecycle, never the station sibling sweep.
 	const mode = await nmConnGetFields(uuid, ["802-11-wireless.mode"] as const);
@@ -1561,6 +1577,7 @@ async function joinStationUnderLock(
 	// Both the requested network and the stored profile must support PSK
 	// before a same-SSID UUID grants authority to replace its secret.
 	let outcome: WifiJoinOutcome;
+	let moved: MovedProfile | undefined;
 	if (plan.mode !== "nm-auto") {
 		outcome = await joinViaNewProfile(plan, current);
 	} else {
@@ -1578,7 +1595,7 @@ async function joinStationUnderLock(
 					)?.[0]
 				: undefined;
 		if (savedUuid && msg.password && keyMgmt === "wpa-psk") {
-			await bindProfileOfAbsentRadio(savedUuid, macAddress);
+			moved = await bindProfileOfAbsentRadio(savedUuid, macAddress);
 			outcome = await retrySavedJoin(savedUuid, msg.password, plan.connectArgs);
 		} else outcome = await joinViaNmAuto(plan.connectArgs);
 	}
@@ -1597,6 +1614,8 @@ async function joinStationUnderLock(
 		);
 		if (joined) outcome = { ok: true, uuid: joined, authFailed: false };
 	}
+	if (!outcome.ok && moved && ifname)
+		await returnProfileToAbsentRadio(moved, ifname);
 	if (!outcome.ok || outcome.uuid === undefined) return outcome;
 
 	const uuid = outcome.uuid;
@@ -1643,47 +1662,100 @@ async function joinStationUnderLock(
   radio, but NetworkManager refuses it on all of them, so nothing could use the
   saved network again. The operator's choice of a radio binds it there, as a new
   join does. A radio whose permanent MAC is unknown may be the missing one; the
-  profile then stays as it is.
+  profile then stays as it is. What was changed is returned: a join that fails
+  puts it back.
 */
+type MovedProfile = {
+	readonly uuid: ConnectionUUID;
+	readonly interfaceName: string;
+	readonly from: MacAddress;
+	readonly to: MacAddress;
+};
+
 async function bindProfileOfAbsentRadio(
 	uuid: ConnectionUUID,
 	macAddress: MacAddress,
-): Promise<void> {
+): Promise<MovedProfile | undefined> {
 	const fields = await nmConnGetFields(
 		uuid,
-		["802-11-wireless.mac-address"] as const,
+		["802-11-wireless.mac-address", "connection.interface-name"] as const,
 		undefined,
 		false,
 	);
-	const bound = normalizeMacAddress(fields?.[0]);
-	if (!bound) return;
+	const from = normalizeMacAddress(fields?.[0]);
+	if (!from) return undefined;
 	const radios = Object.entries(getWifiInterfacesByMacAddress());
 	if (
 		radios.some(
 			([key, row]) =>
 				row.degradedReason === "permanent-mac-unresolved" ||
-				wifiAdapterKeyMac(key) === bound,
+				wifiAdapterKeyMac(key) === from,
 		)
 	)
-		return;
-	const radio = wifiAdapterKeyMac(macAddress);
-	if (!radio || !(await nmConnSetWifiMacAddress(uuid, radio))) return;
+		return undefined;
+	const to = wifiAdapterKeyMac(macAddress);
+	if (!to || !(await nmConnSetWifiMacAddress(uuid, to))) return undefined;
 	logger.info(
-		`Wi-Fi: saved network ${uuid} of an absent radio now belongs to ${radio}`,
+		`Wi-Fi: saved network ${uuid} of an absent radio now belongs to ${to}`,
 	);
-	await wifiUpdateSavedConns();
+	return { uuid, interfaceName: fields?.[1] ?? "", from, to };
+}
+
+/*
+  The other half: a radio that could not join the network does not keep it. Its
+  own radio may only be unplugged, and NetworkManager would refuse the network
+  there when it comes back. Skipped while the radio still runs or tries the
+  network (NetworkManager can complete a join whose nmcli gave up), and when
+  another join has bound the profile since.
+*/
+async function returnProfileToAbsentRadio(
+	{ uuid, interfaceName, from, to }: MovedProfile,
+	ifname: string,
+): Promise<void> {
+	try {
+		if ((await readStationActivation(ifname))?.uuid === uuid) return;
+		const fields = await nmConnGetFields(
+			uuid,
+			["802-11-wireless.mac-address"] as const,
+			undefined,
+			false,
+		);
+		if (normalizeMacAddress(fields?.[0]) !== to) return;
+		if (
+			!(await nmConnSetFields(uuid, {
+				"connection.interface-name": interfaceName,
+				"802-11-wireless.mac-address": from,
+			}))
+		)
+			return;
+		logger.info(
+			`Wi-Fi: ${to} could not join saved network ${uuid}, which stays with its absent radio`,
+		);
+		await wifiUpdateSavedConns();
+	} catch (err) {
+		logger.warn(
+			`Wi-Fi: returning saved network ${uuid} to its radio failed: ${describePrivateCliError(err)}`,
+		);
+	}
 }
 
 /*
   Resolves when the radio no longer needs the adapter lock: after nmcli has
   answered and a timed-out activation is settled. The scan refresh, the
   terminal frame and recording the operator's choice follow outside the lock.
-  The activation is pinned to the radio the caller locked
+  The activation is pinned to the radio the caller locked and names as `device`
   (`wifiConnectRadio`), so NetworkManager cannot pick another adapter for a
   profile that several radios list.
 */
-async function wifiConnect(conn: MessageSocket, uuid: ConnectionUUID) {
-	const radio = wifiConnectRadio(uuid);
+async function wifiConnect(
+	conn: MessageSocket,
+	request: WifiConnectMessage["connect"],
+) {
+	const { uuid, device } =
+		typeof request === "string"
+			? { uuid: request, device: undefined }
+			: request;
+	const radio = wifiConnectRadio(uuid, device);
 	if (radio === undefined) return;
 	const { deviceId, macAddress, ifname } = radio;
 
@@ -1694,7 +1766,7 @@ async function wifiConnect(conn: MessageSocket, uuid: ConnectionUUID) {
 	let success = false;
 	try {
 		let abandoned = false;
-		await bindProfileOfAbsentRadio(uuid, macAddress);
+		const moved = await bindProfileOfAbsentRadio(uuid, macAddress);
 		success = await nmConnect(
 			uuid,
 			undefined,
@@ -1711,6 +1783,8 @@ async function wifiConnect(conn: MessageSocket, uuid: ConnectionUUID) {
 					(active) => active === uuid,
 					true,
 				)) === uuid;
+		if (moved && success) await wifiUpdateSavedConns();
+		else if (moved) await returnProfileToAbsentRadio(moved, ifname);
 	} catch (err) {
 		logger.error(`wifiConnect failed: ${describePrivateCliError(err)}`);
 	}

@@ -106,12 +106,18 @@ the profile before the operator's Connect, or a join of a saved network with a
 typed password, activates it.
 
 - Only the operator's choice of a radio does this. Discovery and the moves
-  between networks never rebind a client profile.
+  between networks never rebind a client profile. Connect carries that choice
+  as `device`, and `wifiConnectRadio` looks at no other radio. A request
+  without `device` never gets a radio that runs the hotspot.
 - A profile of a radio that is present, an unbound profile, and every profile
   while any radio is `permanent-mac-unresolved` stay as they are: the
   unresolved radio may be the missing one.
-- The network then belongs to the new radio. If the old one comes back, it has
-  to join that network again.
+- A join that fails puts the old binding back (`returnProfileToAbsentRadio`),
+  so the absent radio still joins its network by itself when it returns. The
+  profile stays with the new radio while that one still runs or tries it, and
+  when another join has bound it since.
+- After a successful join the network belongs to the new radio. If the old one
+  comes back, it has to join that network again.
 
 Coverage: `tests/wifi-connect-absent-radio.test.ts`.
 

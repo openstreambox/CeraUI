@@ -71,9 +71,12 @@ compounded it by taking no lock at all — the one mutating procedure that skipp
   station; NetworkManager applies whichever activation came last, so the
   operator saw "connected" and then an access point, with no refusal.
 - **Which radios are locked.** A saved Connect locks and activates (`ifname`)
-  the one radio `wifiConnectRadio` names: the radio the profile is active on,
-  else the first that lists it. An unbound profile is listed on every radio, so
-  the lock and the activation must not resolve it separately. Forget locks
+  the one radio `wifiConnectRadio` names: the adapter the request names as
+  `device`, if it lists the profile. A request that names none gets the radio
+  the profile is active on, else the first that lists it and does not run the
+  hotspot. An unbound profile is listed on every radio, so the lock and the
+  activation must not resolve it separately. A Connect whose `device` cannot
+  take the profile is refused. Forget locks
   every radio that lists, in `saved` or `savedAll`, or has active, a profile it
   deletes, same-SSID siblings included (`wifiForgetRadios`,
   `withWifiAdapterLocks`). Disconnect takes the lock

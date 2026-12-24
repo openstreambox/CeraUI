@@ -279,14 +279,22 @@ export const wifiConnectProcedure = authedProcedure
 	.handler(async ({ input, context }): Promise<MutationResult> => {
 		if (mockWifiBusy()) return { success: false, error: "DEVICE_BUSY" };
 		const ws = context.ws;
-		const radio = wifiConnectRadio(input.uuid);
+		const radio = wifiConnectRadio(input.uuid, input.device);
+		// That adapter cannot take the network: gone, or it runs the hotspot now.
+		if (!radio && input.device !== undefined && !shouldUseMocks())
+			return { success: false, error: "generic" };
 		const lockKeys = radio ? [wifiAdapterLockKey(radio.macAddress)] : [];
 		const busy = await runGuardedDetached(
 			lockKeys,
 			"connect",
 			"wifi-connect",
 			() => {
-				const work = handleWifi(ws, { connect: input.uuid });
+				// The handler activates on the radio locked here.
+				const work = handleWifi(ws, {
+					connect: radio
+						? { uuid: input.uuid, device: radio.deviceId }
+						: input.uuid,
+				});
 				if (shouldUseMocks()) {
 					const faults = getMockWifiFaults();
 					if (faults.savedConnectFails) {

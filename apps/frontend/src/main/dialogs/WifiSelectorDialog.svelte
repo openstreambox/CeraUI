@@ -246,7 +246,7 @@ function handleConnectSaved(uuid: string, network: AvailableWifiNetwork) {
 	if (ifaceBusy || wifiRowBlock(network, iface?.capabilities)) return;
 	resetInteraction();
 	void connectVia({ ssid: network.ssid, uuid, baselineConn: iface?.conn }, () =>
-		rpc.wifi.connect({ uuid }),
+		rpc.wifi.connect({ uuid, device: deviceId }),
 	);
 }
 

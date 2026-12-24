@@ -638,6 +638,12 @@ export const SUPPORT_LOG_TEMPLATES: readonly (readonly string[])[] = [
 	["Wi-Fi station lost its AP again soon after; holding"],
 	["Wi-Fi station lost its carrier; leaving it out of the bond"],
 	["Wi-Fi work after an adapter lock release failed: ", ""],
+	[
+		"Wi-Fi: ",
+		" could not join saved network ",
+		", which stays with its absent radio",
+	],
+	["Wi-Fi: returning saved network ", " to its radio failed: ", ""],
 	["Wi-Fi: saved network ", " of an absent radio now belongs to ", ""],
 	["Wi-Fi: settling the abandoned activation on ", " failed: ", ""],
 	["Wi-Fi: the abandoned activation on ", " could not be cancelled"],

@@ -498,6 +498,9 @@ export type WifiStatus = z.infer<typeof wifiStatusSchema>;
 // WiFi connect input schema
 export const wifiConnectInputSchema = z.object({
 	uuid: z.string(),
+	// The adapter the operator connects on. A saved network can be listed on
+	// several; without this the device picks one that does not run the hotspot.
+	device: z.string().optional(),
 });
 export type WifiConnectInput = z.infer<typeof wifiConnectInputSchema>;
 

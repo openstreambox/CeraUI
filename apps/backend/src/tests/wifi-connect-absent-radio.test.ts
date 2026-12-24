@@ -5,6 +5,9 @@
     on all of them ("device MAC address does not match the profile"). Without the
     binding below, Connect fails on it for ever and the page asks the operator to
     check a password that is right.
+
+    The network goes to the radio the operator connects on, never to one that runs
+    the hotspot, and it stays with its own radio when that join fails.
 */
 
 import {
@@ -27,7 +30,10 @@ import {
 } from "../modules/wifi/state/wifi-state.ts";
 import { setWifiJoinNmcliRunner } from "../modules/wifi/wifi.ts";
 import * as wifiConnections from "../modules/wifi/wifi-connections.ts";
-import { addWifiInterface } from "../modules/wifi/wifi-connections.ts";
+import {
+	addWifiInterface,
+	getWifiInterfaceByMacAddress,
+} from "../modules/wifi/wifi-connections.ts";
 import {
 	getWifiIdToMacAddress,
 	type WifiAdapterDegradedReason,
@@ -36,6 +42,7 @@ import {
 import {
 	wifiConnectNewProcedure,
 	wifiConnectProcedure,
+	wifiForgetProcedure,
 } from "../rpc/procedures/wifi.procedure.ts";
 import type { AppWebSocket, RPCContext } from "../rpc/types.ts";
 import {
@@ -46,8 +53,10 @@ import {
 const MAC = "dc:a6:32:5e:11:02";
 const MAC_B = "dc:a6:32:5e:11:03";
 const ABSENT = "00:C0:CA:AA:BB:CC";
+const ABSENT_NAME = "wlx00c0caaabbcc";
 const SSID = "CeraNet";
 const UUID = "4b1c2f0e-8d7a-4e43-9f11-2a6c5d8e9b01";
+const HOTSPOT_UUID = "9d0f4a52-1c1b-4f0e-8a57-7f3f0c6f2d11";
 
 let frames: Record<string, unknown>[] = [];
 let steps: string[] = [];
@@ -109,16 +118,40 @@ function addRadio(
 	getWifiIdToMacAddress()[id] = mac;
 }
 
+/** The radio runs the hotspot, as discovery publishes it. */
+function runHotspot(mac: MacAddress): void {
+	const iface = getWifiInterfaceByMacAddress(mac);
+	if (!iface) throw new Error("no such radio");
+	Object.assign(iface, {
+		conn: HOTSPOT_UUID,
+		activeConn: HOTSPOT_UUID,
+		activeMode: "ap",
+		hotspot: {
+			conn: HOTSPOT_UUID,
+			forceHotspotStatus: 0,
+			warnings: {},
+			availableChannels: ["auto"],
+		},
+	});
+}
+
 /** The profile as NetworkManager stores it; Connect works once it fits the radio. */
-function storedProfile(boundMac: string, radioMac: MacAddress = MAC) {
+function storedProfile(
+	boundMac: string,
+	radioMac: MacAddress = MAC,
+	inRange = true,
+) {
 	let bound = boundMac;
+	let name = boundMac === ABSENT ? ABSENT_NAME : "";
 	spy(
 		networkManager,
 		"nmConnGetFields",
 		async (_uuid: string, fields: readonly string[]) =>
 			fields.map((field) => {
 				if (field === "802-11-wireless.mac-address") return bound;
+				if (field === "connection.interface-name") return name;
 				if (field === "802-11-wireless-security.key-mgmt") return "wpa-psk";
+				if (field === "802-11-wireless.mode") return "infrastructure";
 				return "";
 			}),
 	);
@@ -128,11 +161,22 @@ function storedProfile(boundMac: string, radioMac: MacAddress = MAC) {
 		async (uuid: string, mac: string) => {
 			steps.push(`bind ${uuid} ${mac}`);
 			bound = mac;
+			name = "";
+			return true;
+		},
+	);
+	spy(
+		networkManager,
+		"nmConnSetFields",
+		async (uuid: string, fields: Record<string, string>) => {
+			bound = fields["802-11-wireless.mac-address"] ?? bound;
+			name = fields["connection.interface-name"] ?? name;
+			steps.push(`return ${uuid} ${bound} ${name}`);
 			return true;
 		},
 	);
 	const accepts = () =>
-		bound === "" || bound.toLowerCase() === radioMac.toLowerCase();
+		inRange && (bound === "" || bound.toLowerCase() === radioMac.toLowerCase());
 	spy(
 		networkManager,
 		"nmConnect",
@@ -150,10 +194,17 @@ function storedProfile(boundMac: string, radioMac: MacAddress = MAC) {
 	return accepts;
 }
 
-async function connectSaved(): Promise<Record<string, unknown>> {
-	await call(wifiConnectProcedure, { uuid: UUID }, { context: makeContext() });
+async function connectSaved(device?: string): Promise<Record<string, unknown>> {
+	const reply = await call(
+		wifiConnectProcedure,
+		{ uuid: UUID, ...(device === undefined ? {} : { device }) },
+		{ context: makeContext() },
+	);
+	expect(reply).toEqual({ success: true });
 	return terminal((frame) => "connect" in frame);
 }
+
+const returned = `return ${UUID} ${ABSENT.toLowerCase()} ${ABSENT_NAME}`;
 
 async function terminal(
 	matches: (frame: Record<string, unknown>) => boolean,
@@ -251,4 +302,103 @@ test("a radio whose own address is unknown may be the missing one", async () => 
 
 	await connectSaved();
 	expect(steps).toEqual([`up ${UUID} wlan0`]);
+});
+
+test("Connect binds the network to the adapter the operator picked", async () => {
+	addRadio(1, "wlan1", MAC_B);
+	storedProfile(ABSENT, MAC_B);
+
+	expect(await connectSaved("1")).toEqual({ connect: true, device: "1" });
+	expect(steps).toEqual([`bind ${UUID} ${MAC_B}`, `up ${UUID} wlan1`]);
+});
+
+test("Connect on the second radio leaves the first one's hotspot alone", async () => {
+	addRadio(1, "wlan1", MAC_B);
+	runHotspot(MAC);
+	storedProfile(ABSENT, MAC_B);
+
+	expect(await connectSaved("1")).toEqual({ connect: true, device: "1" });
+	expect(steps).toEqual([`bind ${UUID} ${MAC_B}`, `up ${UUID} wlan1`]);
+});
+
+test("a Connect that names no adapter passes over the hotspot's radio", async () => {
+	addRadio(1, "wlan1", MAC_B);
+	runHotspot(MAC);
+	storedProfile(ABSENT, MAC_B);
+
+	expect(await connectSaved()).toEqual({ connect: true, device: "1" });
+	expect(steps).toEqual([`bind ${UUID} ${MAC_B}`, `up ${UUID} wlan1`]);
+});
+
+test("a hotspot's radio is never taken for a saved network", async () => {
+	runHotspot(MAC);
+	storedProfile(ABSENT);
+	const connect = (input: { uuid: string; device?: string }) =>
+		call(wifiConnectProcedure, input, { context: makeContext() });
+
+	expect(await connect({ uuid: UUID, device: "0" })).toEqual({
+		success: false,
+		error: "generic",
+	});
+	await connect({ uuid: UUID });
+	expect(steps).toEqual([]);
+});
+
+test("Forget still removes a network only the hotspot's radio lists", async () => {
+	runHotspot(MAC);
+	storedProfile(ABSENT);
+	const deleted: string[] = [];
+	spy(networkManager, "nmConnDelete", async (uuid: string) => {
+		deleted.push(uuid);
+		return true;
+	});
+
+	await call(wifiForgetProcedure, { uuid: UUID }, { context: makeContext() });
+	const deadline = Date.now() + 2000;
+	while (deleted.length === 0 && Date.now() < deadline)
+		await new Promise((resolve) => setTimeout(resolve, 5));
+	expect(deleted).toEqual([UUID]);
+});
+
+test("a radio that cannot join the network does not keep it", async () => {
+	storedProfile(ABSENT, MAC, false);
+
+	expect(await connectSaved("0")).toEqual({ connect: false, device: "0" });
+	// The unplugged radio joins it on its own again when it comes back.
+	expect(steps).toEqual([`bind ${UUID} ${MAC}`, `up ${UUID} wlan0`, returned]);
+});
+
+test("a wrong password does not take the network from its absent radio", async () => {
+	storedProfile(ABSENT);
+	setWifiJoinNmcliRunner(async (args) => {
+		steps.push(args.includes("up") ? "up" : "password");
+		return args.includes("up")
+			? {
+					stdout: "",
+					stderr: "Error: Secrets were required, but not provided",
+					exitCode: 4,
+				}
+			: { stdout: "", stderr: "", exitCode: 0 };
+	});
+
+	await call(
+		wifiConnectNewProcedure,
+		{ device: "0", ssid: SSID, password: "a wrong password", security: "WPA2" },
+		{ context: makeContext() },
+	);
+	expect(await terminal((frame) => "new" in frame)).toEqual({
+		new: { error: "auth", device: 0 },
+	});
+	expect(steps).toEqual([`bind ${UUID} ${MAC}`, "password", "up", returned]);
+});
+
+test("a radio NetworkManager still joins the network on keeps it", async () => {
+	storedProfile(ABSENT, MAC, false);
+	spy(networkManager, "readNmDeviceActivation", async () => ({
+		uuid: UUID,
+		connected: false,
+	}));
+
+	expect(await connectSaved("0")).toEqual({ connect: false, device: "0" });
+	expect(steps).toEqual([`bind ${UUID} ${MAC}`, `up ${UUID} wlan0`]);
 });
