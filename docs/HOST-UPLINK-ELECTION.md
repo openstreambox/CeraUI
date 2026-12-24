@@ -210,11 +210,15 @@ unowned maintenance disarms the queue, so this is not a permanent healthy timer.
 
 A held preference does keep the timer going, for hours when the first uplink
 stays connected without Internet. While the uplink in use answers the unbound
-attempt, the election then runs once a minute: at most `120R` repository attempts
-per hour on it instead of `3,600R`. The two-second sweeps between keep the unbound
+attempt in the preference's address family, the election then runs once a minute:
+at most `120R` repository attempts per hour on it instead of `3,600R`, unless it
+ties for the natural default. The two-second sweeps between keep the unbound
 attempt, so a dead uplink in use is still left at once, and the natural
-observation, so failback stays as quick. A topology change, a failed sweep or an
-apt request runs the election at once.
+observation with its three healthy sweeps before failback. An answer in the other
+family does not count, because that one can use another uplink. A topology change,
+a failed sweep or an apt request runs the election at once. Only the election
+compares repositories, so an uplink in use that loses them but still answers HTTP
+is left within that minute.
 
 For five candidates, healthy-first removes the previous **8R extra attempts per
 sweep / 14,400R per hour**. Metered non-winners have **zero candidate probe
@@ -482,7 +486,7 @@ owner-established clean baseline rather than treat startup as legacy cleanup.
 The updater returns false on failed application and re-arms maintenance. Concurrent
 callers join one in-flight promise, which releases on every outcome. Apt's explicit
 request bypasses the queued scheduler's rate/no-work shortcuts, not its serialization;
-a sweep it joins runs through to the election.
+a sweep it joins runs through to the election or ends with the failback.
 
 On an image without `transport-uidrange` (see "Who uses the pin" above),
 refresh, read-only discovery, and detached installation all await the same

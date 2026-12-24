@@ -15,6 +15,8 @@
     along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
+import { isIP } from "node:net";
+
 import { logger } from "../../helpers/logger.ts";
 import { run } from "../../helpers/run.ts";
 import { getms } from "../../helpers/time.ts";
@@ -91,8 +93,8 @@ let updateGwQueue = true;
 // Whether the running pass may end before the election.
 let updateGwShort = false;
 
-const holdsPreference = ({ routeRunner }: GatewayElectionDeps) =>
-	routeRunner !== undefined && naturalUplinkRecovery(routeRunner).pending;
+const heldFamily = ({ routeRunner }: GatewayElectionDeps) =>
+	routeRunner && naturalUplinkRecovery(routeRunner).heldFamily;
 
 export function queueUpdateGw() {
 	updateGwQueue = true;
@@ -177,9 +179,15 @@ export async function updateGw(
 		logger.warn(`Failed to resolve ${CONNECTIVITY_CHECK_DOMAIN}: ${err}`);
 	}
 
+	// IPv4 and IPv6 may use different uplinks, so note which of them answered.
+	const answered = new Set<number>();
 	const defaultObservation = await raceConnectivityAddresses(
 		addrs,
-		deps.checkConnectivity,
+		async (addr) => {
+			const reachable = await deps.checkConnectivity(addr);
+			if (reachable) answered.add(isIP(addr));
+			return reachable;
+		},
 	).catch((error: unknown) => {
 		if (!(error instanceof AggregateError)) throw error;
 		logger.warn("Default-route connectivity observation unavailable", {
@@ -258,7 +266,8 @@ export async function updateGw(
 		}
 		return recovery;
 	}
-	if (defaultReachable && mayEndEarly() && holdsPreference(deps)) return true;
+	const held = heldFamily(deps);
+	if (held && answered.has(held) && mayEndEarly()) return true;
 	// Keep the current default ahead of equal-ranked peers to avoid route churn.
 	candidates.sort(
 		(a, b) => Number(b.name === defaultIf) - Number(a.name === defaultIf),
@@ -400,7 +409,7 @@ export function updateGwWrapper(
 		return updateGwInFlight;
 	}
 	// Do nothing if no request is queued and no preference is held
-	if (!force && !updateGwQueue && !holdsPreference(deps))
+	if (!force && !updateGwQueue && !heldFamily(deps))
 		return Promise.resolve(false);
 
 	// Rate limit
