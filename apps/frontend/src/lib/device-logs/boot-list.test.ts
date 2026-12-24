@@ -143,12 +143,8 @@ describe("BootList", () => {
 });
 
 describe("canListBoots", () => {
-	const copy = () => Promise.resolve();
-
-	it("offers the boot picker once its copy loaded and the device listed its boots", async () => {
-		expect(await canListBoots(copy, () => Promise.resolve(fourBoots()))).toBe(
-			true,
-		);
+	it("offers the boot picker once the device listed its boots", async () => {
+		expect(await canListBoots(() => Promise.resolve(fourBoots()))).toBe(true);
 	});
 
 	it("still offers it when the list failed for another reason, so the picker can retry", async () => {
@@ -156,7 +152,7 @@ describe("canListBoots", () => {
 			message: "Request timeout: logs.boots",
 			code: "INTERNAL_ERROR",
 		});
-		expect(await canListBoots(copy, () => Promise.reject(timeout))).toBe(true);
+		expect(await canListBoots(() => Promise.reject(timeout))).toBe(true);
 	});
 
 	it("does not offer it on a device version without the boot list", async () => {
@@ -164,7 +160,7 @@ describe("canListBoots", () => {
 			message: "Unknown procedure path: logs.boots",
 			code: "INTERNAL_ERROR",
 		});
-		expect(await canListBoots(copy, () => Promise.reject(missing))).toBe(false);
+		expect(await canListBoots(() => Promise.reject(missing))).toBe(false);
 	});
 
 	it("does not offer it to a client without the logs procedures", async () => {
@@ -173,22 +169,6 @@ describe("canListBoots", () => {
 				"Cannot read properties of undefined (reading 'boots')",
 			);
 		};
-		expect(await canListBoots(copy, read)).toBe(false);
-	});
-
-	it("does not offer it, and reports why, when its copy cannot load", async () => {
-		const error = quietErrors();
-		const failure = new Error("chunk fetch failed");
-
-		const offered = await canListBoots(
-			() => Promise.reject(failure),
-			() => Promise.resolve(fourBoots()),
-		);
-
-		expect(offered).toBe(false);
-		expect(error).toHaveBeenCalledExactlyOnceWith(
-			"System Logs boot picker could not load its copy:",
-			failure,
-		);
+		expect(await canListBoots(read)).toBe(false);
 	});
 });

@@ -1,5 +1,5 @@
 /**
- * POST-COMPILE GENERATOR — the facade's per-namespace barrels and message registry.
+ * POST-COMPILE GENERATOR — the facade's message registry and per-namespace barrels.
  *
  * WHY this exists at all: paraglide's umbrella `paraglide/messages.js` does
  * `export * from './messages/_index.js'`, and `_index.js` re-exports EVERY one of
@@ -11,12 +11,15 @@
  * What it emits (all under `generated/`, gitignored, NEVER hand-edited):
  *
  *   generated/types.d.ts             `MessageFn`, `Namespace`, `MessageKey`
+ *   generated/registry.js|.d.ts      the synchronous registry + `m` + `ensureLocale`
  *   generated/namespaces/<ns>.js     one barrel per top-level key segment
  *   generated/namespaces/<ns>.d.ts   its declaration (so TS never opens paraglide's JS)
- *   generated/shared-namespaces.js   the small namespaces that load as one module
- *   generated/namespace-map.js|.d.ts dotted key -> { namespace, moduleId }
- *   generated/loader-config.js|.d.ts eager/lazy per namespace
- *   generated/registry.js|.d.ts      the mutable synchronous registry + `m` + `ensureNamespace`
+ *   generated/eager.js|.d.ts         static registration of those barrels
+ *
+ * The app loads the catalog BY LANGUAGE: `compile-locales.ts` writes one file per
+ * language beside these modules and `ensureLocale()` imports the chosen one. The
+ * barrels carry all languages and are for builds that must stand alone, see
+ * `eager.js` below.
  *
  * The `.js`/`.d.ts` pair is deliberate. `apps/frontend/tsconfig.app.json` sets
  * `checkJs: true`, so a `.ts` barrel importing paraglide's JSDoc-typed `.js`
@@ -34,7 +37,11 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { messageKeys, readMergedCatalog } from "./catalog-overlay.js";
+import {
+	CATALOG_LOCALES,
+	messageKeys,
+	readMergedCatalog,
+} from "./catalog-overlay.js";
 import { toSafeModuleId } from "./module-id.js";
 
 const PACKAGE_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -45,80 +52,9 @@ export const PARAGLIDE_DIR = join(PACKAGE_ROOT, "src", "paraglide");
 /** Default destination for the generated facade modules. */
 export const GENERATED_DIR = join(PACKAGE_ROOT, "generated");
 
-/**
- * Namespaces registered SYNCHRONOUSLY at module init. Everything not named here
- * is loaded through `ensureNamespace()` instead.
- *
- * EMPTY by design, and that emptiness is load-bearing. A compiled Paraglide
- * message module inlines all ten locales, so an all-eager catalog is one
- * indivisible blob fused into the entry chunk — and under rolldown a
- * statically-reachable chunk cannot be split by naming it, so a dynamic import
- * is the ONLY lever. Measured on this tree (plan todo 25, `bun run
- * build:frontend` + `bun scripts/ci/bundle-report.mjs`):
- *
- *   all eager   entry chunk 842 892 B gz · total JS+CSS 909 347 B gz
- *   all lazy    entry chunk 438 957 B gz · total JS+CSS 866 672 B gz
- *
- * The entry chunk drops BELOW its own pre-migration baseline (461 577 B), and
- * the emitted total falls too — per-namespace chunks minify and compress better
- * than one fused megachunk. Flipping a namespace back to eager is therefore a
- * regression on both axes and needs a re-measurement, not a preference.
- *
- * Call sites are unchanged in either configuration: `m["ns.key"]()` stays a
- * plain synchronous call once the namespace is registered. The frontend awaits
- * `ensureAllNamespaces()` before it mounts, so no view can observe a partially
- * loaded registry.
- */
-export const EAGER_NAMESPACES: readonly string[] = [];
-
-/**
- * Lazy namespaces that are fetched as ONE module. The app awaits all of them
- * before it mounts and each is small (most compile to under 5 kB for ten
- * locales), so separate modules cost one request each and save nothing: a
- * browser that fetches the files of a page one after the other waits a round
- * trip per namespace.
- *
- * Listed, not derived: a namespace that is not named here keeps its own module.
- * Leave out large namespaces, which should stay cached on their own when other
- * copy changes, and namespaces the app does not await before mount
- * (`DESTINATION_NAMESPACES` and `DIALOG_NAMESPACES` in the frontend).
- */
-export const SHARED_NAMESPACES: readonly string[] = [
-	"a11y",
-	"audio",
-	"auth",
-	"carrying",
-	"common",
-	"connection",
-	"dialog",
-	"dialogs",
-	"errorBoundary",
-	"general",
-	"hotspotConfirm",
-	"hud",
-	"locale",
-	"navigation",
-	"networking",
-	"offline",
-	"osActions",
-	"pwa",
-	"theme",
-	"units",
-	"updatingOverlay",
-	"validation",
-	"wifiBands",
-	"wifiStatus",
-];
-
 export interface GenerateOptions {
 	/** Where to write the generated modules. Defaults to `generated/`. */
 	outDir?: string;
-	/**
-	 * Namespaces to load on demand. Defaults to every namespace the catalog
-	 * defines except those in {@link EAGER_NAMESPACES} — so a namespace added
-	 * later is lazy by default rather than silently rejoining the entry chunk.
-	 */
-	lazyNamespaces?: readonly string[];
 	/** Compiled paraglide output to read. Defaults to `src/paraglide`. */
 	paraglideDir?: string;
 }
@@ -126,11 +62,10 @@ export interface GenerateOptions {
 export interface GenerateResult {
 	outDir: string;
 	namespaces: string[];
-	lazyNamespaces: string[];
 	keyCount: number;
 }
 
-/** A key's namespace is its FIRST dotted segment — the unit `ensureNamespace` loads. */
+/** A key's namespace is its FIRST dotted segment — the unit a barrel covers. */
 export function namespaceOf(key: string): string {
 	const dot = key.indexOf(".");
 	return dot === -1 ? key : key.slice(0, dot);
@@ -179,158 +114,99 @@ ${keys.map((key) => `\t| ${quote(key)}`).join("\n")};
 `;
 }
 
-function namespaceMapSource(keys: string[]): string {
-	const entries = keys
-		.map(
-			(key) =>
-				`\t[${quote(key)}]: { namespace: ${quote(namespaceOf(key))}, moduleId: ${quote(toSafeModuleId(key))} },`,
-		)
-		.join("\n");
-	return `${BANNER}/**
- * dotted key -> { namespace, paraglide safe module id }.
- *
- * The moduleId half is the lossy \`toSafeModuleId\` mapping paraglide applies when
- * it writes \`messages/<moduleId>.js\`; it is emitted here so tests can assert the
- * table against the files paraglide really produced.
- */
-export const NAMESPACE_MAP = {
-${entries}
-};
-`;
-}
+function registrySource(namespaces: string[]): string {
+	// A STATIC map of thunks, not `import(\`./locales/${locale}.js\`)`: the bundler
+	// then knows every file by name, and a locale it does not list cannot be asked for.
+	const loaders = CATALOG_LOCALES.map(
+		(locale) =>
+			`\t[${quote(locale)}]: () => import(${quote(`./locales/${locale}.js`)}),`,
+	).join("\n");
 
-const NAMESPACE_MAP_DECLARATION = `${BANNER}import type { MessageKey, Namespace } from "./types.js";
+	return `${BANNER}import { baseLocale, getLocale } from "./runtime.js";
 
-export declare const NAMESPACE_MAP: Readonly<
-	Record<MessageKey, { readonly namespace: Namespace; readonly moduleId: string }>
->;
-`;
+/** Message functions a build registered itself: they carry every language. */
+const registered = new Map();
+const loadedNamespaces = new Set();
 
-function loaderConfigSource(
-	namespaces: string[],
-	lazy: readonly string[],
-): string {
-	const lazySet = new Set(lazy);
-	const entries = namespaces
-		.map(
-			(ns) => `\t[${quote(ns)}]: ${quote(lazySet.has(ns) ? "lazy" : "eager")},`,
-		)
-		.join("\n");
-	return `${BANNER}/**
- * Per-namespace loading mode. \`eager\` namespaces are registered at module init;
- * \`lazy\` ones only once \`ensureNamespace()\` resolves. Flipping a value here is
- * the WHOLE mitigation — no call site changes.
- */
-export const LOADER_CONFIG = {
-${entries}
+/** locale -> { dotted key: text or function } for the language files loaded so far. */
+const catalogs = new Map();
+const localeMessages = new Map();
+
+const LOCALE_LOADERS = {
+${loaders}
 };
 
-export const EAGER_NAMESPACES = ${JSON.stringify(namespaces.filter((ns) => !lazySet.has(ns)))};
-
-export const LAZY_NAMESPACES = ${JSON.stringify(namespaces.filter((ns) => lazySet.has(ns)))};
-`;
-}
-
-const LOADER_CONFIG_DECLARATION = `${BANNER}import type { Namespace } from "./types.js";
-
-export declare const LOADER_CONFIG: Readonly<Record<Namespace, "eager" | "lazy">>;
-export declare const EAGER_NAMESPACES: readonly Namespace[];
-export declare const LAZY_NAMESPACES: readonly Namespace[];
-`;
-
-/** The one module behind every lazy namespace in {@link SHARED_NAMESPACES}. */
-function sharedNamespacesSource(lazy: readonly string[]): string {
-	const exports = lazy
-		.filter((ns) => SHARED_NAMESPACES.includes(ns))
-		.map((ns) => `export * as ${ns} from "./namespaces/${ns}.js";`)
-		.join("\n");
-	return `${BANNER}${exports}\n`;
-}
-
-function registrySource(namespaces: string[], lazy: readonly string[]): string {
-	const lazySet = new Set(lazy);
-	const eager = namespaces.filter((ns) => !lazySet.has(ns));
-	const lazyOnly = namespaces.filter((ns) => lazySet.has(ns));
-
-	const eagerImports = eager
-		.map((ns, index) => `import * as _ns${index} from "./namespaces/${ns}.js";`)
-		.join("\n");
-	const eagerRegistrations = eager
-		.map(
-			(ns, index) => `registerNamespace(${quote(ns)}, _ns${index}.messages);`,
-		)
-		.join("\n");
-	// A STATIC map of thunks, not `import(\`./namespaces/${ns}.js\`)` — a template
-	// literal specifier makes the bundler emit every namespace as a candidate
-	// chunk of one glob, which is exactly the eager collapse we are avoiding.
-	const lazyLoaders = lazyOnly
-		.map((ns) =>
-			SHARED_NAMESPACES.includes(ns)
-				? `\t[${quote(ns)}]: () => import("./shared-namespaces.js").then((shared) => shared.${ns}),`
-				: `\t[${quote(ns)}]: () => import("./namespaces/${ns}.js"),`,
-		)
-		.join("\n");
-
-	return `${BANNER}import { LOADER_CONFIG } from "./loader-config.js";
-import { NAMESPACE_MAP } from "./namespace-map.js";
-${eagerImports}
-
-const registry = new Map();
-const loaded = new Set();
-
-function registerNamespace(namespace, messages) {
-	for (const key of Object.keys(messages)) {
-		registry.set(key, messages[key]);
-	}
-	loaded.add(namespace);
-}
-
-${eagerRegistrations}
-
-const LAZY_LOADERS = {
-${lazyLoaders}
-};
-
-/** Bulk registration for a build that carries the catalog statically. */
+/** Static registration for a build that carries the catalog itself. */
 export function registerNamespaces(entries) {
 	for (const namespace of Object.keys(entries)) {
-		registerNamespace(namespace, entries[namespace]);
+		const messages = entries[namespace];
+		for (const key of Object.keys(messages)) registered.set(key, messages[key]);
+		loadedNamespaces.add(namespace);
 	}
 }
 
-/** The namespace a dotted key belongs to, or undefined for an unknown key. */
-export function namespaceForKey(key) {
-	return NAMESPACE_MAP[key]?.namespace;
+/** Whether a namespace was registered statically. */
+export function isNamespaceLoaded(namespace) {
+	return loadedNamespaces.has(namespace);
 }
 
-/** Whether a namespace's messages are in the registry right now. */
-export function isNamespaceLoaded(namespace) {
-	return loaded.has(namespace);
+/** Whether a language's file has been loaded. */
+export function isLocaleLoaded(locale) {
+	return catalogs.has(locale);
 }
 
 /**
- * Load a namespace's messages into the registry. Eager namespaces resolve
- * immediately (they were registered at module init); a lazy one resolves once
- * its chunk has been fetched. Call it BEFORE rendering the view that consumes
- * the namespace — after it resolves, every \`m["ns.key"]()\` in that view is a
- * plain synchronous call, unchanged from the eager configuration.
+ * Load one language's file. It holds every message, so nothing else has to be
+ * fetched for that language. Await it BEFORE the locale becomes active: from then
+ * on every \`m["ns.key"]()\` is a plain synchronous call.
  */
-export async function ensureNamespace(namespace) {
-	if (loaded.has(namespace)) return;
-	const load = LAZY_LOADERS[namespace];
-	if (load === undefined) {
-		throw new Error(\`Unknown i18n namespace: \${namespace}\`);
+export async function ensureLocale(locale) {
+	if (catalogs.has(locale)) return;
+	if (!Object.hasOwn(LOCALE_LOADERS, locale)) {
+		throw new Error(\`Unknown locale: \${locale}\`);
 	}
-	const mod = await load();
-	registerNamespace(namespace, mod.messages);
+	const { messages } = await LOCALE_LOADERS[locale]();
+	catalogs.set(locale, messages);
+}
+
+/** The requested language, or the closest loaded one: never a key while any text exists. */
+function catalogFor(locale) {
+	return (
+		catalogs.get(locale) ??
+		catalogs.get(getLocale()) ??
+		catalogs.get(baseLocale) ??
+		catalogs.values().next().value
+	);
 }
 
 /** Every namespace the catalog defines. */
 export const NAMESPACES = ${JSON.stringify(namespaces)};
 
-/** Raw registry read. \`undefined\` for an unknown or not-yet-loaded key. */
+/**
+ * Raw registry read. \`undefined\` for an unknown or not-yet-loaded key. The
+ * function looks its text up when it is called, so one that was read before a
+ * language switch renders the new language afterwards.
+ */
 export function getMessage(key) {
-	return registry.get(key);
+	const own = registered.get(key) ?? localeMessages.get(key);
+	if (own !== undefined) return own;
+	const known = catalogFor(getLocale());
+	if (known === undefined || !Object.hasOwn(known, key)) return undefined;
+	const message = (inputs = {}, options = {}) => {
+		const value = catalogFor(options.locale ?? getLocale())[key];
+		return typeof value === "function" ? value(inputs) : value;
+	};
+	localeMessages.set(key, message);
+	return message;
+}
+
+function knownKeys() {
+	return [
+		...new Set([
+			...registered.keys(),
+			...Object.keys(catalogFor(getLocale()) ?? {}),
+		]),
+	];
 }
 
 /**
@@ -342,17 +218,18 @@ export function getMessage(key) {
 export const m = new Proxy(Object.create(null), {
 	get(_target, key) {
 		if (typeof key !== "string") return undefined;
-		return registry.get(key) ?? (() => key);
+		return getMessage(key) ?? (() => key);
 	},
 	has(_target, key) {
-		return typeof key === "string" && registry.has(key);
+		return typeof key === "string" && getMessage(key) !== undefined;
 	},
 	ownKeys() {
-		return [...registry.keys()];
+		return knownKeys();
 	},
 	getOwnPropertyDescriptor(_target, key) {
-		if (typeof key !== "string" || !registry.has(key)) return undefined;
-		return { enumerable: true, configurable: true, value: registry.get(key) };
+		const value = typeof key === "string" ? getMessage(key) : undefined;
+		if (value === undefined) return undefined;
+		return { enumerable: true, configurable: true, value };
 	},
 });
 
@@ -363,26 +240,23 @@ export const m = new Proxy(Object.create(null), {
  * thrown and never rendered as empty.
  */
 export function resolveMessageKey(key, params) {
-	const message = registry.get(key);
+	const message = getMessage(key);
 	if (message === undefined) return key;
 	return message(params);
 }
-
-/** Loading mode per namespace — re-exported so consumers need one import. */
-export { LOADER_CONFIG };
 `;
 }
 
 /**
  * A build that must stand alone registers the whole catalog from static
- * imports instead of `ensureNamespace()`.
+ * imports instead of `ensureLocale()`.
  *
  * The federation dialog bundles are the case: each is fetched by a single
  * hosted `import()` under a strict CSP, and its signed manifest pins an exact
- * chunk graph — so the lazily-imported namespace chunks the SPA depends on are
+ * chunk graph — so the lazily-imported language files the SPA depends on are
  * unreachable there, and a dialog would render every string as its own dotted
  * key. This module is NOT re-exported from `/svelte`; importing it from the app
- * would pull the whole catalog back into the entry chunk.
+ * would pull every language back into the entry chunk.
  *
  * Each namespace is also re-exported by name, beside `registerNamespaces`, so a
  * standalone build that renders only part of the catalog can import just those
@@ -462,15 +336,14 @@ const REGISTRY_DECLARATION = `${BANNER}import type { MessageFn, MessageKey, Name
 
 export type { MessageFn, MessageKey, Namespace } from "./types.js";
 
-export declare function namespaceForKey(key: string): Namespace | undefined;
 export declare function isNamespaceLoaded(namespace: Namespace): boolean;
-export declare function ensureNamespace(namespace: Namespace): Promise<void>;
+export declare function isLocaleLoaded(locale: string): boolean;
+export declare function ensureLocale(locale: string): Promise<void>;
 export declare function registerNamespaces(
 	entries: Readonly<Partial<Record<Namespace, Readonly<Record<string, MessageFn>>>>>,
 ): void;
 export declare function getMessage(key: string): MessageFn | undefined;
 export declare const NAMESPACES: readonly Namespace[];
-export declare const LOADER_CONFIG: Readonly<Record<Namespace, "eager" | "lazy">>;
 
 /**
  * Bracket access on the verbatim dotted key. Typed keys are known statically;
@@ -500,15 +373,6 @@ export function generateRegistry(
 		else bucket.push(key);
 	}
 	const namespaces = [...byNamespace.keys()].sort();
-	const lazy =
-		options.lazyNamespaces ??
-		namespaces.filter((ns) => !EAGER_NAMESPACES.includes(ns));
-
-	for (const ns of lazy) {
-		if (!byNamespace.has(ns)) {
-			throw new Error(`Lazy namespace ${quote(ns)} is not in the catalog.`);
-		}
-	}
 
 	rmSync(outDir, { recursive: true, force: true });
 	mkdirSync(join(outDir, "namespaces"), { recursive: true });
@@ -534,47 +398,14 @@ export function generateRegistry(
 	);
 	writeFileSync(join(outDir, "runtime.d.ts"), RUNTIME_SHIM_DECLARATION);
 	writeFileSync(join(outDir, "types.d.ts"), typesDeclaration(namespaces, keys));
-	writeFileSync(join(outDir, "namespace-map.js"), namespaceMapSource(keys));
-	writeFileSync(join(outDir, "namespace-map.d.ts"), NAMESPACE_MAP_DECLARATION);
-	writeFileSync(
-		join(outDir, "loader-config.js"),
-		loaderConfigSource(namespaces, lazy),
-	);
-	writeFileSync(join(outDir, "loader-config.d.ts"), LOADER_CONFIG_DECLARATION);
-	writeFileSync(
-		join(outDir, "shared-namespaces.js"),
-		sharedNamespacesSource(lazy),
-	);
-	writeFileSync(join(outDir, "registry.js"), registrySource(namespaces, lazy));
+	writeFileSync(join(outDir, "registry.js"), registrySource(namespaces));
 	writeFileSync(join(outDir, "registry.d.ts"), REGISTRY_DECLARATION);
 	writeFileSync(join(outDir, "eager.js"), eagerEntrySource(namespaces));
 	writeFileSync(join(outDir, "eager.d.ts"), eagerEntryDeclaration(namespaces));
 
-	// Bundler-facing sidecar. Chunk naming is synchronous and runs in the Vite
-	// config's own module scope, so it cannot `await import()` the ESM loader
-	// config — it reads this instead to answer "which namespace owns this
-	// compiled message module, and is that namespace eager?".
-	const lazySet = new Set(lazy);
-	writeFileSync(
-		join(outDir, "chunk-plan.json"),
-		`${JSON.stringify(
-			{
-				loading: Object.fromEntries(
-					namespaces.map((ns) => [ns, lazySet.has(ns) ? "lazy" : "eager"]),
-				),
-				moduleNamespaces: Object.fromEntries(
-					keys.map((key) => [toSafeModuleId(key), namespaceOf(key)]),
-				),
-			},
-			null,
-			"\t",
-		)}\n`,
-	);
-
 	return {
 		outDir,
 		namespaces,
-		lazyNamespaces: namespaces.filter((ns) => lazy.includes(ns)),
 		keyCount: keys.length,
 	};
 }
@@ -599,7 +430,6 @@ function relativeSpecifier(from: string, to: string): string {
 if (import.meta.main) {
 	const result = generateRegistry();
 	process.stdout.write(
-		`generated ${result.namespaces.length} namespace barrels (${result.keyCount} keys, ` +
-			`${result.lazyNamespaces.length} lazy) to ${result.outDir}\n`,
+		`generated ${result.namespaces.length} namespace barrels (${result.keyCount} keys) to ${result.outDir}\n`,
 	);
 }

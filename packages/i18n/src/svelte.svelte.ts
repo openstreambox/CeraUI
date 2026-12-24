@@ -2,7 +2,7 @@
  * `@ceraui/i18n/svelte` — the ONE facade every frontend call site imports.
  *
  * A thin Svelte 5 runes store over the paraglide runtime plus the generated
- * message registry. Three things are deliberate:
+ * message registry. Four things are deliberate:
  *
  * 1. **`m` is a reactive proxy, but the calls stay synchronous.** Its `get` trap
  *    reads the locale rune, so `m["live.setup.title"]()` inside a template
@@ -20,6 +20,10 @@
  *    our own list and that list carries languages we have not shipped yet. The
  *    switch would be silent and is not made.
  *
+ * 4. **A language is ONE file, loaded before it becomes active.** `initLocale()`
+ *    and `switchLocale()` await it; until it is there the previous language stays
+ *    on screen. A failed download therefore never leaves the page without text.
+ *
  * PERSISTENCE IS NOT HERE. The saved preference lives in the frontend's existing
  * `$persist` store (`apps/frontend/src/lib/stores/locale.svelte.ts`, key
  * `"locale"`, shape unchanged) — a package under `packages/` may not reach into
@@ -27,12 +31,10 @@
  */
 
 import {
+	ensureLocale,
 	getMessage,
 	type MessageFn,
 	type MessageKey,
-	NAMESPACES,
-	type Namespace,
-	ensureNamespace as registryEnsureNamespace,
 	resolveMessageKey as registryResolveMessageKey,
 	m as staticMessages,
 } from "../generated/registry.js";
@@ -52,7 +54,7 @@ export type {
 	MessageKey,
 	Namespace,
 } from "../generated/registry.js";
-export { isNamespaceLoaded, NAMESPACES } from "../generated/registry.js";
+export { isLocaleLoaded, NAMESPACES } from "../generated/registry.js";
 export {
 	BASE_LOCALE,
 	directionFor,
@@ -70,7 +72,7 @@ export function getLocale(): LocaleCode {
 	return localeState;
 }
 
-/** True while a namespace chunk is being fetched. */
+/** True while the file of a newly chosen language is being fetched. Reactive. */
 export function isLocaleLoading(): boolean {
 	return loadingState;
 }
@@ -86,6 +88,10 @@ function syncDocumentLocale(locale: string): void {
  * Switch locale: paraglide runtime, the reactive store, and the DOM contract —
  * in that order, all synchronously. `reload: false` keeps the operator on the
  * current document; everything it declines to do is done here.
+ *
+ * It loads nothing. An app that loads one language at a time calls
+ * {@link switchLocale}; this is the step after the load, and the whole switch for
+ * a build that registered the catalog statically.
  */
 export function setLocale(next: string): LocaleCode {
 	const resolved = resolveInitialLocale(next, undefined);
@@ -100,6 +106,26 @@ export function setLocale(next: string): LocaleCode {
 	return resolved.locale;
 }
 
+let latestSwitch = 0;
+
+/**
+ * Load a language, then switch to it. Resolves with the active locale.
+ *
+ * The page keeps its current language until the new one has arrived. Of several
+ * overlapping calls the last one wins, whatever order the files arrive in. A
+ * rejection means the file could not be loaded; the locale is then unchanged.
+ */
+export async function switchLocale(next: string): Promise<LocaleCode> {
+	const request = ++latestSwitch;
+	loadingState = true;
+	try {
+		await ensureLocale(resolveInitialLocale(next, undefined).locale);
+	} finally {
+		if (request === latestSwitch) loadingState = false;
+	}
+	return request === latestSwitch ? setLocale(next) : localeState;
+}
+
 export interface InitLocaleOptions {
 	/** The persisted preference, read by the caller from its own `$persist` store. */
 	saved?: string | undefined;
@@ -108,11 +134,13 @@ export interface InitLocaleOptions {
 }
 
 /**
- * Startup: saved preference -> `navigator.language` -> en, then apply it.
- * Synchronous — a compiled message carries all ten locales, so selecting one
- * fetches nothing and there is no flash of the base locale.
+ * Startup: saved preference -> `navigator.language` -> en, then load and apply it.
+ * Await it before the first render: from then on every message is there, in the
+ * right language, and there is no flash of the base locale.
  */
-export function initLocale(options: InitLocaleOptions = {}): LocaleCode {
+export async function initLocale(
+	options: InitLocaleOptions = {},
+): Promise<LocaleCode> {
 	const navigatorLanguage =
 		options.navigatorLanguage ??
 		(typeof navigator === "undefined" ? undefined : navigator.language);
@@ -122,61 +150,12 @@ export function initLocale(options: InitLocaleOptions = {}): LocaleCode {
 			`[i18n] Saved locale ${JSON.stringify(resolved.rejectedSaved)} is not supported; using ${resolved.locale}.`,
 		);
 	}
-	paraglideSetLocale(resolved.locale, { reload: false });
-	localeState = resolved.locale;
-	syncDocumentLocale(resolved.locale);
-	return resolved.locale;
+	return switchLocale(resolved.locale);
 }
 
 /** The paraglide runtime's own view of the locale — for assertions, not for rendering. */
 export function getRuntimeLocale(): string {
 	return paraglideGetLocale();
-}
-
-/**
- * Load a namespace before the view that consumes it renders. A no-op for an
- * eager namespace, so wiring it at a destination/dialog activation point costs
- * nothing until that namespace is flipped to lazy in the loader config.
- */
-export async function ensureNamespace(namespace: Namespace): Promise<void> {
-	loadingState = true;
-	try {
-		await registryEnsureNamespace(namespace);
-	} finally {
-		loadingState = false;
-	}
-}
-
-/**
- * Load a SET of namespaces in parallel — one `loadingState` window for the whole
- * batch rather than one per namespace.
- *
- * This is what an activation point calls: the app boots on the shell set and each
- * destination resolves its own set before its view renders, so a namespace is
- * fetched when something is about to read it instead of at boot.
- */
-export async function ensureNamespaces(
-	namespaces: readonly Namespace[],
-): Promise<void> {
-	loadingState = true;
-	try {
-		await Promise.all(namespaces.map(registryEnsureNamespace));
-	} finally {
-		loadingState = false;
-	}
-}
-
-/**
- * Register every namespace the catalog defines, in parallel.
- *
- * NOT the app's boot path — the SPA awaits only its shell set and defers the rest
- * to destination activation. This remains for harnesses and any consumer that
- * genuinely needs the whole catalog resolved (a full-catalog assertion, a
- * standalone render). Calling it at boot re-serialises first paint behind all 31
- * namespaces, which is the gap it was introduced to paper over.
- */
-export async function ensureAllNamespaces(): Promise<void> {
-	await ensureNamespaces(NAMESPACES);
 }
 
 /**

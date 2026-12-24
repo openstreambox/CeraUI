@@ -43,24 +43,12 @@ const logs = vi.hoisted(() => ({
 	createBundle: vi.fn<() => Promise<LogExportOutput>>(),
 }));
 const rpc = vi.hoisted(() => ({}) as { logs?: typeof logs });
-const ensureNamespaces = vi.hoisted(() =>
-	vi.fn<(namespaces: readonly string[]) => Promise<void>>(),
-);
 
 vi.mock("$lib/rpc/client", () => ({ rpc }));
 vi.mock("$lib/helpers/SystemHelper", () => ({
 	getDeviceLog: vi.fn(),
 	getSystemLog: vi.fn(),
 }));
-vi.mock(
-	"@ceraui/i18n/svelte",
-	async (
-		importOriginal: () => Promise<typeof import("@ceraui/i18n/svelte")>,
-	) => ({
-		...(await importOriginal()),
-		ensureNamespaces,
-	}),
-);
 
 const WIDE = "(min-width: 1024px)";
 let media: MediaQueryControl | undefined;
@@ -74,8 +62,6 @@ beforeEach(() => {
 	rpc.logs = logs;
 	for (const call of Object.values(logs)) call.mockReset();
 	logs.getStorage.mockResolvedValue({});
-	ensureNamespaces.mockReset();
-	ensureNamespaces.mockResolvedValue(undefined);
 	anchorClicks = vi
 		.spyOn(HTMLAnchorElement.prototype, "click")
 		.mockImplementation(() => {});
@@ -452,17 +438,6 @@ describe("SystemLogsView: Support bundle from the load failure", () => {
 			expect(await within(body).findByRole("table")).toBeTruthy();
 		},
 	);
-
-	it("offers no Support bundle when the view's own copy could not load", async () => {
-		viewport(false);
-		vi.spyOn(console, "error").mockImplementation(() => {});
-		ensureNamespaces.mockRejectedValueOnce(new Error("chunk fetch failed"));
-		render(SystemLogsView);
-
-		const band = await screen.findByTestId("system-logs-check-failed");
-		expect(within(band).queryByTestId("system-logs-check-bundle")).toBeNull();
-		expect(within(band).getAllByRole("button")).toHaveLength(1);
-	});
 });
 
 describe("SystemLogsView: Sharing downloads", () => {

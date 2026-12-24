@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { namespaceOf, SHARED_NAMESPACES } from "../scripts/generate-registry.js";
+import { namespaceOf } from "../scripts/generate-registry.js";
 import { toSafeModuleId } from "../scripts/module-id.js";
 
 // ---------------------------------------------------------------------------
@@ -13,10 +13,13 @@ import { toSafeModuleId } from "../scripts/module-id.js";
 //
 // The registry is what makes `m["a.b.c"]` work: paraglide's own exports resolve
 // bracket access against nothing unless every per-message module has been
-// imported, and importing its umbrella `messages.js` to achieve that is what
-// makes lazy loading impossible. These tests pin the mapping table against the
-// files paraglide really emitted, and pin `resolveMessageKey`'s fallback against
-// the legacy per-site resolvers it replaces.
+// imported, and importing its umbrella `messages.js` to achieve that would put
+// every language into whatever chunk touches i18n. These tests pin the barrels
+// against the files paraglide really emitted, and pin `resolveMessageKey`'s
+// fallback against the legacy per-site resolvers it replaces.
+//
+// `setup.ts` registers the barrels for this process, so every read here goes
+// through them. `locale-files.test.ts` covers the one-file-per-language route.
 // ---------------------------------------------------------------------------
 
 const PACKAGE_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -26,72 +29,45 @@ const registry = (await import(
 	join(GENERATED, "registry.js")
 )) as typeof import("../generated/registry.js");
 
-const { NAMESPACE_MAP } = (await import(join(GENERATED, "namespace-map.js"))) as {
-	NAMESPACE_MAP: Record<string, { namespace: string; moduleId: string }>;
-};
-
 const catalogKeys = messageKeys(readMergedCatalog("en"));
 
-describe("generated namespace map", () => {
+describe("generated namespace barrels", () => {
+	const namespaces = [...new Set(catalogKeys.map(namespaceOf))].sort();
+	const barrel = (namespace: string) =>
+		readFileSync(join(GENERATED, "namespaces", `${namespace}.js`), "utf8");
+
 	it("imports message functions directly rather than materializing namespace objects", () => {
-		// Given every namespace the catalog declares
-		const namespaces = new Set(catalogKeys.map(namespaceOf));
-		// When reading the generated import boundaries
-		const sources = [...namespaces].map((namespace) =>
-			readFileSync(join(GENERATED, "namespaces", `${namespace}.js`), "utf8"),
+		for (const namespace of namespaces) {
+			// One export-getter object per key would bloat a standalone bundle
+			expect(barrel(namespace)).not.toMatch(/import\s+\*\s+as/);
+			expect(barrel(namespace)).toMatch(/import\s*\{/);
+		}
+	});
+
+	it("covers every catalog key exactly once, in the namespace of its first segment", () => {
+		const covered = namespaces.flatMap((namespace) =>
+			[...barrel(namespace).matchAll(/^\t\["(.+)"\]: _\d+,$/gm)].map(([, key]) => {
+				expect(namespaceOf(key as string)).toBe(namespace);
+				return key as string;
+			}),
 		);
-		// Then each barrel can be bundled without one export-getter object per key
-		for (const source of sources) {
-			expect(source).not.toMatch(/import\s+\*\s+as/);
-			expect(source).toMatch(/import\s*\{/);
-		}
-	});
-
-	it("loads the shared namespaces through one module and every other one through its own", () => {
-		const source = readFileSync(join(GENERATED, "registry.js"), "utf8");
-		for (const namespace of new Set(catalogKeys.map(namespaceOf))) {
-			const loader = source
-				.split("\n")
-				.find((line) => line.startsWith(`\t["${namespace}"]: () => import(`));
-			expect(loader).toContain(
-				SHARED_NAMESPACES.includes(namespace)
-					? `import("./shared-namespaces.js").then((shared) => shared.${namespace})`
-					: `import("./namespaces/${namespace}.js")`,
-			);
-		}
-	});
-
-	it("shares only namespaces the catalog declares", () => {
-		const declared = new Set(catalogKeys.map(namespaceOf));
-		expect(SHARED_NAMESPACES.filter((ns) => !declared.has(ns))).toEqual([]);
-	});
-
-	it("covers every catalog key exactly once", () => {
-		expect(Object.keys(NAMESPACE_MAP).sort()).toEqual([...catalogKeys].sort());
+		expect(covered.sort()).toEqual([...catalogKeys].sort());
 	});
 
 	it("names a module paraglide actually emitted, for every key", () => {
 		const missing = catalogKeys.filter(
 			(key) =>
 				!existsSync(
-					join(
-						PACKAGE_ROOT,
-						"src",
-						"paraglide",
-						"messages",
-						`${NAMESPACE_MAP[key]?.moduleId}.js`,
-					),
+					join(PACKAGE_ROOT, "src", "paraglide", "messages", `${toSafeModuleId(key)}.js`),
 				),
 		);
 		expect(missing).toEqual([]);
 	});
 
-	it("mirrors toSafeModuleId and the first-segment namespace rule", () => {
-		for (const key of catalogKeys) {
-			expect(NAMESPACE_MAP[key]).toEqual({
-				namespace: namespaceOf(key),
-				moduleId: toSafeModuleId(key),
-			});
+	it("lists every namespace, all of them registered statically here", () => {
+		expect([...registry.NAMESPACES].sort()).toEqual(namespaces as never);
+		for (const namespace of registry.NAMESPACES) {
+			expect(registry.isNamespaceLoaded(namespace)).toBe(true);
 		}
 	});
 });
@@ -151,41 +127,11 @@ describe("resolveMessageKey", () => {
 	});
 });
 
-describe("namespace loading", () => {
-	it("reports every namespace loaded once every namespace is registered", () => {
-		for (const namespace of registry.NAMESPACES) {
-			expect(registry.isNamespaceLoaded(namespace)).toBe(true);
-		}
-	});
-
-	it("resolves ensureNamespace for an already-registered namespace", async () => {
-		await registry.ensureNamespace("live");
-		expect(registry.isNamespaceLoaded("live")).toBe(true);
-	});
-
-	// Guards the bundle-delta mitigation: flipping any namespace back to eager
-	// re-fuses the ten-locale catalog into the SPA entry chunk, which is a
-	// 400 KB gzip regression the budget gate would only catch after a build.
-	it("keeps every namespace lazy so the catalog can leave the entry chunk", () => {
-		for (const namespace of registry.NAMESPACES) {
-			expect(registry.LOADER_CONFIG[namespace]).toBe("lazy");
-		}
-	});
-
-	it("rejects an unknown namespace rather than silently doing nothing", async () => {
-		await expect(
-			registry.ensureNamespace("not-a-namespace" as never),
-		).rejects.toThrow(/Unknown i18n namespace/);
-	});
-});
-
 describe("no-umbrella-import rule", () => {
 	it("keeps paraglide's all-message umbrella out of the generated facade", () => {
 		const generatedSources = [
 			join(GENERATED, "registry.js"),
 			join(GENERATED, "runtime.js"),
-			join(GENERATED, "namespace-map.js"),
-			join(GENERATED, "loader-config.js"),
 			join(GENERATED, "namespaces", "live.js"),
 		];
 		for (const file of generatedSources) {

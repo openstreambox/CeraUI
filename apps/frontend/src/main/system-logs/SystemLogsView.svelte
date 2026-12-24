@@ -4,11 +4,10 @@
 
   Tabs Events (default) and Raw logs; at >= 1024 px a 320 px side column holds
   Boots, Storage and Downloads, below it Storage is a third tab led by Downloads.
-  The tabs and the Boots and Storage regions wait for this view's lazy copy and
-  one logs probe; Downloads (the two shipped downloads) renders at once and never
+  The tabs and the Boots and Storage regions wait for one logs probe; Downloads (the two shipped downloads) renders at once and never
   waits. An older backend gets one calm notice instead of the tabs, with
   Downloads below it and no side column; any other failure a recovery band with
-  Retry and, once this view's copy loaded, Support bundle. Once the tabs are
+  Retry and Support bundle. Once the tabs are
   ready the logs toolbar (Support bundle, Export logs) shares the tab strip's
   row, above the tabs below 640 px, and Downloads leads with Sharing (support
   bundle, export this view). The flows and their two dialogs live here, so any
@@ -43,7 +42,6 @@ import {
 } from '$lib/device-logs/shell-layout';
 import { parseStorage } from '$lib/device-logs/storage-readout';
 import { checkLogViewer } from '$lib/device-logs/viewer-availability';
-import { ensureDialogNamespaces } from '$lib/i18n/namespace-activation';
 import { WIDE_DESKTOP_QUERY } from '$lib/layout';
 import { rpc } from '$lib/rpc/client';
 import type { LogsDialogContext } from '$lib/stores/dialog-request.svelte';
@@ -76,8 +74,6 @@ const wide = new MediaQuery(WIDE_DESKTOP_QUERY);
 const uid = $props.id();
 
 let status = $state<ShellStatus>('loading');
-// A failed check may still have loaded this view's copy, which the failure band's Support bundle needs.
-let copyLoaded = $state(false);
 let storage = $state.raw<LogStorage | null>();
 // This open's generation: the dialog's close ends it at once, before this view is torn down.
 const inOpen = bootSelection.opened();
@@ -120,21 +116,13 @@ let failureBundle = $state<HTMLElement | null>(null);
 const tabs = $derived(shellTabs(wide.current));
 const current = $derived(activeTab(selected, tabs));
 const downloads = $derived(downloadsPlacement(status, wide.current));
-// Both states prove this view's lazy copy loaded, so its headings can render.
-const hasCopy = $derived(status === 'ready' || status === 'unavailable');
 
 async function check(): Promise<void> {
 	const run = ++checkRun;
 	let reading: unknown;
-	const result = await checkLogViewer(
-		async () => {
-			await ensureDialogNamespaces('systemLogs');
-			copyLoaded = true;
-		},
-		async () => {
-			reading = await rpc.logs.getStorage();
-		},
-	);
+	const result = await checkLogViewer(async () => {
+		reading = await rpc.logs.getStorage();
+	});
 	if (run !== checkRun) return;
 	if (result === 'ready') {
 		try {
@@ -194,20 +182,16 @@ $effect(() => {
 
 {#snippet downloadsRegion()}
 	<section
-		aria-labelledby={hasCopy ? `${uid}-downloads` : undefined}
+		aria-labelledby="{uid}-downloads"
 		class="flex flex-col gap-3 p-4"
 		data-testid="system-logs-downloads"
 	>
-		{#if hasCopy}
-			<h3 class="text-sm font-semibold" id="{uid}-downloads">{m['systemLogs.sharing.heading']()}</h3>
-		{/if}
+		<h3 class="text-sm font-semibold" id="{uid}-downloads">{m['systemLogs.sharing.heading']()}</h3>
 		{#if status === 'ready'}
 			<SharingSection {sharing} />
 		{/if}
 		<div class="flex flex-col gap-3 {status === 'ready' ? 'border-t pt-3' : ''}" data-testid="downloads-files">
-			{#if hasCopy}
-				<h4 class="text-muted-foreground text-xs font-medium">{m['systemLogs.sharing.filesHeading']()}</h4>
-			{/if}
+			<h4 class="text-muted-foreground text-xs font-medium">{m['systemLogs.sharing.filesHeading']()}</h4>
 			<LegacyLogDownloads downloads={legacyDownloads} />
 		</div>
 	</section>
@@ -305,20 +289,18 @@ $effect(() => {
 						<RefreshCw class="size-4" />
 						{m['errorBoundary.retry']()}
 					</Button>
-					{#if copyLoaded}
-						<Button
-							bind:ref={failureBundle}
-							class="shrink-0 gap-1.5"
-							data-testid="system-logs-check-bundle"
-							data-variant="outline"
-							onclick={() => void sharing.openBundle()}
-							size="sm"
-							variant="outline"
-						>
-							<LifeBuoy aria-hidden="true" class="size-4" />
-							{m['systemLogs.sharing.bundle']()}
-						</Button>
-					{/if}
+					<Button
+						bind:ref={failureBundle}
+						class="shrink-0 gap-1.5"
+						data-testid="system-logs-check-bundle"
+						data-variant="outline"
+						onclick={() => void sharing.openBundle()}
+						size="sm"
+						variant="outline"
+					>
+						<LifeBuoy aria-hidden="true" class="size-4" />
+						{m['systemLogs.sharing.bundle']()}
+					</Button>
 				</div>
 			</div>
 		{/if}

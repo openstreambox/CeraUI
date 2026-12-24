@@ -28,7 +28,7 @@
 		"test": "bun run generate:i18n && bun test",
 		"compile-messages": "bun scripts/compile-messages.ts",
 		"generate-registry": "bun scripts/generate-registry.ts",
-		"generate:i18n": "bun scripts/compile-messages.ts && bun scripts/generate-registry.ts"
+		"generate:i18n": "bun scripts/compile-messages.ts && bun scripts/generate-registry.ts && bun scripts/compile-locales.ts"
 	},
 	"devDependencies": {
 		"@inlang/paraglide-js": "3.2.1",

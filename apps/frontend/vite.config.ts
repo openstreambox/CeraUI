@@ -11,12 +11,13 @@ import { BUILD_BRAND } from "./brand.config.ts";
 import { generateUniqueVersion, pwaConfig } from "./pwa.config.ts";
 import {
 	catalogOverlayPlugin,
+	localeFilesPlugin,
 	STAGED_PARAGLIDE_PROJECT,
 } from "./vite.catalog-overlay.ts";
 import {
-	compactPlainMessages,
+	chunkFileName,
 	devOnlyI18nNamespacePlugin,
-	i18nManualChunk,
+	isMessageRuntime,
 	MESSAGE_RUNTIME_CHUNK,
 	PARAGLIDE_OUTDIR,
 	PARAGLIDE_STRATEGY,
@@ -67,13 +68,7 @@ function buildDeviceServer(env: Record<string, string>) {
 
 /** Chunk name for modules with a fixed home; `null` leaves the module to the next group. */
 export function namedChunk(id: string): string | null {
-	// i18n first: the workspace package resolves to a real path
-	// OUTSIDE node_modules, so it would never reach the vendor
-	// branch below.
-	const i18nChunk = i18nManualChunk(id);
-	if (i18nChunk !== undefined) {
-		return i18nChunk;
-	}
+	if (isMessageRuntime(id)) return MESSAGE_RUNTIME_CHUNK;
 
 	if (id.endsWith("/packages/rpc/src/schemas/logs.schema.ts")) {
 		return "device-log-contract";
@@ -191,6 +186,7 @@ export default defineConfig(({ mode }) => {
 		plugins: [
 			previewUpgradeGuard(),
 			catalogOverlayPlugin(),
+			localeFilesPlugin(),
 			// `cleanOutdir: false` because `bun run generate:i18n` is the
 			// authoritative compile and runs first in every script chain; a plugin
 			// instance that wiped the outdir could race the federation build.
@@ -202,7 +198,6 @@ export default defineConfig(({ mode }) => {
 				strategy: [...PARAGLIDE_STRATEGY],
 			}),
 			devOnlyI18nNamespacePlugin(mode === "production"),
-			...(mode === "production" ? [compactPlainMessages()] : []),
 			persistPlugin(),
 			tailwindcss(),
 			svelte({
@@ -245,6 +240,7 @@ export default defineConfig(({ mode }) => {
 			// Bundle splitting optimization to reduce main chunk size
 			rollupOptions: {
 				output: {
+					chunkFileNames: chunkFileName,
 					codeSplitting: {
 						groups: chunkGroups,
 					},
@@ -253,13 +249,9 @@ export default defineConfig(({ mode }) => {
 			// Vite's raw-size notice fails the build: scripts/ci/build-warnings-gate.mjs
 			// rejects "chunks are larger" output. The gzip initial-route,
 			// largest-chunk, precache, and aggregate budgets are enforced by
-			// scripts/ci/bundle-report.mjs. This limit was derived 2026-11-14 as
-			// ceil(1,163.55 * 1.05) = 1,222 kB from a manual `devtools` chunk that
-			// fused production views. That chunk no longer exists; the largest raw
-			// chunk is now the lazily loaded `network` i18n namespace (882.76 kB on
-			// 2026-11-15, all ten locales inline), and this limit sits about 38%
-			// above it until it is re-derived.
-			chunkSizeWarningLimit: 1222,
+			// scripts/ci/bundle-report.mjs. The largest raw chunk is `app`, about
+			// 721 kB on 2026-12-24; the largest language file is 587 kB.
+			chunkSizeWarningLimit: 800,
 		},
 		resolve: {
 			// Array form, not the object map: object aliases are PREFIX matches, and

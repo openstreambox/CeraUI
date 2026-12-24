@@ -13,21 +13,15 @@ or concatenation families are refused: enumerate their complete keys instead.
 New non-notification-namespace emissions need an explicit scanner extension.
 
 For every locale in the inlang settings, the guard imports the real emitted
-namespace chunk and calls each required message with distinct placeholder values
-and an explicit locale. It compares the result with the corresponding JSON
-catalog pattern. Missing functions, wrong copy, wrong locale dispatch and wrong
-interpolation fail. It never imports the generated source registry, eager test
-registration or sourcemaps. An empty scan or missing/ambiguous namespace chunk
-also fails rather than passing vacuously.
+language file and renders each required message with distinct placeholder values.
+It compares the result with the corresponding JSON catalog pattern. Missing
+messages, wrong copy and wrong interpolation fail. It never imports the generated
+source registry, eager test registration or sourcemaps. An empty scan or a
+missing or ambiguous language file also fails rather than passing vacuously.
 
-Namespace discovery matches the complete `namespace-[hash].js` name using
-Vite's default eight-character hash (including `-` and `_`). A helper such as
-`network-speed-[hash].js` is not a second `network` namespace. Natural chunk
-boundaries can also give application code a namespace's exact name (the lazy
-dialog components emit `dialogs-[hash].js` beside the `dialogs` namespace), so
-a match must also export `messages` at the top level. The guard parses that
-export; it never runs a chunk to find out. Missing or duplicate namespace chunks
-still fail.
+A language file is found by its complete name, `language-<locale>-[hash].js`,
+with Vite's default eight-character hash (including `-` and `_`). It must export
+the message table and nothing else.
 
 The chunk naming/export contract is intentional: a bundler-layout change must
 update the guard, not silently fall back to source translations. Notification

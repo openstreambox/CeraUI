@@ -35,30 +35,17 @@
   module namespace objects: that forces an export-getter wrapper per message into
   the bundle. Direct bindings preserve every key, locale and message function
   while keeping the SPA and precache within their unchanged budgets.
-- **Every namespace is LAZY, and `EAGER_NAMESPACES` (in `scripts/generate-registry.ts`)
-  is empty on purpose.** A compiled Paraglide message inlines all ten locales, so an
-  all-eager catalog is one indivisible blob; under rolldown a statically-reachable
-  chunk cannot be split by naming it, so a dynamic import is the only lever. Measured:
-  entry chunk 842 892 -> 438 997 B gzip, total SPA JS+CSS 909 347 -> 866 755 B gzip.
-  Flipping one back to eager is a regression on both axes —
-  `tests/message-registry.test.ts` fails if any namespace stops being lazy.
-- **`EAGER_NAMESPACES` is NOT the boot set, and must not be used as one.** Which
-  namespaces the SPA awaits before mount is an APP concern, owned by
-  `apps/frontend/src/lib/i18n/namespace-activation.ts`: the boot set is every
-  namespace first paint can read (shell + the DEFAULT `live` destination), and the
-  remainder is claimed by the destination that reads it. Moving a namespace into
-  `EAGER_NAMESPACES` to make it load at boot would fuse it into the entry chunk —
-  the measured regression above — where adding it to the boot set costs nothing
-  extra in bytes, only one more chunk fetch.
-- **A small namespace of the boot set belongs in `SHARED_NAMESPACES`** (same file).
-  Those load as one module, so they cost one request together instead of one each.
-  Leave out large namespaces and everything the app does not await before mount.
-- **`ensureAllNamespaces()` is not a boot path.** It stays for harnesses and
-  full-catalog consumers; calling it before mount re-serialises first paint behind
-  all 31 namespaces, which is exactly what the boot/destination split removed.
+- **The app loads one file per LANGUAGE** (`scripts/compile-locales.ts` writes them,
+  `ensureLocale()` imports one). A compiled Paraglide message inlines all ten locales,
+  so a chunk per namespace still delivered ten languages to show one. Do not import
+  the namespace barrels, `/eager` or a second language file from app code.
+- **The file is complete, and is awaited before mount and before a switch.** Nothing in
+  the app gates a view on its copy. A language file that lacks a key must fail
+  `tests/locale-files.test.ts`, not render the key.
+- **`compile-locales.ts` writes one key per line.** `devOnlyI18nNamespacePlugin` in
+  `apps/frontend/vite.i18n.ts` filters by line.
 - **Don't import Paraglide's umbrella `paraglide/messages.js`** — it re-exports every
-  message eagerly, which collapses the whole catalog into one chunk and makes
-  `ensureNamespace()` structurally incapable of splitting anything. Import the facade.
+  message eagerly, which puts all ten languages into whatever chunk touches it. Import the facade.
   A test gate fails the build if anything reaches past it.
 - Don't switch `<html dir>` to Paraglide's `getTextDirection()` — `RTL_LANGUAGES` is
   the direction source the e2e locale-parity spec is written against.

@@ -31,10 +31,9 @@ test.beforeAll(async () => {
 					const html = `<!doctype html><html><head></head><body>
 						<div id="fixture"></div><script type="module">
 						import { mount } from 'svelte';
-						import { ensureNamespace, initLocale } from '@ceraui/i18n/svelte';
+						import { initLocale } from '@ceraui/i18n/svelte';
 						import Harness from '/src/tests/fixtures/PullToRefreshHarness.svelte';
-						initLocale({ saved: 'en' });
-						await ensureNamespace('pwa');
+						await initLocale({ saved: 'en' });
 						mount(Harness, { target: document.getElementById('fixture') });
 						</script></body></html>`;
 					void vite.transformIndexHtml(request.url, html).then((rendered) => {

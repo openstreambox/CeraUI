@@ -1,8 +1,8 @@
 <!--
   BootButton.svelte: below 1024 px the boot picker sits behind this header
   button, which shows the chosen boot and opens the picker in a nested sheet;
-  choosing a boot or Escape closes it. It appears once this view's copy loaded
-  and the device answered the boot list, so an older backend shows no button.
+  choosing a boot or Escape closes it. It appears once the device answered the
+  boot list, so an older backend shows no button.
   It is `relative` because app.css anchors its touch hit-area overlay to the
   nearest positioned box; unpositioned, that overlay covers the whole header.
   `me-1` keeps that hit area 8 px clear of the dialog's close button (DESIGN.md TT-2),
@@ -19,7 +19,6 @@ import { Button } from '$lib/components/ui/button';
 import { canListBoots } from '$lib/device-logs/boot-list.svelte';
 import { formatBootTime } from '$lib/device-logs/boot-rows';
 import { bootSelection } from '$lib/device-logs/boot-selection.svelte';
-import { ensureDialogNamespaces } from '$lib/i18n/namespace-activation';
 import { rpc } from '$lib/rpc/client';
 
 import BootPicker from './BootPicker.svelte';
@@ -29,10 +28,7 @@ const uid = $props.id();
 let available = $state(false);
 let open = $state(false);
 
-void canListBoots(
-	() => ensureDialogNamespaces('systemLogs'),
-	() => rpc.logs.boots(),
-).then((offered) => {
+void canListBoots(() => rpc.logs.boots()).then((offered) => {
 	available = offered;
 });
 

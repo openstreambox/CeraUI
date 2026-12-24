@@ -72,12 +72,20 @@ An unknown key is returned **as itself**, never thrown and never rendered empty.
 ## Switching locale
 
 ```ts
-import { initLocale, setLocale, getLocale } from "@ceraui/i18n/svelte";
+import { getLocale, initLocale, isLocaleLoading, switchLocale } from "@ceraui/i18n/svelte";
 
-initLocale({ saved: persistedLocale?.code });  // startup
-setLocale("ar");                                // operator switch
-getLocale();                                    // reactive read
+await initLocale({ saved: persistedLocale?.code });  // startup, before mount
+await switchLocale("ar");                            // operator switch
+getLocale();                                         // reactive read
+isLocaleLoading();                                   // reactive, while a file is on its way
 ```
+
+- **Both load the language's file first** and reject if it does not arrive; the
+  active language then stays as it was. Of overlapping switches the last one wins.
+  In the app they are called through `apps/frontend/src/lib/i18n/app-language.ts`,
+  which also decides what happens after a failure.
+- `setLocale(code)` is the switch without the load, for a build that registered the
+  catalog statically (`/eager`).
 
 - **Startup priority** is saved preference → `navigator.language` → `en`. A saved
   value naming no shipped locale falls back with a `console.warn` rather than
@@ -110,13 +118,14 @@ Two directories are generated and **gitignored — never hand-edit, never commit
 | Path | Produced by | Contents |
 |---|---|---|
 | `src/paraglide/` | `scripts/compile-messages.ts` | Paraglide's compiled runtime, one module per message (`outputStructure: "message-modules"`). |
-| `generated/` | `scripts/generate-registry.ts` | Per-namespace barrels, the dotted-key → module map, the loader config, and the registry backing `m`. |
+| `generated/` | `scripts/generate-registry.ts` | The registry backing `m`, and per-namespace barrels for standalone builds. |
+| `generated/locales/` | `scripts/compile-locales.ts` | One file per language with every message in it; what the app loads. |
 
 ### Why the registry exists
 
 Paraglide's umbrella `paraglide/messages.js` re-exports **every** message
 eagerly, so importing it pulls the whole catalog into whatever chunk touches i18n
-and makes lazy loading impossible by construction. Nothing outside the generated
+with all ten languages. Nothing outside the generated
 barrels may import it, and a test gate fails the build if anything does.
 
 The registry is also what makes `m["a.b.c"]` work at all: Paraglide's own exports
@@ -126,65 +135,33 @@ already been imported.
 Each namespace barrel imports the compiled functions by their dotted export
 names, then registers them under those same keys. This avoids materializing a
 module namespace object for every message; the compiled functions, translations,
-locale selection and namespace-loading boundaries are unchanged. The production
+locale selection and namespace boundaries are unchanged. The production
 bundle and service-worker precache remain subject to the existing size budgets.
 
-### Namespaces and lazy loading
+### One file per language
 
-A message's **namespace** is its first dotted segment (`live.setup.title` → `live`).
+`generated/locales/<locale>.js` holds every message in one language, as text or, with
+parameters, as a function. `ensureLocale(locale)` imports it once and the registry
+serves `m["ns.key"]()` from it synchronously. In the build each is a chunk named
+`language-<locale>-<hash>.js`.
 
-**Every namespace is lazy.** `EAGER_NAMESPACES` (`scripts/generate-registry.ts`) is
-empty, so each namespace becomes its own chunk. The app resolves them in two
-phases, owned by `apps/frontend/src/lib/i18n/namespace-activation.ts`:
+The app loads the active language and nothing else: about 80 to 100 kB gzip, in one
+request. A compiled Paraglide message inlines every language, so loading by namespace
+made a phone download ten languages to show one.
 
-```ts
-await ensureBootNamespaces();   // main.ts, before mount(App)
-```
+- **Everything is there or nothing is.** `main.ts` awaits the file before it mounts, so
+  no view has to ask whether its copy has arrived, and no string can show as its key.
+- **The service worker precaches English**, the fallback. Other languages are kept from
+  the first time they are used (`languages` in `apps/frontend/pwa.config.ts`).
+- **A language file imports only `i18n-runtime`.** Anything else in that chunk would
+  change the name of all ten files with every build.
 
-The boot set is every namespace **first paint can read** — the auth gate, layout
-chrome, nav, HUD, toasts, PWA/offline pages, shared dialog chrome, the shell stores
-that render copy of their own, and the DEFAULT `live` destination's own view. That
-await is what keeps first paint atomic: no view observes a half-populated registry,
-so no string can flash as its own dotted key.
+A message's **namespace** is its first dotted segment (`live.setup.title` → `live`). It
+matters for the barrels below `generated/namespaces/`, which only standalone builds use.
 
-Everything a single non-default destination owns is resolved at that destination's
-activation point instead, the same way the config dialogs load on first open:
-
-```ts
-await ensureNamespaces(["advanced", "wifiSelector"]);   // before the view renders
-await ensureNamespace("devtools");                       // one namespace
-```
-
-`NavigationRenderer` does this for each destination and holds the view behind the
-existing transition spinner until it resolves; already-loaded namespaces resolve
-SYNCHRONOUSLY, so a navigation never pays a promise tick for nothing.
-
-**`ensureAllNamespaces()` is not the boot path** — it remains for harnesses and
-full-catalog consumers. Awaiting it before mount serialises first paint behind all
-31 namespaces, which is what this split removed.
-
-**No call site changes** in either configuration — components keep the same
-synchronous `m["ns.key"]()` call, proven end to end by
-`apps/frontend/src/tests/i18n-lazy-namespace.test.ts`.
-
-Under Vite 8 / rolldown this is the **only** lever that splits the i18n bundle: a
-chunk name is advisory, and anything statically reachable from the entry
-is fused into one initial chunk regardless of how it is named. A compiled Paraglide
-message inlines all ten locales, so the all-eager catalog was one ~400 KB gzip blob
-in the entry chunk; splitting it took the entry chunk below its own pre-migration
-size and cut the emitted total too (per-namespace chunks compress better than one
-fused megachunk).
-
-The small namespaces of the boot set are the exception to one chunk per namespace.
-All of them are awaited before mount, and most are under 5 kB, so on a weak link
-their round trips took longer than their bytes. `SHARED_NAMESPACES` in
-`scripts/generate-registry.ts` lists them; their loaders import one generated module,
-`generated/shared-namespaces.js`. A namespace that is not listed keeps its own chunk.
-
-The dev-only `devtools` namespace is additionally emptied in PRODUCTION builds
-(`devOnlyI18nNamespacePlugin`, `apps/frontend/vite.i18n.ts`): its only consumers sit
-behind `import.meta.env.DEV`, so Rollup prunes them and the 132 keys × 10 locales
-were unreachable payload.
+The dev-only `devtools` namespace is removed from the language files of a PRODUCTION
+build (`devOnlyI18nNamespacePlugin`, `apps/frontend/vite.i18n.ts`): its only consumers
+sit behind `import.meta.env.DEV`.
 
 ---
 
@@ -279,6 +256,7 @@ checkout — several gates render through the generated registry.
 | `paraglide-catalog-gate.test.ts` | The catalog carries every key, with no safe-module-id collisions, and paraglide emitted exactly one module per key. |
 | `paraglide-reverse-render-gate.test.ts` | Every compiled message renders byte-identically to the frozen oracle. |
 | `locale-lifecycle.test.ts` | Startup priority, RTL direction, unsupported-locale fallback. |
+| `locale-files.test.ts` | Each language file is complete, renders like the per-message modules, and names no other language; the registry loads one at a time. |
 | `message-registry.test.ts` | The namespace map matches the emitted modules; `resolveMessageKey`'s fallback semantics. |
 
 "Old render === new render" is proven against ONE immutable fixture set. Its OLD
@@ -289,7 +267,7 @@ still diff every compiled message against. Shared readers for the catalogs and t
 fixtures live in `tests/helpers/catalog.ts` and import no message runtime.
 
 Frontend-side, `apps/frontend/src/tests/` adds the locale-store DOM contract, the
-umbrella-import gate, and the lazy-namespace proof. Copy-asserting frontend tests
+umbrella-import gate, and switching with one language loaded at a time. Copy-asserting frontend tests
 read the catalogs through `apps/frontend/src/tests/helpers/catalog.ts`, which
 re-nests the flat dotted keys so path-style assertions stay unchanged.
 

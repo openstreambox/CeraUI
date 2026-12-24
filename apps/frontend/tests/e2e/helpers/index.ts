@@ -131,9 +131,9 @@ export async function navigateTo(page: Page, destination: Destination): Promise<
 /**
  * Wait for a destination's CONTENT, not just its nav state.
  *
- * The shell paints before the destination does: each destination's i18n
- * namespaces are lazy chunks resolved at the navigation activation point, so an
- * active nav tab no longer implies the view is mounted. A one-shot read
+ * The shell and its nav are separate from the view, and a destination change runs
+ * through a transition, so an active nav tab does not imply that the new view is
+ * mounted. A one-shot read
  * (`locator.count()`, `page.evaluate`) taken on the nav signal alone therefore
  * races the view — auto-waiting assertions hid it, non-waiting reads did not.
  */

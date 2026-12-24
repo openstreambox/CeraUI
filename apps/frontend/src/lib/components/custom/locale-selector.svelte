@@ -1,31 +1,21 @@
 <script lang="ts">
-import { LOCALES, m, setLocale } from '@ceraui/i18n/svelte';
-import { Check, ChevronDown, Globe } from '@lucide/svelte';
+import { getLocale, isLocaleLoading, LOCALES, m } from '@ceraui/i18n/svelte';
+import { Check, ChevronDown, Globe, LoaderCircle } from '@lucide/svelte';
 
 import { Button } from '$lib/components/ui/button';
 import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
-import { getLocale, setLocale as setLocaleStore } from '$lib/stores/locale.svelte';
+import { chooseLanguage } from '$lib/i18n/app-language';
 import { cn } from '$lib/utils';
 
-const initialLocale = getLocale();
-
-let selectedLocale: string = $state(initialLocale.code);
 let isOpen = $state(false);
 
+const selectedLocale = $derived(getLocale());
 const localeName = $derived(LOCALES.find((l) => l.code === selectedLocale)?.name ?? 'English');
 const localeFlag = $derived(LOCALES.find((l) => l.code === selectedLocale)?.flag);
 
 const handleLocaleChange = (value: string) => {
-	// The Paraglide store owns the switch: it applies the runtime locale, drives
-	// the re-render, and syncs <html lang>/<html dir>. Persistence stays with the
-	// frontend's $persist store (unchanged key).
-	const applied = setLocale(value);
-	selectedLocale = applied;
-	const foundLocale = LOCALES.find((l) => l.code === applied);
-	if (foundLocale) {
-		setLocaleStore(foundLocale);
-	}
 	isOpen = false;
+	void chooseLanguage(value);
 };
 </script>
 
@@ -34,6 +24,7 @@ const handleLocaleChange = (value: string) => {
 		{#snippet child({ props })}
 			<Button
 				{...props}
+				aria-busy={isLocaleLoading()}
 				class="bg-card hover:bg-accent flex h-11 items-center gap-2 rounded-xl border px-3 transition-colors"
 				data-testid="locale-selector"
 				variant="ghost"
@@ -45,12 +36,16 @@ const handleLocaleChange = (value: string) => {
 					<Globe class="text-muted-foreground size-4" />
 				{/if}
 				<span class="text-sm font-medium">{localeName}</span>
-				<ChevronDown
-					class={cn(
-						'text-muted-foreground size-4 transition-transform duration-200',
-						isOpen && 'rotate-180',
-					)}
-				/>
+				{#if isLocaleLoading()}
+					<LoaderCircle class="text-muted-foreground size-4 motion-safe:animate-spin" />
+				{:else}
+					<ChevronDown
+						class={cn(
+							'text-muted-foreground size-4 transition-transform duration-200',
+							isOpen && 'rotate-180',
+						)}
+					/>
+				{/if}
 			</Button>
 		{/snippet}
 	</DropdownMenu.Trigger>

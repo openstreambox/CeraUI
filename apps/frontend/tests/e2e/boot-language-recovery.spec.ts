@@ -3,33 +3,33 @@ import { ensureAuthenticated, navigateTo } from "./helpers/index.js";
 
 test.use({ serviceWorkers: "block", backendScenario: "caps-full" });
 
-const navigationChunk =
-	/\/(?:assets\/shared-namespaces-[^/]+|generated\/namespaces\/navigation)\.js$/;
+const languageFile =
+	/\/(?:assets\/language-en-[^/]+|generated\/locales\/en)\.js$/;
 
 for (const persistent of [false, true]) {
 	test(
 		persistent
-			? "a persistent namespace failure leaves the manual Reload after one retry"
-			: "a single namespace fetch failure reloads the document and mounts",
+			? "a language file that stays missing leaves the manual Reload after one retry"
+			: "a single failed fetch of the language file reloads the document and mounts",
 		{ tag: "@desktop-only" },
 		async ({ page }) => {
 			const documents: string[] = [];
-			const namespaceRequests: string[] = [];
+			const languageRequests: string[] = [];
 			page.on("request", (request) => {
 				if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
 					documents.push(request.url());
 				}
 			});
 			await page.route(
-				(url) => navigationChunk.test(url.pathname),
+				(url) => languageFile.test(url.pathname),
 				async (route) => {
 					const request = route.request();
 					if (request.frame() !== page.mainFrame() || request.resourceType() !== "script") {
 						await route.continue();
 						return;
 					}
-					namespaceRequests.push(request.url());
-					if (persistent || namespaceRequests.length === 1) {
+					languageRequests.push(request.url());
+					if (persistent || documents.length === 1) {
 						await route.abort("failed");
 					} else {
 						await route.continue();
@@ -40,9 +40,9 @@ for (const persistent of [false, true]) {
 			const initial = await page.goto("/", { waitUntil: "commit" });
 			const watchdog = page.locator("#js-failed");
 			// The retry clock starts at the failure, not at a page load of unknown length.
-			await expect.poll(() => namespaceRequests.length, {
+			await expect.poll(() => languageRequests.length, {
 				timeout: 60_000,
-				message: "Boot should request the translations it needs before mount",
+				message: "Boot should request the language file it needs before mount",
 			}).toBeGreaterThan(0);
 			await expect.poll(() => documents.length, {
 				timeout: 10_000,
@@ -65,8 +65,9 @@ for (const persistent of [false, true]) {
 			}
 
 			expect(documents).toEqual([initial?.url(), initial?.url()]);
-			expect(namespaceRequests).toHaveLength(2);
-			expect(namespaceRequests[1]).toBe(namespaceRequests[0]);
+			// One file, asked for again by the second document.
+			expect(new Set(languageRequests).size).toBe(1);
+			expect(languageRequests.length).toBeGreaterThan(1);
 		},
 	);
 }

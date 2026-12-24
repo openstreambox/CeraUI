@@ -1,4 +1,4 @@
-import { ensureNamespaces, initLocale, NAMESPACES } from "@ceraui/i18n/svelte";
+import { initLocale } from "@ceraui/i18n/svelte";
 import type { WifiStatus } from "@ceraui/rpc/schemas";
 import { mount } from "svelte";
 
@@ -93,8 +93,7 @@ export async function decodePhoneQrCodes() {
 }
 
 export async function preparePhoneHomeFixture() {
-	initLocale({ saved: "en" });
-	await ensureNamespaces(NAMESPACES);
+	await initLocale({ saved: "en" });
 }
 
 declare global {

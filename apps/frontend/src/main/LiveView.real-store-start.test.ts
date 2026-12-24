@@ -118,11 +118,6 @@ vi.mock("$lib/helpers/NavigationHelper", async (importOriginal) => ({
 	...(await importOriginal<typeof import("$lib/helpers/NavigationHelper")>()),
 	setupHashNavigation: () => () => undefined,
 }));
-vi.mock("$lib/i18n/namespace-activation", async (importOriginal) => ({
-	...(await importOriginal<typeof import("$lib/i18n/namespace-activation")>()),
-	areDestinationNamespacesLoaded: () => true,
-	ensureDestinationNamespaces: async () => undefined,
-}));
 vi.mock("$lib/stores/navigation.svelte", async (importOriginal) => {
 	const feed = await import("./navigation/__fixtures__/navigation-feed.svelte");
 	const readable = <T>(value: T) => ({
