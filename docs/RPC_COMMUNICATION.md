@@ -463,7 +463,7 @@ ping; the pages reconnected, but showed an interruption.
 - The client's 10s keepalive tick also calls `shouldForceCloseHalfOpen(tracker, now, socket.readyState)`.
 - If no inbound traffic has been seen for more than **15 000 ms** (`HEARTBEAT_THRESHOLD_MS`) and the socket still reports `OPEN`, the socket is force-closed.
 - The browser uses its own wall clock on purpose: after a laptop sleeps, the time asleep has to count, and `performance.now()` can stand still meanwhile.
-- Force-closing triggers `onclose`, which enters the normal infinite-retry reconnect path.
+- Force-closing (`recycleSocket()`) enters the normal infinite-retry reconnect path at once. It does not wait for `onclose`, which a browser holds back for up to a minute when the peer does not answer.
 
 The staleness threshold is strictly greater: a gap of exactly 15 000 ms is still considered alive. This makes the boundary deterministic in tests.
 
@@ -709,10 +709,12 @@ Client                                    Server
   |                                          |
   |  keepalive tick fires (every 10s):       |
   |  shouldForceCloseHalfOpen() → true       |
-  |  socket.close()                          |
-  |                                          |
-  |  onclose fires → handleReconnect()       |
+  |  recycleSocket(): "disconnected",        |
+  |  handleReconnect(), socket.close()       |
   |  [continues as normal reconnect above]   |
+  |                                          |
+  |  onclose of the old socket, up to a      |
+  |  minute later: ignored                   |
 ```
 
 ### Credential expiry path

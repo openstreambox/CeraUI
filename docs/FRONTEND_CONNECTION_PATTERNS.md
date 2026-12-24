@@ -447,7 +447,7 @@ A socket that is already `CONNECTING`, `CLOSING`, or `CLOSED` is not force-close
 The keepalive interval fires every 10 s. On each tick:
 
 1. Call `shouldForceCloseHalfOpen(heartbeatTracker, Date.now(), socket?.readyState)`.
-2. If `true`: log a warning, call `socket.close()`. The `onclose` handler fires, which calls `handleReconnect()` — the normal infinite-retry path takes over.
+2. If `true`: log a warning and call `recycleSocket()`, which reports the drop, starts the normal infinite-retry path and closes the socket. It does not wait for `onclose`: with a peer that no longer answers, a browser fires that event only after its own closing timeout (measured: 60 s in Chromium 158, 21 s in Firefox 162), and until then the page would show the device's last state, with a Stop button that cannot reach it. The late event is ignored, because the socket is no longer the current one.
 3. If `false`: send a `keepalive` ping to the server.
 
 ### Server ping handling

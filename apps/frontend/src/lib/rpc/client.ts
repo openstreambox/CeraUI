@@ -367,13 +367,7 @@ class RPCClient {
 			};
 
 			socket.onclose = () => {
-				if (this.socket !== socket) return;
-				this.socket = null;
-				this.failHeldCalls("disconnected");
-				this.rejectPendingRequests();
-				this.setConnectionState("disconnected");
-				this.stopKeepAlive();
-				this.handleReconnect();
+				if (this.socket === socket) this.handleSocketGone();
 			};
 
 			socket.onerror = () => {
@@ -462,7 +456,23 @@ class RPCClient {
 	 * still looks open.
 	 */
 	recycleSocket(): void {
-		this.socket?.close();
+		const socket = this.socket;
+		if (socket === null) return;
+		// Not left to the close event: when the device does not answer, a browser
+		// holds that event back for its own closing timeout (a minute in Chromium)
+		// and the page would show the device's last state for that long.
+		this.handleSocketGone();
+		socket.close();
+	}
+
+	/** The current socket is lost: end what waited on it and reconnect. */
+	private handleSocketGone(): void {
+		this.socket = null;
+		this.failHeldCalls("disconnected");
+		this.rejectPendingRequests();
+		this.setConnectionState("disconnected");
+		this.stopKeepAlive();
+		this.handleReconnect();
 	}
 
 	/** Monotonic clock for held-call deadlines (a test seam, like `getUrl`). */
@@ -565,7 +575,7 @@ class RPCClient {
 				console.warn(
 					`Half-open socket: no inbound traffic for >${HEARTBEAT_THRESHOLD_MS}ms, forcing reconnect`,
 				);
-				this.socket?.close();
+				this.recycleSocket();
 				return;
 			}
 			this.sendLegacy("keepalive", null);
