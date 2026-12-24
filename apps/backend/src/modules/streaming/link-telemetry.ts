@@ -106,6 +106,11 @@ import {
 	resetConnIdRegistry,
 } from "./link-telemetry-rows.ts";
 import {
+	forgetStreamLinks,
+	lostLinks,
+	observeStreamLinks,
+} from "./lost-links.ts";
+import {
 	noteSenderLinkReport,
 	resetSenderLinkReport,
 } from "./sender-link-report.ts";
@@ -202,14 +207,15 @@ let carryingNowFn: () => number = monotonicNow;
 // not count as another sample.
 let lastFedSnapshotMs: number | undefined;
 
-/** Feed a fresh snapshot to the carrying tracker once, in sender order. */
-function feedCarrying(telemetry: Telemetry): void {
+/** Feed a fresh snapshot to the per-link records once, in sender order. */
+function feedCarrying(telemetry: Telemetry, stats?: SenderStats): void {
 	const stamp = telemetry.last_updated_ms;
 	if (lastFedSnapshotMs !== undefined && stamp === lastFedSnapshotMs) return;
 	// An older stamp is a restarted sender: its links start over.
 	if (lastFedSnapshotMs !== undefined && stamp < lastFedSnapshotMs)
 		carrying.markGap();
 	lastFedSnapshotMs = stamp;
+	const now = carryingNowFn();
 	// The tracker reads traffic only: no presentation, which would record a
 	// shown class for the wire rows.
 	const rows = buildLinkRows(
@@ -224,7 +230,8 @@ function feedCarrying(telemetry: Telemetry): void {
 	const complete =
 		telemetry.connections.every((conn) => conn.iface !== undefined) &&
 		rows.every((row) => !isClatTunName(carrying.ifaceOf(row)));
-	carrying.observe(rows, carryingNowFn(), complete);
+	carrying.observe(rows, now, complete);
+	observeStreamLinks(telemetry.connections, stats?.links, now);
 }
 
 function resetCarrying(): void {
@@ -251,6 +258,8 @@ export interface StartLinkTelemetryOptions {
 	senderPid?: number;
 	/** The launched executable, used only for a read-only legacy version check. */
 	senderExecutable?: string;
+	/** The sender restarts within one stream: the modems it lost stay known. */
+	sameStream?: boolean;
 }
 
 // Cleanup for the active stats subscription (control-socket cutover). Non-null
@@ -358,7 +367,7 @@ function ingestTelemetry(
 		if (ingestSenderBindMapReport(telemetry)) {
 			bindMapNotice?.observeSenderReport(telemetry.last_updated_ms);
 		}
-		feedCarrying(telemetry);
+		feedCarrying(telemetry, stats);
 		void confirmAdapterLeases(telemetry.connections, liveGetStats);
 		for (const listener of snapshotListeners) {
 			try {
@@ -413,6 +422,7 @@ export function startLinkTelemetry(
 	lastTickFresh = false;
 	lastReadMs = 0;
 	resetCarrying();
+	if (!opts.sameStream) forgetStreamLinks();
 	resetSenderLinkReport();
 	bindAdapterLeasesToSender(opts.senderPid);
 	wifiProofRequired =
@@ -673,6 +683,7 @@ export function buildLinkTelemetry(): LinkTelemetryMessage | null {
 	// Forwarded verbatim, never summed from `links`: the sender's accumulator is
 	// what stays monotonic across a reconnect or an IP-list reload.
 	const bondBytesSentTotal = lastSnapshot.bytes_sent_total;
+	const lost = lostLinks(now);
 	// If every missing link is still registering, there is no outage yet.
 	// A link lost after connecting is timed out at once.
 	const registering =
@@ -691,6 +702,7 @@ export function buildLinkTelemetry(): LinkTelemetryMessage | null {
 				? {}
 				: { active_links: observedActiveLinks }),
 		...(stale ? {} : { not_carrying_ifaces: carrying.notCarryingIfaces(now) }),
+		...(lost.length > 0 ? { lost_links: lost } : {}),
 		...(links.every((link) => link.bitrate_bps !== undefined)
 			? {
 					measured_bps: links.reduce(

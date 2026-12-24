@@ -269,6 +269,18 @@ export const linkTelemetryEntrySchema = z.object({
 });
 export type LinkTelemetryEntry = z.infer<typeof linkTelemetryEntrySchema>;
 
+/** A modem that carried in the running stream and has no row any more. */
+export const lostLinkEntrySchema = z.object({
+	link_id: z.string(),
+	/** The device's kernel interface: the one it has now, else its last one. */
+	iface: z.string(),
+	/** The device is not plugged in. */
+	gone: z.literal(true).optional(),
+	/** Hardware name, for a page that never saw the modem's row. */
+	name: z.string().optional(),
+});
+export type LostLinkEntry = z.infer<typeof lostLinkEntrySchema>;
+
 export const linkTelemetryMessageSchema = z.object({
 	links: z.array(linkTelemetryEntrySchema),
 	/** Existing sender-read timestamp; absent on older snapshots and fixtures. */
@@ -305,6 +317,8 @@ export const linkTelemetryMessageSchema = z.object({
 	 * this rather than picking one of several rows. Absent: no claim.
 	 */
 	not_carrying_ifaces: z.array(z.string()).optional(),
+	/** Modems that are down and have no row any more. Absent: none is missed. */
+	lost_links: z.array(lostLinkEntrySchema).optional(),
 });
 export type LinkTelemetryMessage = z.infer<typeof linkTelemetryMessageSchema>;
 

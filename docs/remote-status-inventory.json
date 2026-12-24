@@ -5586,6 +5586,18 @@
 			]
 		},
 		{
+			"source": "apps/backend/src/modules/streaming/connection-restarting.ts",
+			"call": "broadcastMsg",
+			"message": "\"status\"",
+			"fields": [
+				{
+					"path": "connection_restarting",
+					"types": ["false", "true"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				}
+			]
+		},
+		{
 			"source": "apps/backend/src/modules/network/link-discovery.ts",
 			"call": "broadcastMsgLocal",
 			"message": "\"status\"",
@@ -6908,18 +6920,6 @@
 				{
 					"path": "",
 					"types": ["unknown"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				}
-			]
-		},
-		{
-			"source": "apps/backend/src/modules/streaming/connection-restarting.ts",
-			"call": "broadcastMsg",
-			"message": "\"status\"",
-			"fields": [
-				{
-					"path": "connection_restarting",
-					"types": ["false", "true"],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
 				}
 			]
@@ -10633,6 +10633,26 @@
 				},
 				{
 					"path": "linkTelemetry.not_carrying_ifaces[]",
+					"types": ["string"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "linkTelemetry.lost_links[].link_id",
+					"types": ["string"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "linkTelemetry.lost_links[].iface",
+					"types": ["string"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "linkTelemetry.lost_links[].gone",
+					"types": ["true"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "linkTelemetry.lost_links[].name",
 					"types": ["string"],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
 				},
@@ -17495,6 +17515,26 @@
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
 				},
 				{
+					"path": "linkTelemetry.lost_links[].link_id",
+					"types": ["string"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "linkTelemetry.lost_links[].iface",
+					"types": ["string"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "linkTelemetry.lost_links[].gone",
+					"types": ["true"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "linkTelemetry.lost_links[].name",
+					"types": ["string"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
 					"path": "linkTelemetry.lastReadMs",
 					"types": ["number"],
 					"decision": "needed: typed scalar or closed enum"
@@ -17687,6 +17727,26 @@
 				},
 				{
 					"path": "linkTelemetry.not_carrying_ifaces[]",
+					"types": ["string"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "linkTelemetry.lost_links[].link_id",
+					"types": ["string"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "linkTelemetry.lost_links[].iface",
+					"types": ["string"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "linkTelemetry.lost_links[].gone",
+					"types": ["true"],
+					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
+				},
+				{
+					"path": "linkTelemetry.lost_links[].name",
 					"types": ["string"],
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
 				},
@@ -20569,8 +20629,8 @@
 		"apps/backend/src/modules/streaming/connection-restarting.ts": "61efbdeb6bfa9a171a1225473cd0b0eaa43679033ffee7496fe8c47f4ca82c25",
 		"apps/backend/src/modules/streaming/devices.ts": "e04f64a33897340c87f0c1033963aee6c893c674fe7e05d92590078b60b05649",
 		"apps/backend/src/modules/streaming/engine-reconnect.ts": "1e86b5a3fe89267f06ebd4448a1f0836aa159be0f97ff48ef9ad38c793f7a1cb",
-		"apps/backend/src/modules/streaming/link-telemetry-rows.ts": "882cad80cb4e0f9eeec7fb4ef5cddbe502b1eeee97deb38b8761ecbcfd2ee968",
-		"apps/backend/src/modules/streaming/link-telemetry.ts": "664d88aaa8b2ca930edc55c231bf4ae2d17ee23cd2ef2f9344abc26421cf1bdc",
+		"apps/backend/src/modules/streaming/link-telemetry-rows.ts": "813d80b408309301208c13c246e9cfbbaf594f5a72453e34580c243c3f9dd9a3",
+		"apps/backend/src/modules/streaming/link-telemetry.ts": "522d859238a2cb2037f322a80eede9ffdc0bde35e898708fc129fe1196bc3468",
 		"apps/backend/src/modules/streaming/pipeline-sources.ts": "505bc662c4f18ee63770d0e6e327f69018590056bb06ebdcd19fae838535b1e2",
 		"apps/backend/src/modules/streaming/pipelines.ts": "df789d6756d63910815f29061494d219804380b1e53efd467089512e61fcabed",
 		"apps/backend/src/modules/streaming/sources.ts": "a9a643aa8f8fe3c5fef478009e54452e4d8a9abb098c5bd5f3c14248718854b4",
@@ -20630,8 +20690,8 @@
 		"packages/rpc/src/schemas/relay.schema.ts": "75c9b2c3e5fe91e86fc9a57280c597f9590e35ce2c1a6739c3af6ba4a22453f5",
 		"packages/rpc/src/schemas/sources-visibility.schema.ts": "254330ea41e6a19f57b8f1959e1bec7f996d7283dc7deb75f740fcbed4659313",
 		"packages/rpc/src/schemas/sources.schema.ts": "299ebbb4c5b4d61ba0bf1aaf936908e5c8f3303c1bf113ba16d220814104af19",
-		"packages/rpc/src/schemas/status.schema.ts": "d6ccf300e8dd290222fe353db3d5556d4a4b54e8d19d9660a1e63eb0eb987d7e",
-		"packages/rpc/src/schemas/streaming.schema.ts": "e3d38677cbc8262f32b918ebc7b405bed09a360e00bb3d2e2ba7ad81047f8818",
+		"packages/rpc/src/schemas/status.schema.ts": "a24a2ae3b5cc07567d408461ca3a33c9820c70d6ba41f4b563c02d80b57b96ef",
+		"packages/rpc/src/schemas/streaming.schema.ts": "834897d0bdc69367b8783295ec774a1366d72e77958f93fc93699f5d3e0d4e0f",
 		"packages/rpc/src/schemas/system.schema.ts": "f95a6fbecfcf1792a898fab63cd31312e756e9c392e59c17ed825ae1ddc6b1d6",
 		"packages/rpc/src/schemas/update-orchestrator.schema.ts": "cdb0cb54b9a5afb71289ca5cf60be12d23de8ca28527a1f6af7703366b710160",
 		"packages/rpc/src/schemas/usb-devices.schema.ts": "0d840933a0d31877d51fd2bf6b91469ec890e96103714c2ee9bf4aaa539cdb7c",

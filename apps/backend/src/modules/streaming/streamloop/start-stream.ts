@@ -98,6 +98,7 @@ import {
 } from "../start-failure-taxonomy.ts";
 import {
 	assertStreamLaunchOwnership,
+	currentLaunchContinuesStream,
 	currentProfileRestart,
 	currentStreamLaunchOwner,
 	noteConfirmedLaunchSource,
@@ -573,6 +574,7 @@ export async function startStream(
 			controlSocket,
 			senderPid: sender.proc.pid,
 			senderExecutable: srtlaSendExec,
+			sameStream: currentLaunchContinuesStream(),
 		});
 		transaction.register(() => startStreamDeps.stopLinkTelemetry());
 		await observeSafely(async () => {

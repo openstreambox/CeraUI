@@ -142,7 +142,12 @@ stale individual link card. The truthfulness of the underlying `bond.linkCount`/
 **Status: EXISTS** — underlying link-truthfulness data hardened by
 **Todo 19** (CeraUI PR #179, `60b8595c`): `bond.linkCount`/`activeLinks` now come
 from the srtla stats file's per-link entries (fresh-within-threshold = active)
-instead of any synthetic value.
+instead of any synthetic value. A modem that carried in this stream and then left
+the bond has no entry there any more. `apps/backend/src/modules/streaming/lost-links.ts`
+remembers it, so it still counts as down (`bond.lostLinks`, part of `linkCount`)
+and the live view keeps its row with its state. It raises no toast while another
+link sends (`onlyLostLinks` in `apps/frontend/src/lib/stores/stream-health.svelte.ts`).
+A Wi-Fi network or a cable the box moves away from is not counted.
 
 ### `all-links-down`
 **Current indicator:** `apps/backend/src/modules/streaming/health.ts:87-91,281-288`

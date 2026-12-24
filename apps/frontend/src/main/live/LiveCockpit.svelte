@@ -47,6 +47,7 @@ import {
 	type ConfigMessage,
 	isNetworkSourceSelected,
 	type LinkTelemetryMessage,
+	type ModemList,
 	type NetifMessage,
 	type SourcesMessage,
 	type StreamReconnectStatus,
@@ -58,6 +59,7 @@ import { MediaQuery } from 'svelte/reactivity';
 import IngestStats from '$lib/components/custom/IngestStats.svelte';
 import { createIngestLinkObservations } from '$lib/components/custom/ingest-link-observations';
 import { projectIngestLinks } from '$lib/components/custom/ingest-link-view';
+import { createLostLinkProjection } from '$lib/components/custom/lost-links';
 import { lazyDialog } from '$lib/components/dialogs';
 import { Button } from '$lib/components/ui/button';
 import type { LinkNames } from '$lib/helpers/link-names';
@@ -138,6 +140,8 @@ interface Props {
 	telemetryWaiting?: boolean;
 	hudLinks?: LinkSignal[] | undefined;
 	linkNames?: LinkNames;
+	/** Names the state of a modem the stream lost. */
+	modems?: ModemList | undefined;
 	currentNetif?: NetifMessage | undefined;
 	uplinkEvidence?: ReturnType<typeof getLiveUplinkEvidence> | undefined;
 	/** Glance headline: Sending when measured, otherwise Target. */
@@ -213,6 +217,7 @@ const {
 	telemetryWaiting = false,
 	hudLinks,
 	linkNames,
+	modems,
 	currentNetif,
 	uplinkEvidence,
 	bitrateKbps,
@@ -271,6 +276,8 @@ const rows = $derived.by(() => {
 	void observationVersion;
 	return projectIngestLinks(telemetry?.links ?? [], hudLinks, linkNames, linkObservations.current(telemetry, inventory));
 });
+const projectLostLinks = createLostLinkProjection();
+const lost = $derived(projectLostLinks(telemetry?.lost_links, rows, linkNames, modems));
 const feed = $derived(
 	!telemetryConnected ? 'disconnected'
 		: telemetry === undefined || (telemetry === null && telemetryWaiting) ? 'waiting'
@@ -502,7 +509,7 @@ const BAND_ICON_CLASS = 'text-status-warning mt-0.5 size-4 shrink-0';
 		<!-- Phones (below 1024 px) open on the stream itself: bitrate, one verdict,
 		     a bar per link. The engineering numbers stay in Details below. -->
 		{#if showGlance && LiveGlance}
-			<LiveGlance {bitrateKbps} {bitrateMeasured} {rows} {feed} />
+			<LiveGlance {bitrateKbps} {bitrateMeasured} {rows} {lost} {feed} />
 		{/if}
 
 		<!-- Mid-stream preview: the engine already publishes MSE during an active
@@ -613,7 +620,7 @@ const BAND_ICON_CLASS = 'text-status-warning mt-0.5 size-4 shrink-0';
 				/>
 			{/if}
 
-			<IngestStats {telemetry} {rows} isStreaming={sessionOn} bitrateKbps={measuredBitrateKbps} />
+			<IngestStats {telemetry} {rows} {lost} isStreaming={sessionOn} bitrateKbps={measuredBitrateKbps} />
 		</LiveDetails>
 	</section>
 

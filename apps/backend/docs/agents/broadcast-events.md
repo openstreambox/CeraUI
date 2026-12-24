@@ -322,6 +322,12 @@ linkTelemetry: {
     verified_kind?: "ethernet" | "wifi" | "cellular" | null; // LOCAL ONLY. Absent = UNKNOWN; null = shown earlier, no longer provable.
     stale: boolean;
   }>;
+  lost_links?: Array<{     // LOCAL ONLY. Modems that carried in this stream and have no row any more. Absent = none is missed.
+    link_id: string;
+    iface: string;         // the device's kernel interface: the one it has now, else its last one
+    gone?: true;           // the device is not plugged in
+    name?: string;         // hardware name, for a page that never saw the row
+  }>;
   bytes_sent_total?: number;   // CUMULATIVE wire BYTES the whole bond sent this session. Absent = UNKNOWN.
 } | null
 ```
@@ -347,6 +353,20 @@ convention `bitrate_bps` already uses. Coverage:
 Three observable states: `srtla_send` not running (or no fresh snapshot yet) →
 `null`; last read stale/absent while running → cached links flagged `stale: true`;
 fresh read → values populated, `stale: false`.
+
+**A lost modem has no row and still counts as down.** A modem that loses its
+address leaves the published list, and with it `links[]`: a bond of three with
+one dead modem would read as a healthy bond of two.
+`modules/streaming/lost-links.ts` keeps the modems and cellular dongles that
+carried in the running stream, by the sender's echo of their minted `link_id`.
+`lost_links` names those without a row, five seconds after their last good report
+(at once when the sender had already given the link up), and the `health` rollup
+counts them in `bond.linkCount` and `bond.lostLinks`. The record outlasts a
+restart of the sender within one stream and starts empty with the next. Left out
+are a modem that never carried and one that is opted out of the bond. A Wi-Fi
+network or a cable the box moves away from is not counted, and neither is a
+tethered phone: a stream that goes on over its modems is healthy. Coverage:
+`tests/stream-lost-links.test.ts`.
 
 **conn_id → iface mapping is backend-only.** `srtla_send` assigns each link a
 stable numeric `tlm_id` in source-IP-file order on first appearance (monotonic,

@@ -13,6 +13,7 @@
 import { setLocale } from "@ceraui/i18n/svelte";
 import {
 	type LinkTelemetryMessage,
+	type ModemList,
 	modemSchema,
 	type NetifMessage,
 	type SourcesMessage,
@@ -63,6 +64,7 @@ function cockpit(
 		onStop: () => void;
 		optimismState: StreamingOptimismState;
 		linkNames: LinkNames;
+		modems: ModemList;
 		currentNetif: NetifMessage;
 	}> = {},
 ) {
@@ -90,6 +92,7 @@ function cockpit(
 			summaryMode: over.summaryMode ?? false,
 			onCloseSummary: over.onCloseSummary,
 			...(over.linkNames ? { linkNames: over.linkNames } : {}),
+			modems: over.modems,
 			currentNetif: over.currentNetif,
 		},
 	});
@@ -903,6 +906,86 @@ it("keeps the carrier and model when Live first opens on stale modem data", asyn
 	expect(container.querySelector("[data-session-link-name]")?.textContent).toBe(
 		`Link · ${iface}`,
 	);
+});
+
+describe("LiveCockpit: a modem that drops out of the running stream", () => {
+	const wired = {
+		...eth9Link("wired", 10),
+		verified_kind: "ethernet" as const,
+		bitrate_bps: 3_000_000,
+	};
+
+	/** Every row of the phone's glance and of the telemetry card, as read. */
+	async function shown(container: HTMLElement) {
+		const text = (selector: string) =>
+			[...container.querySelectorAll(selector)].map((row) =>
+				row.textContent?.replace(/\s+/g, " ").trim(),
+			);
+		await waitFor(() =>
+			expect(container.querySelector("[data-live-glance]")).not.toBeNull(),
+		);
+		return {
+			glance: text("[data-live-glance] li"),
+			verdict: text('[data-live-glance] [role="status"]')[0],
+			lost: text('[data-testid="ingest-lost-row"]'),
+		};
+	}
+
+	it("keeps its row with its name and state until it is back", async () => {
+		const modems = (connection: "connected" | "searching"): ModemList => ({
+			"1": modemSchema.parse({
+				ifname: "wwan0",
+				name: "RM520N",
+				model: "RM520N",
+				sim_network: "Northwind",
+				network_type: { supported: [], active: null },
+				status: { connection, network_type: "5G", signal: 60, roaming: false },
+			}),
+		});
+		const names = createLinkNameProjection();
+		const modem = {
+			...eth9Link("modem", 40),
+			iface: "wwan0",
+			verified_kind: "cellular" as const,
+			bitrate_bps: 1_000_000,
+		};
+		const both = {
+			telemetry: { links: [wired, modem] },
+			modems: modems("connected"),
+			linkNames: names({ modems: modems("connected") }),
+		};
+		const { container, rerender } = cockpit({
+			isStreaming: true,
+			currentNetif: ETH9_NETIF,
+			...both,
+		});
+		expect(await shown(container)).toEqual({
+			glance: ["Ethernet 10 3 Mbps", "Northwind · RM520N 1 Mbps"],
+			verdict: "All links sending",
+			lost: [],
+		});
+
+		await rerender({
+			telemetry: {
+				links: [wired],
+				lost_links: [{ link_id: "modem", iface: "wwan0" }],
+			},
+			modems: modems("searching"),
+			linkNames: names({ modems: modems("searching") }),
+		});
+		expect(await shown(container)).toEqual({
+			glance: ["Ethernet 10 3 Mbps", "Northwind · RM520N Searching"],
+			verdict: "A link has no stream data",
+			lost: ["Northwind · RM520N Searching"],
+		});
+
+		await rerender(both);
+		expect(await shown(container)).toEqual({
+			glance: ["Ethernet 10 3 Mbps", "Northwind · RM520N 1 Mbps"],
+			verdict: "All links sending",
+			lost: [],
+		});
+	});
 });
 
 describe("LiveCockpit — post-stream Done button", () => {

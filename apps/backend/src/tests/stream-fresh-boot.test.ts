@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getConfig } from "../modules/config.ts";
 import { setup } from "../modules/setup.ts";
+import { beginConnectionRestart } from "../modules/streaming/connection-restarting.ts";
 import { continuityObserverIo } from "../modules/streaming/continuity-observer.ts";
 import type { Pipeline } from "../modules/streaming/pipelines.ts";
 import { setPreviewEncodeReplayTransport } from "../modules/streaming/preview-encode-replay.ts";
@@ -56,6 +57,7 @@ function bootHarness(realProbe = false, recordFailure = false) {
 	let senderArgs: string[] = [];
 	let telemetryPath = "";
 	let telemetrySocket: string | undefined;
+	let sameStream: boolean | undefined;
 	let recordAttempts = 0;
 	let launches = 0;
 	let stops = 0;
@@ -85,6 +87,7 @@ function bootHarness(realProbe = false, recordFailure = false) {
 		startLinkTelemetry: (path, _ips, options) => {
 			telemetryPath = path;
 			telemetrySocket = options?.controlSocket;
+			sameStream = options?.sameStream;
 		},
 		stopLinkTelemetry: () => undefined,
 		stopProcessAndWait: async (sender) => {
@@ -154,6 +157,7 @@ function bootHarness(realProbe = false, recordFailure = false) {
 			recordAttempts,
 			telemetryPath,
 			telemetrySocket,
+			sameStream,
 		}),
 	};
 }
@@ -290,6 +294,22 @@ test("first record failure leaves sender and telemetry on the original paths", a
 		"/tmp/srtla-send-control-9000.sock",
 	);
 	expect(senderArgs.join(" ")).not.toContain("/run/ceralive/continuity");
+});
+
+test("only a restarted connection keeps the modems the stream has lost", async () => {
+	const fresh = bootHarness();
+	expect(await fresh.start()).toMatchObject({ result: "started" });
+	expect(fresh.launchEvidence().sameStream).toBe(false);
+	await fresh.session.stop("operator");
+
+	const end = beginConnectionRestart(() => {});
+	try {
+		const restarted = bootHarness();
+		expect(await restarted.start()).toMatchObject({ result: "started" });
+		expect(restarted.launchEvidence().sameStream).toBe(true);
+	} finally {
+		end();
+	}
 });
 
 test("a successful launch records the spawned sender identity", async () => {

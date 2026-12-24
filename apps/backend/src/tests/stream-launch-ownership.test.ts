@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { beginConnectionRestart } from "../modules/streaming/connection-restarting.ts";
 import {
 	isLifecycleHeld,
 	tryAcquireLifecycle,
@@ -7,6 +8,7 @@ import { StreamStartFailure } from "../modules/streaming/start-failure-taxonomy.
 import {
 	assertStreamLaunchOwnership,
 	type ConfirmedLaunchSource,
+	currentLaunchContinuesStream,
 	currentStreamLaunchOwner,
 	noteConfirmedLaunchSource,
 	withStreamLaunchOwnership,
@@ -41,6 +43,29 @@ test("a cancelled launch's late engine confirmation records no source and does n
 	});
 	// Then only the owned confirmation counts, and the cancelled one settles quietly.
 	expect(confirmed).toEqual([{ sourceId: "video0", stableId: "camera-a" }]);
+});
+
+test("a restart continues the running stream, a Start begins a new one", async () => {
+	const continues = async (origin: StreamLaunchContext["origin"]) => {
+		let answer: boolean | undefined;
+		await withStreamLaunchOwnership(
+			{ attemptId: "launch", generation: 1, origin, cancelled: () => false },
+			async () => {
+				answer = currentLaunchContinuesStream();
+			},
+		);
+		return answer;
+	};
+	for (const origin of ["ui", "autostart", "remote-control"] as const)
+		expect(await continues(origin)).toBe(false);
+	for (const origin of ["restoration", "link-recovery", "set-profile"] as const)
+		expect(await continues(origin)).toBe(true);
+
+	// A tapped connection restart starts again under the streamer's own origin.
+	const end = beginConnectionRestart(() => {});
+	expect(await continues("ui")).toBe(true);
+	end();
+	expect(await continues("ui")).toBe(false);
 });
 
 test("cancelled async launch context cannot run a later setup side effect", async () => {

@@ -37,8 +37,11 @@ export interface LivenessSources {
 	frameCount: number | null;
 	reconnecting: boolean | null;
 	reconnectCount: number;
+	/** The links of the bond, and the modems the stream lost (`lost-links.ts`). */
 	linkCount: number;
 	activeLinks: number;
+	/** Modems in `linkCount` that have no row of the sender any more. */
+	lostLinks?: number;
 	bondActivityUnknown?: true;
 	/**
 	 * A network camera input is running, and the engine has named no incoming
@@ -227,6 +230,7 @@ export function deriveStreamHealth(s: LivenessSources): StreamHealthOutput {
 		bond: {
 			linkCount: s.linkCount,
 			activeLinks: s.activeLinks,
+			...(s.lostLinks ? { lostLinks: s.lostLinks } : {}),
 			...(s.bondActivityUnknown ? { activity_unknown: true } : {}),
 		},
 	};
@@ -275,12 +279,17 @@ export function clearStreamProcessExit(): void {
 // file-only or stale source can supply a count but not the sender's verdict.
 function deriveBond(
 	isStreaming: boolean,
-): Pick<LivenessSources, "linkCount" | "activeLinks" | "bondActivityUnknown"> {
+): Pick<
+	LivenessSources,
+	"linkCount" | "activeLinks" | "lostLinks" | "bondActivityUnknown"
+> {
 	if (!isStreaming) return { linkCount: 0, activeLinks: 0 };
 	const telemetry = buildLinkTelemetry();
+	const lostLinks = telemetry?.lost_links?.length ?? 0;
 	return {
-		linkCount: telemetry?.links.length ?? genSrtlaIpList().length,
+		linkCount: (telemetry?.links.length ?? genSrtlaIpList().length) + lostLinks,
 		activeLinks: telemetry?.active_links ?? 0,
+		lostLinks,
 		...(telemetry?.active_links === undefined
 			? { bondActivityUnknown: true }
 			: {}),

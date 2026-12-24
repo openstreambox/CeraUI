@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { RuntimeConfig } from "../../helpers/config-schemas.ts";
+import { isConnectionRestarting } from "./connection-restarting.ts";
 import { StreamStartFailure } from "./start-failure-taxonomy.ts";
 import type { StopRequestDeadline } from "./stop-request-deadline.ts";
 import type { StreamProfile } from "./stream-profile.ts";
@@ -110,6 +111,17 @@ export function recordAcceptedStreamProfile(profile: StreamProfile): void {
 
 export function currentProfileRestart(): StreamLaunchContext["profileRestart"] {
 	return launches.getStore()?.profileRestart;
+}
+
+/** A restart of the running stream, tapped or by the device, is no new stream. */
+export function currentLaunchContinuesStream(): boolean {
+	const origin = launches.getStore()?.origin;
+	return (
+		isConnectionRestarting() ||
+		origin === "restoration" ||
+		origin === "link-recovery" ||
+		origin === "set-profile"
+	);
 }
 
 /**

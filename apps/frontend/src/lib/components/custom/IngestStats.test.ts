@@ -1456,3 +1456,40 @@ describe("IngestStats: the session summary's share", () => {
 		expect(shares(panel)).toEqual(["\u2014", "\u2014"]);
 	});
 });
+
+describe("IngestStats: a modem the running stream lost", () => {
+	const lost = [
+		{
+			key: "link-modem",
+			iface: "wwan0",
+			label: "Northwind · RM520N",
+			state: "Searching",
+		},
+	];
+
+	it("keeps its row with its state and counts it", () => {
+		const { container } = render(IngestStats, {
+			props: { telemetry: TWO_LINKS, isStreaming: true, lost },
+		});
+		const panel = panelOf(container);
+		expect(panel.querySelectorAll('[data-testid="ingest-row"]')).toHaveLength(
+			2,
+		);
+		const row = within(panel).getByTestId("ingest-lost-row");
+		expect(row.textContent?.replace(/\s+/g, " ").trim()).toBe(
+			"Northwind · RM520N Searching",
+		);
+		expect(
+			within(panel).getByTestId("ingest-link-count").textContent?.trim(),
+		).toBe("3 links");
+	});
+
+	it("does not wait for a first link once every link is lost", () => {
+		const { container } = render(IngestStats, {
+			props: { telemetry: { links: [] }, isStreaming: true, lost },
+		});
+		const panel = panelOf(container);
+		expect(within(panel).getByTestId("ingest-lost-row")).toBeDefined();
+		expect(within(panel).queryByTestId("ingest-waiting")).toBeNull();
+	});
+});
