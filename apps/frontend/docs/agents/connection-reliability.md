@@ -16,10 +16,12 @@ stays, in a browser tab too: a first load over a slow link outlasts any fixed
 deadline. `fetch` requests, such as the offline probe, do not count as files,
 because the app repeats them.
 
-A connection that drops and returns while files load is no failure. Neither is
+A connection that drops and returns while files load is no failure, so whether a
+launch started offline is read in the head, before the stylesheets. Neither is
 the one automatic reload after a lost language file: `reload-once.ts` announces it
-with `window.__ceraReloadPending`. An installed app that only stalls shows the
-retry screen; the generic failure screen covers it only after an error.
+with `window.__ceraReloadPending`, then waits until the device itself answers. An
+installed app that only stalls shows the retry screen; the generic failure screen
+covers it only after an error.
 
 `src/main.ts` clears all startup overlays at mount, however late.
 Timers and script errors must respect `window.__ceraAppMounted`: after mount,
