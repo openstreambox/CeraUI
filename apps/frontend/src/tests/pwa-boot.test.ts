@@ -43,6 +43,7 @@ function launch(standalone: boolean, onLine: boolean) {
 			["pwa-preloader", "offline-fallback", "js-failed"].filter(
 				(id) => document.getElementById(id)?.style.display === "flex",
 			),
+		text: (id: string) => document.getElementById(id)?.textContent ?? "",
 		mount() {
 			if (!handoff) throw new Error("Missing main.ts mount handoff");
 			runInNewContext(handoff, context);
@@ -75,6 +76,16 @@ it("keeps the online standalone timeout when the bundle stalls", () => {
 	expect(boot.visible()).toEqual(["pwa-preloader"]);
 	vi.advanceTimersByTime(1);
 	expect(boot.visible()).toEqual(["offline-fallback"]);
+});
+
+it("sends an installed page's operator to the device's network, never to the internet", () => {
+	const boot = launch(true, true);
+	vi.advanceTimersByTime(1950);
+	expect(boot.visible()).toEqual(["offline-fallback"]);
+	const text = boot.text("offline-fallback");
+	expect(text).toContain("Waiting for the device");
+	expect(text).toContain("on the device's network or hotspot");
+	expect(text).not.toMatch(/internet|offline/i);
 });
 
 it.each([100, 700, 6000])("retires offline startup on mount at %i ms", (ms) => {
