@@ -554,7 +554,12 @@ per-attempt launch deadline, AND a total-time budget
   observed once the retries end. A lost answer proves nothing and is never retried.
 - A relay that refuses an identical destination and stream ID within 45 seconds of a
   confirmed stop may still hold the old session (`relay_session_busy`). Its waits are
-  1/2/4/8 seconds, at most five attempts and 45 seconds in total.
+  2/4/8 seconds, at most four attempts and 45 seconds in total.
+- srtla_rec hears nothing from an address for a minute once it refused it five times
+  within one. No automatic try is that fifth refusal: this loop and the reconnect
+  window wait until the oldest of the last four is a minute old
+  (`recent-relay-session.ts`). A Start or "Keep trying" by the operator and a link
+  that was not there before go at once.
 - A launch that remains in flight for 10 seconds has its generation cancelled and
   bounded cleanup awaited before it becomes a retriable connect-phase
   `start_timeout`. The launch itself must then settle before backoff is armed. If

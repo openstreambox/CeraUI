@@ -4,6 +4,7 @@ import type {
 	StartFailureClass,
 	StartFailurePhase,
 } from "@ceraui/rpc/schemas";
+import type { RelayRefusals } from "./recent-relay-session.ts";
 import {
 	DEFAULT_START_RETRY_POLICY,
 	nextBackoffDelayMs,
@@ -101,6 +102,8 @@ export type StartRetryRunDeps = {
 	 */
 	readonly pendingGateRemainingMs?: () => number;
 	readonly retryPolicy?: RetryPolicy;
+	/** Told every refusal; no retry is the one that has the receiver shut us out. */
+	readonly relayRefusals?: RelayRefusals;
 	readonly now?: () => number;
 	readonly suppressionContext?: () => SuppressionContext;
 	readonly reportRetry?: (diagnostic: StartRetryDiagnostic) => void;
@@ -388,19 +391,23 @@ export async function runStartWithRetry(
 				classified.class === "engine_unavailable"
 					? { ...classified, class: "engine_restarting" }
 					: classified;
+			deps.relayRefusals?.note(failure.message);
 			const elapsedMs = Math.max(0, now() - startedAt);
 			const retryPolicy =
 				failure.code === "relay_session_busy"
 					? {
 							...policy,
-							maxAttempts: Math.min(5, policy.maxAttempts),
+							maxAttempts: Math.min(4, policy.maxAttempts),
 							totalBudgetMs: Math.min(45000, policy.totalBudgetMs),
-							baseDelayMs: 1000,
+							baseDelayMs: 2000,
 							maxDelayMs: 8000,
 						}
 					: policy;
 			policy = retryPolicy;
-			const delayMs = nextBackoffDelayMs(attempts - 1, retryPolicy);
+			const delayMs = Math.max(
+				nextBackoffDelayMs(attempts - 1, retryPolicy),
+				deps.relayRefusals?.pauseMs() ?? 0,
+			);
 			const remainingMs = Math.min(
 				retryPolicy.totalBudgetMs - elapsedMs,
 				remainingLaunchTime(deps),

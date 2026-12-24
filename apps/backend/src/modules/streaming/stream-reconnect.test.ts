@@ -36,6 +36,7 @@ function fixture(
 	let networkInput: NetworkInputKind | undefined;
 	let away: "empty" | "unsure" | undefined;
 	let likelyEmpty = false;
+	let pausedUntil = 0;
 	let tokens = 0;
 	const linkListeners = new Set<() => void>();
 	const stopListeners = new Set<() => void>();
@@ -106,6 +107,7 @@ function fixture(
 		networkInput: () => networkInput,
 		publisherAway: () => away,
 		inputLikelyEmpty: () => likelyEmpty,
+		refusalPauseMs: () => Math.max(0, pausedUntil - clock),
 		clearExpired: () => calls.push("clear-expired"),
 		disarmRestoration: () => {
 			markers.armed = undefined;
@@ -188,6 +190,10 @@ function fixture(
 		},
 		setAway: (next: "empty" | "unsure" | undefined) => {
 			away = next;
+		},
+		/** The receiver refused so often that no try may follow for `ms`. */
+		pauseAfterRefusals: (ms: number) => {
+			pausedUntil = clock + ms;
 		},
 		/** The log lost lines; the last one it showed said the input is empty. */
 		setUnsure: (lastSaidEmpty: boolean) => {
@@ -799,6 +805,41 @@ describe("the reconnect window after every link was lost", () => {
 		expect(f.reconnect.status()?.state).toBe("reconnecting");
 		await f.advance(BACKOFF_MIN_MS);
 		expect(f.attempts()).toBe(1);
+	});
+
+	test("a receiver that refused too often is left alone until it counts afresh", async () => {
+		const f = fixture({ links: ["10.0.0.2"] });
+		// The restart's own Start was refused.
+		f.pauseAfterRefusals(48_000);
+		f.reconnect.afterRestartStartFailed({ totalLoss: false });
+		await f.advance(47_999);
+		expect(f.attempts()).toBe(0);
+		// So is the window's first try.
+		f.nextStart(async () => {
+			f.pauseAfterRefusals(20_000);
+			return { result: "failed" };
+		});
+		await f.advance(1);
+		expect(f.attempts()).toBe(1);
+		await f.advance(19_999);
+		expect(f.attempts()).toBe(1);
+		await f.advance(1);
+		expect(f.attempts()).toBe(2);
+	});
+
+	test("the pause after refusals holds back neither a new link nor Keep trying", async () => {
+		const f = fixture({ links: ["10.0.0.2"], maxMs: 30_000 });
+		f.pauseAfterRefusals(60_000);
+		f.reconnect.afterRestartStartFailed({ totalLoss: false });
+		await f.advance(EDGE_SPACING_MS);
+		await f.setLinks(["10.0.0.2", "10.0.0.3"]);
+		expect(f.attempts()).toBe(1);
+		await f.advance(30_000);
+		expect(f.reconnect.status()?.state).toBe("expired");
+		const tried = f.attempts();
+		expect(f.reconnect.keepTrying("tok-1")).toBe("reconnecting");
+		await f.flush();
+		expect(f.attempts()).toBe(tried + 1);
 	});
 
 	test("a restart that failed for a cause on the box while links are up does not retry on its own", async () => {

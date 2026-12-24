@@ -36,3 +36,38 @@ export function createRecentRelaySession(now = Date.now) {
 }
 
 export const recentRelaySession = createRecentRelaySession();
+
+/** How often a receiver refuses one address before it shuts it out. */
+const REFUSALS_BEFORE_SHUT_OUT = 5;
+/** Its minute, counted in whole seconds, and a margin. */
+const REFUSALS_COUNT_MS = 62_000;
+
+/**
+ * srtla_rec hears nothing from an address for a minute once it refused it five
+ * times within one. An automatic try waits instead of being the fifth, so a
+ * Start the operator makes can still connect.
+ */
+export function createRelayRefusals(now = () => performance.now()) {
+	let last: number[] = [];
+	return {
+		note(message: string | undefined) {
+			const reason = /SRT connect failed \(reason (\d+)\)/.exec(
+				message ?? "",
+			)?.[1];
+			// 16 is no answer at all, which the receiver does not count.
+			if (reason === undefined || reason === "16") return;
+			last = [...last, now()].slice(1 - REFUSALS_BEFORE_SHUT_OUT);
+		},
+		/** How long an automatic try has to wait from now. */
+		pauseMs(): number {
+			const oldest = last[0];
+			if (oldest === undefined || last.length < REFUSALS_BEFORE_SHUT_OUT - 1)
+				return 0;
+			return Math.max(0, Math.ceil(oldest + REFUSALS_COUNT_MS - now()));
+		},
+	};
+}
+
+export type RelayRefusals = ReturnType<typeof createRelayRefusals>;
+
+export const relayRefusals = createRelayRefusals();

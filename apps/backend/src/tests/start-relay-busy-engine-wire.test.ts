@@ -29,6 +29,7 @@ import { CerastreamBackend } from "../modules/streaming/cerastream-backend.ts";
 import type { Pipeline } from "../modules/streaming/pipelines.ts";
 import { setPreviewEncodeReplayTransport } from "../modules/streaming/preview-encode-replay.ts";
 import {
+	createRelayRefusals,
 	recentRelaySession,
 	relaySessionKey,
 } from "../modules/streaming/recent-relay-session.ts";
@@ -52,14 +53,19 @@ const TURNED_AWAY: StartRefusal = {
 	message:
 		"internal engine error: transport connect: SRT connect failed (reason 1000)",
 };
+const NO_ANSWER: StartRefusal = {
+	code: "cerastream.internal",
+	message:
+		"internal engine error: transport connect: SRT connect failed (reason 16)",
+};
 const CAMERA_BUSY: StartRefusal = {
 	code: "cerastream.params.invalid",
 	message: "invalid params: capture-source-unavailable",
 	data: { capture_causes: [{ device: "/dev/video0", cause: "device_busy" }] },
 };
 const RELAY = { host: "192.0.2.10", port: 5000 };
-/** The waits a busy relay gets; the first one of any other retry is 2000. */
-const BUSY_WAITS_MS = [1000, 2000, 4000, 8000];
+/** The waits a busy relay gets; the first one of any other retry is as long. */
+const BUSY_WAITS_MS = [2000, 4000, 8000];
 
 const fakeSender = {
 	proc: { exited: new Promise<number>(() => {}) },
@@ -122,7 +128,7 @@ async function box() {
 	const heldWaits: Array<() => void> = [];
 	const states: LifecycleState[] = [];
 	let holding = false;
-	let onWait: (() => void) | undefined;
+	let onWait: ((ms: number) => void) | undefined;
 	let session!: StreamSessionOrchestrator;
 	const backend = new CerastreamBackend({
 		connectOptions: { socketPath: engine.path },
@@ -167,10 +173,11 @@ async function box() {
 		streamAuthority: () => backend.authorityPeer(),
 		stopTarget: () => backend.stopTarget(),
 		upgradeStop: (deadline) => backend.upgradeBoundStop(deadline),
+		relayRefusals: createRelayRefusals(),
 		scheduleTimeout: (fire, ms) => {
 			if (!BUSY_WAITS_MS.includes(ms)) return setTimeout(fire, ms);
 			waits.push(ms);
-			onWait?.();
+			onWait?.(ms);
 			if (holding) {
 				heldWaits.push(fire);
 				return setTimeout(() => undefined, 0);
@@ -187,10 +194,14 @@ async function box() {
 		holdWait: () => {
 			holding = true;
 			return new Promise<void>((resolve) => {
-				onWait = resolve;
+				onWait = () => resolve();
 			});
 		},
 		heldWaits,
+		/** Runs before each retry, with the wait it had. */
+		beforeRetry: (run: (ms: number) => void) => {
+			onWait = run;
+		},
 		start: (streamid: string) =>
 			session.start({
 				origin: "ui",
@@ -234,12 +245,12 @@ test("a relay that still holds the last session gets another try, and the stream
 	expect((await b.start("busy-once")).result).toBe("started");
 
 	expect(b.engine.starts()).toHaveLength(2);
-	expect(b.waits).toEqual([1000]);
+	expect(b.waits).toEqual([2000]);
 	expect(b.engine.stops()).toEqual([]);
 	expect(b.session.snapshot().state).toBe("streaming");
 });
 
-test("a relay that keeps refusing ends the Start after five tries, and the box is idle", async () => {
+test("a relay that keeps refusing ends the Start after four tries, and the box is idle", async () => {
 	const b = await box();
 	justEnded("busy-for-good");
 	b.engine.refuseStarts(...Array<StartRefusal>(9).fill(TURNED_AWAY));
@@ -247,9 +258,50 @@ test("a relay that keeps refusing ends the Start after five tries, and the box i
 	const outcome = await b.start("busy-for-good");
 
 	expect(outcome.result).toBe("failed");
-	expect(b.engine.starts()).toHaveLength(5);
+	expect(b.engine.starts()).toHaveLength(4);
 	expect(b.waits).toEqual(BUSY_WAITS_MS);
 	expect(await b.settled()).toBe("idle");
+
+	// Pressed again: asked at once, and no automatic try after it.
+	expect((await b.start("busy-for-good")).result).toBe("failed");
+	expect(b.engine.starts()).toHaveLength(5);
+	expect(b.waits).toEqual(BUSY_WAITS_MS);
+});
+
+/**
+ * A receiver whose slot is taken until `freeAt`. Like srtla_rec it hears nothing
+ * from an address for a minute once it refused it five times within one.
+ */
+function limitingReceiver(freeAt: number) {
+	let refused = 0;
+	let hearsAgainAt = 0;
+	return (now: number): StartRefusal[] => {
+		if (now < hearsAgainAt) return [NO_ANSWER];
+		if (now >= freeAt) return [];
+		refused += 1;
+		if (refused === 5) hearsAgainAt = now + 60_000;
+		return [TURNED_AWAY];
+	};
+}
+
+test("a Start that gave up on a busy relay leaves it open for the next Start", async () => {
+	const b = await box();
+	justEnded("busy-long");
+	const answer = limitingReceiver(15_500);
+	let now = 0;
+	b.beforeRetry((ms) => {
+		now += ms;
+		b.engine.refuseStarts(...answer(now));
+	});
+
+	b.engine.refuseStarts(...answer(now));
+	expect((await b.start("busy-long")).result).toBe("failed");
+	expect(await b.settled()).toBe("idle");
+
+	now = 20_000;
+	b.engine.refuseStarts(...answer(now));
+	expect((await b.start("busy-long")).result).toBe("started");
+	expect(await b.settled()).toBe("streaming");
 });
 
 test("a Stop during the wait ends the Start for good", async () => {
