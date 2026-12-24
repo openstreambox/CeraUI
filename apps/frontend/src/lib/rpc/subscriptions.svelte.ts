@@ -906,6 +906,7 @@ function handleMessage(
 			ingestBuffering(statusData.buffering);
 
 			// Update aggregated status
+			const heldBefore = heldSession();
 			const nextStatus = {
 				...statusState,
 				// The engine's audio/encode status is a full sample of these facts.
@@ -959,11 +960,15 @@ function handleMessage(
 			// Unlike the open confirmation, a confirmed Stop survives the
 			// same stream's transition into stopping. Revoke on the admitted
 			// boundary itself, even if Live is unmounted or has not rendered.
+			// A session held without a stream reads idle, and starting on a try of
+			// its own, all along: only its end or another session revokes there.
 			if (
-				statusData.is_streaming === false ||
-				lifecycle === "idle" ||
-				lifecycle === "starting" ||
-				(lifecycle === "reconciling" && !repeatedUncertainPhase)
+				!stillHeld(heldBefore) &&
+				((heldBefore !== undefined && !isStreamingState) ||
+					statusData.is_streaming === false ||
+					lifecycle === "idle" ||
+					lifecycle === "starting" ||
+					(lifecycle === "reconciling" && !repeatedUncertainPhase))
 			)
 				invalidateConfirmedStop();
 			if (statusData.is_streaming === true) reconcileStreamingOptimism(true);
@@ -1733,6 +1738,29 @@ let reauthStalls = 0;
 const MAX_REAUTH_STALLS = 3;
 
 /**
+ * The session the device holds while no stream runs: the token of its reconnect
+ * window (or of that window's end), or `true` for a connection restart, which
+ * has no id on the wire. Undefined when it holds none.
+ */
+function heldSession(): string | true | undefined {
+	if (statusState?.stream_reconnect) return statusState.stream_reconnect.token;
+	return statusState?.connection_restarting === true ? true : undefined;
+}
+
+/**
+ * Whether the device still holds that session. A restart that failed goes on as
+ * a window, which is then the same session unless it began with a Start.
+ */
+function stillHeld(held: string | true | undefined): boolean {
+	const now = heldSession();
+	if (held === undefined || now === undefined) return false;
+	return (
+		held === now ||
+		(held === true && !statusState?.stream_reconnect?.first_start)
+	);
+}
+
+/**
  * Whether a Stop still has something to stop. The lifecycle decides when the
  * device reports one: `is_streaming` is false while a stream is starting,
  * reconfiguring or reconciling, and the device parks a Stop in those states.
@@ -1742,12 +1770,7 @@ function deviceStillStreams(): boolean {
 	// Keep trying or Stop) is still the session the Stop was for, though the
 	// lifecycle reads idle: the Stop must reach the device, or a returning link
 	// would start the stream the streamer stopped.
-	if (
-		statusState?.connection_restarting === true ||
-		(statusState?.stream_reconnect !== undefined &&
-			statusState.stream_reconnect !== null)
-	)
-		return true;
+	if (heldSession() !== undefined) return true;
 	const lifecycle = statusState?.stream_lifecycle;
 	return lifecycle !== undefined ? lifecycle !== "idle" : isStreamingState;
 }

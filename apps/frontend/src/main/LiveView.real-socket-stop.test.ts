@@ -197,7 +197,10 @@ import {
 	resetState,
 } from "../lib/rpc/subscriptions.svelte";
 import { beginSession, setAuthStatus } from "../lib/stores/auth-status.svelte";
-import { clearNotifications } from "../lib/stores/notifications.svelte";
+import {
+	clearNotifications,
+	getActive as getActiveNotifications,
+} from "../lib/stores/notifications.svelte";
 import { sendCompositionWrite } from "../lib/streaming/compositionWrites.svelte";
 import { dispatchStart } from "../lib/streaming/dispatch-start";
 import {
@@ -6270,6 +6273,224 @@ describe("F6 request causality and action lifetime over the real socket", () => 
 		await settle();
 
 		expect(sentCount("streaming.stop")).toBe(0);
+	});
+
+	// While no stream runs, the device can still hold the session: a connection
+	// restart is running, or a reconnect window waits for a link. The bar's Stop
+	// stays enabled then, so one pressed during the sign-in is held, not inert.
+	describe("a Stop while the device holds the session without a stream", () => {
+		type Frame = Record<string, unknown>;
+		const NOTHING_HELD: Frame = {
+			is_streaming: false,
+			stream_lifecycle: "idle",
+			connection_restarting: false,
+			stream_reconnect: null,
+		};
+		const LIVE: Frame = {
+			...NOTHING_HELD,
+			is_streaming: true,
+			stream_lifecycle: "streaming",
+		};
+		const RESTARTING: Frame = { ...NOTHING_HELD, connection_restarting: true };
+		const reconnecting = (token: string, more: Frame = {}): Frame => ({
+			...RESTARTING,
+			stream_reconnect: {
+				state: "reconnecting",
+				remaining_ms: 60_000,
+				token,
+				...more,
+			},
+		});
+		const pendingStart = (token: string): Frame =>
+			reconnecting(token, { first_start: true });
+		const expired = (token: string): Frame => ({
+			...NOTHING_HELD,
+			stream_reconnect: { state: "expired", reason: "no_link", token },
+		});
+		/** The device's first push after a sign-in names no restart and no window. */
+		const FIRST_PUSH: Frame = { is_streaming: false, stream_lifecycle: "idle" };
+		const STOPPING_ONLY = [{ label: "Stopping...", disabled: true }];
+		const STOP_ONLY = [{ label: "Stop Stream", disabled: false }];
+
+		async function push(...frames: Frame[]): Promise<void> {
+			for (const frame of frames) {
+				deliverStatus(frame);
+				await settle();
+			}
+		}
+
+		function expectStop(expected: { sent: number; notices: number }): void {
+			const notices = getActiveNotifications().filter(
+				({ name }) => name === "stop-not-sent",
+			);
+			expect({
+				sent: sentCount("streaming.stop"),
+				notices: notices.length,
+			}).toEqual(expected);
+		}
+
+		/** The page shows `seen`, its link is replaced, and Stop is pressed before the new socket is signed in. */
+		async function stopDuringSignIn(seen: Frame): Promise<HTMLElement> {
+			clearNotifications();
+			const { container } = render(LiveView);
+			render(LayoutToastHost);
+			await push(LIVE, seen);
+			dropLink();
+			await settle();
+			await restoreLink();
+			expect(controls(container)).toEqual(STOP_ONLY);
+			await fireEvent.click(getByTestId(container, "live-bar-stop"));
+			await settle();
+			expectStop({ sent: 0, notices: 0 });
+			expect(controls(container)).toEqual(STOPPING_ONLY);
+			answer("auth.login", { success: true });
+			await settle();
+			return container;
+		}
+
+		/** Answers the status read after the sign-in, and its repeat when a push overtook it. */
+		async function answerStatusRead(frame: Frame): Promise<void> {
+			expect(outstanding("status.getStatus")).toHaveLength(1);
+			while (outstanding("status.getStatus").length > 0) {
+				answer("status.getStatus", frame);
+				await settle();
+			}
+		}
+
+		it.each<[string, Frame, Frame]>([
+			["reconnect window", reconnecting("w1"), reconnecting("w1")],
+			["window, run out", expired("w1"), expired("w1")],
+			["window, run out meanwhile", reconnecting("w1"), expired("w1")],
+			[
+				"window, trying a Start of its own",
+				reconnecting("w1"),
+				{ ...reconnecting("w1"), stream_lifecycle: "starting" },
+			],
+			["pending Start", pendingStart("w1"), pendingStart("w1")],
+			["restart", RESTARTING, RESTARTING],
+			["restart, now a window", RESTARTING, reconnecting("w1")],
+			["restart, now a window run out", RESTARTING, expired("w1")],
+		])(
+			"is sent once after the sign-in when the status read shows the same %s",
+			async (_name, seen, read) => {
+				const container = await stopDuringSignIn(seen);
+				await answerStatusRead(read);
+				expectStop({ sent: 1, notices: 0 });
+				expect(controls(container)).toEqual(STOPPING_ONLY);
+			},
+		);
+
+		it.each<[string, Frame[]]>([
+			["the first push", [FIRST_PUSH]],
+			["the full push", [reconnecting("w1")]],
+			["both pushes", [FIRST_PUSH, reconnecting("w1")]],
+			[
+				"both pushes and a Start of the window's own",
+				[FIRST_PUSH, reconnecting("w1"), { stream_lifecycle: "starting" }],
+			],
+		])(
+			"is sent once when %s came before the status read's answer",
+			async (_name, frames) => {
+				const container = await stopDuringSignIn(reconnecting("w1"));
+				await push(...frames);
+				expectStop({ sent: 0, notices: 0 });
+				const beforeRead = controls(container);
+				await answerStatusRead(reconnecting("w1"));
+				expectStop({ sent: 1, notices: 0 });
+				expect(beforeRead).toEqual(STOPPING_ONLY);
+				expect(controls(container)).toEqual(STOPPING_ONLY);
+			},
+		);
+
+		it.each<[string, Frame[]]>([
+			["the status read", []],
+			[
+				"pushes",
+				[{ stream_lifecycle: "streaming" }, { is_streaming: true }, LIVE],
+			],
+		])(
+			"is sent once when the stream runs again, by %s",
+			async (_name, frames) => {
+				const container = await stopDuringSignIn(reconnecting("w1"));
+				await push(...frames);
+				await answerStatusRead(LIVE);
+				expectStop({ sent: 1, notices: 0 });
+				expect(controls(container)).toEqual(STOPPING_ONLY);
+			},
+		);
+
+		it.each<[string, Frame, Frame[], Frame]>([
+			["another window", reconnecting("w1"), [], reconnecting("w2")],
+			[
+				"another window, pushed first",
+				reconnecting("w1"),
+				[FIRST_PUSH, reconnecting("w2")],
+				reconnecting("w2"),
+			],
+			[
+				"another window behind a first push",
+				reconnecting("w1"),
+				[FIRST_PUSH],
+				reconnecting("w2"),
+			],
+			[
+				"a window after one that had run out",
+				expired("w1"),
+				[],
+				reconnecting("w2"),
+			],
+			["another pending Start", pendingStart("w1"), [], pendingStart("w2")],
+			["a pending Start after a restart", RESTARTING, [], pendingStart("w2")],
+			[
+				"a Start with no window",
+				reconnecting("w1"),
+				[],
+				{ ...NOTHING_HELD, stream_lifecycle: "starting" },
+			],
+			[
+				"a stream begun after the window was gone",
+				reconnecting("w1"),
+				[FIRST_PUSH, NOTHING_HELD],
+				LIVE,
+			],
+		])("does not reach %s, and says so", async (_name, seen, frames, read) => {
+			await stopDuringSignIn(seen);
+			await push(...frames);
+			await answerStatusRead(read);
+			expectStop({ sent: 0, notices: 1 });
+			expect(getStreamingOptimismState()).toBe("idle");
+		});
+
+		it.each<[string, Frame]>([
+			["window", reconnecting("w1")],
+			["restart", RESTARTING],
+		])(
+			"is dropped without a word when the %s ended and nothing is left to stop",
+			async (_name, seen) => {
+				await stopDuringSignIn(seen);
+				await push(FIRST_PUSH);
+				await answerStatusRead(NOTHING_HELD);
+				expectStop({ sent: 0, notices: 0 });
+				expect(getStreamingOptimismState()).toBe("idle");
+			},
+		);
+
+		it("on a signed-in page shows Stopping until the window ends, whatever the window does meanwhile", async () => {
+			const { container } = render(LiveView);
+			await push(LIVE, reconnecting("w1"));
+			await fireEvent.click(getByTestId(container, "live-bar-stop"));
+			await settle();
+			expect(sentCount("streaming.stop")).toBe(1);
+			await push(
+				{ stream_lifecycle: "starting" },
+				FIRST_PUSH,
+				reconnecting("w1"),
+			);
+			expect(controls(container)).toEqual(STOPPING_ONLY);
+			await push({ connection_restarting: false }, { stream_reconnect: null });
+			expect(getStreamingOptimismState()).toBe("idle");
+			expect(sentCount("streaming.stop")).toBe(1);
+		});
 	});
 
 	it.each([

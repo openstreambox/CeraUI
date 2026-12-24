@@ -11,6 +11,8 @@
  *
  * Limit: `streaming.stop` names no stream. If another tab stopped and restarted
  * the stream within that lifetime, the late Stop stops the restarted stream.
+ * A reconnect window does have a token: a Stop pressed during one is not sent
+ * into another, and the operator is told.
  * The device coalesces stops of one stream and answers "stopped" when idle.
  *
  * Kept apart from subscriptions.svelte.ts so the Stop caller (SystemHelper)
