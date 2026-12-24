@@ -65,6 +65,13 @@ describe("credential verification on the captured locked router", () => {
 		},
 	);
 
+	it("asks a phone's keyboard for no capital letter and no correction in the user name", () => {
+		render(ModemLockSection, { props: lockProps });
+		const field = screen.getByTestId("dongle-lock-username");
+		expect(field.getAttribute("autocapitalize")).toBe("none");
+		expect(field.getAttribute("autocorrect")).toBe("off");
+	});
+
 	it("spends exactly one verification on a successful submission", async () => {
 		// Given a backend that verifies as part of setCredentials.
 		calls.set.mockResolvedValue({ success: true, verification: "verified" });

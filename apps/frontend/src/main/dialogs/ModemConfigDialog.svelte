@@ -2158,9 +2158,12 @@ const powerReading = $derived(radioPowerReading(modem.radio_power));
 							id="modem-apn"
 							aria-describedby={apnFromProviderDatabase ? 'modem-apn-from-provider-database' : undefined}
 							aria-invalid={apnError}
+							autocapitalize="none"
+							autocorrect="off"
 							class={cn('h-10 text-sm', apnError && 'border-status-error focus-visible:ring-status-error')}
 						disabled={noSim}
 						placeholder={m["network.modem.apnPlaceholder"]()}
+							spellcheck={false}
 							bind:value={formData.apn}
 						/>
 						{#if apnError}
@@ -2182,9 +2185,12 @@ const powerReading = $derived(radioPowerReading(modem.radio_power));
 						<div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
 							<Input
 								aria-label={m["network.modem.username"]()}
+								autocapitalize="none"
+								autocorrect="off"
 								class="h-10 text-sm"
 								disabled={noSim}
 								placeholder={m["network.modem.username"]()}
+								spellcheck={false}
 								bind:value={formData.username}
 							/>
 							<Input

@@ -1,7 +1,7 @@
 {
 	"live.preview.audioChecking": "ऑडियो की जाँच हो रही है…",
 	"live.source.audioAutoCaptureUnavailable": "“स्वतः” इस इनपुट का ऑडियो नहीं खोल पाया",
-	"live.source.audioAutoCaptureUnavailableHint": "सहेजा गया मिक्स अब भी ऑडियो दे सकता है। नीचे कोई दूसरा ऑडियो स्रोत चुनें।",
+	"live.source.audioAutoCaptureUnavailableHint": "सहेजा गया मिक्स अब भी ऑडियो दे सकता है। कोई दूसरा ऑडियो स्रोत चुनें।",
 	"network.view.remotePrivacy": "दूरस्थ नेटवर्क स्थिति में निजी लेबल दिखते हैं। नेटवर्क सेटिंग डिवाइस पर प्रबंधित करें।",
 	"network.esim.reportHelp": "मॉडेम-रिपोर्ट की गई सिम स्थिति। कॉन्फ़िगर किए गए eUICC को प्रबंधित करने के लिए नीचे eSIM प्रोफ़ाइल खोलें।",
 	"network.esim.errors.device_decommissioned": "यह मॉडेम बंद कर दिया गया है. इसकी पुनर्प्राप्ति स्थिति की समीक्षा करें.",
@@ -403,6 +403,7 @@
 	"settings.srtEncryptionHelp": "सहेजे गए पासफ़्रेज़ को बदलने के लिए ही संपादित करें। एन्क्रिप्शन अगली स्ट्रीम शुरू होने पर लागू होगा।",
 	"settings.srtEncryptionInvalid": "10–79 UTF-8 बाइट का उपयोग करें, या मिटाने के लिए खाली रखें।",
 	"settings.srtEncryptionKeyLength": "SRT एन्क्रिप्शन कुंजी की लंबाई",
+	"settings.errors.srtlaServerAddressFormat": "केवल नाम या IP पता, srtla:// और पोर्ट के बिना।",
 	"settings.streamIdSecurity": "यह प्रकाशन कुंजी हो सकती है। SRT एन्क्रिप्शन चालू होने पर भी यह नेटवर्क पर खुले रूप में भेजी जाती है।",
 	"settings.streamIdStored": "स्ट्रीम आईडी सहेजी गई है। बनाए रखने के लिए अपरिवर्तित छोड़ें, बदलने के लिए लिखें या स्पष्ट रूप से मिटाएँ।",
 	"settings.streamIdShow": "लिखा मान दिखाएँ",
@@ -978,5 +979,6 @@
 	"settings.dialogs.rebootAnyway": "फिर भी रीबूट करें",
 	"settings.dialogs.sshStartAnyway": "फिर भी SSH शुरू करें",
 	"settings.validateHostNotFound": "डिवाइस को यह पता नहीं मिला। वर्तनी और डिवाइस का इंटरनेट कनेक्शन जाँचें।",
+	"settings.validateNoAnswer": "रिले सर्वर या रिसीवर ने जवाब नहीं दिया। जाँचें कि वह चल रहा है और पता सही है।",
 	"settings.validateSaveAnyway": "आप फिर भी सहेज सकते हैं।"
 }

@@ -9,7 +9,9 @@ import { m, resolveMessageKey } from '@ceraui/i18n/svelte';
 import type { DeviceCalm, UsbDevicesWire, UsbEventWire, UsbHelperHold, UsbHelperWire } from '@ceraui/rpc/schemas';
 import { ChevronDown, ChevronRight, Copy, Info, Usb } from '@lucide/svelte';
 import { onMount } from 'svelte';
+import { toast } from 'svelte-sonner';
 import { Button } from '$lib/components/ui/button';
+import { copyToClipboard } from '$lib/helpers/clipboard';
 import { rpc } from '$lib/rpc/client';
 import DevicesPortEdge, { type EdgeTone } from './DevicesPortEdge.svelte';
 import { deviceCountSentence } from './device-counts';
@@ -225,8 +227,8 @@ function eventLine(event: UsbEventWire): string {
 
 async function copyEvents() {
 	const text = events.map((event) => eventLine(event)).join('\n');
-	if (text.length === 0 || navigator.clipboard === undefined) return;
-	await navigator.clipboard.writeText(text);
+	if (await copyToClipboard(text)) toast.success(m['live.phone.copied']());
+	else toast.error(m['network.clipboard.copyFailed']());
 }
 
 function summaryLine(): string {

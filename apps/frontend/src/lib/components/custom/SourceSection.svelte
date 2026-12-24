@@ -140,15 +140,6 @@ interface Props {
 	audioSourceList?: AudioSource[] | undefined;
 	selectedAudioSource?: string | undefined;
 	onSelectAudioSource?: (id: string) => void;
-	/**
-	 * A source switch that ALSO retires or restores the device audio pick writes
-	 * `asrc` in the same `setConfig` — so it is a second writer of a field
-	 * `selectedAudioSource` is derived from, and the owner must be told or its
-	 * value goes stale. Board-measured: the picker went on showing a mic the
-	 * device had already replaced with `Auto`, which is the "picker lies about
-	 * what is metered" defect one layer up.
-	 */
-	onAudioSelectionApplied?: (asrc: string) => void;
 	/** T5 auto-resolution fields off the `status` broadcast (resolved/pending/embedded). */
 	audioStatus?: ResolvedAudioStatus | undefined;
 	/**
@@ -173,7 +164,6 @@ let {
 	audioSourceList,
 	selectedAudioSource,
 	onSelectAudioSource,
-	onAudioSelectionApplied,
 	audioStatus,
 	onOpenAudioDialog,
 }: Props = $props();
@@ -608,9 +598,6 @@ async function handleSelectSource(source: StreamSource): Promise<void> {
 		// the prior config value and surface the same calm error the catch path does.
 		if (result.success && result.applied?.source !== undefined) {
 			markFieldApplied(SOURCE_FIELD, result.applied.source);
-			// Tell the selection's owner what this write did to `asrc`, or its
-			// shadow of the field outlives the value the device actually stored.
-			if (audioPlan.asrc !== undefined) onAudioSelectionApplied?.(audioPlan.asrc);
 		} else {
 			markFieldFailed(SOURCE_FIELD, config?.source);
 			toast.error(m["notifications.saveFailed"]());

@@ -58,6 +58,7 @@ import {
 	choiceToDestination,
 	deriveDestinationChoice,
 	deriveLatencyRange,
+	findActiveSlot,
 	isManagedChoice,
 	type ReceiverDestinationChoice,
 } from '$lib/streaming/receiver-experience';
@@ -139,13 +140,18 @@ const selectedProvider = $derived(isManagedChoice(destinationChoice) ? destinati
 
 const managedAccounts = $derived(getManagedIngestAccounts());
 const hasManagedSlots = $derived(managedAccounts.length > 0);
-const slotSelection = $derived(
-	autoSelectIngestSlot(managedAccounts, getSelectedIngestEndpoint()),
-);
+const savedSlotId = $derived(getSelectedIngestEndpoint());
+const slotSelection = $derived(autoSelectIngestSlot(managedAccounts, savedSlotId));
 const autoSlotId = $derived(
 	slotSelection.kind === 'managed' ? slotSelection.account.endpointId : undefined,
 );
-const activeSlotId = $derived(draft.selected_slot ?? autoSlotId);
+// The saved slot comes before the platform's default: every save sends the
+// active slot, also one that only changes the delay.
+const activeSlotId = $derived(
+	draft.selected_slot ??
+		findActiveSlot(managedAccounts, savedSlotId)?.endpointId ??
+		autoSlotId,
+);
 const activeSlot = $derived(
 	managedAccounts.find((account) => account.endpointId === activeSlotId),
 );
@@ -156,7 +162,6 @@ const portStr = $derived(draft.srtla_port ?? (config?.srtla_port?.toString() ?? 
 const streamIdConfigured = $derived(Boolean(config?.srt_streamid_configured));
 const relayStreamIdConfigured = $derived(Boolean(config?.relay_streamid_override_configured));
 const streamId = $derived(draft.srt_streamid ?? '');
-const passphrase = $derived(draft.passphrase ?? '');
 const relayServer = $derived(draft.relay_server ?? config?.relay_server ?? '');
 const relayAccount = $derived(draft.relay_account ?? config?.relay_account ?? '');
 const relayStreamId = $derived(draft.relay_streamid ?? '');
@@ -173,9 +178,14 @@ const filteredAccountEntries = $derived(
 	filterProviderEntries(allAccountEntries, selectedProvider),
 );
 // A persisted account tagged to a different provider is dropped (re-pick).
-const effectiveRelayAccount = $derived(
-	filteredAccountEntries.some(([id]) => id === relayAccount) ? relayAccount : '',
-);
+// Without a saved relay the first usable account comes with the server, the
+// same one the device takes by itself: a server saved without an account has no
+// Stream ID to send, or sends the one of the own receiver saved before.
+const effectiveRelayAccount = $derived.by(() => {
+	if (filteredAccountEntries.some(([id]) => id === relayAccount)) return relayAccount;
+	if (config?.relay_server) return '';
+	return filteredAccountEntries.find(([, account]) => !account.disabled)?.[0] ?? '';
+});
 
 const relayServerInfo = $derived(relays?.servers?.[relayServer]);
 const relayServerName = $derived(relayServerInfo?.name);
@@ -220,9 +230,11 @@ const endpointErrors = $derived(serverEndpointErrors({
 	destination,
 	portStr,
 	port: portNum,
+	addr,
 	draftAddr: draft.srtla_addr,
 	portRangeMessage: m["validation.portRange"](),
 	addressRequiredMessage: m["settings.errors.srtlaServerAddressRequired"](),
+	addressFormatMessage: m["settings.errors.srtlaServerAddressFormat"](),
 }));
 const portError = $derived(endpointErrors.port);
 const addrError = $derived(endpointErrors.address);
@@ -231,11 +243,12 @@ const canValidate = $derived(
 	!isStreaming &&
 		addr.trim() !== '' &&
 		portStr.trim() !== '' &&
+		addrError === undefined &&
 		portError === undefined &&
 		validation.state !== 'validating',
 );
 
-const canSave = $derived(canSaveServer({
+const canSave = $derived(addrError === undefined && canSaveServer({
 	destination, isStreaming, addr, portStr, hasPortError: portError !== undefined,
 	selectedManagedActive, hasManagedSlots,
 	hasActiveSlot: activeSlot !== undefined, relayServer,
@@ -253,7 +266,7 @@ function openCloudRemote(provider: ReceiverDestinationChoice) {
 async function handleValidate() {
 	const running: Validation = { state: 'validating' };
 	validation = running;
-	const input = buildRelayValidationInput(addr, portNum, streamId, passphrase, PROTOCOL);
+	const input = buildRelayValidationInput(addr, portNum, streamId, PROTOCOL);
 	const result = await validateServerEndpoint(hostAdapter, input);
 	// An edit or a reopened dialog has replaced `running`: this answer is about other values.
 	if (validation === running) validation = result;
@@ -263,7 +276,10 @@ async function handleSave() {
 	const input = buildServerDialogInput({
 		managedSlot: destination === 'managed' && selectedManagedActive && hasManagedSlots
 			? activeSlot : undefined,
-		latency: clampedLatency, protocol: PROTOCOL, addr, portStr, streamId: draft.srt_streamid,
+		latency: clampedLatency, protocol: PROTOCOL, addr, portStr,
+		// The device refuses to start towards an own receiver whose Stream ID was
+		// never stated: "none" has to be saved as an empty one.
+		streamId: draft.srt_streamid ?? (config?.srt_streamid_configured === false ? '' : undefined),
 		relayStreamId: draft.relay_streamid, relayServer, relayAccount: effectiveRelayAccount, destination,
 	});
 	if (SRT_OUTPUT_ENCRYPTION_AVAILABLE && srtEncryption) Object.assign(input, srtEncryption);
@@ -306,7 +322,7 @@ $effect(() => { if (!open) srtEncryption = undefined; });
 		{filteredAccountEntries} {filteredServerEntries} {effectiveRelayAccount} {relayAccountName}
 		{relayServer} {relayServerEndpoint} {relayServerName} {relayServerRtt} {relayStreamId}
 		{streamIdConfigured} {relayStreamIdConfigured}
-		{addr} {addrError} {canValidate} {passphrase} port={PORT} {portError} {portStr} {streamId}
+		{addr} {addrError} {canValidate} port={PORT} {portError} {portStr} {streamId}
 		{validation} {appliedLatencyMs} {effectiveLatencyMs} {clampedLatency} {latencyRange}
 		onDestination={(value) => (draft.destination_choice = value)}
 		onSlot={(value) => (draft.selected_slot = value)}
@@ -315,7 +331,6 @@ $effect(() => { if (!open) srtEncryption = undefined; });
 		onServer={(value) => (draft.relay_server = value)}
 		onAddKey={() => openCloudRemote(destinationChoice)}
 		onAddr={(value) => { draft.srtla_addr = value; resetValidation(); }}
-		onPassphrase={(value) => { draft.passphrase = value; resetValidation(); }}
 		onPort={(value) => { draft.srtla_port = value; resetValidation(); }}
 		onStreamId={(value) => { draft.srt_streamid = value; resetValidation(); }}
 		onValidate={handleValidate}

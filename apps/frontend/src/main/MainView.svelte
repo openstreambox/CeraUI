@@ -7,6 +7,7 @@ import ModeToggle from '$lib/components/custom/mode-toggle.svelte';
 import { PullToRefresh } from '$lib/components/custom/pwa';
 import Logo from '$lib/components/icons/Logo.svelte';
 import { liveNavElement, siteName } from '$lib/config';
+import { deviceAnswers } from '$lib/helpers/device-answers';
 import { DESKTOP_CHROME_QUERY, publishHeight, WIDE_DESKTOP_QUERY } from '$lib/layout';
 import { getCurrentNavigation, navigateTo } from '$lib/stores/navigation.svelte';
 
@@ -17,8 +18,10 @@ import NavigationRenderer from './navigation/NavigationRenderer.svelte';
 import NotificationsPanel from './notifications/NotificationsPanel.svelte';
 import PersistentNotices from './notifications/PersistentNotices.svelte';
 
+// Only the device can serve the page again. Without it the browser would put its
+// own error page in place of this one, which reconnects by itself.
 async function handleRefresh() {
-	window.location.reload();
+	if (await deviceAnswers()) window.location.reload();
 }
 
 const goHome = () => navigateTo({ live: liveNavElement });

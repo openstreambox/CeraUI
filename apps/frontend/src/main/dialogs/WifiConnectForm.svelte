@@ -54,11 +54,14 @@ const tooShort = $derived(password.length > 0 && password.length < passwordMin);
 		<Input
 			id="wifi-new-password"
 			aria-invalid={tooShort}
+			autocapitalize="none"
+			autocorrect="off"
 			class="h-11 pe-11 font-mono"
 			onkeydown={(e: KeyboardEvent) => {
 				if (e.key === 'Enter') onSubmit();
 			}}
 			placeholder={m["wifiSelector.hotspot.placeholderPassword"]()}
+			spellcheck={false}
 			type={showPassword ? 'text' : 'password'}
 			bind:value={password}
 		/>

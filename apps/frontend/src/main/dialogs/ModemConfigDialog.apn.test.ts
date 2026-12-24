@@ -173,6 +173,21 @@ describe("Automatic APN is offered only where the device can honour it", () => {
 	});
 });
 
+describe("a phone's keyboard leaves the typed APN and user name alone", () => {
+	it("asks for no capital letter and no correction", async () => {
+		mount(modemWithConfig({}));
+
+		await waitFor(() => expect(autoApnSwitch()).toBeTruthy());
+		for (const field of [
+			document.querySelector("#modem-apn"),
+			screen.getByRole("textbox", { name: "Username" }),
+		]) {
+			expect(field?.getAttribute("autocapitalize")).toBe("none");
+			expect(field?.getAttribute("autocorrect")).toBe("off");
+		}
+	});
+});
+
 describe("a refused save is REPORTED, never reported as saved", () => {
 	it("renders the typed refusal and keeps the dialog open", async () => {
 		configure.mockResolvedValue({ success: false, error: "write_failed" });

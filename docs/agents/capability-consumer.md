@@ -107,7 +107,7 @@ components and modules shipped:
   radiogroup (managed vs custom); provider-aware label from `config.remote_provider`.
 - `apps/frontend/src/main/dialogs/server/CustomEndpointForm.svelte` — custom/manual
   endpoint fields driven by `receiverKindManifest(kind)` (addr, port, optional stream
-  ID, optional secret for SRTLA/SRT custom).
+  ID).
 - `apps/frontend/src/main/dialogs/server/TransportBadge.svelte` — transport summary
   chip + Advanced disclosure for protocol selection; reads `getCapabilities()` itself.
 - `apps/frontend/src/main/live/ServerReadiness.svelte` — SRTLA bonded/single-link
@@ -201,7 +201,7 @@ second decision after destination. Key concepts:
   styling, CI-enforced via `check:tech-debt`) and is never hidden.
 - `apps/frontend/src/main/dialogs/server/CustomEndpointForm.svelte` — field set for
   custom/manual endpoints; fields driven by `receiverKindManifest(kind)` (addr, port,
-  optional stream ID, optional secret for SRTLA/SRT custom).
+  optional stream ID).
 - `apps/frontend/src/main/dialogs/server/TransportBadge.svelte` — read-only summary
   chip showing the active receiver kind via `kindBadgeLabelKey` (from
   `lib/streaming/receiver-experience.ts`) and a bonding readiness line for SRTLA.

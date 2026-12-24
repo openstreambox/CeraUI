@@ -18,6 +18,8 @@
  * (`LazyDialog.svelte` for the `bind:open`-only dialogs; a one-line `$effect`
  * where a second binding rules the wrapper out).
  */
+import { deviceAnswers } from "$lib/helpers/device-answers";
+import { reloadApp } from "$main/settings/reload-app";
 
 // A dialog's props differ per dialog, and each is mounted with its own `bind:`
 // set, so the registry is deliberately prop-agnostic — the call site's markup
@@ -47,7 +49,7 @@ export interface LazyDialogRegistration {
 	readonly failed: boolean;
 	/** Idempotent — the first open starts the fetch, later opens are free. */
 	request(): void;
-	/** Clears the failure and re-attempts the fetch. */
+	/** Clears the failure and re-attempts the fetch; reloads the page if that fails too while the device answers. */
 	retry(): void;
 }
 
@@ -67,7 +69,7 @@ export function lazyDialog(
 		}
 	};
 
-	const request = () => {
+	const request = (again: boolean) => {
 		if (started || component !== undefined) return;
 		started = true;
 		failed = false;
@@ -81,7 +83,13 @@ export function lazyDialog(
 				component = module.default;
 				pending = false;
 			},
-			(error: unknown) => {
+			async (error: unknown) => {
+				// After an update the file is gone for good: only a new page knows the
+				// current names. Without an answer a reload would lose the page.
+				if (again && (await deviceAnswers())) {
+					reloadApp();
+					return;
+				}
 				settle();
 				// A dead button is the one outcome worse than a slow one: surface
 				// the failure so the operator can retry rather than re-click into
@@ -104,11 +112,11 @@ export function lazyDialog(
 		get failed() {
 			return failed;
 		},
-		request,
+		request: () => request(false),
 		retry() {
 			failed = false;
 			pending = false;
-			request();
+			request(true);
 		},
 	};
 }

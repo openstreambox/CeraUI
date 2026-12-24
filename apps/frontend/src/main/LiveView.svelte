@@ -853,23 +853,11 @@ $effect(() => {
 	if (encoderOpen) EncoderDialog.request();
 });
 
-// Audio dialog: working override layered over the saved config until the next
-// stream (re)start folds it into the full config sent to rpc.streaming.start.
-type WorkingAudioConfig = Omit<AudioConfigValues, 'delay'> & { delay?: number };
-let audioOverride = $state<WorkingAudioConfig | null>(null);
-let pendingAudioPick:
-	| { readonly draft: WorkingAudioConfig; readonly result: Promise<WorkingAudioConfig | null> }
-	| undefined;
-
-$effect(() => {
-	if (!isStreaming) return;
-	const draft = untrack(() => audioOverride);
-	// Later Starts must use the saved delay, not the idle draft this stream used.
-	if (draft?.delay !== undefined) {
-		const { delay: _delay, ...otherAudio } = draft;
-		audioOverride = otherAudio;
-	}
-});
+// The audio values this page is saving: shown, and carried by a Start, only
+// until the device has answered that save. After it the config speaks, whichever
+// page saved last.
+let audioOverride = $state.raw<AudioConfigValues | null>(null);
+let pendingAudioPick: Promise<boolean> | undefined;
 let audioPickRefusalCount = 0;
 let startWaitingForAudioPick = $state(false);
 
@@ -1052,32 +1040,33 @@ const resolvedAudioSource = $derived(
 	resolveAudioSelection(effectiveAudioSource, audioEntries)?.id ?? effectiveAudioSource,
 );
 
-function handleAudioSave(values: AudioConfigValues) {
+/** Puts `values` in front of the config; the returned call ends that. */
+function overrideAudio(values: AudioConfigValues): () => void {
 	audioOverride = values;
+	return () => {
+		if (audioOverride === values) audioOverride = null;
+	};
 }
 
-// Inline pre-start audio-source pick from the Source section. Folds into the
-// working audio override (keeping codec/delay) for immediate feedback. Start
-// uses it only after the picker save settles. This control is idle-only.
+// Inline pre-start audio-source pick from the Source section, shown at once.
+// Start waits for its save. This control is idle-only.
 function handleSelectAudioSource(selection: string) {
 	// The picker value may be a stable_id (Todo 22); map it back to the wire asrc
 	// id before persisting — the engine ALSA path is keyed on the asrc id, and the
 	// field-lock/echo must key on the same wire value the `config` broadcast echoes.
 	const asrc = audioSelectionWireId(selection, audioEntries);
-	const previous = audioOverride;
-	const earlier = pendingAudioPick;
-	const picked = handleAudioSelectionApplied(asrc);
-	const result = saveAudioPick(asrc).then(async (accepted) => {
-		// A refusal counts when reported, not when its rollback reaches the front.
-		if (!accepted) audioPickRefusalCount += 1;
-		// An earlier refused draft must not become this pick's rollback value.
-		const prior = await (earlier?.result ?? previous);
-		const rollback = earlier?.draft === previous ? prior : previous;
-		if (!accepted && audioOverride === picked) audioOverride = rollback;
-		if (pendingAudioPick?.draft === picked) pendingAudioPick = undefined;
-		return accepted ? picked : rollback;
+	const settled = overrideAudio({
+		asrc,
+		acodec: effectiveAudioCodec ?? 'aac',
+		delay: effectiveAudioDelay,
 	});
-	pendingAudioPick = { draft: picked, result };
+	const pick = saveAudioPick(asrc).then((accepted) => {
+		if (!accepted) audioPickRefusalCount += 1;
+		settled();
+		if (pendingAudioPick === pick) pendingAudioPick = undefined;
+		return accepted;
+	});
+	pendingAudioPick = pick;
 }
 
 async function saveAudioPick(asrc: string): Promise<boolean> {
@@ -1104,18 +1093,6 @@ async function saveAudioPick(asrc: string): Promise<boolean> {
 	}
 	toast.error(m['notifications.saveFailed']());
 	return false;
-}
-
-// A source switch can retire (or restore) the device audio pick in its own
-// `setConfig`. `effectiveAudioSource` prefers this override, so without this the
-// picker would keep rendering a pick the device has already replaced.
-function handleAudioSelectionApplied(asrc: string) {
-	audioOverride = {
-		asrc,
-		acodec: effectiveAudioCodec ?? 'aac',
-		delay: effectiveAudioDelay,
-	};
-	return audioOverride;
 }
 
 // Pick the operator-relevant sensors out of the flat string map.
@@ -1353,7 +1330,7 @@ const summaryAudio = $derived.by(() => {
 
 type StartIntent = {
 	readonly configGeneration: number;
-	readonly audio: WorkingAudioConfig | null;
+	readonly audio: AudioConfigValues | null;
 	readonly implicitSource: string | undefined;
 	readonly destination: string;
 };
@@ -1387,7 +1364,7 @@ async function handleStart() {
 		// Wait locally: there is no device Start attempt to reconcile yet.
 		startWaitingForAudioPick = true;
 		do {
-			if ((await pick.result) !== pick.draft) break;
+			if (!(await pick)) break;
 			pick = pendingAudioPick;
 		} while (pick && audioPickRefusalCount === refusalsAtStart);
 		startWaitingForAudioPick = false;
@@ -1659,7 +1636,6 @@ const configRows = $derived<ConfigRow[]>([
 			audioStatus={getStatus()}
 			selectedAudioSource={resolvedAudioSource}
 			onSelectAudioSource={handleSelectAudioSource}
-			onAudioSelectionApplied={handleAudioSelectionApplied}
 			onOpenAudioDialog={() => (audioDialogOpen = true)}
 			onOpenAudioSource={handleOpenAudioSource}
 			selectedPipeline={config?.pipeline}
@@ -1695,7 +1671,7 @@ const configRows = $derived<ConfigRow[]>([
 	effectivePipeline={isStreaming ? liveAudioPipeline : effectivePipeline}
 	liveReady={liveAudioSettingsReady}
 	onOpenEncoder={() => (encoderOpen = true)}
-	onSave={handleAudioSave}
+	onSave={overrideAudio}
 	returnFocus={() => liveRoot?.querySelector('h1') ?? null}
 />
 

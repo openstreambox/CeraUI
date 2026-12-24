@@ -52,6 +52,7 @@ import {
 import { Button } from '$lib/components/ui/button';
 import { getPreviewSocketUrl } from '$lib/env';
 import { rpc } from '$lib/rpc';
+import { getSessionReady } from '$lib/rpc/session-epoch.svelte';
 import { getCapabilities, getConfig } from '$lib/rpc/subscriptions.svelte';
 import { cn } from '$lib/utils';
 
@@ -967,6 +968,15 @@ $effect(() => {
 // Auto-resume: once the operator looks again, redial without a manual click.
 $effect(() => {
 	if (paused && viewerActive) resume();
+});
+
+// A token needs the page's own connection. That is still down when this socket's
+// retry runs or a locked phone wakes up, so dial once more when it is back.
+$effect(() => {
+	if (!getSessionReady()) return;
+	untrack(() => {
+		if (closeReason === 'mintFailed') closeReason = null;
+	});
 });
 
 // The preview is "actively dialing/showing" in these states; an applied-source

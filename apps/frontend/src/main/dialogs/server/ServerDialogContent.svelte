@@ -42,7 +42,6 @@ interface Props {
 	addr: string;
 	addrError?: string;
 	canValidate: boolean;
-	passphrase: string;
 	port: { readonly min: number; readonly max: number };
 	portError?: string;
 	portStr: string;
@@ -55,13 +54,12 @@ interface Props {
 	onDestination: (value: ReceiverDestinationChoice) => void;
 	onSlot: (value: string) => void;
 	onAccount: (value: string) => void;
-	onRelayStreamId: (value: string) => void;
+	onRelayStreamId: (value: string | undefined) => void;
 	onServer: (value: string) => void;
 	onAddKey: () => void;
 	onAddr: (value: string) => void;
-	onPassphrase: (value: string) => void;
 	onPort: (value: string) => void;
-	onStreamId: (value: string) => void;
+	onStreamId: (value: string | undefined) => void;
 	onValidate: () => void;
 	onLatency: (value: number) => void;
 }
@@ -98,9 +96,9 @@ let props: Props = $props();
 	{:else}
 		<CustomEndpointForm streamIdConfigured={props.streamIdConfigured}
 			addr={props.addr} addrError={props.addrError} canValidate={props.canValidate}
-			isStreaming={props.isStreaming} onAddr={props.onAddr} onPassphrase={props.onPassphrase}
+			isStreaming={props.isStreaming} onAddr={props.onAddr}
 			onPort={props.onPort} onStreamId={props.onStreamId} onValidate={props.onValidate}
-			passphrase={props.passphrase} port={props.port} portError={props.portError}
+			port={props.port} portError={props.portError}
 			portStr={props.portStr} streamId={props.streamId} validation={props.validation}
 		/>
 	{/if}

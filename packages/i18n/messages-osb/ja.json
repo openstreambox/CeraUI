@@ -1,7 +1,7 @@
 {
 	"live.preview.audioChecking": "オーディオを確認しています…",
 	"live.source.audioAutoCaptureUnavailable": "「自動」ではこの入力のオーディオを開けませんでした",
-	"live.source.audioAutoCaptureUnavailableHint": "保存済みのミックスからは引き続きオーディオを出せます。下から別のオーディオソースを選んでください。",
+	"live.source.audioAutoCaptureUnavailableHint": "保存済みのミックスからは引き続きオーディオを出せます。別のオーディオソースを選んでください。",
 	"network.view.remotePrivacy": "リモートのネットワーク状態には匿名の名前を使用します。ネットワーク設定は端末で管理してください。",
 	"network.esim.reportHelp": "モデムから報告された SIM ステータス。構成された eUICC を管理するには、以下の eSIM プロファイルを開いてください。",
 	"network.esim.errors.device_decommissioned": "このモデムは廃止されました。回復状態を確認します。",
@@ -403,6 +403,7 @@
 	"settings.srtEncryptionHelp": "保存済みのパスフレーズを置き換える場合のみ変更します。暗号化は次回の配信開始時に適用されます。",
 	"settings.srtEncryptionInvalid": "10～79 UTF-8バイトで入力。空にすると削除します。",
 	"settings.srtEncryptionKeyLength": "SRT暗号鍵の長さ",
+	"settings.errors.srtlaServerAddressFormat": "名前またはIPアドレスだけを入力してください。srtla:// とポートは不要です。",
 	"settings.streamIdSecurity": "配信キーとして使われる場合があります。SRT暗号化が有効でも平文で送信されます。",
 	"settings.streamIdStored": "ストリームIDが保存されています。変更しなければ保持され、入力すると置換されます。削除ボタンで明示的に消去できます。",
 	"settings.streamIdShow": "入力値を表示",
@@ -978,5 +979,6 @@
 	"settings.dialogs.rebootAnyway": "それでも再起動",
 	"settings.dialogs.sshStartAnyway": "それでも SSH を起動",
 	"settings.validateHostNotFound": "デバイスがこのアドレスを見つけられません。入力内容とデバイスのインターネット接続を確認してください。",
+	"settings.validateNoAnswer": "リレーサーバーまたは受信側が応答しませんでした。稼働状況とアドレスを確認してください。",
 	"settings.validateSaveAnyway": "それでも保存できます。"
 }

@@ -30,7 +30,7 @@ interface Props {
  relayStreamIdConfigured?: boolean;
 	onServer: (value: string) => void;
 	onAccount: (value: string) => void;
-	onRelayStreamId: (value: string) => void;
+	onRelayStreamId: (value: string | undefined) => void;
 }
 
 let {

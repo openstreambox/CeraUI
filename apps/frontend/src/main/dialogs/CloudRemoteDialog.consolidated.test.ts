@@ -14,6 +14,7 @@
  *   • saves through `saveRemoteConfig` unchanged.
  */
 import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
+import { toast } from "svelte-sonner";
 import {
 	afterEach,
 	beforeAll,
@@ -177,6 +178,8 @@ beforeEach(() => {
 	};
 	saveRemoteConfigMock.mockClear();
 	pairingResetSpy.mockClear();
+	vi.mocked(toast.success).mockClear();
+	vi.mocked(toast.error).mockClear();
 });
 
 afterEach(() => {
@@ -335,5 +338,22 @@ describe("CloudRemoteDialog — save routing (T9)", () => {
 				provider: "ceralive",
 			}),
 		);
+	});
+
+	it("says that saving failed, not that a copy did, and stays open", async () => {
+		saveRemoteConfigMock.mockRejectedValueOnce(new Error("refused"));
+		state.config = { remote_provider: "ceralive", remote_key: "live-token" };
+		render(CloudRemoteDialog, { props: { open: true } });
+
+		const save = screen.getByRole("button", {
+			name: "Save",
+		}) as HTMLButtonElement;
+		await waitFor(() => expect(save.disabled).toBe(false));
+		await fireEvent.click(save);
+
+		await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1));
+		expect(toast.error).toHaveBeenCalledWith("Failed to save");
+		expect(toast.success).not.toHaveBeenCalled();
+		expect(screen.getByRole("dialog")).toBeTruthy();
 	});
 });

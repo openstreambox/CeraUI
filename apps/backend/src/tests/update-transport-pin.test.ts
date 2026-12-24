@@ -136,6 +136,85 @@ describe("fresh update-step selection", () => {
 			expect(refreshes).toBe(at === "before" ? 0 : 1);
 		},
 	);
+
+	test("a link on hold is used again when it is the only one", async () => {
+		// Given the only link, whose transfer was cut a moment ago.
+		const { controller } = harness();
+		await controller.sweep();
+		const only = rankTransports(samples.slice(0, 1));
+		await expect(
+			controller.run("os", only, async () => {
+				throw new UpdateTransferError("blocked");
+			}),
+		).rejects.toBeInstanceOf(UpdateTransferError);
+		expect(controller.unhealthyUntil("eth0", 4)).toBe(901000);
+		// When the next transfer starts within its 15 minutes, then it is tried.
+		const used = await controller.run(
+			"os",
+			only,
+			async ({ candidate }) => candidate.ifname,
+		);
+		expect(used).toBe("eth0");
+	});
+
+	test("a link on hold waits for every other one, and is the last word", async () => {
+		// Given the best ranked link is on hold.
+		const { controller } = harness();
+		await controller.sweep();
+		await controller
+			.run("os", rankTransports(samples.slice(0, 1)), async () => {
+				throw new UpdateTransferError("blocked");
+			})
+			.catch(() => undefined);
+		// When every link of the next transfer fails.
+		const attempts: [string, boolean][] = [];
+		const outcome = await controller
+			.run(
+				"os",
+				rankTransports(samples.slice(0, 2)),
+				async ({ candidate }, _flags, { last }) => {
+					attempts.push([candidate.ifname, last]);
+					throw new UpdateTransferError("blocked");
+				},
+			)
+			.catch((error: unknown) => error);
+		// Then each was tried once, the held one after the other.
+		expect(attempts).toEqual([
+			["eth1", false],
+			["eth0", true],
+		]);
+		expect(outcome).toMatchObject({ attemptedPairs: ["eth1/4", "eth0/4"] });
+	});
+
+	test("a metered link on hold still needs its approval", async () => {
+		// Given a modem approved for one transfer, which was cut.
+		const { controller } = harness();
+		await controller.sweep();
+		const modem = rankTransports([
+			{
+				...samples[0],
+				candidate: { ifname: "eth0", kind: "modem", metered: true },
+			} as TransportSample,
+		]);
+		await expect(
+			controller.run(
+				"os",
+				modem,
+				async () => {
+					throw new UpdateTransferError("blocked");
+				},
+				{ approveMetered: () => true },
+			),
+		).rejects.toBeInstanceOf(UpdateTransferError);
+		// When the next transfer has no approval, then the modem is not used.
+		let steps = 0;
+		await expect(
+			controller.run("os", modem, async () => steps++, {
+				approveMetered: () => false,
+			}),
+		).rejects.toMatchObject({ reason: "no-transport" });
+		expect(steps).toBe(0);
+	});
 });
 const samples: TransportSample[] = ["eth0", "eth1", "eth2", "eth3"].map(
 	(ifname) => ({

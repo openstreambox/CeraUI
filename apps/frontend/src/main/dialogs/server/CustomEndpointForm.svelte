@@ -2,7 +2,7 @@
   CustomEndpointForm.svelte — the custom-receiver (SRTLA) endpoint surface.
 
   SRTLA is the only egress transport, so the custom receiver is always an SRTLA
-  endpoint: address + port + optional stream id + optional secret, plus the
+  endpoint: address + port + optional stream id, plus the
   relay.validate action and its multi-stage result. The RIST even-port / label
   switching is gone (RIST is a future transport, never selectable here).
   Presentational: the container owns the validate + save handlers.
@@ -26,7 +26,6 @@ interface Props {
 	portStr: string;
 	streamId: string;
  streamIdConfigured?: boolean;
-	passphrase: string;
 	addrError?: string;
 	portError?: string;
 	port: { min: number; max: number };
@@ -34,8 +33,7 @@ interface Props {
 	canValidate: boolean;
 	onAddr: (value: string) => void;
 	onPort: (value: string) => void;
-	onStreamId: (value: string) => void;
-	onPassphrase: (value: string) => void;
+	onStreamId: (value: string | undefined) => void;
 	onValidate: () => void;
 }
 
@@ -45,7 +43,6 @@ let {
 	portStr,
 	streamId,
  streamIdConfigured = false,
-	passphrase,
 	addrError,
 	portError,
 	port,
@@ -54,7 +51,6 @@ let {
 	onAddr,
 	onPort,
 	onStreamId,
-	onPassphrase,
 	onValidate,
 }: Props = $props();
 
@@ -64,7 +60,7 @@ const failureCause = $derived(
 	validation.stage === 'dns'
 		? m["settings.validateHostNotFound"]()
 		: validation.stage === 'probe'
-			? m["live.startFailure.class.receiver_unreachable"]()
+			? m["settings.validateNoAnswer"]()
 			: undefined,
 );
 
@@ -80,10 +76,13 @@ function stageLabel(stage: RelayValidateStage): string {
 	<Input
 		id="srtla-addr"
 		aria-invalid={addrError ? 'true' : undefined}
+		autocapitalize="none"
+		autocorrect="off"
 		class="font-mono"
 		disabled={isStreaming}
 		oninput={(e) => onAddr(e.currentTarget.value)}
 		placeholder={m["settings.placeholders.srtlaServerAddress"]()}
+		spellcheck={false}
 		value={addr}
 	/>
 	{#if addrError}
@@ -114,22 +113,6 @@ function stageLabel(stage: RelayValidateStage): string {
 </div>
 
 <StreamIdField id="srt-streamid" value={streamId} configured={streamIdConfigured} disabled={isStreaming} onChange={onStreamId} />
-
-<div class="space-y-2">
-	<Label class="text-sm font-medium" for="srtla-passphrase">
-		{m["settings.relaySecret"]()}
-		<span class="text-muted-foreground ms-1 text-xs">({m["settings.optional"]()})</span>
-	</Label>
-	<Input
-		id="srtla-passphrase"
-		class="font-mono"
-		disabled={isStreaming}
-		oninput={(e) => onPassphrase(e.currentTarget.value)}
-		placeholder={m["settings.relaySecretPlaceholder"]()}
-		type="password"
-		value={passphrase}
-	/>
-</div>
 
 <div class="space-y-3">
 	<Button

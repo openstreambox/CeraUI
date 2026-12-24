@@ -121,7 +121,6 @@ function props(): ComponentProps<typeof IdleCockpit> {
 		audioSourceList: [],
 		selectedAudioSource: undefined,
 		onSelectAudioSource: noop,
-		onAudioSelectionApplied: noop,
 		audioStatus: undefined,
 		onOpenAudioDialog: noop,
 		onOpenAudioSource: noop,

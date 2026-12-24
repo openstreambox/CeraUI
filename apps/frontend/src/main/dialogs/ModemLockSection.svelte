@@ -265,7 +265,9 @@ async function forget(): Promise<void> {
 							{m['network.routerCellular.lock.usernameLabel']()}
 						</Label>
 						<Input
+							autocapitalize="none"
 							autocomplete="off"
+							autocorrect="off"
 							bind:value={username}
 							class="h-9 text-sm"
 							data-testid="dongle-lock-username"
