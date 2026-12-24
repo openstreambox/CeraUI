@@ -26,7 +26,7 @@ interface Props {
 	accountEntries: [string, RelayAccount][];
 	relayAccount: string;
 	relayAccountName?: string;
-	relayStreamId: string;
+	relayStreamId: string | undefined;
  relayStreamIdConfigured?: boolean;
 	onServer: (value: string) => void;
 	onAccount: (value: string) => void;

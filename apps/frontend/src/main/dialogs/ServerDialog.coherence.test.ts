@@ -14,6 +14,10 @@
  *     `srt_latency` and returns a different `applied.srt_latency`, the dialog
  *     stays OPEN and LatencySection renders the applied-value notice
  *     (`latency-clamped`) — the same treatment as EncoderDialog's `bitrateClamped`.
+ *
+ *  3. The receiver check speaks about the endpoint it asked. When another page
+ *     saves a different one while this dialog is open, what the check said about
+ *     the old one goes, and an answer still on its way is not shown.
  */
 import type { ConfigMessage, RelayMessage } from "@ceraui/rpc/schemas";
 import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
@@ -179,5 +183,56 @@ describe("ServerDialog — latency floor-clamp applied-value notice (C7)", () =>
 			expect(screen.queryByTestId("latency-section")).toBeNull(),
 		);
 		expect(screen.queryByTestId("latency-clamped")).toBeNull();
+	});
+});
+
+describe("ServerDialog — a check speaks about the endpoint it asked", () => {
+	const ownReceiver = (srtla_port: number) =>
+		({ srtla_addr: "one.example", srtla_port }) as unknown as ConfigMessage;
+	const checkButton = () =>
+		document.getElementById("relay-validate") as HTMLButtonElement;
+	const probe = () =>
+		document.querySelector('[data-stage="probe"]')?.getAttribute("data-status");
+
+	/** Another page saves a different port for the same receiver. */
+	function otherPageSavesPort(port: number) {
+		reactiveConfig.value = ownReceiver(port);
+		flushSync();
+		expect(document.querySelector<HTMLInputElement>("#srtla-port")?.value).toBe(
+			String(port),
+		);
+	}
+
+	beforeEach(() => {
+		reactiveConfig.value = ownReceiver(5000);
+	});
+
+	it("drops an answer that arrives after another page saved a different port", async () => {
+		let answer!: (result: unknown) => void;
+		relayValidate.mockImplementationOnce(
+			() => new Promise((resolve) => (answer = resolve)),
+		);
+		render(ServerDialog, { props: { open: true } });
+		await fireEvent.click(checkButton());
+		await waitFor(() => expect(relayValidate).toHaveBeenCalledTimes(1));
+		expect(probe()).toBe("active");
+
+		otherPageSavesPort(6000);
+		expect(screen.queryByTestId("validate-stages")).toBeNull();
+		expect(checkButton().disabled).toBe(false);
+
+		answer({ valid: true, stage: "probe" });
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		expect(screen.queryByTestId("validate-stages")).toBeNull();
+	});
+
+	it("takes a passed check away when another page saves a different port", async () => {
+		render(ServerDialog, { props: { open: true } });
+		await fireEvent.click(checkButton());
+		await waitFor(() => expect(probe()).toBe("done"));
+
+		otherPageSavesPort(6000);
+		expect(screen.queryByTestId("validate-stages")).toBeNull();
+		expect(checkButton().disabled).toBe(false);
 	});
 });

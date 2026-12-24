@@ -24,7 +24,7 @@ interface Props {
 	isStreaming: boolean;
 	addr: string;
 	portStr: string;
-	streamId: string;
+	streamId: string | undefined;
  streamIdConfigured?: boolean;
 	addrError?: string;
 	portError?: string;
