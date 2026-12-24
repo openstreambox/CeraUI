@@ -320,6 +320,7 @@ describe("ServerDialog — latency-only save + field-lock coverage", () => {
 		expect(sent).not.toHaveProperty("relay_streamid_override");
 		// A relay saved without an account keeps the Stream ID saved for it.
 		expect(sent).not.toHaveProperty("relay_account");
+		expect(sent).not.toHaveProperty("srt_streamid");
 	});
 
 	it("own receiver to cloud: the server comes with an account, not with the own receiver's Stream ID", async () => {
@@ -346,6 +347,31 @@ describe("ServerDialog — latency-only save + field-lock coverage", () => {
 		const sent = setConfig.mock.calls[0]?.[0] as Record<string, unknown>;
 		expect(sent.relay_server).toBe("srv-eu");
 		expect(sent.relay_account).toBe("main");
+	});
+
+	it("own receiver to a cloud without a usable account: its Stream ID does not go along", async () => {
+		state.relays = {
+			accounts: { old: { name: "Old", disabled: true } },
+			servers: { "srv-eu": { name: "EU West", default: true } },
+		};
+		state.config = {
+			remote_provider: "ceralive",
+			srtla_addr: "custom.example",
+			srtla_port: 5000,
+			srt_streamid_configured: true,
+		};
+		render(ServerDialog, { props: { open: true } });
+
+		await fireEvent.click(screen.getByTestId("destination-ceralive"));
+		await waitFor(() => expect(saveButton().disabled).toBe(false));
+		await fireEvent.click(saveButton());
+		await waitFor(() => expect(setConfig).toHaveBeenCalledTimes(1));
+
+		const sent = setConfig.mock.calls[0]?.[0] as Record<string, unknown>;
+		expect(sent.relay_server).toBe("srv-eu");
+		expect(sent).not.toHaveProperty("relay_account");
+		// Left out, the device keeps the saved one and sends it to the cloud.
+		expect(sent).toHaveProperty("srt_streamid", "");
 	});
 
 	it("managed slots: a save that changes no slot keeps the saved one, not the platform's default", async () => {
@@ -494,6 +520,53 @@ describe("ServerDialog — write-only saved ID", () => {
 		await waitFor(() => expect(setConfig).toHaveBeenCalledTimes(1));
 		expect(setConfig.mock.calls[0]?.[0]).toHaveProperty("srt_streamid", "");
 	});
+	it.each([
+		{
+			receiver: "own receiver",
+			config: {
+				srtla_addr: "custom.example",
+				srtla_port: 5000,
+				srt_streamid_configured: true,
+			},
+			destination: "custom",
+			other: "ceralive",
+			field: "srt_streamid",
+		},
+		{
+			receiver: "cloud",
+			config: {
+				relay_server: "srv-eu",
+				relay_streamid_override_configured: true,
+			},
+			destination: "ceralive",
+			other: "custom",
+			field: "relay_streamid_override",
+		},
+	])(
+		"$receiver: still says that Save clears the ID after a look at another destination",
+		async ({ config, destination, other, field }) => {
+			const clearing = "The Stream ID will be cleared when you save.";
+			state.config = { remote_provider: "ceralive", ...config };
+			state.relays = {
+				accounts: {},
+				servers: { "srv-eu": { name: "EU West", default: true } },
+			};
+			render(ServerDialog, { props: { open: true } });
+			await fireEvent.click(
+				screen.getByRole("button", { name: "Clear Stream ID" }),
+			);
+			expect(screen.getByText(clearing)).toBeTruthy();
+
+			await fireEvent.click(screen.getByTestId(`destination-${other}`));
+			await waitFor(() => expect(screen.queryByText(clearing)).toBeNull());
+			await fireEvent.click(screen.getByTestId(`destination-${destination}`));
+
+			expect(await screen.findByText(clearing)).toBeTruthy();
+			await fireEvent.click(saveButton());
+			await waitFor(() => expect(setConfig).toHaveBeenCalledTimes(1));
+			expect(setConfig.mock.calls[0]?.[0]).toHaveProperty(field, "");
+		},
+	);
 });
 
 it("keeps all write-only credentials out of pending and resolved caches", async () => {

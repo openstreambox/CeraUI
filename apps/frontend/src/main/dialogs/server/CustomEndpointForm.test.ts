@@ -20,7 +20,7 @@ function baseProps() {
 		isStreaming: false,
 		addr: "fra.example",
 		portStr: "5000",
-		streamId: "",
+		streamId: undefined,
 		port: { min: 1, max: 65535 },
 		validation: { state: "idle" } as Validation,
 		canValidate: true,

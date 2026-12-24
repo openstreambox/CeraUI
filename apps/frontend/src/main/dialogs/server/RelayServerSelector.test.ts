@@ -28,7 +28,7 @@ function baseProps() {
 		serverEntries,
 		accountEntries: [] as [string, { name: string }][],
 		relayAccount: "",
-		relayStreamId: "",
+		relayStreamId: undefined,
 		onServer: () => {},
 		onAccount: () => {},
 		onRelayStreamId: () => {},

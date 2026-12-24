@@ -31,7 +31,12 @@ describe("write-only Stream ID field", () => {
 	it("leaves a saved ID alone when the field is typed into and emptied again", async () => {
 		const onChange = vi.fn();
 		const { container, getByText } = render(StreamIdField, {
-			props: { id: "test-streamid", value: "", configured: true, onChange },
+			props: {
+				id: "test-streamid",
+				value: undefined,
+				configured: true,
+				onChange,
+			},
 		});
 		const input = container.querySelector("input");
 		if (!input) throw new Error("Stream ID input missing");
@@ -46,7 +51,7 @@ describe("write-only Stream ID field", () => {
 		const { container } = render(StreamIdField, {
 			props: {
 				id: "test-streamid",
-				value: "",
+				value: undefined,
 				configured: true,
 				onChange: vi.fn(),
 			},

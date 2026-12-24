@@ -102,7 +102,9 @@ let draft = $state<ServerDraft>({});
 
 let cloudRemoteOpen = $state(false);
 let cloudRemoteProvider = $state<ReceiverDestinationChoice | undefined>(undefined);
-let validation = $state.raw<Validation>({ state: 'idle' });
+// What the receiver check says, and the endpoint it asked.
+type EndpointCheck = { readonly endpoint: string; readonly result: Validation };
+let check = $state.raw<EndpointCheck>();
 
 // The resolved endpoint fingerprint captured when the dialog OPENED. A later
 // catalog update (a managed server's addr/port drifting under the same id) that
@@ -118,7 +120,7 @@ let appliedLatencyMs = $state<number | undefined>(undefined);
 $effect(() => {
 	if (open) {
 		draft = {};
-		validation = { state: 'idle' };
+		check = undefined;
 		appliedLatencyMs = undefined;
 		openFingerprint = untrack(() =>
 			fingerprintForValidation(config, relays, managedAccounts),
@@ -159,12 +161,17 @@ const slotPrompting = $derived(hasManagedSlots && activeSlot === undefined);
 
 const addr = $derived(draft.srtla_addr ?? config?.srtla_addr ?? '');
 const portStr = $derived(draft.srtla_port ?? (config?.srtla_port?.toString() ?? ''));
+const endpoint = $derived(`${addr.trim()} ${portStr.trim()}`);
+// Another page may save a different endpoint while this dialog is open: what
+// was said about the old one must not stand beside the new one.
+const validation = $derived<Validation>(
+	check?.endpoint === endpoint ? check.result : { state: 'idle' },
+);
 const streamIdConfigured = $derived(Boolean(config?.srt_streamid_configured));
 const relayStreamIdConfigured = $derived(Boolean(config?.relay_streamid_override_configured));
 const streamId = $derived(draft.srt_streamid ?? '');
 const relayServer = $derived(draft.relay_server ?? config?.relay_server ?? '');
 const relayAccount = $derived(draft.relay_account ?? config?.relay_account ?? '');
-const relayStreamId = $derived(draft.relay_streamid ?? '');
 
 const allServerEntries = $derived(Object.entries(relays?.servers ?? {}));
 const allAccountEntries = $derived(Object.entries(relays?.accounts ?? {}));
@@ -180,7 +187,7 @@ const filteredAccountEntries = $derived(
 // A persisted account tagged to a different provider is dropped (re-pick).
 // Without a saved relay the first usable account comes with the server, the
 // same one the device takes by itself: a server saved without an account has no
-// Stream ID to send, or sends the one of the own receiver saved before.
+// Stream ID to send.
 const effectiveRelayAccount = $derived.by(() => {
 	if (filteredAccountEntries.some(([id]) => id === relayAccount)) return relayAccount;
 	if (config?.relay_server) return '';
@@ -255,7 +262,7 @@ const canSave = $derived(addrError === undefined && canSaveServer({
 }));
 
 function resetValidation() {
-	if (validation.state !== 'idle') validation = { state: 'idle' };
+	check = undefined;
 }
 
 function openCloudRemote(provider: ReceiverDestinationChoice) {
@@ -264,12 +271,12 @@ function openCloudRemote(provider: ReceiverDestinationChoice) {
 }
 
 async function handleValidate() {
-	const running: Validation = { state: 'validating' };
-	validation = running;
+	const running: EndpointCheck = { endpoint, result: { state: 'validating' } };
+	check = running;
 	const input = buildRelayValidationInput(addr, portNum, streamId, PROTOCOL);
 	const result = await validateServerEndpoint(hostAdapter, input);
 	// An edit or a reopened dialog has replaced `running`: this answer is about other values.
-	if (validation === running) validation = result;
+	if (check === running) check = { ...running, result };
 }
 
 async function handleSave() {
@@ -282,6 +289,9 @@ async function handleSave() {
 		streamId: draft.srt_streamid ?? (config?.srt_streamid_configured === false ? '' : undefined),
 		relayStreamId: draft.relay_streamid, relayServer, relayAccount: effectiveRelayAccount, destination,
 	});
+	// From the own receiver to a cloud without a usable account: the device would
+	// keep the own receiver's Stream ID and send it to the cloud, so Save clears it.
+	if (input.relay_server && !input.relay_account && !config?.relay_server) input.srt_streamid = '';
 	if (SRT_OUTPUT_ENCRYPTION_AVAILABLE && srtEncryption) Object.assign(input, srtEncryption);
 	const result = await saveServerConfig({
 		hostAdapter,
@@ -320,9 +330,11 @@ $effect(() => { if (!open) srtEncryption = undefined; });
 		{isStreaming} {catalogDrift} {activeProvider} {relays} {destinationChoice} {destination}
 		{selectedManagedActive} {hasManagedSlots} {managedAccounts} {activeSlotId} {slotPrompting}
 		{filteredAccountEntries} {filteredServerEntries} {effectiveRelayAccount} {relayAccountName}
-		{relayServer} {relayServerEndpoint} {relayServerName} {relayServerRtt} {relayStreamId}
+		{relayServer} {relayServerEndpoint} {relayServerName} {relayServerRtt}
+		relayStreamId={draft.relay_streamid}
 		{streamIdConfigured} {relayStreamIdConfigured}
-		{addr} {addrError} {canValidate} port={PORT} {portError} {portStr} {streamId}
+		{addr} {addrError} {canValidate} port={PORT} {portError} {portStr}
+		streamId={draft.srt_streamid}
 		{validation} {appliedLatencyMs} {effectiveLatencyMs} {clampedLatency} {latencyRange}
 		onDestination={(value) => (draft.destination_choice = value)}
 		onSlot={(value) => (draft.selected_slot = value)}

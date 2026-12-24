@@ -36,7 +36,7 @@ interface Props {
 	relayServerEndpoint?: string;
 	relayServerName?: string;
 	relayServerRtt?: number;
-	relayStreamId: string;
+	relayStreamId: string | undefined;
  streamIdConfigured?: boolean;
  relayStreamIdConfigured?: boolean;
 	addr: string;
@@ -45,7 +45,7 @@ interface Props {
 	port: { readonly min: number; readonly max: number };
 	portError?: string;
 	portStr: string;
-	streamId: string;
+	streamId: string | undefined;
 	validation: Validation;
 	appliedLatencyMs?: number;
 	effectiveLatencyMs?: number;
