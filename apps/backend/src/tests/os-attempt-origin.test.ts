@@ -4,6 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { logger } from "../helpers/logger.ts";
 import {
+	setOsStageEntryDepsForTest,
+	stageOsBundle,
+} from "../modules/system/update-orchestrator/os-agent.ts";
+import {
 	OS_ATTEMPT_ORIGIN_NAME,
 	type OsAttemptOrigin,
 	readOsAttemptOrigin,
@@ -12,12 +16,18 @@ import {
 import { runOsStageJob } from "../modules/system/update-orchestrator/os-stage-run.ts";
 import { setOrchestratorStateFilePathForTest } from "../modules/system/update-orchestrator/persistence.ts";
 import { cleanupRecovery } from "./helpers/os-recovery-harness.ts";
+import { trustedEntry } from "./helpers/os-stage-fix6-trust.ts";
 import { harness } from "./helpers/os-stage-run-harness.ts";
-import { manifest } from "./helpers/os-stage-run-inputs.ts";
+import {
+	baseline,
+	manifest,
+	osStageManifestAt,
+} from "./helpers/os-stage-run-inputs.ts";
 
 const dirs: string[] = [];
 afterEach(() => {
 	cleanupRecovery();
+	setOsStageEntryDepsForTest(null);
 	setOrchestratorStateFilePathForTest(null);
 	for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true });
 });
@@ -60,6 +70,62 @@ test("a damaged or foreign origin file reads as unreadable, never as an origin",
 		expect(readOsAttemptOrigin()).toBe("unreadable");
 	}
 });
+
+test("the origin is on record before the stage entry reads the channel again", async () => {
+	stateDir();
+	const now = Date.now();
+	const offered = osStageManifestAt(now);
+	let atPowerCut: ReturnType<typeof readOsAttemptOrigin> = null;
+	setOsStageEntryDepsForTest({
+		...trustedEntry(offered, now),
+		observe: async () => baseline,
+		readSigned: async () => {
+			atPowerCut = readOsAttemptOrigin();
+			throw new Error("power lost during the channel read");
+		},
+	});
+	await expect(
+		stageOsBundle(offered, () => {}, {
+			attemptId: ORIGIN.attemptId,
+			signal: new AbortController().signal,
+		}),
+	).rejects.toThrow("rauc_install_failed");
+	expect(atPowerCut).toEqual(ORIGIN);
+});
+
+test.each([
+	["sees no settled RAUC", async () => null],
+	[
+		"fails",
+		async () => {
+			throw new Error("busctl: timeout");
+		},
+	],
+] as const)(
+	"a first look that %s records no origin and leaves the stage to its own checks",
+	async (_name, observe) => {
+		stateDir();
+		const now = Date.now();
+		const offered = osStageManifestAt(now);
+		let channelReads = 0;
+		setOsStageEntryDepsForTest({
+			...trustedEntry(offered, now),
+			observe,
+			readSigned: async () => {
+				channelReads++;
+				throw new Error("channel unreachable");
+			},
+		});
+		await expect(
+			stageOsBundle(offered, () => {}, {
+				attemptId: ORIGIN.attemptId,
+				signal: new AbortController().signal,
+			}),
+		).rejects.toThrow("rauc_install_failed");
+		expect(channelReads).toBe(1);
+		expect(readOsAttemptOrigin()).toBeNull();
+	},
+);
 
 test("the stage run records the origin before each attempt may touch the target", async () => {
 	const h = await harness();

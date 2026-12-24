@@ -41,14 +41,17 @@ import {
 	type ReceiptFileIdentity,
 	readReceiptFile,
 } from "./os-receipt-file-identity.ts";
+import { UNTRACKED_OBSERVATION } from "./os-stage-admission-snapshot.ts";
 import type { OsStageControlLease } from "./os-stage-control-lease.ts";
 import { OsStageError } from "./os-stage-error.ts";
+import { observeRaucStage } from "./os-stage-observation.ts";
 import { OsStageUnpublishedSuccessError } from "./os-stage-outcome-error.ts";
 import {
 	assertOsStageToken,
 	defaultOsStageRunEffects,
 	type OsStageRunControl,
 	type OsStageRunDeps,
+	recordAttemptOrigin,
 	runOsStageJob,
 } from "./os-stage-run.ts";
 import { UpdateQuarantine } from "./quarantine.ts";
@@ -510,6 +513,7 @@ async function readSignedOsChannel(
 }
 
 type OsStageEntryDeps = {
+	readonly observe: typeof observeRaucStage;
 	readonly settings: typeof loadUpdateSettings;
 	readonly readSigned: typeof readSignedOsChannel;
 	readonly board: typeof readBoardIdentity;
@@ -523,6 +527,7 @@ type OsStageEntryDeps = {
 	) => Promise<OsStageReceipt>;
 };
 const defaultStageEntry: OsStageEntryDeps = {
+	observe: observeRaucStage,
 	settings: loadUpdateSettings,
 	readSigned: readSignedOsChannel,
 	board: readBoardIdentity,
@@ -540,6 +545,19 @@ export function setOsStageEntryDepsForTest(
 		: defaultStageEntry;
 }
 
+/**
+ * The channel read and the link probes ahead of the job take seconds, longer on
+ * a bad line. Power lost in them settles the attempt `unsafe`, and only an
+ * origin on disk lets that record be re-proven. The booted slot and RAUC's
+ * target stay the same within a boot, so an early look is as good as the job's.
+ */
+async function recordStageOrigin(attemptId: string): Promise<void> {
+	const before = await stageEntry
+		.observe(UNTRACKED_OBSERVATION)
+		.catch(() => null);
+	if (before) recordAttemptOrigin(writeOsAttemptOrigin, attemptId, before);
+}
+
 export async function stageOsBundle(
 	manifest: OsChannelManifest,
 	onProgress: (percent: number) => void,
@@ -552,6 +570,7 @@ export async function stageOsBundle(
 	try {
 		const verified = osChannelManifestSchema.parse(manifest);
 		assertOsStageToken(control);
+		await recordStageOrigin(control.attemptId);
 		const settings = await stageEntry.settings();
 		const signed = await stageEntry.readSigned(
 			settings.channel,

@@ -15,6 +15,7 @@ export function trustedEntry(
 	now: number,
 ): NonNullable<Parameters<typeof setOsStageEntryDepsForTest>[0]> {
 	return {
+		observe: async () => null,
 		settings: async () => settings,
 		readSigned: async () => ({
 			data: new TextEncoder().encode(JSON.stringify(manifest)),

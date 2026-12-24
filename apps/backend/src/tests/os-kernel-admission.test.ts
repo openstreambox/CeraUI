@@ -165,6 +165,7 @@ test.each([
 test("real OS stage entry refuses kernel downgrade before dispatching RAUC", async () => {
 	let jobs = 0;
 	setOsStageEntryDepsForTest({
+		observe: async () => null,
 		settings: async () => ({
 			packagesAuto: false,
 			systemAuto: true,

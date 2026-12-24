@@ -74,8 +74,9 @@ export type OsStageRunDeps<T> = {
 	readonly progress: (percent: number) => void;
 	readonly readProgress: () => Promise<number | null>;
 	/**
-	 * Records the slots right before RAUC may touch the target. Best effort: a
-	 * missing or stale origin only keeps a later `unsafe` record unproven.
+	 * Records the slots again right before RAUC may touch the target. Best
+	 * effort: a missing or stale origin only keeps a later `unsafe` record
+	 * unproven.
 	 */
 	readonly recordOrigin?: (origin: OsAttemptOrigin) => void;
 };
@@ -499,7 +500,7 @@ async function runLeasedOsStageJob<T>(
 	}
 }
 
-function recordAttemptOrigin(
+export function recordAttemptOrigin(
 	record: ((origin: OsAttemptOrigin) => void) | undefined,
 	attemptId: string,
 	before: RaucStageSnapshot,
