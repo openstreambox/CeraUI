@@ -229,6 +229,19 @@ describe("decideDeadBearer", () => {
 		expect(times).toEqual([300_000 + DEAD_BEARER_HOLD_MS]);
 	});
 
+	test("the hold starts once the modem has a network again, also past the cap on its restarts", () => {
+		// Unknown traffic restarts the hold three times, then keeps its age.
+		const { times } = run(0, 200_000, (now) => {
+			const gap = now >= 70_000 && now < 120_000;
+			const unknown = gap || [10_000, 30_000, 50_000].includes(now);
+			return {
+				stream: unknown ? "unknown" : "not_carrying",
+				registration: gap ? "searching" : "home",
+			};
+		});
+		expect(times).toEqual([120_000 + DEAD_BEARER_HOLD_MS]);
+	});
+
 	test.each(["home", "roaming", "unknown", undefined])(
 		"a registration that reads %s puts nothing off",
 		(registration) => {
@@ -887,6 +900,106 @@ describe("the data-path check after a change this backend made", () => {
 					check("module-restart"),
 				),
 			).toEqual([]);
+		});
+	});
+
+	describe("a gap in coverage", () => {
+		/**
+		 * What the check does next, and when, on a path that health has read down
+		 * since 15 s, looked at every 15 s from 30 s on.
+		 */
+		function next(
+			running: DataPathCheck,
+			at: (now: number) => Partial<DeadBearerInput>,
+		): string | undefined {
+			let memory: DeadBearerMemory = { reconnects: 0 };
+			for (let now = 30_000; now <= 600_000; now += 15_000) {
+				const decision = decideDeadBearer(
+					input(
+						now,
+						{ owned: false, check: running, downFor: now - 15_000, ...at(now) },
+						memory,
+					),
+				);
+				memory = decision.memory;
+				const step = decision.verdict ?? decision.action;
+				if (step !== "none" && step !== "wait") return `${step} ${now}`;
+			}
+			return undefined;
+		}
+
+		const reconnected = { ...check(), reconnectedAt: 15_000 };
+
+		for (const [running, step] of [
+			[check(), "reconnect"],
+			[reconnected, "restart_modem_manager"],
+			[{ ...reconnected, modemManagerRestartedAt: 15_000 }, "failed"],
+		] as const) {
+			test(`${step} waits a whole hold from the first look with a network`, () => {
+				expect(
+					next(running, (now) => ({
+						registration: now < 90_000 ? "searching" : "home",
+					})),
+				).toBe(`${step} ${90_000 + DATA_CHECK_SETTLE_MS}`);
+			});
+
+			test(`${step} comes when it did where there was no gap`, () => {
+				expect(next(running, () => ({ registration: "home" }))).toBe(
+					`${step} ${15_000 + DATA_CHECK_SETTLE_MS}`,
+				);
+			});
+		}
+
+		test.each([
+			["up", 2],
+			["down", DEAD_BEARER_MIN_FAILURES - 1],
+		] as const)(
+			"counts when it was seen only while health read %s after %d failed rounds",
+			(state, failures) => {
+				const few = record({ state, probes: { successes: 0, failures } });
+				expect(
+					next(reconnected, (now) =>
+						now < 60_000
+							? { registration: "searching", record: few }
+							: { registration: "home" },
+					),
+				).toBe(`restart_modem_manager ${60_000 + DATA_CHECK_SETTLE_MS}`);
+			},
+		);
+
+		test.each<[string, Partial<DeadBearerInput>]>([
+			["NetworkManager cannot be read", { nmState: undefined }],
+			[
+				"a new interface has not answered a probe yet",
+				{
+					record: record({
+						state: "up",
+						probes: { successes: 0, failures: 1 },
+					}),
+				},
+			],
+		])("is not over at a look at which %s", (_name, between) => {
+			expect(
+				next(reconnected, (now) =>
+					now < 90_000
+						? { registration: "searching" }
+						: now < 105_000
+							? between
+							: { registration: "home" },
+				),
+			).toBe(`restart_modem_manager ${105_000 + DATA_CHECK_SETTLE_MS}`);
+		});
+
+		test("puts nothing off once data has flowed after it", () => {
+			expect(
+				next(reconnected, (now) =>
+					now < 45_000
+						? { registration: "searching" }
+						: now < 60_000
+							? { record: record({ state: "up" }) }
+							: { registration: "home" },
+				),
+			).toBe("restart_modem_manager 60000");
 		});
 	});
 });
@@ -2500,6 +2613,34 @@ describe("runDeadBearerRecovery", () => {
 			expect(runningDataPathCheck(KEY)).toBeUndefined();
 			expect(calls).toEqual([]);
 			expect(broadcasts).toEqual([]);
+		});
+
+		test("ModemManager is not restarted as soon as the modem has a network again", async () => {
+			await pollUntil(60_000);
+			registration = "searching";
+			expect(await pollUntil(195_000)).toEqual([]);
+			registration = "home";
+			// First seen with a network at 210 s.
+			expect(await pollUntil(300_000)).toEqual([
+				210_000 + DATA_CHECK_SETTLE_MS,
+			]);
+			expect(calls.at(-1)).toBe("restart ModemManager");
+		});
+
+		test("a modem that loses its network while the restart reads it gets a new hold too", async () => {
+			await pollUntil(90_000);
+			// The poll's own read is the first, the one under the lease the second.
+			let reads = 0;
+			onOwnerRead = () => {
+				if (++reads === 2) registration = "searching";
+			};
+			expect(await pollUntil(105_000)).toEqual([]);
+			expect(registration).toBe("searching");
+			registration = "home";
+			expect(await pollUntil(240_000)).toEqual([
+				120_000 + DATA_CHECK_SETTLE_MS,
+			]);
+			expect(calls.at(-1)).toBe("restart ModemManager");
 		});
 
 		test("ModemManager is not restarted while a stream runs, and is once it has ended", async () => {
