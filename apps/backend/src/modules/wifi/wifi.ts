@@ -115,7 +115,10 @@ import {
 	recordHotspotClientsBroadcast,
 } from "./wifi-hotspot-clients.ts";
 import { bindingForRow } from "./wifi-operation-binding.ts";
-import { normalizeMacAddress } from "./wifi-permanent-mac.ts";
+import {
+	normalizeMacAddress,
+	wifiAdapterKeyMac,
+} from "./wifi-permanent-mac.ts";
 
 export { currentHotspotApIfnames } from "./wifi-hotspot-clients.ts";
 
@@ -1574,10 +1577,10 @@ async function joinStationUnderLock(
 						)
 					)?.[0]
 				: undefined;
-		outcome =
-			savedUuid && msg.password && keyMgmt === "wpa-psk"
-				? await retrySavedJoin(savedUuid, msg.password, plan.connectArgs)
-				: await joinViaNmAuto(plan.connectArgs);
+		if (savedUuid && msg.password && keyMgmt === "wpa-psk") {
+			await bindProfileOfAbsentRadio(savedUuid, macAddress);
+			outcome = await retrySavedJoin(savedUuid, msg.password, plan.connectArgs);
+		} else outcome = await joinViaNmAuto(plan.connectArgs);
 	}
 
 	if (!outcome.ok && outcome.abandoned && ifname) {
@@ -1635,6 +1638,43 @@ async function joinStationUnderLock(
 }
 
 /*
+  A client profile bound to a radio that is not in the box (a replaced or
+  unplugged stick, a system disk moved to another board) is listed on every
+  radio, but NetworkManager refuses it on all of them, so nothing could use the
+  saved network again. The operator's choice of a radio binds it there, as a new
+  join does. A radio whose permanent MAC is unknown may be the missing one; the
+  profile then stays as it is.
+*/
+async function bindProfileOfAbsentRadio(
+	uuid: ConnectionUUID,
+	macAddress: MacAddress,
+): Promise<void> {
+	const fields = await nmConnGetFields(
+		uuid,
+		["802-11-wireless.mac-address"] as const,
+		undefined,
+		false,
+	);
+	const bound = normalizeMacAddress(fields?.[0]);
+	if (!bound) return;
+	const radios = Object.entries(getWifiInterfacesByMacAddress());
+	if (
+		radios.some(
+			([key, row]) =>
+				row.degradedReason === "permanent-mac-unresolved" ||
+				wifiAdapterKeyMac(key) === bound,
+		)
+	)
+		return;
+	const radio = wifiAdapterKeyMac(macAddress);
+	if (!radio || !(await nmConnSetWifiMacAddress(uuid, radio))) return;
+	logger.info(
+		`Wi-Fi: saved network ${uuid} of an absent radio now belongs to ${radio}`,
+	);
+	await wifiUpdateSavedConns();
+}
+
+/*
   Resolves when the radio no longer needs the adapter lock: after nmcli has
   answered and a timed-out activation is settled. The scan refresh, the
   terminal frame and recording the operator's choice follow outside the lock.
@@ -1654,6 +1694,7 @@ async function wifiConnect(conn: MessageSocket, uuid: ConnectionUUID) {
 	let success = false;
 	try {
 		let abandoned = false;
+		await bindProfileOfAbsentRadio(uuid, macAddress);
 		success = await nmConnect(
 			uuid,
 			undefined,

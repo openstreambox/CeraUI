@@ -94,6 +94,27 @@ pin can still corroborate a port already selected by an owned-profile lookup
 (IS-7). A registry-key change can preserve an existing registered binding
 when both stamps are still current; it does not register a replacement.
 
+### Saved client networks of an absent radio [EXISTS; host-tested only]
+
+A client profile whose `802-11-wireless.mac-address` belongs to no radio in the
+box (a replaced or unplugged stick, a system disk moved to another board) is
+listed as saved on every radio, because the operator still knows the network.
+NetworkManager refuses it on all of them: it compares that MAC with the
+device's permanent address. `bindProfileOfAbsentRadio` in
+`modules/wifi/wifi.ts` therefore writes the chosen radio's permanent MAC into
+the profile before the operator's Connect, or a join of a saved network with a
+typed password, activates it.
+
+- Only the operator's choice of a radio does this. Discovery and the moves
+  between networks never rebind a client profile.
+- A profile of a radio that is present, an unbound profile, and every profile
+  while any radio is `permanent-mac-unresolved` stay as they are: the
+  unresolved radio may be the missing one.
+- The network then belongs to the new radio. If the old one comes back, it has
+  to join that network again.
+
+Coverage: `tests/wifi-connect-absent-radio.test.ts`.
+
 ## Saved hotspot ownership
 
 The version 2 credential store still reads released plain-MAC and version 1
