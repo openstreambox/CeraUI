@@ -60,6 +60,13 @@ fields forced it.
   profile lookup and carrier-intent record, so a dial that starts from the old
   values while those run still reads held. A writer that never calls back
   leaves it to a read after the write.
+- **Automatic APN over an entered APN with a password takes two writes.**
+  NetworkManager merges the stored password into a write that clears it and,
+  finding one, turns `gsm.auto-config` off again, which leaves neither an APN
+  nor a lookup (measured on 1.54.3). The password is cleared first and the hold
+  is read after that, so a dial that starts without the password reads held. If
+  either write fails, the entered APN and login are written back and the save
+  reports `write_failed`.
 - **A save that also changes the network type reads the hold after the
   write**, so a dial NetworkManager started from the write is taken down
   before the mode command; a profile blocked from autoconnect is not taken

@@ -427,6 +427,32 @@ async function updateModemConnection(
 			? await automaticProfileConnectionFlags(identity, config.autoconfig)
 			: {}),
 	};
+	// NetworkManager merges the stored password into a write that clears it and,
+	// finding one, turns its own lookup off again: the profile would end with no
+	// APN at all. So the password goes first, in a write of its own, and these
+	// settings come back when either write fails.
+	const entered =
+		config.autoconfig && selected.password
+			? {
+					...sanitizeModemConfigForNetworkManager({
+						...selected,
+						autoconfig: false,
+					}),
+					...(identity
+						? await automaticProfileConnectionFlags(
+								identity,
+								selected.autoconfig === true,
+							)
+						: {}),
+				}
+			: undefined;
+	const undo = async () => {
+		if (entered) {
+			await nmConnSetFields(connectionUuid, entered);
+			resetGsmConnections();
+		}
+		if (identity) await writeCarrierIntent(identity, before);
+	};
 	if (identity)
 		await writeCarrierIntent(
 			identity,
@@ -435,9 +461,16 @@ async function updateModemConnection(
 				: newCarrierIntent(identity, "manual"),
 		);
 	try {
-		await beforeWrite?.();
-		const written = await nmConnSetFields(connectionUuid, nmConfig);
-		if (!written && identity) await writeCarrierIntent(identity, before);
+		const cleared =
+			!entered ||
+			(await nmConnSetFields(connectionUuid, {
+				"gsm.password": "",
+				"gsm.password-flags": "4",
+			}));
+		if (cleared) await beforeWrite?.();
+		const written =
+			cleared && (await nmConnSetFields(connectionUuid, nmConfig));
+		if (!written) await undo();
 		// The new intent no longer carries the recorded APN, so neither may its
 		// provenance; a record left by a failed removal no longer matches it.
 		if (written && identity && provenance)
@@ -451,7 +484,7 @@ async function updateModemConnection(
 		if (written) resetGsmConnections();
 		return written;
 	} catch (error) {
-		if (identity) await writeCarrierIntent(identity, before);
+		await undo();
 		throw error;
 	}
 }

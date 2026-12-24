@@ -50,6 +50,7 @@ import { resolveWireConfig } from "../modules/modems/modem-wire-projection.ts";
 import {
 	applyModemConfig,
 	defaultModemApplyDeps,
+	type ModemApplyDeps,
 } from "../modules/modems/modems.ts";
 import {
 	getModem,
@@ -292,11 +293,15 @@ modem.generic.ports.value[1] : wwan${index} (net)`;
 			if (args[0] === "con" && args[1] === "modify") {
 				const profile = args[2] === undefined ? undefined : saved[args[2]];
 				if (profile) {
+					// NetworkManager checks the new settings with the stored password
+					// still in them, and a login turns its own lookup off.
+					const storedPassword = profile["gsm.password"];
 					for (let i = 3; i < args.length; i += 2) {
 						const field = args[i];
 						const value = args[i + 1];
 						if (field !== undefined && value !== undefined)
-							profile[field] = value;
+							profile[field] =
+								field === "gsm.auto-config" && storedPassword ? "no" : value;
 					}
 					// NetworkManager keeps no password flagged as not required.
 					if (profile["gsm.password-flags"] === "4")
@@ -1097,7 +1102,7 @@ describe("turning Automatic APN on", () => {
 		};
 	}
 
-	async function saveAutomatic() {
+	async function saveAutomatic(deps: Partial<ModemApplyDeps> = {}) {
 		const modem = getModem(0);
 		if (!modem) throw new Error("modem not registered");
 		setModem(0, {
@@ -1129,6 +1134,7 @@ describe("turning Automatic APN on", () => {
 				disconnect: async () => true,
 				connect: async () => true,
 				setNetworkTypes: async () => true,
+				...deps,
 			},
 		);
 	}
@@ -1217,6 +1223,103 @@ describe("turning Automatic APN on", () => {
 		expect(saved[TEMPLATE_UUID]).toMatchObject({
 			"gsm.apn": "",
 			"gsm.auto-config": "yes",
+		});
+	});
+
+	describe("over an entered APN with a password", () => {
+		const identity = {
+			uuid: TEMPLATE_UUID,
+			deviceId: DEVICE_ID,
+			simId: "sim-de",
+		};
+		const entered = () => ({
+			...imageSixProfile("sim-de", "26202"),
+			"gsm.apn": "own.example",
+			"gsm.username": "user",
+			"gsm.password": "secret",
+			"gsm.password-flags": "0",
+		});
+
+		beforeEach(async () => {
+			scriptBoard({
+				simHome: "26202",
+				serving: "26202",
+				iccid: "sim-de",
+				profiles: { [TEMPLATE_UUID]: entered() },
+			});
+			await writeCarrierIntent(identity, newCarrierIntent(identity, "manual"));
+			await registerModemSafe(0);
+		});
+
+		test("leaves NetworkManager's lookup on", async () => {
+			let passwordAtHold: string | undefined;
+			expect(
+				await saveAutomatic({
+					readConnectionHold: async () => {
+						passwordAtHold = saved[TEMPLATE_UUID]?.["gsm.password"];
+						return "held";
+					},
+				}),
+			).toEqual({ ok: true, reconnected: true });
+			expect(saved[TEMPLATE_UUID]).toMatchObject({
+				"gsm.apn": "",
+				"gsm.username": "",
+				"gsm.password": "",
+				"gsm.password-flags": "4",
+				"gsm.auto-config": "yes",
+			});
+			// A dial that started without the password is seen, and taken down.
+			expect(passwordAtHold).toBe("");
+		});
+
+		for (const reply of ["refused", "lost"] as const)
+			test(`puts the APN and its password back when the write is ${reply}`, async () => {
+				const scripted = spyOn(runner, "run");
+				const inner = scripted.getMockImplementation();
+				scripted.mockImplementation(async (binary, args) => {
+					if (!inner) throw new Error("not scripted");
+					if (!args.join(" ").includes("gsm.auto-config yes"))
+						return inner(binary, args);
+					if (reply === "lost") await inner(binary, args);
+					throw new Error(`nmcli ${reply}`);
+				});
+				expect(await saveAutomatic()).toEqual({
+					ok: false,
+					reason: "write_failed",
+				});
+				expect(saved[TEMPLATE_UUID]).toEqual(entered());
+				expect(await readCarrierIntent(identity)).toEqual(
+					newCarrierIntent(identity, "manual"),
+				);
+			});
+
+		test("a save that keeps both is still one write", async () => {
+			expect(
+				await defaultModemApplyDeps.writeConnection(TEMPLATE_UUID, {
+					autoconfig: false,
+					apn: "own.example",
+					username: "user",
+					password: "secret",
+					roaming: false,
+					network: "",
+				}),
+			).toBe(true);
+			expect(
+				spyOn(runner, "run")
+					.mock.calls.map(([, args]) => args)
+					.filter((args) => args[0] === "con" && args[1] === "modify"),
+			).toEqual([
+				[
+					...["con", "modify", TEMPLATE_UUID],
+					...["gsm.apn", "own.example"],
+					...["gsm.username", "user"],
+					...["gsm.password", "secret"],
+					...["gsm.password-flags", "0"],
+					...["gsm.home-only", "yes"],
+					...["gsm.network-id", ""],
+					...["gsm.auto-config", "no"],
+				],
+			]);
 		});
 	});
 
