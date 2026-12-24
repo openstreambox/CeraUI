@@ -10,6 +10,12 @@
  * non-deprecated surface).
  */
 
+import { untrack } from "svelte";
+
+import {
+	getLifecycleDelivery,
+	getLinkEpoch,
+} from "$lib/rpc/session-epoch.svelte";
 import {
 	getConfig,
 	getConnectionState,
@@ -104,7 +110,8 @@ function createHudStore(): HudStore {
 	let prevSensors: unknown;
 	let prevModems: unknown;
 	let prevWifi: unknown;
-	let prevConnected: boolean | undefined;
+	// What `timestamps.connectionLostAt` holds, for the effect that writes it.
+	let lostAt: number | null = null;
 
 	// Plain (like the prev* refs) so updating it inside the tracking effect never
 	// re-triggers that effect; staleness still tracks nowTick via the snapshot.
@@ -206,14 +213,19 @@ function createHudStore(): HudStore {
 				t,
 			);
 
-			const connected = getIsConnected();
-			if (connected) {
-				timestamps.connectionLostAt = null;
-			} else if (prevConnected !== false) {
-				// First transition into a disconnected state.
-				timestamps.connectionLostAt = t;
+			if (!getIsConnected()) {
+				// The first moment without the device; later drops of one loss keep it.
+				lostAt ??= t;
+			} else if (
+				lostAt !== null &&
+				// An open socket is no answer yet. A loss that was on screen stays there
+				// until the device has said on this link what its stream does.
+				(untrack(() => nowTick) - lostAt < STALE_THRESHOLD_MS ||
+					getLifecycleDelivery().link === getLinkEpoch())
+			) {
+				lostAt = null;
 			}
-			prevConnected = connected;
+			timestamps.connectionLostAt = lostAt;
 		});
 
 		// Resume/stop the clock when a reactive gate input changes: `sync()` reads

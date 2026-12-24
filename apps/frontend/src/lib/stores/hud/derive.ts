@@ -108,7 +108,6 @@ export function deriveHudState(
 		sources.isConnected && sources.connectionState === "connected";
 
 	const isFullyStale =
-		!isConnected &&
 		timestamps.connectionLostAt != null &&
 		now - timestamps.connectionLostAt >= STALE_THRESHOLD_MS;
 

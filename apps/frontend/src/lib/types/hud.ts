@@ -163,7 +163,10 @@ export interface HudState {
 
 	// Connection --------------------------------------------------------------
 	isConnected: boolean;
-	/** True once the WS has been down longer than `STALE_THRESHOLD_MS`. */
+	/**
+	 * True once the WS has been down longer than `STALE_THRESHOLD_MS`, and from
+	 * then on until the device has reported its stream over the next one.
+	 */
 	isFullyStale: boolean;
 
 	// Update status -----------------------------------------------------------
@@ -215,6 +218,9 @@ export interface HudTimestamps {
 	sensors: number | null;
 	modems: number | null;
 	wifi: number | null;
-	/** Epoch ms when `isConnected` last flipped to `false`; null while up. */
+	/**
+	 * Epoch ms when `isConnected` flipped to `false`; null while up. After a loss
+	 * of `STALE_THRESHOLD_MS` or more it is kept until the device has answered.
+	 */
 	connectionLostAt: number | null;
 }

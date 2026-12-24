@@ -38,6 +38,10 @@
 import type { ConnectionState } from "$lib/rpc/client";
 import { rpcClient } from "$lib/rpc/client";
 import {
+	evidenceClock,
+	getLifecycleDelivery,
+} from "$lib/rpc/session-epoch.svelte";
+import {
 	authStatusStore,
 	resetAuthSession,
 	setSessionExpired,
@@ -421,6 +425,7 @@ interface ConnectionUxStore {
 	getIsRebooting(): boolean;
 	getRestartExpected(): boolean;
 	getDisconnectedSince(): number | null;
+	getAnswerOwed(): boolean;
 	getConnectionLossCause(): ConnectionLossCause;
 	getGraceNow(): number;
 	isGraceClockRunning(): boolean;
@@ -459,6 +464,10 @@ function createConnectionUxStore(): ConnectionUxStore {
 		RECONNECT_BANNER_TICK_MS,
 	);
 
+	// The evidence clock at the last socket event of a loss the page has shown.
+	// A stream state received after it is the device's answer on the new link.
+	let lossMark = $state<number | null>(null);
+
 	let restartRequestedAt = 0;
 	let unusedRestart: ReturnType<typeof setTimeout> | undefined;
 	// A restart the device never carried out, dropped here because whoever asked
@@ -473,6 +482,10 @@ function createConnectionUxStore(): ConnectionUxStore {
 		const now = Date.now();
 		// A suspended page runs its timers late, so the request's age decides too.
 		if (now - restartRequestedAt >= RESTART_WINDOW_MS) dropUnusedRestart();
+		// Judged by what was on screen, so a drop that heals between two ticks of
+		// the grace clock still shows nothing.
+		if (hasOutlastedBannerGrace(disconnectedSince(), graceNow))
+			lossMark = evidenceClock();
 		reconnect = reduceConnection(reconnect, state, now);
 		graceNow = now;
 		graceClock.sync();
@@ -510,6 +523,8 @@ function createConnectionUxStore(): ConnectionUxStore {
 		getRestartExpected: () =>
 			isRestartExpected(reconnect.rebooting, disconnectedSince(), graceNow),
 		getDisconnectedSince: disconnectedSince,
+		getAnswerOwed: () =>
+			lossMark !== null && getLifecycleDelivery().seq <= lossMark,
 		getConnectionLossCause: () =>
 			deriveConnectionLossCause(browserOfflineSince),
 		getGraceNow: () => graceNow,
@@ -599,10 +614,15 @@ export function getGraceNow(): number {
 
 /**
  * Whether the page has been without the device for longer than the shared
- * grace. What it last heard then says nothing about now.
+ * grace. What it last heard then says nothing about now. An open socket does not
+ * end that: until the device has said anew what its stream does, the page still
+ * holds the state from before the loss.
  */
 export function getConnectionLost(): boolean {
-	return hasOutlastedBannerGrace(getDisconnectedSince(), getGraceNow());
+	return (
+		hasOutlastedBannerGrace(getDisconnectedSince(), getGraceNow()) ||
+		store().getAnswerOwed()
+	);
 }
 
 /** Whether the grace clock is ticking. Exposed for tests; it must never run while connected. */

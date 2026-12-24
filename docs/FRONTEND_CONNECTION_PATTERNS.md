@@ -344,6 +344,8 @@ The full-page `OfflinePage` follows the same cause. It also appears while the br
 
 The `"reconnecting"` banner does not repeat the lost device: the band right above it already names it and says that the page keeps trying. It says the other half, "This page shows the last known state." (`connection.lastKnown`), because a stream may well run on without the page. The Live header keeps the same rule: `getConnectionLost()` turns its "Streaming" chip into "Last known: live" and withholds every other chip, so nothing on the page claims a running stream or an ended one.
 
+An open socket does not end that. The page still holds the state from before the loss, and the sign-in and the first status take a moment, longer on a slow link. So once a loss has been on screen, `getConnectionLost()` and the HUD's `isFullyStale` stay true until a stream state has arrived on the new link (`getLifecycleDelivery()` in `session-epoch.svelte.ts`; every sign-in delivers one). A drop that heals before it was shown stays silent throughout.
+
 The `"failed"` mode shows a "Retry now" button. Clicking it calls `retryConnection()`, which resets the local attempt counter to 0 (so the banner returns to `"reconnecting"`) and calls `rpcClient.connect()` to nudge the transport immediately.
 
 ### Precedence in `deriveConnectionUx`
