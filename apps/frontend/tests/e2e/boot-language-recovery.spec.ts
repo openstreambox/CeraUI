@@ -49,7 +49,7 @@ for (const persistent of [false, true]) {
 				message: "Boot should retry the document once before giving up",
 			}).toBe(2);
 			if (persistent) {
-				// Files arrived in the first period, so the watchdog waits for a second one.
+				// The lost file is an uncaught error, so the watchdog reports it at its first check.
 				await expect(watchdog).toBeVisible({ timeout: 20_000 });
 				await expect(watchdog.getByRole("button", { name: "Reload", exact: true })).toBeEnabled();
 				expect(

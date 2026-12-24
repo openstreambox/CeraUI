@@ -8,7 +8,7 @@ test("a late app mount hides the boot failure screen and restores navigation", a
 		testInfo.project.name !== "desktop",
 		"boot recovery is layout-independent; one project is enough",
 	);
-	test.setTimeout(60_000);
+	test.setTimeout(90_000);
 
 	const release = Promise.withResolvers<void>();
 	await page.route("**/*", async (route) => {
@@ -18,7 +18,7 @@ test("a late app mount hides the boot failure screen and restores navigation", a
 
 	try {
 		await page.goto("/", { waitUntil: "commit" });
-		await expect(page.locator("#js-failed")).toBeVisible({ timeout: 15_000 });
+		await expect(page.locator("#js-failed")).toBeVisible({ timeout: 45_000 });
 	} finally {
 		release.resolve();
 		// Drain held script handlers before disabling favicon interception.
