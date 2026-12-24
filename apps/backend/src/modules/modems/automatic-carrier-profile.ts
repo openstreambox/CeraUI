@@ -4,6 +4,7 @@ import {
 	nmConnGetFields,
 	nmConnSetFields,
 } from "../network/network-manager.ts";
+import { recordableApn } from "./apn-provenance.ts";
 import {
 	type CarrierIntent,
 	type CarrierIntentIdentity,
@@ -20,14 +21,31 @@ import {
 	selectCarrierProfile,
 } from "./carrier-profile-scope.ts";
 import { resetGsmConnections } from "./gsm-connections.ts";
+import { oweModemDial } from "./modem-ready-activation.ts";
 import {
 	isModemPairAtStableKey,
+	type ReadyModemSim,
 	readReadyModemSim,
+	recordDatabaseApn,
 } from "./modem-registration.ts";
-import { getModem, getModemIds, setModem } from "./modems-state.ts";
+import {
+	getModem,
+	getModemIds,
+	type ModemConfig,
+	setModem,
+} from "./modems-state.ts";
 import { modemStableKeyForId } from "./mutation-identity.ts";
 import { withJournaledModemMutation } from "./mutation-lease.ts";
-import { registerModemConfigInverse } from "./mutation-rollback.ts";
+import {
+	captureModemState,
+	registerModemConfigInverse,
+} from "./mutation-rollback.ts";
+import {
+	describeHomeApn,
+	loadProviderDatabase,
+	plmn,
+	shouldWriteHomeApn,
+} from "./provider-apn.ts";
 import type { CarrierPolicy } from "./subscription-policy.ts";
 
 const FORMAT = "automatic-carrier-profile-v1";
@@ -285,6 +303,81 @@ function sameSelection(
 	return fresh?.policy.key === policy.key && fresh.scope === scope;
 }
 
+/**
+ * No carrier row applies. A profile NetworkManager looks the APN up for loses it
+ * away from the SIM's own network (`provider-apn.ts`), so there it gets the APN
+ * listed for that network. The journal entry needs no inverse: whatever a crash
+ * leaves is still an automatic profile, which the next poll finishes.
+ */
+async function applyHomeApn(
+	id: number,
+	key: string,
+	config: ModemConfig,
+	identity: CarrierIntentIdentity,
+	{ modemInfo, simInfo }: ReadyModemSim,
+): Promise<boolean> {
+	const db = await loadProviderDatabase();
+	const home = simInfo["sim.properties.operator-code"];
+	const hint = describeHomeApn(db, home, false);
+	if (hint?.source !== "provider-database" || !recordableApn(hint.apn))
+		return false;
+	const serving = plmn(modemInfo["modem.3gpp.operator-code"]);
+	const away = serving !== undefined && serving !== hint.homeNetwork;
+	if (!away && !shouldWriteHomeApn(db, hint, serving, config.network))
+		return false;
+	const lookup = async () => {
+		const [deviceId, simId, value] =
+			(await nmConnGetFields(identity.uuid, [
+				"gsm.device-id",
+				"gsm.sim-id",
+				"gsm.auto-config",
+			] as const)) ?? [];
+		return deviceId === identity.deviceId && simId === identity.simId
+			? value
+			: undefined;
+	};
+	// "no" for an APN someone entered and for one that is applied already.
+	if ((await lookup()) !== "yes") return false;
+	const applied = await withJournaledModemMutation(
+		key,
+		"modem-config",
+		async () => {
+			const preState = await captureModemState(key);
+			return preState && (await lookup()) === "yes"
+				? { preState }
+				: { value: false };
+		},
+		async (mutation) => {
+			await mutation.markExecuting();
+			if (!(await recordDatabaseApn(identity, hint)))
+				return { confirmed: true, value: false };
+			await nmConnSetFields(identity.uuid, {
+				"gsm.auto-config": "no",
+				"gsm.apn": hint.apn,
+				"gsm.username": hint.username,
+				"gsm.password": hint.password,
+				// NetworkManager keeps no password flagged as not required (4).
+				"gsm.password-flags": hint.password ? "0" : "4",
+			});
+			// nmcli can lose its reply after NetworkManager took the change.
+			return { confirmed: true, value: (await lookup()) === "no" };
+		},
+	);
+	if (!applied.ok || !applied.value) return false;
+	resetGsmConnections();
+	const modem = getModem(id);
+	if (modem?.config === config) {
+		const { apn, username, password } = hint;
+		setModem(id, {
+			...modem,
+			config: { ...config, apn, username, password, apn_hint: hint },
+		});
+	}
+	// NetworkManager may have given this profile up. One that is up stays up.
+	oweModemDial(key, identity.uuid, false);
+	return true;
+}
+
 export async function runAutomaticCarrierProfiles(
 	skip: readonly number[] = [],
 ): Promise<readonly number[]> {
@@ -297,14 +390,18 @@ export async function runAutomaticCarrierProfiles(
 		try {
 			const sim = await readReadyModemSim(id);
 			if (!sim || sim === "unreadable") continue;
-			const selected = selectCarrierProfile(sim);
-			if (!selected) continue;
-			const { policy, scope } = selected;
 			const identity = {
 				uuid: config.conn,
 				deviceId: sim.modemInfo["modem.generic.device-identifier"],
 				simId: sim.simInfo["sim.properties.iccid"],
 			};
+			const selected = selectCarrierProfile(sim);
+			if (!selected) {
+				if (await applyHomeApn(id, key, config, identity, sim))
+					changed.push(id);
+				continue;
+			}
+			const { policy, scope } = selected;
 			const current = async () => {
 				if (
 					modemStableKeyForId(id) !== key ||

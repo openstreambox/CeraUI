@@ -1,8 +1,9 @@
 /**
- * Registration writes a new SIM's profile with its home network's APN only when
- * NetworkManager's Automatic APN would pick a different one, and the wire then
- * says where the APN came from. Driven through `registerModemSafe` with scripted
- * mmcli/nmcli answers, so the NetworkManager write itself is asserted.
+ * Registration writes a new SIM's profile with its home network's APN when the
+ * provider database lists one, a profile still on NetworkManager's lookup gets it
+ * once its modem is on another network, and the wire then says where the APN came
+ * from. Driven through `registerModemSafe` with scripted mmcli/nmcli answers, so
+ * the NetworkManager write itself is asserted.
  */
 
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
@@ -21,6 +22,7 @@ import {
 	readCarrierIntent,
 	writeCarrierIntent,
 } from "../modules/modems/automatic-carrier-intent.ts";
+import { runAutomaticCarrierProfiles } from "../modules/modems/automatic-carrier-profile.ts";
 import {
 	recordGsmAutoconfigProbe,
 	resetGsmAutoconfigProbe,
@@ -29,12 +31,21 @@ import {
 	getGsmConnections,
 	resetGsmConnections,
 } from "../modules/modems/gsm-connections.ts";
+import {
+	runModemReadyActivations,
+	setModemReadyActivationDepsForTest,
+} from "../modules/modems/modem-ready-activation.ts";
 import { registerModemSafe } from "../modules/modems/modem-registration.ts";
 import {
 	fromDbusView,
 	fromMmcliModem,
 } from "../modules/modems/modem-wire-adapters.ts";
-import { withConnectionConfig } from "../modules/modems/modem-wire-producer.ts";
+import {
+	refreshModemIdPaths,
+	resetModemWireProducer,
+	setModemIdPathReader,
+	withConnectionConfig,
+} from "../modules/modems/modem-wire-producer.ts";
 import { resolveWireConfig } from "../modules/modems/modem-wire-projection.ts";
 import {
 	applyModemConfig,
@@ -46,8 +57,31 @@ import {
 	removeModem,
 	setModem,
 } from "../modules/modems/modems-state.ts";
+import {
+	resetMutationBlockDeps,
+	setMutationBlockDeps,
+} from "../modules/modems/mutation-blocks.ts";
+import {
+	defaultMutationJournalFs,
+	resetMutationJournalDeps,
+	setMutationJournalDeps,
+} from "../modules/modems/mutation-journal.ts";
+import {
+	resetMutationCaptureDeps,
+	setMutationCaptureDeps,
+} from "../modules/modems/mutation-rollback.ts";
 import { resetProviderDatabaseCache } from "../modules/modems/provider-apn.ts";
 import { setup } from "../modules/setup.ts";
+import {
+	resetLifecycleInterlock,
+	tryAcquireLifecycle,
+} from "../modules/streaming/lifecycle-admission.ts";
+import { resetRecoveryBarrier } from "../modules/streaming/recovery-barrier.ts";
+import {
+	seedStreamLifecycleState,
+	updateStreamLifecycleState,
+} from "../modules/streaming/stream-lifecycle-status.ts";
+import { updateStatus } from "../modules/streaming/streaming.ts";
 
 const PROVIDERS = `<?xml version="1.0"?>
 <serviceproviders format="2.0">
@@ -66,6 +100,28 @@ const PROVIDERS = `<?xml version="1.0"?>
 		<gsm>
 			<network-id mcc="262" mnc="02"/>
 			<apn value="web.example.de"><usage type="internet"/></apn>
+		</gsm>
+	</provider>
+</country>
+<country code="gb">
+	<provider>
+		<name>Example UK</name>
+		<gsm>
+			<network-id mcc="234" mnc="15"/>
+			<apn value="web.example.uk">
+				<usage type="internet"/>
+				<username>web</username>
+				<password>secret</password>
+			</apn>
+		</gsm>
+	</provider>
+</country>
+<country code="us">
+	<provider>
+		<name>Example US</name>
+		<gsm>
+			<network-id mcc="310" mnc="380"/>
+			<apn value="phone.example.us"><usage type="mms-internet-hipri"/></apn>
 		</gsm>
 	</provider>
 </country>
@@ -242,6 +298,9 @@ modem.generic.ports.value[1] : wwan${index} (net)`;
 						if (field !== undefined && value !== undefined)
 							profile[field] = value;
 					}
+					// NetworkManager keeps no password flagged as not required.
+					if (profile["gsm.password-flags"] === "4")
+						profile["gsm.password"] = "";
 					return "";
 				}
 			}
@@ -357,7 +416,7 @@ test("a roaming SIM's new profile gets its home APN, recorded as the database's"
 });
 
 test.each(["nmcli tool, version 1.54.3", "herramienta nmcli, versión 1.54.3"])(
-	"the first profile uses Automatic APN when the serving and home APNs agree (%s)",
+	"the first profile gets its home APN at home too, automatic to CeraUI (%s)",
 	async (nmcliVersion) => {
 		const added = scriptBoard({
 			simHome: "26202",
@@ -369,14 +428,14 @@ test.each(["nmcli tool, version 1.54.3", "herramienta nmcli, versión 1.54.3"])(
 
 		expect(added).toHaveLength(1);
 		expect(added[0]).toMatchObject({
-			"gsm.apn": "",
-			"gsm.auto-config": "yes",
+			"gsm.apn": "web.example.de",
+			"gsm.auto-config": "no",
 		});
 		expect(getModem(0)?.config?.autoconfig).toBe(true);
 		const modem = getModem(0);
 		const source = modem && fromMmcliModem(0, modem).config;
-		expect(source && "apn_source" in resolveWireConfig(source, true)).toBe(
-			false,
+		expect(source && resolveWireConfig(source, true).apn_source).toBe(
+			"provider-database",
 		);
 	},
 );
@@ -388,7 +447,7 @@ test.each([
 	{ nmVersion: "timeout" },
 	{ nmVersion: "version unknown" },
 ])(
-	"the first profile remains manual with an unsupported or unreadable version (%j)",
+	"the first profile gets its home APN without the lookup field on an unsupported or unreadable version (%j)",
 	async (versions) => {
 		const added = scriptBoard({
 			simHome: "26202",
@@ -399,11 +458,11 @@ test.each([
 		await registerModemSafe(0);
 
 		expect(added).toHaveLength(1);
-		expect(added[0]?.["gsm.apn"]).toBe("internet");
+		expect(added[0]?.["gsm.apn"]).toBe("web.example.de");
 		expect(added[0]?.["gsm.auto-config"]).toBeUndefined();
 		expect(getModem(0)?.config).toMatchObject({
-			conn: NEW_UUID,
-			autoconfig: false,
+			conn: added[0]?.["connection.uuid"],
+			autoconfig: true,
 		});
 	},
 );
@@ -453,8 +512,8 @@ test("the version probe is shared across fresh registrations that still have no 
 	await registerModemSafe(1);
 
 	expect(added.map((fields) => fields["gsm.auto-config"])).toEqual([
-		"yes",
-		"yes",
+		"no",
+		"no",
 	]);
 	const calls = spyOn(runner, "run").mock.calls;
 	expect(
@@ -475,7 +534,7 @@ test("a later registration retries if the version query timed out and no profile
 	const added = scriptBoard(board);
 
 	await registerModemSafe(0);
-	expect(added[0]?.["gsm.apn"]).toBe("internet");
+	expect(added[0]?.["gsm.apn"]).toBe("web.example.de");
 	expect(added[0]?.["gsm.auto-config"]).toBeUndefined();
 	expect(getModem(0)?.config?.conn).toBeUndefined();
 
@@ -485,7 +544,10 @@ test("a later registration retries if the version query timed out and no profile
 	await registerModemSafe(1);
 
 	expect(added).toHaveLength(2);
-	expect(added[1]).toMatchObject({ "gsm.apn": "", "gsm.auto-config": "yes" });
+	expect(added[1]).toMatchObject({
+		"gsm.apn": "web.example.de",
+		"gsm.auto-config": "no",
+	});
 	expect(getModem(1)?.config?.conn).toBeDefined();
 });
 
@@ -513,7 +575,7 @@ test.each([true, false])(
 	},
 );
 
-test("a second SIM uses the automatic template without rewriting the first profile", async () => {
+test("a second SIM gets its own home APN without rewriting the first profile", async () => {
 	const home = { simHome: "26202", serving: "26202" };
 	const added = scriptBoard({
 		...home,
@@ -521,14 +583,16 @@ test("a second SIM uses the automatic template without rewriting the first profi
 	});
 
 	await registerModemSafe(0);
-	const first = { ...saved[NEW_UUID] };
-	expect(first).toMatchObject({ "gsm.apn": "", "gsm.auto-config": "yes" });
+	const uuid = getModem(0)?.config?.conn ?? "";
+	const first = { ...saved[uuid] };
+	const homeApn = { "gsm.apn": "web.example.de", "gsm.auto-config": "no" };
+	expect(first).toMatchObject(homeApn);
 	resetGsmConnections();
 	await registerModemSafe(1);
 
 	expect(added).toHaveLength(2);
-	expect(added[1]).toMatchObject({ "gsm.apn": "", "gsm.auto-config": "yes" });
-	expect(saved[NEW_UUID]).toEqual(first);
+	expect(added[1]).toMatchObject(homeApn);
+	expect(saved[uuid]).toEqual(first);
 });
 
 test("support proven with a real profile still applies after that profile is deleted", async () => {
@@ -539,9 +603,10 @@ test("support proven with a real profile still applies after that profile is del
 	});
 
 	await registerModemSafe(0);
+	const uuid = getModem(0)?.config?.conn ?? "";
 	resetGsmConnections();
-	expect((await getGsmConnections())?.byUuid[NEW_UUID]?.autoconfig).toBe(true);
-	delete saved[NEW_UUID];
+	expect((await getGsmConnections())?.byUuid[uuid]?.autoconfig).toBe(true);
+	delete saved[uuid];
 	resetGsmConnections();
 	await registerModemSafe(1);
 
@@ -749,7 +814,7 @@ describe("a second SIM of the same operator", () => {
 		});
 	});
 
-	test("on its home network gets Automatic APN, not the first SIM's APN", async () => {
+	test("on its home network gets its own lookup too, with its own record", async () => {
 		const added = scriptBoard({
 			...first,
 			more: [{ ...second, serving: "23217" }],
@@ -759,15 +824,20 @@ describe("a second SIM of the same operator", () => {
 		await registerModemSafe(1);
 
 		expect(added).toHaveLength(2);
-		// NetworkManager's own pick is right at home, so nothing is written for it.
-		expect(added[1]).toMatchObject({ "gsm.auto-config": "yes", "gsm.apn": "" });
+		expect(added[1]).toMatchObject({
+			"gsm.auto-config": "no",
+			"gsm.apn": "web",
+		});
 		expect(getModem(1)?.config?.autoconfig).toBe(true);
 		const own = await records(
 			getModem(1)?.config?.conn ?? "",
 			second.deviceId,
 			second.iccid,
 		);
-		expect(own.intent).toBeUndefined();
+		expect(resolveApnOrigin(own.intent, own.provenance, false, "web")).toEqual({
+			origin: "provider-database",
+			network: "23217",
+		});
 	});
 
 	test("copies an APN the operator saved, even one equal to the database's", async () => {
@@ -808,7 +878,7 @@ describe("a second SIM of the same operator", () => {
 		);
 	});
 
-	test("copies an APN the carrier table applied as an automatic profile", async () => {
+	test("does not copy an APN the carrier table applied, and stays automatic", async () => {
 		const template = {
 			"gsm.device-id": "another-device",
 			"gsm.sim-id": "sim-old",
@@ -838,8 +908,11 @@ describe("a second SIM of the same operator", () => {
 		});
 		await registerModemSafe(0);
 
-		// As before #266: an automatic copy, for the carrier table to apply again.
-		expect(added[0]).toMatchObject({ "gsm.auto-config": "yes", "gsm.apn": "" });
+		// Its own APN, automatic, so the carrier table can apply a row again.
+		expect(added[0]).toMatchObject({
+			"gsm.auto-config": "no",
+			"gsm.apn": "web",
+		});
 		expect(getModem(0)?.config?.autoconfig).toBe(true);
 	});
 });
@@ -1580,5 +1653,219 @@ describe("saving Automatic APN on a profile the carrier table set", () => {
 		expect(intentAtCallback).toEqual(
 			newCarrierIntent(identity, "automatic", "vzwinternet"),
 		);
+	});
+});
+
+describe("an existing profile on NetworkManager's lookup", () => {
+	const KEY = "platform-xhci-hcd.0.auto-usb-0:1.4.1";
+	/** NetworkManager has the SIM's profile up. */
+	let connected = false;
+	let dialled: string[] = [];
+
+	beforeEach(() => {
+		connected = false;
+		dialled = [];
+		resetLifecycleInterlock();
+		resetRecoveryBarrier();
+		setModemIdPathReader(async () => new Map([["wwan0", KEY]]));
+		setMutationJournalDeps({
+			dir: path.join(dir, "journal"),
+			fs: {
+				...defaultMutationJournalFs,
+				fsyncFile: async () => {},
+				fsyncDir: async () => {},
+			},
+		});
+		setMutationBlockDeps({ presentStableKeys: async () => new Set([KEY]) });
+		setMutationCaptureDeps({
+			enumerate: async () => [
+				{
+					vendorId: "2c7c",
+					productId: "0801",
+					physicalUid: KEY,
+					model: "Example modem",
+					firmwareRevision: "1.0",
+					ifname: "wwan0",
+					bDeviceClass: 0,
+					interfaces: [],
+					sysfsPath: "/sys/devices/example/usb1/1-4",
+				},
+			],
+			readSerial: async () => undefined,
+			readDevnum: async () => undefined,
+		});
+		setModemReadyActivationDepsForTest({
+			resolveDevice: async () => "cdc-wdm0",
+			readDevice: async (_device, prop) => {
+				if (prop === "GENERAL.STATE")
+					return [connected ? "100 (connected)" : "30 (disconnected)"];
+				return [connected ? TEMPLATE_UUID : ""];
+			},
+			connect: async (uuid) => {
+				dialled.push(uuid);
+				connected = true;
+				return true;
+			},
+		});
+	});
+	afterEach(() => {
+		seedStreamLifecycleState("idle");
+		updateStatus(false);
+		setModemReadyActivationDepsForTest(null);
+		resetMutationCaptureDeps();
+		resetMutationBlockDeps();
+		resetMutationJournalDeps();
+		setModemIdPathReader(null);
+		resetModemWireProducer();
+		resetLifecycleInterlock();
+		resetRecoveryBarrier();
+	});
+
+	/** A modem and its SIM on their home network, with the SIM's profile. */
+	async function atHome(simHome: string, fields: Record<string, string> = {}) {
+		const board = {
+			simHome,
+			serving: simHome,
+			profiles: {
+				[TEMPLATE_UUID]: {
+					"gsm.device-id": DEVICE_ID,
+					"gsm.sim-id": "sim-new",
+					"gsm.sim-operator-id": simHome,
+					"gsm.auto-config": "yes",
+					"gsm.apn": "",
+					"gsm.username": "",
+					"gsm.password": "",
+					"gsm.password-flags": "4",
+					"gsm.home-only": "no",
+					"gsm.network-id": "",
+					"connection.autoconnect": "yes",
+					"connection.timestamp": "0",
+					...fields,
+				},
+			},
+		};
+		scriptBoard(board);
+		await registerModemSafe(0);
+		await refreshModemIdPaths();
+		return board;
+	}
+	/** The two steps of a status poll that change and dial profiles. */
+	async function poll() {
+		const changed = await runAutomaticCarrierProfiles();
+		await runModemReadyActivations();
+		return changed;
+	}
+	const typed = { "gsm.auto-config": "no", "gsm.apn": "typed.example" };
+	const homeApn = {
+		"gsm.auto-config": "no",
+		"gsm.apn": "web.example.uk",
+		"gsm.username": "web",
+		"gsm.password": "secret",
+		"gsm.password-flags": "0",
+	};
+
+	test.each([
+		["another carrier's APN", "26202"],
+		["none", "20801"],
+	])(
+		"gets its home APN and one dial abroad, where the lookup finds %s",
+		async (_name, abroad) => {
+			const board = await atHome("23415");
+			const before = { ...saved[TEMPLATE_UUID] };
+			expect(await poll()).toEqual([]);
+			expect(saved[TEMPLATE_UUID]).toEqual(before);
+			expect(dialled).toEqual([]);
+
+			board.serving = abroad;
+			expect(await poll()).toEqual([0]);
+			expect(saved[TEMPLATE_UUID]).toEqual({ ...before, ...homeApn });
+			expect(dialled).toEqual([TEMPLATE_UUID]);
+			const own = await records(TEMPLATE_UUID);
+			expect(
+				resolveApnOrigin(own.intent, own.provenance, false, "web.example.uk"),
+			).toEqual({ origin: "provider-database", network: "23415" });
+
+			expect(await poll()).toEqual([]);
+			expect(dialled).toHaveLength(1);
+			// Automatic with its source named, now and after a restart.
+			for (const restarted of [false, true]) {
+				if (restarted) {
+					resetGsmConnections();
+					removeModem(0);
+					await registerModemSafe(0);
+				}
+				const modem = getModem(0);
+				const source = modem && fromMmcliModem(0, modem).config;
+				expect(source && resolveWireConfig(source, true)).toMatchObject({
+					autoconfig: true,
+					apn: "web.example.uk",
+					apn_source: "provider-database",
+				});
+			}
+		},
+	);
+
+	test.each([
+		["has no plain internet entry", "310380", "", "phone.example.us"],
+		["is not the one it is pinned to", "23217", "26202", "web"],
+	])(
+		"gets its home APN at home where the SIM's network %s",
+		async (_name, home, pinned, apn) => {
+			await atHome(home, { "gsm.network-id": pinned });
+			expect(await poll()).toEqual([0]);
+			expect(saved[TEMPLATE_UUID]).toMatchObject({
+				"gsm.auto-config": "no",
+				"gsm.apn": apn,
+				"gsm.password-flags": "4",
+			});
+			expect(dialled).toEqual([TEMPLATE_UUID]);
+		},
+	);
+
+	test.each([
+		["with an APN entered by hand", "23415", typed, {}],
+		["whose APN was entered since the last read", "23415", {}, typed],
+		["of a SIM whose own network is not listed", "26221", {}, {}],
+	])("%s is left alone abroad", async (_name, home, fields, later) => {
+		const board = await atHome(home, fields);
+		const profile = { ...saved[TEMPLATE_UUID], ...later };
+		saved[TEMPLATE_UUID] = { ...profile };
+		board.serving = "26202";
+		expect(await poll()).toEqual([]);
+		expect(saved[TEMPLATE_UUID]).toEqual(profile);
+		expect(dialled).toEqual([]);
+	});
+
+	test("keeps a running connection, and a later disconnect stays", async () => {
+		const board = await atHome("23415");
+		connected = true;
+		board.serving = "26202";
+		expect(await poll()).toEqual([0]);
+		expect(saved[TEMPLATE_UUID]).toMatchObject(homeApn);
+		connected = false;
+		expect(await poll()).toEqual([]);
+		expect(dialled).toEqual([]);
+	});
+
+	test.each([
+		["dials a modem that is not connected", false],
+		["keeps a running connection", true],
+	])("waits while a stream starts, and during it %s", async (_name, up) => {
+		const board = await atHome("23415");
+		const before = { ...saved[TEMPLATE_UUID] };
+		connected = up;
+		board.serving = "26202";
+		const start = tryAcquireLifecycle("streaming");
+		if (!start.admitted) throw new Error("stream admission refused");
+		expect(await poll()).toEqual([]);
+		expect(saved[TEMPLATE_UUID]).toEqual(before);
+		expect(dialled).toEqual([]);
+
+		updateStatus(true);
+		updateStreamLifecycleState("streaming");
+		start.lease.release();
+		expect(await poll()).toEqual([0]);
+		expect(saved[TEMPLATE_UUID]).toMatchObject(homeApn);
+		expect(dialled).toEqual(up ? [] : [TEMPLATE_UUID]);
 	});
 });

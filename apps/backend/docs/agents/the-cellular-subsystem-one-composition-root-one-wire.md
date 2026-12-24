@@ -462,6 +462,14 @@ for an existing, exact device+SIM profile on an admitted NM transport. It uses
 subscription evidence and preserves manual, unknown and unqualified policy.
 It retains versioned inverses alongside the earlier family-only inverse.
 
+For a SIM no row selects, the same step writes the provider database's APN for
+the SIM's own network into a profile still on NM's lookup, once the modem is on
+another network or the lookup finds no usable APN at home. NM's auto-config bit
+decides: it is off for an entered APN and for one already applied, so neither is
+touched. The entry has no format: an interrupted write leaves an automatic
+profile, which the next poll finishes. The modem is then owed one dial, which
+ends NM's block after a failed lookup; a profile that is up stays up.
+
 The private `automatic-carrier-intent.ts` store keeps logical operator intent
 separate from NM's auto-config bit, which must be off for an explicit APN. Its
 profile/equipment/SIM key is hashed; files are private, atomically replaced and
@@ -471,7 +479,7 @@ when the APN is unchanged. Corrupt authority defers rather than assuming absence
 An applied APN is a conflict witness, never carrier identity.
 
 A manual intent holds the operator's APN and an applied automatic intent the
-carrier table's. An APN the provider database chose for a new SIM's profile
+carrier table's. A profile with an APN the provider database chose
 keeps a pending automatic intent expecting that APN, so every build, including
 one booted from the other slot, keeps the profile automatic and prepares its
 transport. The private `apn-provenance.ts` store, a separate authority kind in

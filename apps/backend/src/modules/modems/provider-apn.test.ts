@@ -265,26 +265,28 @@ describe("when a new profile gets the home APN written", () => {
 
 describe("the profile a new SIM gets", () => {
 	test("without a hint, is exactly the previous default", () => {
-		const previous = {
+		expect(newProfileConfig(undefined)).toEqual({
 			autoconfig: true,
 			apn: "internet",
 			username: "",
 			password: "",
 			roaming: true,
 			network: "",
-		};
-		expect(newProfileConfig(undefined, false)).toEqual(previous);
-		// A hint alone never changes what NetworkManager is given.
-		const { apn_hint: _hint, ...rest } = newProfileConfig(
-			describeHomeApn(db, "26201"),
-			false,
-		);
-		expect(rest).toEqual(previous);
+		});
+	});
+
+	test("the home APN comes with its login, also where the lookup finds the same", () => {
+		expect(newProfileConfig(describeHomeApn(db, "26201"))).toMatchObject({
+			autoconfig: true,
+			apn: "internet.t-d1.de",
+			username: "t-mobile",
+			password: "tm",
+		});
 	});
 
 	test("with the home APN to write, CeraUI applies it and stays automatic", () => {
 		const hint = describeHomeApn(db, "23217");
-		const config = newProfileConfig(hint, true);
+		const config = newProfileConfig(hint);
 		// Automatic to CeraUI: preparation and copying read it as automatic,
 		// and registration records the APN as the database's.
 		expect(config).toMatchObject({
@@ -304,13 +306,13 @@ describe("the profile a new SIM gets", () => {
 				],
 			},
 		];
-		const config = newProfileConfig(describeHomeApn(odd, "23217"), true);
+		const config = newProfileConfig(describeHomeApn(odd, "23217"));
 		expect(config).toMatchObject({ autoconfig: true, apn: "internet" });
 		expect(config.apn_hint).toBeUndefined();
 	});
 
 	test("for a SIM the database does not list, keeps Automatic APN", () => {
-		const config = newProfileConfig(describeHomeApn(db, "26221"), false);
+		const config = newProfileConfig(describeHomeApn(db, "26221"));
 		expect(config).toMatchObject({ autoconfig: true, apn: "internet" });
 		expect(config.apn_hint?.source).toBe("not-listed");
 	});
@@ -320,7 +322,7 @@ describe("the wire's apn_source", () => {
 	const hint = describeHomeApn(db, "23217");
 
 	test("describes a profile holding the database APN", () => {
-		const config = newProfileConfig(hint, true);
+		const config = newProfileConfig(hint);
 		expect(deriveApnSource(hint, config)).toBe("provider-database");
 		expect(resolveWireConfig(config, true).apn_source).toBe(
 			"provider-database",
@@ -339,14 +341,14 @@ describe("the wire's apn_source", () => {
 	});
 
 	test("'not-listed' shows only while Automatic APN is effective", () => {
-		const notListed = newProfileConfig(describeHomeApn(db, "26221"), false);
+		const notListed = newProfileConfig(describeHomeApn(db, "26221"));
 		expect(resolveWireConfig(notListed, true).apn_source).toBe("not-listed");
 		// A device that cannot do Automatic APN never had it on.
 		expect("apn_source" in resolveWireConfig(notListed, false)).toBe(false);
 	});
 
 	test("is absent without a hint, so the wire is unchanged", () => {
-		const wire = resolveWireConfig(newProfileConfig(undefined, false), true);
+		const wire = resolveWireConfig(newProfileConfig(undefined), true);
 		expect("apn_source" in wire).toBe(false);
 	});
 });

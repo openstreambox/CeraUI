@@ -8,6 +8,8 @@ the one the box already uses for that SIM (IPv4v6 on carriers known to be
 IPv6-only, otherwise the IPv4 request it always made). The box records the previous settings before applying the change, holds off
 other changes to that modem, and verifies the settings after the write. Manual profiles and unknown
 subscriptions are preserved; unqualified carriers and unknown transport firmware keep their IP family.
+An automatic profile whose SIM no carrier row recognizes gets at most an APN
+from the provider database, see "APN for a new SIM".
 The profile must match both device and SIM; an operator-only match is insufficient.
 
 The APN of the US Mobile rows (matched on GID1 or SPN; Dark Star SIMs by their
@@ -92,24 +94,21 @@ unverified restoration. This has host/fixture evidence only.
 ### APN for a new SIM
 
 On a fresh system, CeraUI can check Automatic APN support before any modem
-profile exists. It lets NetworkManager choose the first profile's APN when the
-modem is registered and the database gives the same usable APN for the network
-it is on and for the SIM's home network, which can be two codes of one carrier.
-While the modem has not registered yet, the profile gets the APN the database
-lists for the SIM's home network and stays automatic. A carrier-table or
-provider-database APN still takes precedence where applicable. If no APN is
-known for the SIM or support cannot be established, the
-generic first profile starts with the manual APN `internet`. An unrecognized
-version string falls back to the same APN. An explicit image setting for
-Automatic APN support takes precedence over version detection.
+profile exists. The first profile already gets the APN the database lists for
+the SIM's home network and stays automatic, also while the modem has not
+registered yet. A carrier-table APN still takes precedence where applicable. If
+no APN is known for the SIM, the generic first profile starts with the manual
+APN `internet`. An explicit image setting for Automatic APN support takes
+precedence over version detection.
 
-A new SIM's profile normally starts on Automatic APN. NetworkManager then looks
-the APN up in the mobile provider database by the network the modem is
-registered on and takes the first entry marked for internet use. That is the
-wrong APN for a roaming SIM, for an MVNO SIM with its own network code on a host
-network, and where the first entry is an IMS APN. In those cases CeraUI applies
-the APN the database lists for the SIM's own network itself: the profile stays
-on Automatic APN, NetworkManager's own lookup is turned off for it, and the
+A new SIM's profile starts on Automatic APN. NetworkManager's own lookup
+searches the mobile provider database by the network the modem is registered on
+and takes the first entry marked for internet use. That is the wrong APN for a
+roaming SIM, for an MVNO SIM with its own network code on a host network, and
+where the first entry is an IMS APN. CeraUI therefore applies the APN the
+database lists for the SIM's own network itself, also at home, because the modem
+can travel later: the profile stays on Automatic APN, NetworkManager's own
+lookup is turned off for it, and the
 modem dialog says beside the switch which APN Automatic APN uses and that it
 comes from the provider database. Saving the dialog with Automatic APN on keeps
 that APN. Turning Automatic APN off shows it in the APN field to change. If a
@@ -127,10 +126,14 @@ looked up for. A new profile for another SIM of the same operator therefore gets
 its own lookup instead of a copy; an APN someone entered is copied as
 before. Because a database APN keeps the profile automatic, modems admitted for
 transport preparation get their QMAP and raw-IP preparation as with any other
-automatic profile. Existing profiles are never changed. The check runs once,
-when the profile is created: a SIM that was not yet registered is judged as if
-on its home network, so if it later roams and mobile data does not connect,
-enter the APN from your provider.
+automatic profile.
+
+An existing automatic profile that still uses NetworkManager's lookup gets the
+same APN as soon as the modem is on another network than the SIM's own, or when
+the lookup finds no usable APN at home. An APN someone entered is never changed.
+The change is also made during a stream; it waits only while a stream is
+starting or SRT forwarding is active. A connected modem keeps its connection and
+uses the APN from the next one on; a modem that is not connected is dialed once.
 
 ### RM520N-GL at USB 2
 
@@ -256,7 +259,10 @@ que solicita es la que el equipo ya usa para esa SIM (IPv4v6 en operadores que
 solo ofrecen IPv6; si no, la solicitud IPv4 de siempre). El equipo guarda los ajustes anteriores antes de aplicar el cambio, aplaza
 otros cambios en ese módem y verifica los valores escritos. Conserva
 los perfiles manuales y las suscripciones desconocidas; los operadores sin
-calificar y el firmware no admitido conservan su familia IP. El perfil debe
+calificar y el firmware no admitido conservan su familia IP. Un perfil
+automático cuya SIM no reconoce ninguna fila de la tabla de operadores recibe
+como mucho un APN de la base de datos de operadores, como se explica en
+"APN para una SIM nueva". El perfil debe
 coincidir con el dispositivo y con la SIM; coincidir solo con el operador no basta.
 
 El APN de las filas de US Mobile (reconocidas por GID1 o SPN; las SIM Dark Star
@@ -348,25 +354,22 @@ cambios solo tienen pruebas en el host y en entornos de prueba.
 ### APN para una SIM nueva
 
 En un sistema recién instalado, CeraUI puede comprobar si se admite el APN
-Automático antes de que exista un perfil de módem. Deja que NetworkManager
-elija el APN del primer perfil si el módem está registrado y la base de datos
-indica el mismo APN válido para la red en la que está y para la red propia de la
-SIM, que pueden ser dos códigos de un mismo operador. Si el módem aún no se ha
-registrado, el perfil recibe el APN que la base de datos indica para la red
-propia de la SIM y sigue siendo automático. Cuando corresponde, tiene prioridad
-el APN de la tabla de operadores o de la base de datos. Si no se conoce ningún
-APN para la SIM o no se puede confirmar la compatibilidad, el primer perfil genérico
-empieza con el APN manual `internet`. Una versión que no se reconoce también usa
-ese APN. La configuración explícita de compatibilidad con el APN Automático en
-la imagen tiene prioridad sobre la detección por versión.
+Automático antes de que exista un perfil de módem. El primer perfil ya recibe el
+APN que la base de datos indica para la red propia de la SIM y sigue siendo
+automático, aunque el módem aún no se haya registrado. Cuando corresponde, tiene
+prioridad el APN de la tabla de operadores. Si no se conoce ningún APN para la
+SIM, el primer perfil genérico empieza con el APN manual `internet`. La
+configuración explícita de compatibilidad con el APN Automático en la imagen
+tiene prioridad sobre la detección por versión.
 
-El perfil de una SIM nueva empieza normalmente con APN Automático. NetworkManager
-busca entonces el APN en la base de datos de operadores móviles según la red en
+El perfil de una SIM nueva empieza con APN Automático. La búsqueda propia de
+NetworkManager consulta la base de datos de operadores móviles según la red en
 la que está registrado el módem y toma la primera entrada marcada para internet.
 Ese APN es incorrecto para una SIM en roaming, para una SIM de un operador móvil
 virtual con su propio código de red sobre una red anfitriona y cuando la primera
-entrada es un APN de IMS. En esos casos CeraUI aplica él mismo el APN que la base
-de datos indica para la red propia de la SIM: el perfil sigue con APN Automático,
+entrada es un APN de IMS. Por eso CeraUI aplica él mismo el APN que la base
+de datos indica para la red propia de la SIM, también cuando está en esa red,
+porque el módem puede viajar después: el perfil sigue con APN Automático,
 la búsqueda propia de NetworkManager se desactiva para él y el diálogo del módem
 indica junto al interruptor qué APN usa APN Automático y que viene de la base de
 datos de operadores. Guardar el diálogo con APN Automático activado conserva ese
@@ -386,10 +389,16 @@ SIM del mismo operador hace su propia búsqueda en lugar de copiarlo; un APN
 introducido por alguien se copia como antes. Como un APN de la base de datos
 mantiene el perfil automático, los módems admitidos para la preparación del
 transporte reciben su preparación de QMAP y raw-IP como con cualquier otro perfil
-automático. Los perfiles existentes nunca se modifican. La comprobación se hace
-una sola vez, al crear el perfil: una SIM que aún no estaba registrada se evalúa
-como si estuviera en su red propia; si después está en roaming y los datos
-móviles no se conectan, introduce el APN de tu operador.
+automático.
+
+Un perfil automático existente que todavía usa la búsqueda de NetworkManager
+recibe el mismo APN en cuanto el módem está en una red distinta de la propia de
+la SIM, o cuando esa búsqueda no encuentra ningún APN válido en la red propia. Un
+APN introducido por alguien nunca se modifica. El cambio se hace también durante
+una transmisión; solo espera mientras una transmisión se está iniciando o el
+reenvío SRT está activo. Un módem conectado mantiene su conexión y usa el APN a
+partir de la siguiente; con un módem sin conexión se hace un solo intento de
+conexión.
 
 ### RM520N-GL en USB 2
 
