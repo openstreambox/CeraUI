@@ -68,7 +68,16 @@ during a stream if this unit, SIM and profile completed preparation before, for
 example after a USB dropout or when the stream started before the modem was up.
 CeraUI sends the module nothing for this and sets only raw-IP again, on the box's
 own interface. A setting that still has to be read back or written waits for the
-end of the stream. A rejected setter or failed reset still blocks
+end of the stream.
+
+Reading alone never holds the modem. A read that fails or is cut short, for
+example by a power cut or a USB dropout, is repeated at the next idle poll. A
+modem that still does not answer is asked less and less often, down to once every
+15 minutes, and at once when it comes back over USB. It is not dialled until a
+read succeeds, except during a stream as described above. If raw-IP cannot be set,
+that too is tried again at the next idle poll.
+
+A rejected setter or failed reset still blocks
 preparation and holds the modem for explicit recovery. Once the modem is released
 on the page, CeraUI dials it with the settings it has, and does not hold it again
 for the same failure. The failed command is not repeated; each time the modem comes
@@ -76,8 +85,8 @@ back over USB its settings are read again, and they count as verified if they ma
 
 A profile that preparation takes over is disarmed in NetworkManager first;
 CeraUI admits its explicit activation once preparation is done. Manual saves release the original
-autoconnect choice (or enable a newly created manual profile). Interrupted
-firmware preparation is held for explicit recovery rather than claiming an
+autoconnect choice (or enable a newly created manual profile). An interrupted
+change of a firmware setting is held for explicit recovery rather than claiming an
 unverified restoration. This has host/fixture evidence only.
 
 ### APN for a new SIM
@@ -314,6 +323,15 @@ completaron la preparación, por ejemplo tras una desconexión USB o cuando la
 transmisión empezó antes de que el módem estuviera listo. Para ello CeraUI no
 envía nada al módulo y solo vuelve a ajustar raw-IP en la interfaz del propio
 equipo. Un ajuste que falte leer o escribir espera al final de la transmisión.
+
+Una lectura por sí sola nunca retiene el módem. Si falla o se interrumpe, por
+ejemplo por un corte de corriente o una desconexión USB, se repite en la próxima
+comprobación en reposo. A un módem que sigue sin responder se le pregunta cada
+vez con menos frecuencia, hasta una vez cada 15 minutos, y de inmediato cuando
+vuelve por USB. No se conecta hasta que una lectura funcione, salvo durante una
+transmisión como se describe arriba. Si no se puede ajustar raw-IP, eso también se
+vuelve a intentar en la próxima comprobación en reposo.
+
 Un cambio rechazado o un reinicio fallido sigue bloqueando la preparación y
 retiene el módem hasta la recuperación explícita. Cuando se libera el módem en la
 página, CeraUI lo conecta con la configuración que tiene y no vuelve a retenerlo
@@ -323,8 +341,8 @@ por USB se lee de nuevo su configuración, que se da por verificada si coincide.
 Un perfil que la preparación toma a su cargo se desarma primero en
 NetworkManager; CeraUI inicia la conexión cuando termina la preparación.
 Guardar un perfil manual restaura la elección anterior de conexión automática,
-o la activa para un perfil manual nuevo. Una preparación de firmware interrumpida
-requiere recuperación explícita; no se supone que se haya restaurado. Estos
+o la activa para un perfil manual nuevo. Un cambio interrumpido de un ajuste del
+firmware requiere recuperación explícita; no se supone que se haya restaurado. Estos
 cambios solo tienen pruebas en el host y en entornos de prueba.
 
 ### APN para una SIM nueva

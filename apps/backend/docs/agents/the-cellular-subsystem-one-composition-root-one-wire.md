@@ -521,6 +521,16 @@ Firmware effects whose restoration is unverified retain the existing mutation
 block and private baseline for explicit recovery. No automatic repeated reset is
 used to escape that state.
 
+Reading arms no journal entry. The profile step and the module step each run in
+the transaction's pre-state function up to their first profile or firmware write,
+and leave without an entry when there is none. A read that throws, gives no value
+or is cut short therefore holds nothing and is repeated on the next idle poll. A
+unit that still gives no answer is read ever more rarely, at most 15 minutes
+apart, until its USB generation or IMSI changes: each read takes it off
+ModemManager and delays the follow-ups of the other modems. Raw-IP that cannot be
+read or set is also tried again on the next poll; it is a setting of the host's own
+interface and ends with it.
+
 None of these steps runs while a stream does. Because the profile is disarmed in
 NetworkManager, a modem without a connection then takes its dial grant from the
 completed records of the same unit, SIM and profile in any USB generation; only
