@@ -3,10 +3,7 @@ import { m, resolveMessageKey } from '@ceraui/i18n/svelte';
 import { isAudioLiveSwitchEnabled } from '@ceraui/rpc';
 import {
 	type AudioCodec,
-	BITRATE_DEFAULT_MAX,
 	BITRATE_DEFAULT_MIN,
-	BITRATE_MAX,
-	BITRATE_MIN,
 	type RelayProtocol,
 	SWITCH_AUDIO_ERRORS,
 	SWITCH_INPUT_ERRORS,
@@ -15,7 +12,11 @@ import { Cpu, Loader2, Server } from '@lucide/svelte';
 import { tick, untrack } from 'svelte';
 import { toast } from 'svelte-sonner';
 import { LazyDialog, LazyDialogFallback, lazyDialog } from '$lib/components/dialogs';
-import { platformCapsForHardware } from '$lib/components/streaming/ValidationAdapter';
+import {
+	bitrateBoundsFromCaps,
+	clampBitrateToBounds,
+	platformCapsForHardware,
+} from '$lib/components/streaming/ValidationAdapter';
 import { viewLogs, viewLogsToast } from '$lib/device-logs/view-logs';
 import { getPipelineDisplayName } from '$lib/helpers/PipelineHelper';
 import { stopStreaming } from '$lib/helpers/SystemHelper';
@@ -1164,8 +1165,15 @@ const liveBitrate = $derived.by(() => {
 });
 
 // ── Bitrate hot-adjust (the ONLY field changeable mid-stream) ──────────────
-// Practical slider window seeded from the canonical schema constants.
 const BITRATE_STEP = 250;
+// The range the device keeps, the same one the encoder dialog offers. Until the
+// device has reported it, no more than the slider's window: setBitrate keeps no
+// more either.
+const bitrateBounds = $derived.by(() => {
+	const caps = getCapabilities();
+	const bounds = bitrateBoundsFromCaps(caps);
+	return caps ? bounds : { ...bounds, max: bounds.defaultMax };
+});
 let interacting = $state(false);
 // Seeded from the schema default; the $effect below mirrors the live config value.
 let bitrateDraft = $state<number>(BITRATE_DEFAULT_MIN);
@@ -1191,7 +1199,7 @@ $effect(() => {
 });
 
 function clampBitrate(kbps: number): number {
-	return Math.round(Math.max(BITRATE_MIN, Math.min(BITRATE_MAX, kbps)));
+	return Math.round(clampBitrateToBounds(kbps, bitrateBounds));
 }
 
 // Commit a bitrate edit — the live hot-adjust path (setBitrate, applies
@@ -1592,10 +1600,10 @@ const configRows = $derived<ConfigRow[]>([
 			{encoderLoad}
 			{bitrateDraft}
 			bitrateLabel={formatBitrate(bitrateDraft)}
-			bitrateMax={BITRATE_MAX}
-			bitrateMin={BITRATE_MIN}
-			sliderMax={BITRATE_DEFAULT_MAX}
-			sliderMin={BITRATE_DEFAULT_MIN}
+			bitrateMax={bitrateBounds.max}
+			bitrateMin={bitrateBounds.min}
+			sliderMax={bitrateBounds.defaultMax}
+			sliderMin={bitrateBounds.defaultMin}
 			step={BITRATE_STEP}
 			onStep={stepBitrate}
 			onSliderChange={(v) => {
