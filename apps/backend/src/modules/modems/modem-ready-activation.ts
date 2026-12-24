@@ -231,7 +231,8 @@ function activationCooldown(
   - After REDIAL_TAIL_AFTER dials in a row that did not connect the spacing
     becomes REDIAL_TAIL_MS (30 min): a SIM whose plan has lapsed or whose APN
     is wrong is not dialled every five minutes forever. A dial that connected
-    never counts towards it, however soon the link dropped again.
+    never counts towards it, however soon the link dropped again, also when it
+    took longer than the 45 s nmcli waits for it.
   - A modem that comes back from no coverage starts over: the half hour ends,
     and where the link had been up before the gap, so does the spacing. A drive
     through tunnels is not a SIM that does not work.
@@ -730,13 +731,18 @@ async function redialAutomaticProfile(
 	const now = deps.now();
 	if (code === "100") {
 		// Only the profile itself settles its dial, not another one that is up.
-		const back = owed?.uuid === uuid && (await profileIsUp(uuid));
+		const back =
+			(owed?.uuid === uuid || state.failures > 0) && (await profileIsUp(uuid));
 		// A scan may have taken the profile down since: this reading is old then.
 		if (!currentSample() || owedDials.get(key) !== owed) return;
 		clearRecoveryLog("ready_redial", id);
 		delete state.disconnectedSince;
 		delete state.restingSince;
-		if (back) settleOwedDial(key, uuid, owed);
+		if (back) {
+			settleOwedDial(key, uuid, owed);
+			// nmcli gave up on this dial after 45 s, NetworkManager did not.
+			noteModemDialConnected(key);
+		}
 		state.wasUp = true;
 		state.connectedSince ??= now;
 		if (now - state.connectedSince >= REDIAL_STABLE_MS) {
