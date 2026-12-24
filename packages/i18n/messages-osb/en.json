@@ -96,7 +96,7 @@
 	"hud.healthExplainOwnStreamIdle": "The box’s own stream is idle. Client traffic can still be live.",
 	"live.glance.linkNoData": "A link has no stream data",
 	"live.glance.standbyReady": "Sending, standby ready",
-	"live.startFailure.class.receiver_unreachable": "The relay server or receiver didn't answer. Check it's running and the address is right.",
+	"live.startFailure.class.receiver_unreachable": "The relay server or receiver didn't accept the stream. Check that it's running and that the address and Stream ID are right.",
 	"live.startFailure.action.useNoAudio": "Use No audio",
 	"live.startFailure.hdmiAudioNotDetected": "HDMI audio not detected. If the camera is connected and sends audio, this is a known start-up issue being fixed.",
 	"live.summary.held": "Stream setup",

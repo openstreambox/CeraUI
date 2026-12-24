@@ -93,7 +93,7 @@
 	"hud.healthExplainOwnStreamIdle": "La transmisión propia de la caja está en reposo. El tráfico de los clientes puede seguir en vivo.",
 	"live.glance.linkNoData": "Un enlace no tiene datos de la transmisión",
 	"live.glance.standbyReady": "Enviando, reserva lista",
-	"live.startFailure.class.receiver_unreachable": "El servidor de retransmisión o el receptor no respondió. Comprueba que funcione y la dirección.",
+	"live.startFailure.class.receiver_unreachable": "El servidor de retransmisión o el receptor no aceptó la transmisión. Comprueba que funcione, la dirección y el ID de transmisión.",
 	"live.startFailure.action.useNoAudio": "Usar Sin audio",
 	"live.startFailure.hdmiAudioNotDetected": "No se detecta el audio HDMI. Si la cámara está conectada y envía audio, es un problema conocido al arrancar que se está corrigiendo.",
 	"live.summary.held": "Configuración de la transmisión",

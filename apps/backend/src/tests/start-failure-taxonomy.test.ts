@@ -400,8 +400,31 @@ describe("classifyStartFailure — table over every known failure site", () => {
 		).toBe("start_invalid");
 	});
 
+	// 1000 is what a caller reads when a server's own check of the stream ID
+	// refuses without a reason; 1401 to 1409 are the reasons a server may name;
+	// 2, 10 and 11 are libsrt's own refusal, bad passphrase and missing one.
+	test.each([1000, 1401, 1403, 1404, 1409, 2, 10, 11])(
+		"a receiver that refuses the connection (reason %i) is the receiver, not an engine fault",
+		(reason) => {
+			const message = `internal engine error: transport connect: SRT connect failed (reason ${reason})`;
+			expect(
+				classifyStartFailure(
+					"start-rpc",
+					new CerastreamRpcError(-32603, message, "cerastream.internal", null),
+					"att_srt_refused",
+				),
+			).toMatchObject({
+				class: "receiver_unreachable",
+				code: -32603,
+				message,
+				retriable: false,
+			});
+		},
+	);
+
 	test.each([
-		"SRT connect failed (reason 1000)",
+		"SRT connect failed (reason -1)",
+		"SRT connect failed (reason 0)",
 		"SRT connect failed (reason 1)",
 		"SRT connect failed (reason 160)",
 		"SRT connect failed (reason 16) after retry",

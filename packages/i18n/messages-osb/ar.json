@@ -93,7 +93,7 @@
 	"hud.healthExplainOwnStreamIdle": "بث الجهاز نفسه في وضع الخمول. قد يظل بث الأجهزة المتصلة مباشرًا.",
 	"live.glance.linkNoData": "أحد الروابط بلا بيانات بث",
 	"live.glance.standbyReady": "يُرسِل، والاحتياطي جاهز",
-	"live.startFailure.class.receiver_unreachable": "لم يستجب خادم الترحيل أو جهاز الاستقبال. تحقّق من تشغيله ومن صحة العنوان.",
+	"live.startFailure.class.receiver_unreachable": "لم يقبل خادم الترحيل أو جهاز الاستقبال البث. تحقّق من تشغيله ومن صحة العنوان ومعرّف البث.",
 	"live.startFailure.action.useNoAudio": "استخدام بدون صوت",
 	"live.startFailure.hdmiAudioNotDetected": "لم يتم اكتشاف صوت HDMI. إذا كانت الكاميرا متصلة وترسل الصوت، فهذه مشكلة معروفة عند بدء التشغيل ويجري إصلاحها.",
 	"live.summary.held": "إعداد البث",

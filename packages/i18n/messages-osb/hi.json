@@ -93,7 +93,7 @@
 	"hud.healthExplainOwnStreamIdle": "बॉक्स की अपनी स्ट्रीम निष्क्रिय है। क्लाइंट की स्ट्रीम अब भी लाइव हो सकती है।",
 	"live.glance.linkNoData": "एक लिंक पर स्ट्रीम का कोई डेटा नहीं",
 	"live.glance.standbyReady": "भेज रहा है, स्टैंडबाय तैयार",
-	"live.startFailure.class.receiver_unreachable": "रिले सर्वर या रिसीवर ने जवाब नहीं दिया। जाँचें कि वह चल रहा है और पता सही है।",
+	"live.startFailure.class.receiver_unreachable": "रिले सर्वर या रिसीवर ने स्ट्रीम स्वीकार नहीं की। जाँचें कि वह चल रहा है और पता व स्ट्रीम आईडी सही हैं।",
 	"live.startFailure.action.useNoAudio": "कोई ऑडियो नहीं का उपयोग करें",
 	"live.startFailure.hdmiAudioNotDetected": "HDMI ऑडियो का पता नहीं चला। अगर कैमरा जुड़ा है और ऑडियो भेज रहा है, तो यह स्टार्ट-अप की एक जानी-पहचानी समस्या है जिसे ठीक किया जा रहा है।",
 	"live.summary.held": "स्ट्रीम सेटअप",

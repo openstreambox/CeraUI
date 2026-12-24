@@ -93,7 +93,7 @@
 	"hud.healthExplainOwnStreamIdle": "A transmissão própria da caixa está em repouso. O tráfego dos clientes ainda pode estar ao vivo.",
 	"live.glance.linkNoData": "Um link está sem dados da transmissão",
 	"live.glance.standbyReady": "Enviando, reserva pronta",
-	"live.startFailure.class.receiver_unreachable": "O servidor relay ou o receptor não respondeu. Verifique se está ativo e o endereço.",
+	"live.startFailure.class.receiver_unreachable": "O servidor relay ou o receptor não aceitou a transmissão. Verifique se está ativo, o endereço e o ID da transmissão.",
 	"live.startFailure.action.useNoAudio": "Usar Sem áudio",
 	"live.startFailure.hdmiAudioNotDetected": "Áudio HDMI não detectado. Se a câmera estiver conectada e enviando áudio, este é um problema conhecido de inicialização que está sendo corrigido.",
 	"live.summary.held": "Configuração da transmissão",

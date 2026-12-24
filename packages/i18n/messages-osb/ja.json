@@ -93,7 +93,7 @@
 	"hud.healthExplainOwnStreamIdle": "ボックス自身の配信は待機中です。クライアントの配信は続いている場合があります。",
 	"live.glance.linkNoData": "配信データが流れていないリンクがあります",
 	"live.glance.standbyReady": "送信中、待機リンクあり",
-	"live.startFailure.class.receiver_unreachable": "リレーサーバーまたは受信側が応答しませんでした。稼働状況とアドレスを確認してください。",
+	"live.startFailure.class.receiver_unreachable": "リレーサーバーまたは受信側が配信を受け付けませんでした。稼働状況、アドレス、ストリームIDを確認してください。",
 	"live.startFailure.action.useNoAudio": "音声なしを使用",
 	"live.startFailure.hdmiAudioNotDetected": "HDMI音声が検出されません。カメラが接続されて音声を送っている場合、これは修正中の既知の起動時の問題です。",
 	"live.summary.held": "配信の設定",

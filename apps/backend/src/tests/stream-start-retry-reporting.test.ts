@@ -96,7 +96,7 @@ test("a retry the caller explains itself raises no retry notice", () => {
 	}
 });
 
-test("a receiver that did not answer is named, not called an engine error", () => {
+test("a receiver that did not answer or refused is named, with what to check", () => {
 	const messages: string[] = [];
 	const ws = {
 		send: (message: string) => messages.push(message),
@@ -123,6 +123,7 @@ test("a receiver that did not answer is named, not called an engine error", () =
 			"live.startFailure.class.receiver_unreachable",
 		);
 		expect(notification.msg).toContain("relay server or receiver");
+		expect(notification.msg).toContain("address and Stream ID");
 		expect(notification.msg).not.toContain("internal");
 	} finally {
 		removeClient(ws);

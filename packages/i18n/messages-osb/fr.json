@@ -93,7 +93,7 @@
 	"hud.healthExplainOwnStreamIdle": "Le flux propre au boîtier est au repos. Le trafic des appareils connectés peut toujours être en direct.",
 	"live.glance.linkNoData": "Un lien n'a aucune donnée du flux",
 	"live.glance.standbyReady": "Envoi en cours, réserve prête",
-	"live.startFailure.class.receiver_unreachable": "Le serveur relais ou le récepteur n'a pas répondu. Vérifiez qu'il tourne et l'adresse.",
+	"live.startFailure.class.receiver_unreachable": "Le serveur relais ou le récepteur n'a pas accepté le flux. Vérifiez qu'il tourne, ainsi que l'adresse et l'ID de flux.",
 	"live.startFailure.action.useNoAudio": "Utiliser Aucun audio",
 	"live.startFailure.hdmiAudioNotDetected": "Audio HDMI non détecté. Si la caméra est branchée et envoie du son, il s'agit d'un problème de démarrage connu en cours de correction.",
 	"live.summary.held": "Réglages de la diffusion",

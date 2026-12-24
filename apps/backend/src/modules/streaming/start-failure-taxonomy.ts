@@ -33,7 +33,9 @@
  *   start-rpc     -32602 with audio-device-unavailable: → audio_source_unavailable
  *   start-rpc     -32006 audio.device_not_found with its wire message → audio_source_unavailable
  *   start-rpc     -32602 params.invalid / -32003     → start_invalid
- *   start-rpc     -32002 already / -32603 internal     → engine_internal
+ *   start-rpc     -32603 naming an SRT connect the receiver did not answer
+ *                 or refused (RECEIVER_TURNED_AWAY)    → receiver_unreachable
+ *   start-rpc     -32002 already / other -32603        → engine_internal
  *   start-rpc     CerastreamTimeoutError (10s request) → start_timeout (not retriable)
  *   playing-wait  CerastreamTimeoutError               → start_timeout (not retriable)
  *   (unmapped)    any opaque shape                     → engine_internal + logged warn
@@ -107,14 +109,18 @@ const RPC_CODE_TO_CLASS: Record<number, StartFailureClass> = {
 };
 
 /**
- * The engine's own wording for an SRT handshake that timed out (SRT reject
- * reason 16, SRT_REJ_TIMEOUT), which it reports as `cerastream.internal`, for
+ * The engine's own wording for an SRT handshake that the relay server or
+ * receiver did not complete, which it reports as `cerastream.internal`, for
  * example "internal engine error: transport connect: SRT connect failed
- * (reason 16)". The relay session check (`recent-relay-session.ts`) reads the
- * same message for reason 1000.
+ * (reason 16)". These SRT reject reasons come from the other end: 16 is no
+ * answer at all, 2 a refusal without details, 10 and 11 a wrong and a missing
+ * passphrase, and 1000 and above the server's own refusal, 1000 when it names
+ * no cause, as for an unknown stream ID or one already in use. Every other
+ * reason keeps the engine's own class. The relay session check
+ * (`recent-relay-session.ts`) reads the same message for reason 1000.
  */
-const SRT_HANDSHAKE_TIMEOUT =
-	/transport connect: SRT connect failed \(reason 16\)$/;
+const RECEIVER_TURNED_AWAY =
+	/transport connect: SRT connect failed \(reason (?:2|1[016]|[1-9]\d{3,})\)$/;
 
 /**
  * The engine's own typed capture verdict, read ONLY from the structured
@@ -327,7 +333,7 @@ function classifyClass(
 		if (
 			phase === "start-rpc" &&
 			error.code === -32603 &&
-			SRT_HANDSHAKE_TIMEOUT.test(error.message)
+			RECEIVER_TURNED_AWAY.test(error.message)
 		) {
 			return {
 				cls: "receiver_unreachable",
