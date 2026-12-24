@@ -198,7 +198,9 @@ is owed. See `docs/UPDATE-RECOVERY.md`.
 - Keep decision inputs injectable so reducer/admission tests do not need OS mocks.
 - The transition table lives in `docs/DEVICE-UPDATES.md`; legacy overlap is in
   the root D8 Known gaps.
-- **Package `quarantined` ≠ `failed`, and both are sticky by default.** OS rollback
+- **Package `quarantined` ≠ `failed`.** After a failed package install the next
+  package or image check leaves either one (`packageInstallFailed` in `types.ts`)
+  and the pins stay; every other `failed` is sticky by default. OS rollback
   records its bad version and persistent notice before returning idle. Startup/tick
   may clear only exact historical `quarantined / os_version_mismatch` with a
   matching staged receipt version in OS quarantine; protection is never removed.

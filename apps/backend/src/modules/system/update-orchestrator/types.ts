@@ -301,8 +301,24 @@ export type StreamAdmission =
 
 export type StreamStartAction = "abort-network" | "continue-local" | "none";
 
-/**
- * Image apt source: an install that ended before its apt unit launched. A
- * package-only failure: the next package check or image check leaves it.
- */
+/** Image apt source: an install that ended before its apt unit launched. */
 export const PACKAGE_INSTALL_REFUSED = "package_install_refused";
+
+/** An install whose apt unit failed before its install step was seen. */
+export const PACKAGE_DOWNLOAD_FAILED = "package_download_failed";
+
+/**
+ * A package install that failed. That is no reason to stop looking for
+ * updates: the next package check or image check leaves it.
+ */
+export function packageInstallFailed(
+	state: Pick<OrchestratorState, "phase" | "failureReason">,
+): boolean {
+	if (state.phase === "quarantined")
+		return state.failureReason !== "os_version_mismatch";
+	return (
+		state.phase === "failed" &&
+		(state.failureReason === PACKAGE_INSTALL_REFUSED ||
+			state.failureReason === PACKAGE_DOWNLOAD_FAILED)
+	);
+}

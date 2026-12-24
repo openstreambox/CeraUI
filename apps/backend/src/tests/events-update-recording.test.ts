@@ -21,6 +21,7 @@ import {
 import {
 	initialOrchestratorState,
 	type OrchestratorState,
+	PACKAGE_DOWNLOAD_FAILED,
 } from "../modules/system/update-orchestrator/types.ts";
 import {
 	recordNotificationDismissal,
@@ -441,7 +442,11 @@ test.each(faultStages)(
 		);
 		expect(failure).toBeUndefined();
 		const mirrorFailure = stage === "sync";
-		const failureReason = mirrorFailure ? null : reason;
+		const failureReason = mirrorFailure
+			? null
+			: stage === "download"
+				? PACKAGE_DOWNLOAD_FAILED
+				: reason;
 		expect(getOrchestratorState()).toMatchObject({
 			phase: terminal,
 			progress: null,
@@ -460,8 +465,8 @@ test.each(faultStages)(
 				progress: null,
 				failure_reason: failureReason,
 				cellular_override_id: null,
-				// A failed mirror leaves the device idle, so it may check again.
-				can_check_now: mirrorFailure,
+				// Only a failed system image keeps the device from checking again.
+				can_check_now: stage !== "os-staging",
 				...(mirrorFailure ? { inactiveSlotUnavailable: true } : {}),
 			},
 		]);

@@ -598,12 +598,12 @@ gaps for overlap with the independent legacy launcher. Transition table from
 | `awaiting-idle` | `INSTALL_UNIT_STARTED` | `downloading` |
 | `downloading` | `DOWNLOAD_PROGRESS` | `downloading` |
 | `downloading` | `COMMIT_PHASE_ENTERED` | `committing` |
-| `downloading` | `DOWNLOAD_FAILED` | `failed` |
+| `downloading` | `DOWNLOAD_FAILED` | `failed`, saved as `package_download_failed`; the event keeps apt's reason |
 | `downloading` | `INSTALL_LAUNCH_REFUSED` | `awaiting-idle` (this orchestrator's launch ended before `systemd-run`, so the install transaction never ran; see UPDATE-RECOVERY.md) |
 | `downloading` | `DOWNLOAD_ABORTED_FOR_STREAM` | `available` |
 | `downloading` | `DOWNLOAD_RESUME_UNIT_ABSENT` | `idle` with the package check due now (resume only, when a probe proved the install unit gone) |
 | `downloading` | `DOWNLOAD_FAILED` with `package_install_refused` | `failed` with the package check due now (image apt source only: the install ended before its apt unit launched) |
-| `failed` (`package_install_refused` only) | `PACKAGE_CHECK_STARTED` / `OS_CHECK_STARTED` | `checking`, as from `idle` |
+| `failed` (`package_install_refused` and `package_download_failed` only) | `PACKAGE_CHECK_STARTED` / `OS_CHECK_STARTED` | `checking`, as from `idle` |
 | `committing` | `COMMIT_PROGRESS` | `committing` |
 | `committing` | `COMMIT_SUCCEEDED` | `restarting-services` |
 | `committing` | `COMMIT_FAILED` | `quarantined` |
@@ -634,6 +634,7 @@ gaps for overlap with the independent legacy launcher. Transition table from
 | `syncing` | `SYNC_FAILED` | `failed` |
 | `syncing` resumed at startup, unit clean without this run's receipt | `SYNC_REFUSED` | `idle`, mirror due after the refusal back-off, `consecutiveRefusals` + 1, no `update_failed` |
 | `synced` | `SYNC_SETTLED` | `idle` |
+| `quarantined`, any reason but `os_version_mismatch` | `PACKAGE_CHECK_STARTED` / `OS_CHECK_STARTED` | `checking`, as from `idle`; the failed versions stay pinned |
 | `quarantined` | `RESET` | `idle` |
 | `quarantined` with exact `os_version_mismatch` | `OS_ROLLBACK_RECORDED`, matching staged receipt version in `quarantine.json` `os[]` | `idle`, failure cleared; startup/tick migration only, protection retained |
 | `failed` | `RESET` | `idle` |
@@ -2477,8 +2478,9 @@ Not proven, and not claimed:
   CeraUI proof: the 2026-09-26 post-enforcement matrix (todo 50) recorded 403
   without and 200 with the fleet certificate on `dists/*/InRelease`. It says
   nothing about this head's update agent;
-- No production caller dispatches `RESET`: package `quarantined` and most `failed`
-  states remain sticky. Recorded OS rollback instead returns to idle, including
+- No production caller dispatches `RESET`: most `failed` states remain sticky. A
+  package install that failed does not: the next package or image check, due or
+  asked for, leaves it. Recorded OS rollback instead returns to idle, including
   the narrowly evidenced historical-state migration above. An interrupted package
   commit with recorded boot/slot provenance, and a recorded slot-sync failure
   superseded by a later proven mirror, now return to idle by themselves under the
