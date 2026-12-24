@@ -483,6 +483,19 @@ class ProxyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.heard, [])
         self.assertFalse(portal.is_own('240.0.0.1'))
 
+    async def test_the_hotel_cannot_answer_for_the_boxs_name(self):
+        with patch.object(portal, 'resolve', return_value='127.0.0.1') as resolve, \
+                patch.object(portal.socket, 'gethostname') as hostname:
+            for hostname.return_value, asked in [
+                    ('ceralive', 'ceralive.local'), ('ceralive2', 'CERALIVE-2.local.'), ('ceralive2.lan', 'ceralive'),
+                    ('ceralive-3fa09b12cd45', 'ceralive-3fa09b12cd45.fritz.box'), ('ceralive-3fa09b12cd45', 'ceralive-3fa09b12cd452.local')]:
+                for first in [f'GET http://{asked}:{self.page}/ HTTP/1.1', f'CONNECT {asked}:{self.page} HTTP/1.1']:
+                    self.assertTrue((await self.ask(first)).startswith(b'HTTP/1.1 403 '), first)
+            resolve.assert_not_called()
+            self.assertEqual(self.heard, [])
+            # Its own names may end in .local as well.
+            self.assertTrue((await self.ask(f'GET http://portal.local:{self.page}/ HTTP/1.1')).startswith(b'HTTP/1.1 302 '))
+
     async def test_what_it_cannot_do_is_refused(self):
         with socket.socket() as s:
             s.bind(('127.0.0.1', 0))

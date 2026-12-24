@@ -342,9 +342,14 @@ async def resolve(c, host):
     raise ValueError('no answer')
 
 
+def plain_name(host):
+    """A box's name without the number it gets beside other boxes: ceralive, ceralive2, ceralive-2."""
+    return host.partition('.')[0].lower().rstrip('-0123456789')
+
+
 async def dial(c, host, port):
-    address = await resolve(c, host)
-    if is_own(address):
+    # A browser keeps the dashboard's login under the box's name, and in here the hotel says who has which name.
+    if plain_name(host) == plain_name(socket.gethostname()) or is_own(address := await resolve(c, host)):
         raise PermissionError('the box itself')
     s = hotel_socket(c, socket.SOCK_STREAM)
     try:
