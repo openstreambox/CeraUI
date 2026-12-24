@@ -354,17 +354,21 @@ describe("a journaled unit is replaced only when one enumeration identifies anot
 		expect(await readMutationEntry(KEY)).toBeUndefined();
 	});
 
-	test("a port that still cannot identify its occupant after retry holds only that modem", async () => {
+	test("a port that still cannot identify its occupant after the grace period holds only that modem", async () => {
 		const entry = await journalOriginal();
 		await commitMutationEntry({ ...entry, history: seed("executing").history });
 		useUdevDevice(undefined);
 		const retry = Promise.withResolvers<void>();
 		const waitedAgain = Promise.withResolvers<void>();
 		const waits: number[] = [];
+		let now = 0;
 		await initMutationRecovery({
+			now: () => now,
 			sleep: async (ms) => {
+				now += ms;
 				waits.push(ms);
 				if (waits.length === 1) return retry.promise;
+				if (waits.length <= 4) return;
 				waitedAgain.resolve();
 				await new Promise<void>(() => {});
 			},
@@ -372,7 +376,7 @@ describe("a journaled unit is replaced only when one enumeration identifies anot
 		expect(isRecoveryPending()).toBe(true);
 		retry.resolve();
 		await Promise.race([awaitRecoveryBarrier(), waitedAgain.promise]);
-		expect(waits).toEqual([1000]);
+		expect(waits).toEqual([1000, 2000, 4000, 8000]);
 		expect(isRecoveryPending()).toBe(false);
 		expect(globalStreamHold()).toBeUndefined();
 		expect(tryAcquireModemMutation(KEY)).toEqual({
@@ -392,6 +396,67 @@ describe("a journaled unit is replaced only when one enumeration identifies anot
 		const returned = await readMutationEntry(KEY);
 		expect(returned?.state).toBe("failed");
 		expect(returned && owesReplayRollback(returned)).toBe(true);
+	});
+
+	test("a serial that settles after two retries still permits hardware rollback", async () => {
+		const entry = await journalOriginal();
+		await commitMutationEntry({ ...entry, preState: moved() });
+		useUdevDevice(undefined);
+		let restored = false;
+		registerMutationRollback("usb-mode", {
+			rollback: async () => {
+				restored = true;
+				return "restored";
+			},
+		});
+		let now = 0;
+		await initMutationRecovery({
+			now: () => now,
+			sleep: async (ms) => {
+				now += ms;
+				if (now >= 7000) useUdevDevice("fixture-original-5b2");
+			},
+		});
+		await awaitRecoveryBarrier();
+		expect(now).toBe(7000);
+		expect(restored).toBe(true);
+		expect(await readMutationEntry(KEY)).toBeUndefined();
+	});
+
+	test("unreadable inventory cannot count toward an unidentified port", async () => {
+		const entry = await journalOriginal();
+		useUdevDevice(undefined);
+		let now = 0;
+		const paused = Promise.withResolvers<void>();
+		const resume = Promise.withResolvers<void>();
+		await initMutationRecovery({
+			now: () => now,
+			sleep: async (ms) => {
+				now += ms;
+				if (now < 31000) {
+					setMutationCaptureDeps({
+						enumerate: async () => {
+							throw new Error("inventory unavailable");
+						},
+					});
+				} else if (now === 31000) {
+					useUdevDevice(undefined);
+				} else {
+					paused.resolve();
+					await resume.promise;
+				}
+			},
+		});
+		await Promise.race([paused.promise, awaitRecoveryBarrier()]);
+		try {
+			expect(isRecoveryPending()).toBe(true);
+			expect(await readMutationEntry(KEY)).toEqual(entry);
+		} finally {
+			useUdevDevice("fixture-original-5b2");
+			resume.resolve();
+			await awaitRecoveryBarrier();
+		}
+		expect(await readMutationEntry(KEY)).toBeUndefined();
 	});
 
 	test("a census that missed the original is not paired with a later one that sees it", async () => {

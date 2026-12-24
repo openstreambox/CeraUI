@@ -116,6 +116,14 @@ function fenced(
 	});
 }
 
+// Allow the 1, 2, 4 and 8 second backoffs for USB enumeration to settle.
+// Early wakeups must not use up the time available for hardware rollback.
+const UNIT_SETTLE_MS = 15_000;
+interface UnitRecovery {
+	readonly since: Map<string, number>;
+	readonly now: () => number;
+}
+
 async function replayEntry(
 	entry: ModemMutationEntry,
 	tally: {
@@ -125,7 +133,7 @@ async function replayEntry(
 		quarantined: number;
 	},
 	revision: bigint,
-	unidentified: Set<string>,
+	units: UnitRecovery,
 ): Promise<void> {
 	assertMutationJournalRevision(revision);
 	const action = replayActionFor(entry.state);
@@ -175,6 +183,10 @@ async function replayEntry(
 		return;
 	}
 
+	// Only consecutive readable observations count. A failed enumeration
+	// or an unproved empty port starts a fresh interval on the next sighting.
+	const since = units.since.get(entry.attemptId);
+	units.since.delete(entry.attemptId);
 	const outcome = await rollbackMutation(
 		entry.kind,
 		entry.stableKey,
@@ -188,12 +200,12 @@ async function replayEntry(
 		tally.rolledBack += 1;
 		return;
 	}
-	// A readable census found a device at this port. Give enumeration one
-	// retry to supply its identity. If it still cannot, keep the port and
-	// original unit out of the bond without stalling every other link.
+	// After enumeration has had time to settle, hold only the affected
+	// port and unit. Never submit a rollback against an unknown device.
 	if (outcome === "presence-unknown") {
-		if (!unidentified.has(entry.attemptId)) {
-			unidentified.add(entry.attemptId);
+		const now = units.now();
+		if (since === undefined || now - since < UNIT_SETTLE_MS) {
+			units.since.set(entry.attemptId, since ?? now);
 			throw new ReplayPresenceUnknownError();
 		}
 		await fenced(entry, revision, () =>
@@ -240,7 +252,7 @@ type ObserveCompleteCensus = (damaged: readonly string[]) => void;
 
 export async function runMutationReplay(
 	observe?: ObserveCompleteCensus,
-	unidentified = new Set<string>(),
+	units: UnitRecovery = { since: new Map(), now: () => performance.now() },
 ): Promise<ReplaySummary> {
 	const damaged = new Set<string>();
 	const tally = { rolledBack: 0, pruned: 0, blocked: 0, quarantined: 0 };
@@ -278,7 +290,7 @@ export async function runMutationReplay(
 				const entry = await readMutationEntry(hint.stableKey);
 				assertMutationJournalRevision(revision);
 				if (entry === undefined) continue;
-				await replayEntry(entry, tally, revision, unidentified);
+				await replayEntry(entry, tally, revision, units);
 			} catch (err) {
 				// Lost authority is an incomplete pass, never a verdict about the slot.
 				otherFailures++;
@@ -331,6 +343,8 @@ async function journalReadsCompletely(
 }
 
 export interface MutationRecoveryOptions {
+	/** Monotonic time for the USB identification interval. */
+	readonly now?: () => number;
 	/** Injected clock for the retry owner's backoff. */
 	readonly sleep?: MutationRecoveryDeps["sleep"];
 	/**
@@ -353,11 +367,14 @@ export async function initMutationRecovery(
 	beginRecoveryBarrier();
 	consumeRecoveryBarrierRaise();
 	const damage = startMutationDamageMonitor(requestMutationRecoveryCheck);
-	const unidentified = new Set<string>();
-	const summary = await runMutationReplay(damage.observe, unidentified);
+	const units: UnitRecovery = {
+		since: new Map(),
+		now: options.now ?? (() => performance.now()),
+	};
+	const summary = await runMutationReplay(damage.observe, units);
 	const deps: MutationRecoveryDeps = {
 		replay: async () =>
-			(await runMutationReplay(damage.observe, unidentified)).unreadable === 0,
+			(await runMutationReplay(damage.observe, units)).unreadable === 0,
 		verify: () => journalReadsCompletely(damage.observe),
 		sleep: options.sleep ?? sleepUnlessAborted,
 	};
