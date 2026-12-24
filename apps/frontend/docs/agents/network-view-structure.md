@@ -154,8 +154,10 @@ because a browser blocks one that opens after the answer. The box and what it do
 
 **AN UNCONFIRMED MODEM CHANGE HAS A WAY OUT, SAVE THE SEVEN CASES THE BACKEND
 CONTRACT NAMES [EXISTS].** A `failed` mutation
-journal entry refuses every stream start and every change to that modem and
-survives a reboot, so its recovery is on this destination and nowhere else.
+journal entry keeps that modem out of every stream, refuses every change to it and
+survives a reboot, so its recovery is on this destination and nowhere else. A
+stream still starts on the other links, and the copy says so
+([contract](../../../backend/docs/agents/a-stuck-modem-is-kept-out-of-the-bond.md)).
 `MutationBlockNotice.svelte` renders one block in the modem's own `NetworkRow`
 (`reasons`), matched by `stable_key` equality alone; a block whose modem is not
 listed leads the Cellular card. For display only, the unlisted notice and

@@ -593,9 +593,12 @@ typed `recovery_pending` refusal, which costs only a retry. Both internal sites
 ALSO await at their own trigger — restoration before it READS its marker (not
 merely before it launches), autostart as its first statement.
 
-A modem whose failed rollback holds streaming is refused at the same chokepoint
-with the `mutation_blocked` class. Both classes are non-retriable on every phase
-and carry keyed operator copy in all 10 locales.
+A modem change the journal still shows in flight, with nothing running it, refuses a
+start at the same chokepoint with the `mutation_blocked` class (a running one is
+waited for). A modem whose rollback failed refuses none: it is kept
+[out of the bond](a-stuck-modem-is-kept-out-of-the-bond.md) and the other links
+stream. Both classes are non-retriable on every phase and carry keyed operator copy
+in all 10 locales.
 
 ### ACKNOWLEDGEMENT SEMANTICS — acknowledging is NOT unblocking
 
@@ -640,8 +643,9 @@ and a named-but-unresolvable device is refused rather than silently widened.
 
 ### FAIL-CLOSED TERMINAL POLICY
 
-A rollback that cannot complete keeps stream autostart AND new mutations for that
-device BLOCKED until explicit operator acknowledgement — never a silent fail-open.
+A rollback that cannot complete keeps that device
+[out of the bond](a-stuck-modem-is-kept-out-of-the-bond.md) AND new mutations for it
+BLOCKED until explicit operator acknowledgement — never a silent fail-open.
 A kind with no registered rollback handler answers `unavailable`, which is
 visible; it is never inferred as success.
 
