@@ -115,7 +115,9 @@ A refusal only removes the token actually attempted, not a replacement written
 by another tab. Late login and hydrate replies cannot affect another link.
 Raw, Events and the foreground UI heartbeat use session readiness. Updates'
 `getRestoredSessions()` signal still moves only after both safety pulls settle.
-The first-run password prompt ends on confirmed setup or socket replacement.
+The first-run password prompt ends on confirmed setup, in this tab or in another
+page (the device then sends `set_password: false` to every page that is not signed
+in), or on socket replacement.
 Only a fresh `set_password: true` from the replacement can request setup again.
 
 ### Infinite-retry with jitter backoff

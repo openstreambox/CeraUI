@@ -491,6 +491,9 @@ If no password has been configured, the server immediately sends:
 { "status": { "set_password": true } }
 ```
 
+As soon as one page has set the first password, every other page that is not
+signed in gets `{ "status": { "set_password": false } }` and asks for it.
+
 ### Login
 
 The client calls `rpc.auth.login({ password, persistent_token: true })`. This is a standard oRPC call:

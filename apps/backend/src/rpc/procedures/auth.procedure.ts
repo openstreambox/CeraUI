@@ -17,7 +17,11 @@ import type { AuthTokens } from "../../helpers/config-schemas.ts";
 import { randomBase64 } from "../../helpers/crypto.ts";
 import { logger } from "../../helpers/logger.ts";
 import { isDevelopment } from "../../mocks/mock-config.ts";
-import { closeSocketSession, getAuthenticatedClients } from "../context.ts";
+import {
+	closeSocketSession,
+	getAuthenticatedClients,
+	getClients,
+} from "../context.ts";
 import { getPasswordHash, setPasswordHash } from "../state/password.ts";
 import { PersistentTokenStore } from "../state/persistent-token-store.ts";
 import type { AppWebSocket, RPCContext } from "../types.ts";
@@ -247,6 +251,7 @@ export const setPasswordProcedure = baseProcedure
 			// is unavailable this throws before the in-memory hash changes, so an
 			// unknown stored password can never be replaced by a first-run claim.
 			const { getConfig, saveConfig } = await import("../../modules/config.ts");
+			const { sendToClient } = await import("../events.ts");
 			const config = getConfig();
 			const newHash = Bun.password.hashSync(input.password, {
 				algorithm: "bcrypt",
@@ -264,6 +269,13 @@ export const setPasswordProcedure = baseProcedure
 			const revoked = invalidateAllTokens(context.ws);
 			const replacement = genAuthToken(false);
 			context.authenticate(replacement);
+			// Another page still offering to create the first password has to ask for
+			// it now: the device refuses a second one from a page that is not signed in.
+			if (!currentHash) {
+				for (const ws of getClients())
+					if (!ws.data.isAuthenticated)
+						sendToClient(ws, "status", { set_password: false });
+			}
 			logger.info(
 				`Auth: password updated; revoked ${revoked} outstanding credential(s)`,
 			);

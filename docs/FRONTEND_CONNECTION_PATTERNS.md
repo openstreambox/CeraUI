@@ -196,7 +196,10 @@ telemetry. On a new OPEN edge the subscription cache discards the previous
 socket's `set_password: true`. An unconfigured device sends a fresh prompt;
 a configured device does not. This lets a tab show Sign in after setup and
 rejected replay, including when setup was completed in another tab before
-reconnect. An unsuccessful setup on the same socket does not clear the prompt.
+reconnect. A page that is connected while another one completes setup is sent
+`set_password: false` at once and asks for the new password: the device refuses
+a second first password. An unsuccessful setup on the same socket does not clear
+the prompt.
 Confirmed local setup also clears the shared prompt before the form starts
 sign-in, so unrelated status pushes cannot put the form back in setup mode.
 
