@@ -20,7 +20,8 @@
   engine reports it applied. Until then
   the new value shows as the choice; a refused change puts the previous one
   back and says why. Turning composition on or off still waits for the next
-  start, so the enable switch alone stays locked.
+  start, so the enable switch alone stays locked. Idle, a change is the plain
+  save; one that was not saved goes back the same way, and a toast says so.
 
   With `geometry` (the engine advertises `composition-geometry`) a seventh
   layout, `custom`, places the second input freely on the preview
@@ -52,6 +53,7 @@ import {
 	COMPOSITION_LAYOUTS,
 } from '@ceraui/rpc/schemas';
 import { Activity, Loader2, PictureInPicture2 } from '@lucide/svelte';
+import { toast } from 'svelte-sonner';
 
 import LabeledSlider from '$lib/components/custom/LabeledSlider.svelte';
 import ViewLogsAction from '$lib/components/custom/ViewLogsAction.svelte';
@@ -93,14 +95,14 @@ const COMPOSITION_CAUSES = new Set<StartFailureCaptureCause>([
 
 const persisted = $derived(config?.composition);
 
-// A live change the engine has not answered yet. It shows as the choice; once
-// the answer lands it is dropped, so an applied change reads from the config
-// echo and a refused one falls back to the persisted, still-running values.
+// A change the device has not answered yet. It shows as the choice; once the
+// answer lands it is dropped, so an applied change reads from the config echo
+// and a refused one falls back to the persisted, still-running values.
 let pending = $state<CompositionConfig | undefined>(undefined);
 let liveRefusal = $state<ReturnType<typeof compositionRefusal>>(undefined);
 // When the device answered, so View logs opens at the refusal, not at the click.
 let liveAnsweredAt = $state<number>();
-// Live, the opacity previews while it moves and is sent as one change on
+// The opacity previews while it moves and is sent as one change on
 // release. The slider reports a commit for every key press, so a keyboard
 // adjustment stays open while any adjusting key is held and ends when the
 // last one comes up or focus leaves; other keys neither commit nor end it.
@@ -161,17 +163,27 @@ function layoutLabel(value: CompositionLayout): string {
 	return resolveMessageKey(`live.composition.layoutName.${value}`);
 }
 
-async function save(input: StreamingSetConfigInput): Promise<void> {
+// `next` is only what the controls show until the device answers.
+async function save(
+	input: StreamingSetConfigInput,
+	next?: CompositionConfig,
+	basis?: ReturnType<typeof captureCompositionEdit>,
+): Promise<void> {
 	if (saving) return;
 	saving = true;
+	pending = next;
 	try {
-		await sendCompositionWrite(input, getIsStreaming);
+		const result = await sendCompositionWrite(input, getIsStreaming, basis);
+		const refused = result === undefined ? undefined : compositionRefusal(result);
+		if (refused !== undefined) toast.error(refused.message);
+	} catch {
+		toast.error(m['notifications.saveFailed']());
 	} finally {
+		pending = undefined;
 		saving = false;
 	}
 }
 
-// `next` is only what the controls show until the device answers.
 async function applyLive(
 	next: CompositionConfig,
 	input: StreamingSetConfigInput,
@@ -211,7 +223,7 @@ function patch(
 	if (secondaryId === undefined) return;
 	const next = { secondary_input_id: secondaryId, layout, alpha, ...fields };
 	if (isStreaming) void applyLive(next, { composition_patch: fields }, basis);
-	else void save({ composition_patch: fields });
+	else void save({ composition_patch: fields }, next, basis);
 }
 
 function chooseCustom(): void {
@@ -219,10 +231,8 @@ function chooseCustom(): void {
 }
 
 function previewAlpha(value: number): void {
-	if (isStreaming) {
-		alphaBasis ??= captureCompositionEdit();
-		draggedAlpha = value;
-	} else patch({ alpha: value });
+	alphaBasis ??= captureCompositionEdit();
+	draggedAlpha = value;
 }
 
 function releaseAlpha(): void {
@@ -230,7 +240,7 @@ function releaseAlpha(): void {
 	const basis = alphaBasis;
 	draggedAlpha = undefined;
 	alphaBasis = undefined;
-	if (isStreaming && value !== undefined && value !== alpha)
+	if (value !== undefined && value !== alpha)
 		patch({ alpha: value }, basis);
 }
 
@@ -292,10 +302,9 @@ function endAdjustment(): void {
 			<Switch
 				aria-describedby={locked ? 'composition-locked' : undefined}
 				aria-label={m["live.composition.enable"]()}
-				checked={enabled}
+				bind:checked={() => enabled, toggle}
 				data-testid="composition-enable"
 				disabled={locked || saving || (!enabled && candidates.length === 0)}
-				onCheckedChange={toggle}
 			/>
 		</div>
 
@@ -331,10 +340,11 @@ function endAdjustment(): void {
 					{m["live.composition.secondary"]()}
 				</Label>
 				<Select.Root
+					bind:value={() => secondaryId, (value) => {
+						if (value) patch({ secondary_input_id: value });
+					}}
 					disabled={busy}
-					onValueChange={(value) => patch({ secondary_input_id: value })}
 					type="single"
-					value={secondaryId}
 				>
 					<Select.Trigger id="composition-secondary-trigger" class="w-full">
 						{secondaryName ?? m["live.composition.secondary"]()}

@@ -87,7 +87,9 @@ also expose `live-bar-stop`, `live-stop-confirm`, `live-stop-keep` and
 - Turning composition on or off still applies at the next start:
   `composition-enable` stays disabled while live, with `composition-locked`
   beside it.
-- Idle, a change is the plain save, without `apply_now`.
+- Idle, a change is the plain save, without `apply_now`; the opacity is one
+  change on release here too. A change that was not saved goes back to what the
+  device has, and a toast says so.
 
 #### Idle order, inside the `idle-cockpit` root
 

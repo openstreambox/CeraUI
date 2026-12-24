@@ -188,14 +188,6 @@ const IDLE: readonly Write[] = [
 		},
 		says: { toast: "Failed to save" },
 	},
-	// This switch snaps back and says nothing, whatever the shape of the answer:
-	// the notice is what tells the operator.
-	{
-		does: "combines two inputs",
-		calls: "streaming.setConfig",
-		act: () => click(testId("composition-enable")),
-		says: "nothing of its own",
-	},
 	{
 		does: "mutes a microphone",
 		calls: "streaming.setAudioMix",
@@ -383,6 +375,21 @@ describe.each([
 				]),
 			);
 		});
+
+	it("combines two inputs: streaming.setConfig is refused", async () => {
+		render(page.live.default);
+
+		await click(await opened(() => testId("composition-enable")));
+
+		await refused({
+			calls: "streaming.setConfig",
+			says:
+				dials === "/ws" ? "nothing of its own" : { toast: "Failed to save" },
+		});
+		expect(await streaming()).toBe(false);
+		expect((named("Start Stream") as HTMLButtonElement).disabled).toBe(false);
+		expect(document.body.textContent).not.toContain("Starting...");
+	});
 
 	it("switches the preview encoder: streaming.setConfig is refused", async () => {
 		render(page.previewEncoder.default);
