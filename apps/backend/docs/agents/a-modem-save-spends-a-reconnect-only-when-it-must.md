@@ -147,6 +147,19 @@ a failed dial. If the save's dial fails, what retries afterwards is unchanged:
 the device's redial for a profile it owns, NetworkManager's autoconnect for a
 hand-set one (an explicit `conn up` lifts the block the `conn down` set).
 
+**A save that took the connection down and made no dial of its own leaves it
+to the redial** (`oweModemDial`). Three saves end that way: one whose modem
+the index no longer names for certain, one whose attach APN was not taken over
+by a modem that then does not show as registered, and one that waited for
+NetworkManager's dial while that brought nothing up. The block of the `conn
+down` is still set then, and only an activation lifts it, so without the redial
+a hand-set profile stayed down until the next save. The redial dials it once
+the modem is registered and the profile is down, and drops it when the profile
+came up some other way. A failed dial of the save's own owes nothing (it lifted
+the block), nor does a save that restarts the modem (the first activation dials
+it). The dial belongs to the port the modem had when the save was admitted,
+because the index can name another modem by the end of it.
+
 The reply reports the profile's state in NetworkManager after the dial
 (`modules/modems/save-dial.ts`), not the exit code of `nmcli conn up`. The two
 disagree when an Up is refused while NetworkManager's own dial brings the
@@ -237,8 +250,9 @@ Coverage: `tests/modem-save-dial.test.ts` (the verdict from the profile's
 state), `tests/modem-config-reconnect-scope.test.ts` (the dial after a
 tear-down, the idle-profile dial, the watched dial, the cases that must not
 dial), `tests/modems-configure-dial.test.ts` (the reply through the real
-procedure and the `nmcli` argv), `ModemConfigDialog.saveDial.test.ts` (the
-dialog).
+procedure and the `nmcli` argv), `tests/fm350-attach-apn-save.test.ts` and
+`tests/modem-index-swap.test.ts` (the dial left to the redial),
+`ModemConfigDialog.saveDial.test.ts` (the dialog).
 
 ## Applied configuration receipts [EXISTS]
 

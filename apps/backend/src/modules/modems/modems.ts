@@ -112,6 +112,7 @@ import { sanitizeModemConfigForNetworkManager } from "./modem-nm-config.ts";
 import {
 	noteModemDial,
 	noteModemDialConnected,
+	oweModemDial,
 } from "./modem-ready-activation.ts";
 import {
 	isModemPairAtStableKey,
@@ -1055,6 +1056,10 @@ export async function applyModemConfig(
 	}
 
 	const admittedDeviceId = modemDeviceIdForId(msg.device);
+	// Taken now as well: another modem can have the index by the save's end.
+	const stableKey = (
+		deps.networkTypeRestart ?? defaultNetworkTypeRestartDeps
+	).stableKeyFor(msg.device);
 
 	// A radio-mode write shares ONE slot with the 5G/LTE choice, taken before
 	// anything is written, so two mode writes never race and a busy slot is an
@@ -1162,6 +1167,7 @@ export async function applyModemConfig(
 					modemReadConfirmsModem(msg.device, modem, now)
 				);
 			},
+			stableKey,
 			restartPlan,
 			attachPlan === undefined ||
 				attachDeps === undefined ||
@@ -1280,6 +1286,7 @@ async function applyModemConfigClaimed(
 	networkType: NetworkType,
 	deps: ModemApplyDeps,
 	confirmsModem: () => Promise<boolean>,
+	stableKey: string | undefined,
 	restartPlan?: RestartPlan,
 	attachRun?: AttachRun,
 ): Promise<ModemConfigOutcome> {
@@ -1483,12 +1490,13 @@ async function applyModemConfigClaimed(
 	// NetworkManager is concerned: it holds the profile back from autoconnect
 	// until something activates it again, and neither the first-activation
 	// intent (one per ModemManager object) nor the redial (profiles preparation
-	// owns) does that for a hand-set profile. Measured on a ROCK 5B+ with a
-	// cellular modem: after a save that changed the APN the modem stayed
+	// owns) does that by itself for a hand-set profile. Measured on a ROCK 5B+
+	// with a cellular modem: after a save that changed the APN the modem stayed
 	// registered and disconnected for the 10 minutes it was watched. So the
 	// save that takes the bearer down also dials it, after the network type is
 	// written, and reports NetworkManager's answer. A restarting module is
-	// dialled when it is back, by the first-activation intent.
+	// dialled when it is back, by the first-activation intent. A save that can
+	// say neither leaves the dial to the redial (`oweModemDial`).
 	//
 	// A registered modem whose profile NetworkManager is not holding is dialled
 	// as well, changed or not: a profile left down by an earlier save or a
@@ -1575,7 +1583,7 @@ async function applyModemConfigClaimed(
 	// the write. It counts as connected, without another dial.
 	let upAlready = false;
 	// The index no longer names this modem for certain, so no state read by it
-	// says whether to dial. Its own dial comes when it is registered again.
+	// says whether to dial: that is left to its registration or the redial.
 	const modemUnconfirmed =
 		modemLost || (attach?.ok === false && attach.step === "identity");
 	if (restarting || modemUnconfirmed) {
@@ -1601,7 +1609,7 @@ async function applyModemConfigClaimed(
 			(await deps.readRegistered?.(msg.device)) !== true
 		) {
 			// Taken down, and not shown registered after a repair that did not
-			// end so: not dialled. The redial brings it up once it registers.
+			// end so: not dialled here, but by the redial once it registers.
 			afterSave = undefined;
 		} else if (decision.reactivate) {
 			// Only a profile read as idle is dialled after an attach write: an Up
@@ -1631,6 +1639,17 @@ async function applyModemConfigClaimed(
 	let up: boolean | undefined = upAlready ? true : undefined;
 	if (afterSave === "dial") up = await deps.connect(connUuid, msg.device);
 	else if (afterSave === "watch") up = await deps.watch?.(connUuid);
+	// Taken down here, not dialled here and not known to be up again: that dial
+	// is still owed. One made here is not, also when it failed: it was the
+	// activation NetworkManager waits for before it dials by itself again.
+	if (
+		decision.reactivate &&
+		!restarting &&
+		afterSave !== "dial" &&
+		up !== true &&
+		stableKey !== undefined
+	)
+		oweModemDial(stableKey, connUuid);
 	if (up === false) {
 		logger.warn(
 			`Modem ${msg.device} did not connect after its settings were saved`,

@@ -16,7 +16,7 @@
  * the save's own dial.
  */
 
-import { beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { RunAbortError, RunTimeoutError } from "../helpers/run.ts";
 import type {
 	AttachApnDeps,
@@ -24,6 +24,10 @@ import type {
 	AttachSetResult,
 	AutoconnectHold,
 } from "../modules/modems/fm350-attach-apn.ts";
+import {
+	runModemReadyActivations,
+	setModemReadyActivationDepsForTest,
+} from "../modules/modems/modem-ready-activation.ts";
 import {
 	applyModemConfig,
 	classifyAttachSetFailure,
@@ -33,6 +37,7 @@ import {
 	releaseDeviceAutoconnect,
 } from "../modules/modems/modems.ts";
 import {
+	getModem,
 	getModems,
 	removeModem,
 	setModem,
@@ -816,6 +821,166 @@ describe("a profile the save took down", () => {
 			attachApn: "applied",
 		});
 		expect(r.journal.slice(-2)).toEqual(["up", "release"]);
+	});
+});
+
+/**
+ * NetworkManager takes the save's `nmcli conn down` for the operator's wish and
+ * leaves the profile down, autoconnect or not, until somebody activates it. A
+ * save that ends without a dial of its own leaves that one dial to the redial,
+ * whoever keeps the profile up otherwise.
+ */
+describe("a profile the save took down and did not dial", () => {
+	const POLL_MS = 30_000;
+	const HOUR = 3_600_000 / POLL_MS;
+	/** The redial's clock: it starts when the save has ended. */
+	let now: number;
+	let connected: boolean;
+	let dials: number[];
+
+	beforeEach(() => {
+		seedModem();
+		now = 0;
+		connected = false;
+		dials = [];
+		setModemReadyActivationDepsForTest({
+			now: () => now,
+			stableKey: () => TARGET.stableKey,
+			readRegistration: async (id) => getModem(id)?.status?.connection,
+			resolveDevice: async () => "eth1",
+			readDevice: async (_device, property) => {
+				if (property === "GENERAL.STATE")
+					return [connected ? "100 (connected)" : "30 (disconnected)"];
+				return [connected ? SAVED_CONFIG.conn : ""];
+			},
+			// NetworkManager keeps an FM350's profile up by itself.
+			readAutoconnect: async () => "yes",
+			automaticReady: async () => false,
+			backgroundMutate: async (_key, run) => ({
+				ok: true,
+				value: await run(),
+			}),
+			connect: async () => {
+				dials.push(now);
+				connected = true;
+				return true;
+			},
+		});
+	});
+
+	afterEach(() => setModemReadyActivationDepsForTest(null));
+
+	/** Status polls after the save; the modem is registered from then on. */
+	async function poll(times: number, registeredAt = 0): Promise<void> {
+		for (let i = 0; i < times; i++) {
+			now += POLL_MS;
+			const modem = getModem(3);
+			if (modem === undefined) throw new Error("the modem is gone");
+			setModem(3, {
+				...modem,
+				status: {
+					connection: now >= registeredAt ? "registered" : "searching",
+					network: "",
+					network_type: "",
+					signal: 50,
+					roaming: false,
+				},
+			});
+			await runModemReadyActivations();
+		}
+	}
+
+	const ENDINGS: readonly (readonly [string, Parameters<typeof rig>[0]])[] = [
+		[
+			"after an attach write ModemManager shows no registration for yet",
+			{ shownAfter: "searching" },
+		],
+		["after an attach write the module refused", { set: "refused" }],
+		[
+			"after an attach write that left the module detached, with no restart for it",
+			{ set: "detached", restart: "unqualified" },
+		],
+	];
+	for (const [ending, opts] of ENDINGS)
+		test(`${ending} is dialled once when it registers`, async () => {
+			const r = rig({ ...opts, overrides: held });
+			expect(await applyModemConfig(SAVE, r.deps)).toMatchObject({
+				ok: true,
+				reconnected: false,
+			});
+			expect(r.journal).toContain("down");
+			expect(r.journal).not.toContain("up");
+
+			await poll(HOUR, 60_000);
+			expect(dials).toEqual([60_000]);
+		});
+
+	test("because NetworkManager was working on it is dialled once when that brought nothing up", async () => {
+		const r = rig({
+			profile: "changing",
+			overrides: { ...held, watch: async () => false },
+		});
+		expect(await applyModemConfig(SAVE, r.deps)).toMatchObject({
+			ok: true,
+			reconnected: false,
+		});
+		expect(r.journal).not.toContain("up");
+
+		await poll(HOUR);
+		expect(dials).toEqual([POLL_MS]);
+	});
+
+	test("because it was still up is not dialled, also not once the operator takes it down", async () => {
+		const r = rig({ set: "refused", profile: "up", overrides: held });
+		connected = true;
+		expect(await applyModemConfig(SAVE, r.deps)).toMatchObject({
+			ok: true,
+			reconnected: false,
+		});
+		await poll(1);
+
+		connected = false;
+		await poll(2);
+		expect(dials).toEqual([]);
+	});
+
+	test("because the module restarts is left to its first activation", async () => {
+		const r = rig({ set: "silent", overrides: held });
+		expect(await applyModemConfig(SAVE, r.deps)).toMatchObject({
+			restarting: true,
+		});
+		await poll(2);
+		expect(dials).toEqual([]);
+	});
+
+	test("is not owed a dial after one of the save's own that failed: NetworkManager is free to try again", async () => {
+		const r = rig({
+			overrides: {
+				...held,
+				connect: async () => {
+					r.journal.push("up");
+					return false;
+				},
+			},
+		});
+		expect(await applyModemConfig(SAVE, r.deps)).toMatchObject({
+			ok: true,
+			reconnected: false,
+		});
+		expect(r.journal).toContain("up");
+		await poll(2);
+		expect(dials).toEqual([]);
+	});
+
+	test("nor after a save that took nothing down", async () => {
+		const r = rig({ set: "refused" });
+		expect(await applyModemConfig(SAVE, r.deps)).toMatchObject({
+			ok: true,
+			reconnected: false,
+		});
+		expect(r.journal).not.toContain("down");
+		await poll(2);
+		expect(dials).toEqual([]);
 	});
 });
 
