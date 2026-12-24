@@ -174,16 +174,8 @@ $effect(() => {
 		}
 	showedInstall = kind === 'running';
 });
-// Environment probes computed once (used to size the auth-check timeout).
-const isMobile = /iphone|ipad|ipod|android/i.test(navigator.userAgent);
-const isPWA =
-	window.matchMedia('(display-mode: standalone)').matches ||
-	(typeof (window.navigator as unknown as { standalone?: boolean }).standalone === 'boolean' &&
-		(window.navigator as unknown as { standalone?: boolean }).standalone) ||
-	document.referrer.includes('android-app://');
-
-// Very aggressive timeout for PWA launches to prevent blank screens.
-const authTimeout = isPWA ? 500 : isMobile ? 1500 : 3000;
+// The same on every device: until the socket opens the boot shell covers the page.
+const AUTH_CHECK_TIMEOUT_MS = 3000;
 
 /**
  * Kick off (or re-run) the stored-token auth check. Called once on mount and
@@ -201,10 +193,12 @@ function runAuthCheck() {
 			switch (attempt.kind) {
 				case 'ok':
 					isCheckingAuthStatus = false;
+					authTimedOut = false;
 					return;
 				case 'rejected':
 					if (localStorage.getItem('auth') === auth) localStorage.removeItem('auth');
 					isCheckingAuthStatus = false;
+					authTimedOut = false;
 					authStatusStore.set(false);
 					return;
 				case 'unreachable':
@@ -252,6 +246,7 @@ runAuthCheck();
 // timer is cleared on unmount (no post-unmount state mutation, no leaked timer)
 // and re-armed whenever a retry flips isCheckingAuthStatus back to true. On
 // expiry we surface an explicit authTimedOut state instead of silently blanking.
+// The check itself goes on: its answer still signs in or asks for the password.
 $effect(() => {
 	if (!isCheckingAuthStatus) return;
 	const id = setTimeout(() => {
@@ -259,7 +254,7 @@ $effect(() => {
 			isCheckingAuthStatus = false;
 			authTimedOut = true;
 		}
-	}, authTimeout);
+	}, AUTH_CHECK_TIMEOUT_MS);
 	return () => clearTimeout(id);
 });
 
@@ -289,32 +284,6 @@ $effect(() => {
 	};
 });
 
-// Aggressive fallback for mobile/PWA: if we're stuck in any loading state, assume offline with NaN safety
-const userAgent = navigator.userAgent || '';
-const isMobileDevice = /iphone|ipad|ipod|android/i.test(userAgent);
-const isPWAApp =
-	(window.matchMedia?.('(display-mode: standalone)').matches) ||
-	(typeof (window.navigator as unknown as { standalone?: boolean }).standalone === 'boolean' &&
-		!!(window.navigator && (window.navigator as unknown as { standalone?: boolean }).standalone)) ||
-	(document.referrer?.includes('android-app://'));
-
-// Aggressive fallback for mobile/PWA to prevent blank screens: wrapped in
-// $effect so the timer is cleared on unmount and re-armed on retry. On expiry
-// we surface the explicit authTimedOut state rather than silently blanking.
-$effect(() => {
-	if (!(isMobileDevice || isPWAApp)) return;
-	if (!isCheckingAuthStatus || authStatus || showOfflinePage) return;
-	const fallbackTimeout = isPWAApp ? 300 : 1000; // Even more aggressive for PWA
-	const id = setTimeout(() => {
-		// If we're still in a loading state and no offline page is shown, time out.
-		if (isCheckingAuthStatus && !authStatus && !showOfflinePage) {
-			isCheckingAuthStatus = false;
-			authTimedOut = true;
-		}
-	}, fallbackTimeout);
-	return () => clearTimeout(id);
-});
-
 // Apply <html lang> and dir using runes-style effect
 $effect(() => {
 	// Update document language and direction for RTL support
@@ -325,8 +294,9 @@ $effect(() => {
 </script>
 
 <Tooltip.Provider>
-	{#if !authStatus && !connectionSurfaces.showAuthTimeout && !isCheckingAuthStatus}
-		<!-- Stable owner through the offline presentation; only one active surface and one main landmark. -->
+	{#if !authStatus && !authTimedOut && !isCheckingAuthStatus}
+		<!-- Stable owner through the offline presentation; only one active surface and one main landmark.
+		     Never during a stored-token check, timed out or not: unmounting the form cancels every sign-in. -->
 		<div role={showOfflinePage ? undefined : 'main'} hidden={showOfflinePage} inert={showOfflinePage} aria-hidden={showOfflinePage}>
 			<Auth offline={showOfflinePage} />
 		</div>
@@ -375,7 +345,7 @@ $effect(() => {
 				</div>
 			</div>
 		</main>
-	{:else if isCheckingAuthStatus}
+	{:else if isCheckingAuthStatus || authTimedOut}
 		<!-- Loading state while checking auth - show a basic loading indicator -->
 		<main class="flex min-h-room items-center justify-center">
 			<div class="text-center">
@@ -383,7 +353,7 @@ $effect(() => {
 					class="border-primary mx-auto mb-4 h-8 w-8 rounded-full border-4 border-t-transparent motion-safe:animate-spin"
 					data-testid="auth-check-spinner"
 				></div>
-				<p class="text-muted-foreground">Loading...</p>
+				<p class="text-muted-foreground">{m['common.loading']()}</p>
 			</div>
 		</main>
 	{/if}
