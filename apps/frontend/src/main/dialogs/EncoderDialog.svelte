@@ -27,7 +27,8 @@
   Behaviour
   ---------
   • Errors render INLINE (aria-invalid + message below the field) — never toasts.
-  • `normalizeValue` (StreamingUtils) clamps/steps the bitrate before commit.
+  • The bitrate is saved as typed, inside the board's window. `normalizeValue`
+    (StreamingUtils) only finds the step the slider's thumb stands on.
   • On save the live bitrate is applied via `updateMaxBitrate` (no-op unless
     streaming); `onSave` sends the changed settings to the caller to persist.
   • The compact `PreviewCanvas` stays mounted (#72) — it owns its own socket and
@@ -626,9 +627,12 @@ const framerateSupported = $derived(
 const ceiling = $derived(axisCeiling(axes));
 
 // Single coherent bitrate range: slider AND number input share the SAME board
-// window (BITRATE.min‥max). The slider is rendered controlled + clamped so an
-// out-of-band seed never detaches the thumb from the committed value.
-const sliderValue = $derived(clampBitrateToBounds(localBitrate, BITRATE));
+// window (BITRATE.min‥max). The slider gets the step nearest to the number: it
+// moves a value between two steps by itself and reports that as a change, which
+// turned a typed 3333 into 3350.
+const sliderValue = $derived(
+	normalizeValue(localBitrate, BITRATE.min, BITRATE.max, BITRATE_STEP),
+);
 
 // ── Inline validation (schema-derived bounds, no duplicated literals) ──────────
 const errors = $derived.by(() => {
@@ -708,8 +712,6 @@ function handleSave() {
 	if (!canSave) return;
 	settleBitrate();
 	const bitrateChanged = localBitrate !== seededBitrate;
-	const normalized = normalizeValue(localBitrate, BITRATE.min, BITRATE.max, BITRATE_STEP);
-	localBitrate = normalized;
 
 	// This dialog never writes `source`/`pipeline` (the Source section owns the
 	// active input). Resolution/framerate are gated by
@@ -722,7 +724,7 @@ function handleSave() {
 	const next: EncoderConfig = {
 		resolution: resolutionUnsaved ? localResolution : undefined,
 		framerate: framerateUnsaved ? localFramerate : undefined,
-		bitrate: bitrateChanged ? normalized : undefined,
+		bitrate: bitrateChanged ? localBitrate : undefined,
 		bitrateOverlay: localOverlay !== seededOverlay ? localOverlay : undefined,
 		...(localCodec !== seededCodec ? { codec: localCodec ?? null } : {}),
 		...(balancerChanged ? { balancer: localAdaptive ? 'aimd' : 'fixed' } : {}),
@@ -742,7 +744,7 @@ function handleSave() {
 		},
 	};
 	// Apply a changed bitrate live; no-op unless currently streaming.
-	if (bitrateChanged) updateMaxBitrate(normalized, isStreaming);
+	if (bitrateChanged) updateMaxBitrate(localBitrate, isStreaming);
 
 	// Notify LiveView so it can persist the selection via rpc.streaming.setConfig.
 	onSave?.(next);

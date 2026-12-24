@@ -65,10 +65,14 @@ vi.mock("$lib/rpc/subscriptions.svelte", async () => {
 	};
 });
 
-vi.mock("$lib/components/streaming/StreamingUtils", () => ({
-	normalizeValue: (value: number) => value,
+// Only the write to the device is replaced, the steps are the real ones.
+vi.mock("$lib/components/streaming/StreamingUtils", async (importOriginal) => ({
+	...(await importOriginal<
+		typeof import("$lib/components/streaming/StreamingUtils")
+	>()),
 	updateMaxBitrate: vi.fn(),
 }));
+vi.mock("$lib/helpers/SystemHelper", () => ({ updateBitrate: vi.fn() }));
 
 vi.mock("$lib/rpc", () => ({
 	rpc: {
@@ -324,6 +328,10 @@ describe("EncoderDialog — Save sends exactly what the operator changed", () =>
 describe("EncoderDialog — a bitrate typed digit by digit", () => {
 	const field = () =>
 		document.body.querySelector("#encoder-bitrate") as HTMLInputElement;
+	const thumb = () =>
+		q("encoder-bitrate-control").querySelector(
+			'[role="slider"]',
+		) as HTMLElement;
 
 	/** Types over the selected number: each digit goes behind what the field shows by then. */
 	async function type(digits: string) {
@@ -334,7 +342,8 @@ describe("EncoderDialog — a bitrate typed digit by digit", () => {
 		}
 	}
 
-	it.each([8000, 3000, 650])("saves %i as typed", async (kbps) => {
+	// 1240, on the way to 12400, and 3333 lie between two steps of the slider.
+	it.each([8000, 3000, 650, 12400, 3333])("saves %i as typed", async (kbps) => {
 		const onSave = mount();
 		await type(String(kbps));
 		expect(field().value).toBe(String(kbps));
@@ -342,7 +351,26 @@ describe("EncoderDialog — a bitrate typed digit by digit", () => {
 			document.body.querySelector('[data-testid="bitrate-clamped"]'),
 		).toBeNull();
 		await fireEvent.change(field());
+		expect(field().value).toBe(String(kbps));
 		expect(await saveRequest(onSave)).toEqual({ max_br: kbps });
+		expect(updateMaxBitrate).toHaveBeenCalledWith(kbps, false);
+	});
+
+	it("leaves a saved number between two slider steps alone", async () => {
+		reactiveConfig.value = { ...SAVED, max_br: 3333 } as never;
+		const onSave = mount();
+		expect(field().value).toBe("3333");
+		expect(thumb().getAttribute("aria-valuenow")).toBe("3350");
+		expect(await saveRequest(onSave)).toEqual({});
+	});
+
+	it("moves the slider on from the step nearest to a typed number", async () => {
+		const onSave = mount();
+		await type("3333");
+		expect(thumb().getAttribute("aria-valuenow")).toBe("3350");
+		await fireEvent.keyDown(thumb(), { key: "ArrowRight" });
+		expect(field().value).toBe("3400");
+		expect(await saveRequest(onSave)).toEqual({ max_br: 3400 });
 	});
 
 	it("lifts a number below the board's range when the field is left, and says so", async () => {
