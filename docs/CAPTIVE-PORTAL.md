@@ -132,9 +132,9 @@ box itself, so there is no device to keep the proxy to. The backend starts
 `captive-portal-window.py proxy` for this one sign-in:
 
 - It listens on a random port of the address the caller reached the box at,
-  accepts only the caller's address, and wants a user name and a password that are
-  made for this sign-in. Only the caller's own session is shown them, never a URL
-  or a log. Twenty wrong passwords end the proxy.
+  accepts only the caller's address, and wants a user name, always `box`, and a
+  password that is made for this sign-in. Only the caller's own session is shown
+  the password, never a URL or a log. Twenty wrong passwords end the proxy.
 - Some browsers send that name and password on to the venue's page too, inside
   the page's own encrypted connection, where the proxy cannot remove them. They
   open nothing there: the proxy answers only the caller's device.
@@ -186,8 +186,10 @@ device every four seconds. After the first exact empty HTTP 204 it leaves the
 venue's last page on the screen for four seconds more, closes the sign-in and
 checks again, now with a validated HTTPS 204 as well. Cancel closes and checks the
 same way. A positive result says only that the Wi-Fi reaches the web. The row says
-that the sign-in is still open only when the venue's page answered that check. If
-nothing answered, it says that this did not work and offers the button again.
+that the sign-in is still open only when a page of the venue answered that check. If
+nothing answered, or only a server error (any 5xx but 511), it says that this did
+not work and offers the button again. An error page alone does not make a Wi-Fi read
+captive either.
 
 A row can ask for the outcome for a minute, so a page that was away can still show
 it. A success is forgotten after 15 seconds if the same Wi-Fi reads captive again.
