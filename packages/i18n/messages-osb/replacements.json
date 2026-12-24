@@ -888,5 +888,189 @@
 			"upstream": "无法连接到WiFi网络。请检查密码并重试。",
 			"text": "无法连接到Wi-Fi网络。请重试或选择其他网络。"
 		}
+	},
+	"wifiSelector.dialog.availableNetworks": {
+		"ar": {
+			"upstream": "الشبكات المتاحة لـ {network}",
+			"text": "الشبكات المتاحة"
+		},
+		"de": {
+			"upstream": "Verfügbare Netzwerke für {network}",
+			"text": "Verfügbare Netzwerke"
+		},
+		"hi": {
+			"upstream": "{network} के लिए उपलब्ध नेटवर्क",
+			"text": "उपलब्ध नेटवर्क"
+		},
+		"ja": {
+			"upstream": "{network}で利用可能なネットワーク",
+			"text": "利用可能なネットワーク"
+		},
+		"ko": {
+			"upstream": "{network}에 사용 가능한 네트워크",
+			"text": "사용 가능한 네트워크"
+		},
+		"pt-BR": {
+			"upstream": "Redes disponíveis para {network}",
+			"text": "Redes disponíveis"
+		},
+		"zh": {
+			"upstream": "{network} 可用网络",
+			"text": "可用网络"
+		}
+	},
+	"errorBoundary.retry": {
+		"ar": {
+			"upstream": "Try again",
+			"text": "حاول مرة أخرى"
+		}
+	},
+	"network.modem.sections.capability.moduleDisabled": {
+		"de": {
+			"upstream": "Schalte diese Funktion für das Gerät unter Einstellungen → Mobilfunkfunktionen ein.",
+			"text": "Schalte diese Funktion für das Gerät unter Einstellungen → Mobilfunk-Funktionen ein."
+		},
+		"fr": {
+			"upstream": "Activez cette fonction pour l'appareil dans Réglages → Fonctions cellulaires.",
+			"text": "Activez cette fonction pour l'appareil dans Paramètres → Fonctions cellulaires."
+		},
+		"ja": {
+			"upstream": "この機能は「設定 → モバイル機能」でデバイスに対して有効にしてください。",
+			"text": "この機能は「設定 → セルラー機能」でデバイスに対して有効にしてください。"
+		}
+	},
+	"network.modem.usbMode.reason.transaction_error": {
+		"fr": {
+			"upstream": "Le changement a échoué en cours de route. Ouvrez Réglages → Journaux système pour les détails.",
+			"text": "Le changement a échoué en cours de route. Ouvrez Paramètres → Journaux système pour les détails."
+		}
+	},
+	"notifications.ceraliveUpdateAvailable": {
+		"de": {
+			"upstream": "Ein CeraLive-Update ist verfügbar. Öffnen Sie Einstellungen → Softwareupdates, um es zu installieren.",
+			"text": "Ein CeraLive-Update ist verfügbar. Öffnen Sie Einstellungen → Software-Updates, um es zu installieren."
+		},
+		"ja": {
+			"upstream": "CeraLive のアップデートがあります。設定 → ソフトウェア更新 を開いてインストールしてください。",
+			"text": "CeraLive のアップデートがあります。設定 → ソフトウェアアップデート を開いてインストールしてください。"
+		}
+	},
+	"notifications.ceraliveUpdateFailed": {
+		"de": {
+			"upstream": "Das Softwareupdate ist fehlgeschlagen. Öffnen Sie Einstellungen → Softwareupdates, um den Grund zu sehen und es erneut zu versuchen.",
+			"text": "Das Softwareupdate ist fehlgeschlagen. Öffnen Sie Einstellungen → Software-Updates, um den Grund zu sehen und es erneut zu versuchen."
+		},
+		"ja": {
+			"upstream": "ソフトウェア更新に失敗しました。設定 → ソフトウェア更新 を開いて理由を確認し、再試行してください。",
+			"text": "ソフトウェアアップデートに失敗しました。設定 → ソフトウェアアップデート を開いて理由を確認し、再試行してください。"
+		}
+	},
+	"notifications.updatesAvailableMessage": {
+		"ja": {
+			"upstream": "更新があります。ソフトウェア更新で確認してください。",
+			"text": "更新があります。ソフトウェアアップデートで確認してください。"
+		}
+	},
+	"live.encoder.applyPhase.reasonUnknown": {
+		"pt-BR": {
+			"upstream": "Veja Configurações → Registros do sistema para detalhes.",
+			"text": "Veja Configurações → Logs do sistema para detalhes."
+		}
+	},
+	"live.startFailure.notRetriable": {
+		"pt-BR": {
+			"upstream": "Tentar de novo não vai resolver. Veja Configurações → Registros do sistema para detalhes.",
+			"text": "Tentar de novo não vai resolver. Veja Configurações → Logs do sistema para detalhes."
+		}
+	},
+	"live.startFailure.retriedThenFailed": {
+		"pt-BR": {
+			"upstream": "Continuou falhando mesmo após as novas tentativas automáticas. Veja Configurações → Registros do sistema para detalhes.",
+			"text": "Continuou falhando mesmo após as novas tentativas automáticas. Veja Configurações → Logs do sistema para detalhes."
+		}
+	},
+	"network.modem.refusal.writeFailed": {
+		"pt-BR": {
+			"upstream": "O dispositivo não conseguiu gravar a alteração, então nada foi aplicado. Veja Configurações → Registros do sistema.",
+			"text": "O dispositivo não conseguiu gravar a alteração, então nada foi aplicado. Veja Configurações → Logs do sistema."
+		}
+	},
+	"notifications.updateRefusedGeneric": {
+		"pt-BR": {
+			"upstream": "Veja Configurações → Registros do sistema para detalhes.",
+			"text": "Veja Configurações → Logs do sistema para detalhes."
+		}
+	},
+	"settings.updates.cleanup_warning.post_clean_failed": {
+		"pt-BR": {
+			"upstream": "A atualização foi concluída, mas os arquivos baixados não puderam ser removidos. Veja Configurações → Registros do sistema.",
+			"text": "A atualização foi concluída, mas os arquivos baixados não puderam ser removidos. Veja Configurações → Logs do sistema."
+		}
+	},
+	"settings.updates.credentials.rejectedBody": {
+		"pt-BR": {
+			"upstream": "As atualizações não podem ser baixadas até que as credenciais de atualização do dispositivo sejam renovadas. Veja Configurações → Registros do sistema para detalhes.",
+			"text": "As atualizações não podem ser baixadas até que as credenciais de atualização do dispositivo sejam renovadas. Veja Configurações → Logs do sistema para detalhes."
+		}
+	},
+	"settings.updates.failedReasonGeneric": {
+		"pt-BR": {
+			"upstream": "A atualização não foi concluída e o dispositivo não informou o motivo. Veja Configurações → Registros do sistema para detalhes.",
+			"text": "A atualização não foi concluída e o dispositivo não informou o motivo. Veja Configurações → Logs do sistema para detalhes."
+		}
+	},
+	"settings.updates.kernel.reason.generic": {
+		"pt-BR": {
+			"upstream": "O dispositivo não pôde confirmar a atualização do kernel. Veja Configurações → Registros do sistema para detalhes.",
+			"text": "O dispositivo não pôde confirmar a atualização do kernel. Veja Configurações → Logs do sistema para detalhes."
+		}
+	},
+	"settings.updates.refusal.generic": {
+		"pt-BR": {
+			"upstream": "O dispositivo recusou esta solicitação. Veja Configurações → Registros do sistema para detalhes.",
+			"text": "O dispositivo recusou esta solicitação. Veja Configurações → Logs do sistema para detalhes."
+		}
+	},
+	"settings.updates.update_preflight_failed.apt_config_failed": {
+		"pt-BR": {
+			"upstream": "O dispositivo não conseguiu ler as configurações de armazenamento das atualizações. Veja Configurações → Registros do sistema.",
+			"text": "O dispositivo não conseguiu ler as configurações de armazenamento das atualizações. Veja Configurações → Logs do sistema."
+		}
+	},
+	"settings.updates.update_preflight_failed.archive_path_invalid": {
+		"pt-BR": {
+			"upstream": "O local de download das atualizações é inválido. Veja Configurações → Registros do sistema.",
+			"text": "O local de download das atualizações é inválido. Veja Configurações → Logs do sistema."
+		}
+	},
+	"settings.updates.update_preflight_failed.insufficient_space": {
+		"pt-BR": {
+			"upstream": "Não há espaço suficiente para esta atualização. Veja Configurações → Registros do sistema antes de tentar novamente.",
+			"text": "Não há espaço suficiente para esta atualização. Veja Configurações → Logs do sistema antes de tentar novamente."
+		}
+	},
+	"settings.updates.update_preflight_failed.pre_clean_failed": {
+		"pt-BR": {
+			"upstream": "O dispositivo não conseguiu remover downloads de atualizações anteriores. Nenhuma instalação foi iniciada. Veja Configurações → Registros do sistema.",
+			"text": "O dispositivo não conseguiu remover downloads de atualizações anteriores. Nenhuma instalação foi iniciada. Veja Configurações → Logs do sistema."
+		}
+	},
+	"settings.updates.update_preflight_failed.stat_failed": {
+		"pt-BR": {
+			"upstream": "O dispositivo não conseguiu identificar o armazenamento usado para atualizações. Veja Configurações → Registros do sistema.",
+			"text": "O dispositivo não conseguiu identificar o armazenamento usado para atualizações. Veja Configurações → Logs do sistema."
+		}
+	},
+	"settings.updates.update_preflight_failed.statfs_failed": {
+		"pt-BR": {
+			"upstream": "O dispositivo não conseguiu medir o espaço livre para atualizações. Veja Configurações → Registros do sistema.",
+			"text": "O dispositivo não conseguiu medir o espaço livre para atualizações. Veja Configurações → Logs do sistema."
+		}
+	},
+	"settings.updates.update_preflight_failed.value_out_of_range": {
+		"pt-BR": {
+			"upstream": "O cálculo de armazenamento da atualização retornou um tamanho inválido. Veja Configurações → Registros do sistema.",
+			"text": "O cálculo de armazenamento da atualização retornou um tamanho inválido. Veja Configurações → Logs do sistema."
+		}
 	}
 }

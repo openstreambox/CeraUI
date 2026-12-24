@@ -1,4 +1,3 @@
 {
-	"devtools.browser": ["de"],
-	"errorBoundary.retry": ["ar"]
+	"devtools.browser": ["de"]
 }

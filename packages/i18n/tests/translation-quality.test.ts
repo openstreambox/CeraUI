@@ -329,7 +329,7 @@ describe("catalog-wide English-copy ratchet", () => {
 				fixture,
 				fixture,
 				{
-					[key]: translationDebt[key],
+					[key]: ["ar"],
 				},
 				{},
 			),
@@ -350,7 +350,7 @@ describe("catalog-wide English-copy ratchet", () => {
 					english,
 					localized,
 					{
-						[key]: translationDebt[key],
+						[key]: ["ar"],
 					},
 					{},
 				),

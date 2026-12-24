@@ -305,6 +305,52 @@ describe("a replacement may change words only", () => {
 		expect(patternArguments("\\{not\\} {yes}")).toEqual(["yes"]);
 		expect(patternArguments("{a\\}b}")).toBeNull();
 	});
+
+	test("allows dropping an orphan placeholder absent from en, while still requiring en placeholders", () => {
+		const orphan = {
+			"a.b": { de: { upstream: "Netze für {network}", text: "Netze" } },
+		};
+		expect(
+			replacementProblems(
+				orphan,
+				"de",
+				{ "a.b": "Netze für {network}" },
+				{},
+				{ "a.b": "Networks" },
+			),
+		).toEqual([]);
+		expect(
+			replacementProblems(
+				orphan,
+				"de",
+				{ "a.b": "Netze für {network}" },
+				{},
+				{ "a.b": "Networks for {network}" },
+			),
+		).toEqual(["a.b [de]: placeholders missing in ours: network"]);
+		expect(
+			replacementProblems(
+				{ "a.b": { en: { upstream: "Hi {name}", text: "Hi" } } },
+				"en",
+				{ "a.b": "Hi {name}" },
+				{},
+				{ "a.b": "Hi" },
+			),
+		).toEqual(["a.b [en]: placeholders missing in ours: name"]);
+		expect(
+			replacementProblems(
+				{
+					"a.b": {
+						de: { upstream: "Netze für {network}", text: "Netze für {other}" },
+					},
+				},
+				"de",
+				{ "a.b": "Netze für {network}" },
+				{},
+				{ "a.b": "Networks" },
+			),
+		).toEqual(["a.b [de]: placeholders only in ours: other"]);
+	});
 });
 
 describe("the file itself", () => {
