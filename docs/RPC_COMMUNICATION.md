@@ -601,7 +601,7 @@ Request:  { "path": ["streaming", "setBitrate"], "input": { "max_br": 99999 } }
 Response: { "result": { "success": true, "applied": { "max_br": 8000 } } }
 ```
 
-The server clamps `max_br` to the schema maximum (e.g. 8000 kbps) before writing. The `applied` value is what the server actually stored, and the subsequent `config` broadcast will echo the same clamped value.
+The server clamps `max_br` to the schema maximum (e.g. 8000 kbps) before writing. The `applied` value is what the server actually stored, and the subsequent `config` broadcast will echo the same clamped value. While no stream runs, the limit is only saved, and the answer adds `applies_next_start: true`.
 
 The frontend's dirty-field registry (`dirty-registry.svelte.ts`) uses the `applied` value — not the client's intended value — as the reconciliation target. A lock is released only when the server echoes back the applied value, not when the RPC call resolves.
 

@@ -156,6 +156,7 @@ import {
 } from "../../modules/streaming/device-mode-guard.ts";
 import { deviceRegistry } from "../../modules/streaming/devices.ts";
 import {
+	bitratePreferenceToken,
 	clampBitrate,
 	noteBitratePreferenceWrite,
 } from "../../modules/streaming/encoder.ts";
@@ -397,6 +398,11 @@ export const streamingStartProcedure = authedProcedure
 		// it failed. Asked once: a reconnect setting saved a moment later must
 		// not add a wait to a notice that went out, nor the reverse.
 		let mayWait: boolean | undefined;
+		// Snapshot the bitrate preference before `startSession` may wait on a
+		// modem hold: a limit lowered from the starting screen during that wait
+		// must not be overwritten by the stale `input.max_br` of the Start request.
+		const entryConfig = getConfig();
+		const entryBitratePreference = bitratePreferenceToken(entryConfig);
 		const starting = streamingProcedureDeps.startSession({
 			origin:
 				context.ws.remoteAddress === "control-channel"
@@ -409,15 +415,20 @@ export const streamingStartProcedure = authedProcedure
 				return true;
 			},
 			launch: async ({ attemptId, generation }) => {
+				const currentConfig = getConfig();
+				const bitrateSuperseded =
+					currentConfig !== entryConfig ||
+					bitratePreferenceToken(currentConfig) !== entryBitratePreference;
 				const applied: StreamingConfigInput = {
 					...input,
-					...(input.max_br !== undefined
+					...(input.max_br !== undefined && !bitrateSuperseded
 						? { max_br: clampBitrate(input.max_br) }
 						: {}),
 					...(input.srt_latency !== undefined
 						? { srt_latency: Math.max(input.srt_latency, SRTLA_MIN_LATENCY_MS) }
 						: {}),
 				};
+				if (bitrateSuperseded) delete applied.max_br;
 
 				for (const field of STAGED_INPUT_FIELDS) delete applied[field];
 				delete applied.video_passthrough;
@@ -807,30 +818,29 @@ export const setBitrateProcedure = authedProcedure
 	.input(bitrateInputSchema)
 	.output(bitrateOutputSchema)
 	.handler(async ({ input }) => {
-		const applied = clampBitrate(input.max_br);
-		if (getIsStreaming()) {
-			const newBitrate = await getStreamingBackend().setBitrate(
-				{ max_br: applied },
-				shouldUseMocks() ? "preference" : "live",
-			);
-			if (newBitrate !== undefined) {
-				if (shouldUseMocks()) {
-					setMockEncoderConfig({ max_br: newBitrate });
-				}
-				// Other clients and remounts seed their controls from this snapshot.
-				broadcastConfig(getConfig());
-				return { success: true, applied: newBitrate };
-			}
-			// The request did not produce a saved live ceiling.
+		const live = getIsStreaming();
+		const mocked = shouldUseMocks();
+		const applied = await getStreamingBackend().setBitrate(
+			{ max_br: clampBitrate(input.max_br) },
+			live && !mocked ? "live" : "preference",
+		);
+		if (applied === undefined) {
+			// The request did not produce a saved ceiling.
 			return {
 				success: false,
 				error: { message: "Engine rejected the bitrate change" },
 			};
 		}
-		if (shouldUseMocks()) {
+		if (mocked) {
 			setMockEncoderConfig({ max_br: applied });
 		}
-		return { success: true, applied };
+		// Other clients and remounts seed their controls from this snapshot.
+		broadcastConfig(getConfig());
+		return {
+			success: true,
+			applied,
+			...(live ? {} : { applies_next_start: true }),
+		};
 	});
 
 /**

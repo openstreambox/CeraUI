@@ -604,7 +604,7 @@ Key streaming procedures:
 | `streaming.start(config)` | Overlay optional fields on saved stream config, then validate and admit one lifecycle attempt; concurrent/cancelled admission resolves as typed `busy`/`cancelled` plus `attemptId` |
 | `streaming.stop()` | Cancel/stop the active lifecycle generation and return a typed stop result |
 | `streaming.setConfig(fields)` | Persist config fields without starting the stream |
-| `streaming.setBitrate({ max_br })` | Hot-adjust bitrate while streaming |
+| `streaming.setBitrate({ max_br })` | Hot-adjust bitrate while streaming, or save it for the next stream |
 | `streaming.getPipelines()` | List available GStreamer pipelines |
 | `streaming.getAudioCodecs()` | List available audio codecs |
 | `streaming.getConfig()` | Return current config snapshot |

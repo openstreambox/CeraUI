@@ -1073,6 +1073,8 @@ export class CerastreamBackend implements StreamingBackend {
 		return this.active && this.launchedSessionCurrent?.() === true;
 	}
 	private audioMixInputs: Array<AudioInputConfig & { id: string }> | undefined;
+	/** A limit saved while no session could take it; the next one gets it. */
+	private lateCeiling: number | undefined;
 	/** The delay the session runs with: one saved since is the next Start's. */
 	private runningDelay: number | undefined;
 	private delaySession:
@@ -1824,6 +1826,7 @@ export class CerastreamBackend implements StreamingBackend {
 		} finally {
 			observeFrames?.();
 		}
+		this.sendLateCeiling(config.max_br);
 	}
 
 	/**
@@ -2466,6 +2469,8 @@ export class CerastreamBackend implements StreamingBackend {
 		if (mode === "preference") {
 			this.persistBitrate(config, maxBr);
 			noteBitratePreferenceWrite(config);
+			this.lateCeiling = maxBr;
+			if (this.ownsLaunchedSession()) this.sendLateCeiling();
 			return maxBr;
 		}
 		const client = this.client;
@@ -2500,6 +2505,22 @@ export class CerastreamBackend implements StreamingBackend {
 			},
 			"save-bitrate",
 			client,
+		);
+	}
+
+	/** Sends it live, unless this session launched with it or a later save replaced it. */
+	private sendLateCeiling(launched?: number): void {
+		const ceiling = this.lateCeiling;
+		this.lateCeiling = undefined;
+		if (
+			ceiling === undefined ||
+			ceiling === launched ||
+			ceiling !== this.deps.getConfig().max_br
+		)
+			return;
+		// A failed request is the queue's to report; the limit stays saved.
+		void Promise.resolve(this.setBitrate({ max_br: ceiling }, "live")).catch(
+			() => undefined,
 		);
 	}
 

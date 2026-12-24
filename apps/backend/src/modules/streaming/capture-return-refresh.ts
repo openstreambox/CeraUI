@@ -37,8 +37,9 @@
   WHEN THE REFRESH FAILS. Both fallbacks start from the saved settings, so
   they run only when those would launch the stream that runs, audio included,
   as read before the refresh, and when neither the saved launch nor the live
-  mute changed since. A refused or reverted change leaves the stream as it
-  was, still silent: one supervised connection restart (Stop, then Start). A
+  mute changed since; a new bitrate limit does not count. A refused or
+  reverted change leaves the stream as it was, still silent: one supervised
+  connection restart (Stop, then Start). A
   change whose rollback failed may have ended the stream: once the session
   commits Idle (the release confirms it ended) within RELEASE_WAIT_MS, a
   supervised Start, then the reconnect window when it failed. A local
@@ -617,6 +618,24 @@ export function savedAudioIsRunning(
 	);
 }
 
+/**
+ * The saved launch and the live mute as one value: another value, another launch.
+ * The bitrate limit is no part of it: a Start reads it last, so one saved
+ * meanwhile is simply used.
+ */
+export function savedLaunchIntent(
+	fields: readonly string[],
+	saved: Readonly<Record<string, unknown>>,
+	silenced: boolean,
+): string {
+	return JSON.stringify({
+		saved: fields
+			.filter((key) => key !== "max_br")
+			.map((key) => saved[key] ?? null),
+		silenced,
+	});
+}
+
 async function build(): Promise<CaptureReturnRefresh | undefined> {
 	const [
 		{ logger },
@@ -700,15 +719,13 @@ async function build(): Promise<CaptureReturnRefresh | undefined> {
 					: (readArmedStreamMarker()?.config ?? pinnedLaunchedAudio()),
 				getConfig(),
 			),
-		relaunchIntent: () => {
-			const saved: Record<string, unknown> = getConfig();
-			return JSON.stringify({
-				saved: ARMED_STREAM_FIELDS.map((key) => saved[key] ?? null),
-				silenced:
-					pinnedLaunchedAudio()?.audio_silenced === true ||
+		relaunchIntent: () =>
+			savedLaunchIntent(
+				ARMED_STREAM_FIELDS,
+				getConfig(),
+				pinnedLaunchedAudio()?.audio_silenced === true ||
 					readArmedStreamMarker()?.config.audio_silenced === true,
-			});
-		},
+			),
 		restart: (generation, launchCurrent) => {
 			const asked = autoRestart.request(generation, restartDeps, {
 				inputReturned: true,
