@@ -13,6 +13,7 @@ import {
 // it was off. That is the same moment a Start at boot runs, and a wait for a
 // link ends. Neither may take the jump for time that has passed.
 
+import { streamReconnectStatusSchema } from "@ceraui/rpc/schemas";
 import * as config from "../modules/config.ts";
 import * as restart from "../modules/streaming/connection-restart.ts";
 import { noteOperatorStopIntent } from "../modules/streaming/operator-stop-intent.ts";
@@ -149,5 +150,22 @@ describe("a wait for a link while the clock is set", () => {
 
 		expect(wiring.getStreamReconnectStatus()?.state).not.toBe("expired");
 		expect(launches).toBe(1);
+	});
+
+	test("tells the page whole milliseconds", async () => {
+		// The monotonic clock moves by a fraction between two reads.
+		const clock = performance.now.bind(performance);
+		let moved = 0;
+		spies.push(
+			spyOn(performance, "now").mockImplementation(() => {
+				moved += 0.1234;
+				return clock() + moved;
+			}),
+		);
+		await wiring.reconnectAfterRestartFailure({ totalLoss: true }, () => true);
+
+		expect(
+			streamReconnectStatusSchema.safeParse(wiring.getStreamReconnectStatus()),
+		).toMatchObject({ success: true, data: { state: "reconnecting" } });
 	});
 });
