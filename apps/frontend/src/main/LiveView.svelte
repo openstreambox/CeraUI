@@ -1065,11 +1065,7 @@ function handleSelectAudioSource(selection: string) {
 	// id before persisting — the engine ALSA path is keyed on the asrc id, and the
 	// field-lock/echo must key on the same wire value the `config` broadcast echoes.
 	const asrc = audioSelectionWireId(selection, audioEntries);
-	const settled = overrideAudio({
-		asrc,
-		acodec: effectiveAudioCodec ?? 'aac',
-		delay: effectiveAudioDelay,
-	});
+	const settled = overrideAudio({ ...audioOverride, asrc });
 	const pick = saveAudioPick(asrc).then((accepted) => {
 		if (!accepted) audioPickRefusalCount += 1;
 		settled();

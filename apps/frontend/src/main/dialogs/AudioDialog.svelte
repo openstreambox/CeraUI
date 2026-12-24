@@ -17,7 +17,8 @@
   `resolveAudioGateState`) applies only to codec/delay; backend visibility follows
   the engine's independent `audio_backends` capability.
 
-  Idle Save persists codec and delay via `setConfig`. While live on the device,
+  Idle Save persists what was changed here via `setConfig`; for everything else
+  the device speaks, also while the dialog is open. While live on the device,
   only delay is editable. A No Audio launch saves delay for next Start only.
 -->
 <script lang="ts">
@@ -63,6 +64,7 @@ import { pipelinesFromSources } from '$lib/streaming/sources-view-model';
 import AudioDialogContent from './audio/AudioDialogContent.svelte';
 import { createLiveAudioDelay } from './audio/liveAudioDelay.svelte';
 
+/** Sound settings on their way to the device. A field left out was not changed. */
 export interface AudioConfigValues {
 	/**
 	 * Optional (Task 15): this dialog NEVER writes `asrc` — the Source section is
@@ -70,13 +72,13 @@ export interface AudioConfigValues {
 	 * LiveView's inline source-pick still carries it.
 	 */
 	asrc?: string;
-	acodec: AudioCodec;
-	delay: number;
+	acodec?: AudioCodec;
+	delay?: number;
 }
 
 interface Props {
 	open?: boolean;
-	/** Effective current values (override-or-config) seeded into the draft on open. */
+	/** Effective current values (override-or-config), shown until changed here. */
 	audioSource?: string;
 	audioCodec?: AudioCodec;
 	audioDelay?: number;
@@ -87,7 +89,7 @@ interface Props {
 	 */
 	effectivePipeline?: string;
 	/**
-	 * Receives the validated draft when Save is pressed, to show at once. What it
+	 * Receives what was changed here when Save is pressed, to show at once. What it
 	 * returns is called when the device has answered the save, or never will.
 	 */
 	onSave?: (values: AudioConfigValues) => () => void;
@@ -197,10 +199,12 @@ const audioEmbeddedComingSoon = $derived(
 	selectedPipelineAudioKind === 'embedded' && capabilities?.network_embedded_audio !== true,
 );
 
-// ---- Draft state (seeded from props each time the dialog opens) ----
+// ---- Draft state: what was changed in this viewing, the props for the rest ----
 // `asrc` is NO LONGER drafted here — the Source section owns it.
-let draftCodec = $state<AudioCodec | undefined>(undefined);
-let draftDelay = $state(0);
+let editedCodec = $state<AudioCodec | undefined>(undefined);
+let editedDelay = $state<number | undefined>(undefined);
+const draftCodec = $derived(editedCodec ?? coerceIncomingCodec(audioCodec));
+const draftDelay = $derived(editedDelay ?? clampDelay(audioDelay ?? 0));
 let wasOpen = $state(false);
 
 // Federation prop-boundary coercion (C5): an OLD platform mounting the NEW
@@ -266,9 +270,9 @@ async function handleBackendChange(backend: AudioBackend): Promise<void> {
 $effect(() => {
 	if (open && !wasOpen) {
 		live?.onOpen();
-		// Opening: seed the draft from the effective current values.
-		draftCodec = coerceIncomingCodec(audioCodec);
-		draftDelay = clampDelay(audioDelay ?? 0);
+		// Opening: nothing has been changed yet.
+		editedCodec = undefined;
+		editedDelay = undefined;
 		// A refusal belongs to the viewing that produced it; the applied echo is
 		// dropped with it so a re-open re-reads the device rather than replaying a
 		// stale session value over a config that may have moved underneath it.
@@ -292,7 +296,7 @@ function codecAllowedForTransport(codec: string): boolean {
 
 function updateCodec(codec: string): void {
 	const parsed = audioCodecSchema.safeParse(codec);
-	if (parsed.success) draftCodec = parsed.data;
+	if (parsed.success) editedCodec = parsed.data;
 }
 
 // The ACTIVE audio source (effective override-or-config value from the caller).
@@ -372,22 +376,23 @@ async function handleSave() {
 		await live.save();
 		return;
 	}
-	// Codec + delay ONLY — `asrc` is NEVER in this payload (the Source section
-	// is the sole `asrc` writer).
+	// Only what was changed here: another page may have saved the rest since this
+	// dialog opened. `asrc` is NEVER in this payload (the Source section is the
+	// sole `asrc` writer).
 	const values: AudioConfigValues = {
-		acodec: draftCodec ?? 'aac',
-		delay: draftDelay,
+		...(editedCodec !== undefined ? { acodec: editedCodec } : {}),
+		...(editedDelay !== undefined ? { delay: editedDelay } : {}),
 	};
+	const fields = Object.entries(values);
+	if (fields.length === 0) return;
 	// Optimistic local commit so the Live summary updates immediately…
 	const settled = onSave?.(values);
 	// …then persist via the dedicated config RPC (no stream restart). Lock each
 	// changed field BEFORE the RPC so a stale echo can't revert the edit, and
 	// release after it settles (resolve or reject) to avoid a permanent lock.
-	const input = { acodec: values.acodec, delay: values.delay };
-	const fields = Object.entries(input).filter(([, value]) => value !== undefined);
 	for (const [field, value] of fields) markPending(field, value);
 	try {
-		const result = await (hostAdapter?.setConfig(input) ?? rpc.streaming.setConfig(input));
+		const result = await (hostAdapter?.setConfig(values) ?? rpc.streaming.setConfig(values));
 		requireAppliedConfig(result);
 	} catch {
 		toast.error(m['notifications.saveFailed']());
@@ -401,7 +406,7 @@ const displayedDelay = $derived(live?.value ?? draftDelay);
 
 function updateDelay(value: number): void {
 	if (live?.streaming) live.edit(value);
-	else draftDelay = value;
+	else editedDelay = value;
 }
 </script>
 

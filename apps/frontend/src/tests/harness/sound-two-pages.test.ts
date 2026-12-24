@@ -132,12 +132,13 @@ async function pickMicrophone(name: string): Promise<void> {
 /** The sound settings this page's Start asks the device for. */
 async function startedWith(): Promise<Record<string, unknown>> {
 	await fireEvent.click(await shown(() => named("Start Stream")));
-	return await waitFor(() => {
+	const input = await waitFor(() => {
 		const start = sent.find(({ call }) => call === "streaming.start");
 		expect(start).toBeDefined();
-		const { asrc, acodec, delay } = start?.input as Record<string, unknown>;
-		return { asrc, acodec, delay };
+		return start?.input;
 	});
+	const { asrc, acodec, delay } = input as Record<string, unknown>;
+	return { asrc, acodec, delay };
 }
 
 beforeAll(async () => {
@@ -156,7 +157,10 @@ beforeAll(async () => {
 				const call = path?.join(".");
 				if (call) sent.push({ call, input });
 				const fate = call === "streaming.setConfig" ? nextSave : undefined;
-				if (fate === undefined) return super.send(data);
+				if (fate === undefined) {
+					super.send(data);
+					return;
+				}
 				nextSave = undefined;
 				if (fate === "hold") {
 					release = () => super.send(data);
@@ -236,6 +240,17 @@ describe("another page saves after this one", () => {
 		expect((await openSound()).value).toBe("120");
 	});
 
+	it("its delay is what a dialog left open here shows and leaves alone", async () => {
+		await openSound();
+		await other.call("streaming.setConfig", { delay: 120 });
+		await waitFor(() => expect(getConfig()?.delay).toBe(120));
+		await fireEvent.click(await shown(() => named("Save")));
+		await waitFor(() => expect(delaySlider()).toBeNull());
+
+		expect(await startedWith()).toMatchObject({ delay: 120 });
+		expect((await deviceSays()).delay).toBe(120);
+	});
+
 	it("its microphone is what this page's Start asks for", async () => {
 		await pickMicrophone(OTHER_MICROPHONE);
 		await waitFor(async () =>
@@ -262,6 +277,8 @@ it("a camera with its own sound ends the microphone picked here", async () => {
 	await waitFor(() => expect(getConfig()?.asrc).toBe("Auto"));
 
 	expect(await startedWith()).toMatchObject({ asrc: "Auto" });
+	// Nothing sends to that source: the notice about it belongs to this case.
+	await waitFor(() => expect(toast.error).toHaveBeenCalled());
 });
 
 describe("a save that did not reach the device", () => {

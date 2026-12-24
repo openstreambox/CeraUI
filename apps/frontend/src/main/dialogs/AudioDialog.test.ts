@@ -146,6 +146,9 @@ afterEach(() => {
 	toastError.mockClear();
 });
 
+const delaySlider = () =>
+	screen.getByRole<HTMLInputElement>("slider", { name: /audio delay/i });
+
 describe("Audio Settings while live", () => {
 	function openLive() {
 		seed({
@@ -178,8 +181,6 @@ describe("Audio Settings while live", () => {
 		});
 		return { onSave, slider, save, view };
 	}
-	const delaySlider = () =>
-		screen.getByRole<HTMLInputElement>("slider", { name: /audio delay/i });
 	const reopen = async ({ rerender }: ReturnType<typeof openLive>["view"]) => {
 		await rerender({ open: false });
 		await rerender({ open: true });
@@ -624,18 +625,85 @@ describe("AudioDialog — codec + delay only (Task 15)", () => {
 		expect(active?.textContent?.trim().length).toBeGreaterThan(0);
 	});
 
-	it("saves ONLY acodec + delay — asrc is never in the payload", async () => {
+	it("saves only the delay when only the delay was changed", async () => {
 		seed({ config: { asrc: "Built-in Mic" } });
+		const settled = vi.fn();
+		const onSave = vi.fn(() => settled);
 		render(AudioDialog, {
-			props: { open: true, audioSource: "Built-in Mic", audioCodec: "opus" },
+			props: {
+				open: true,
+				audioSource: "Built-in Mic",
+				audioCodec: "opus",
+				audioDelay: 20,
+				onSave,
+			},
 		});
 
+		await fireEvent.input(delaySlider(), { target: { value: "50" } });
 		await fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
-		expect(setConfig).toHaveBeenCalledTimes(1);
-		const payload = setConfig.mock.calls[0]?.[0] as Record<string, unknown>;
-		expect(payload).toEqual({ acodec: "opus", delay: 0 });
-		expect(payload).not.toHaveProperty("asrc");
+		expect(setConfig).toHaveBeenCalledExactlyOnceWith({ delay: 50 });
+		expect(onSave).toHaveBeenCalledExactlyOnceWith({ delay: 50 });
+		await waitFor(() => expect(settled).toHaveBeenCalledTimes(1));
+	});
+
+	it("saves only the codec when only the codec was changed", async () => {
+		seed({ config: { asrc: "Built-in Mic" } });
+		render(AudioDialog, {
+			props: {
+				open: true,
+				audioSource: "Built-in Mic",
+				audioCodec: "opus",
+				audioDelay: 20,
+			},
+		});
+
+		const trigger = document.body.querySelector("#audioCodec") as HTMLElement;
+		await fireEvent.keyDown(trigger, { key: "ArrowDown" });
+		const aac = await screen.findByRole("option", { name: "AAC" });
+		await fireEvent.pointerMove(aac, { pointerType: "mouse" });
+		await fireEvent.pointerUp(aac, { button: 0, pointerType: "mouse" });
+		await fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+		expect(setConfig).toHaveBeenCalledExactlyOnceWith({ acodec: "aac" });
+	});
+
+	it("shows what the device has now for everything not changed here", async () => {
+		seed({ config: { asrc: "Built-in Mic" } });
+		const props = {
+			open: true,
+			audioSource: "Built-in Mic",
+			audioCodec: "opus" as AudioCodec,
+			audioDelay: 0,
+		};
+		const view = render(AudioDialog, { props });
+
+		await view.rerender({ ...props, audioCodec: "aac", audioDelay: 150 });
+
+		expect(delaySlider().value).toBe("150");
+		expect(document.body.querySelector("#audioCodec")?.textContent).toContain(
+			"AAC",
+		);
+		await fireEvent.click(screen.getByRole("button", { name: "Save" }));
+		expect(setConfig).not.toHaveBeenCalled();
+	});
+
+	it("keeps a delay changed here when the device's own changes meanwhile", async () => {
+		seed({ config: { asrc: "Built-in Mic" } });
+		const props = {
+			open: true,
+			audioSource: "Built-in Mic",
+			audioCodec: "aac" as AudioCodec,
+			audioDelay: 0,
+		};
+		const view = render(AudioDialog, { props });
+
+		await fireEvent.input(delaySlider(), { target: { value: "50" } });
+		await view.rerender({ ...props, audioDelay: 150 });
+
+		expect(delaySlider().value).toBe("50");
+		await fireEvent.click(screen.getByRole("button", { name: "Save" }));
+		expect(setConfig).toHaveBeenCalledExactlyOnceWith({ delay: 50 });
 	});
 
 	it("preserves the codec disabled-reason title affordance when no active source", () => {
@@ -805,10 +873,9 @@ describe("AudioDialog — transport-aware codec gating (C5)", () => {
 		expect(trigger?.textContent).toContain("AAC");
 		expect(trigger?.textContent).not.toMatch(/pcm/i);
 
-		// Save carries the coerced aac, never the retired pcm codec.
+		// Save never carries the retired pcm codec.
+		await fireEvent.input(delaySlider(), { target: { value: "50" } });
 		await fireEvent.click(screen.getByRole("button", { name: "Save" }));
-		expect(setConfig).toHaveBeenCalledTimes(1);
-		const payload = setConfig.mock.calls[0]?.[0] as Record<string, unknown>;
-		expect(payload).toEqual({ acodec: "aac", delay: 0 });
+		expect(setConfig).toHaveBeenCalledExactlyOnceWith({ delay: 50 });
 	});
 });
