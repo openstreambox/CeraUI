@@ -14,7 +14,7 @@ const kinds: Readonly<
 	unsafe: "os-stage-unresolved",
 };
 
-function recoveryNotice(state: OrchestratorState) {
+function recoveryNotice(state: OrchestratorState, automaticInstalls: boolean) {
 	const record = state.osStageRecovery;
 	if (
 		!record ||
@@ -24,18 +24,30 @@ function recoveryNotice(state: OrchestratorState) {
 	)
 		return undefined;
 	return {
-		kind: kinds[record.mode],
+		// No tick takes a retry while automatic installs are off: ask for Install
+		// now instead of promising a round that never starts.
+		kind: kinds[
+			record.mode === "automatic" && !automaticInstalls
+				? "operator"
+				: record.mode
+		],
 		id: osStageNoticeId(record.candidateKey),
 		version: osStageCandidateVersion(record.candidateKey),
 	};
 }
 
-export function replaceOsStageRecoveryNotice(state: OrchestratorState): void {
-	const notice = recoveryNotice(state);
+export function replaceOsStageRecoveryNotice(
+	state: OrchestratorState,
+	automaticInstalls = true,
+): void {
+	const notice = recoveryNotice(state, automaticInstalls);
 	if (notice) announceOsStageSettlement(notice.kind, notice.id, notice.version);
 }
 
-export function hydrateOsStageRecoveryNotice(state: OrchestratorState): void {
-	const notice = recoveryNotice(state);
+export function hydrateOsStageRecoveryNotice(
+	state: OrchestratorState,
+	automaticInstalls: boolean,
+): void {
+	const notice = recoveryNotice(state, automaticInstalls);
 	if (notice) notifyUpdate(notice);
 }

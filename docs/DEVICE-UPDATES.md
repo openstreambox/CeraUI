@@ -1866,8 +1866,8 @@ version, so it never stands beside `os-staged`. A package notice stays.
 |---|---|
 | `updates-available` | a package check that found candidates; an OS check that found a manifest |
 | `refused` | a failed package check, a failed commit, a failed OS check (except an exact quarantined replay; an unreadable quarantine probe retains the ordinary replay warning), an untyped OS stage failure |
-| `os-stage-retry` | a typed OS stage failure with an automatic retry scheduled |
-| `os-stage-operator` | a typed OS stage failure that needs the operator (operator mode or the third automatic round) |
+| `os-stage-retry` | a typed OS stage failure with an automatic retry scheduled, while automatic system installs are on |
+| `os-stage-operator` | a typed OS stage failure that needs the operator (operator mode, the third automatic round, or a scheduled retry while automatic system installs are off: no tick takes it then) |
 | `os-stage-unresolved` | an unsafe OS stage failure, including an attempt found idle after a restart |
 | `installed` | leaving `restarting-services` |
 | `restart-recommended` | a protected unit with stale mappings |

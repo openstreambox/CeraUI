@@ -3,6 +3,7 @@ import { notifyUpdate } from "../modules/system/update-orchestrator/notification
 import { osStageNoticeId } from "../modules/system/update-orchestrator/os-stage-retry.ts";
 import { saveOrchestratorState } from "../modules/system/update-orchestrator/persistence.ts";
 import {
+	awaitUpdateStartupAdjudication,
 	runOrchestratorTick,
 	setOrchestratorRuntimeDepsForTest,
 	startUpdateOrchestrator,
@@ -29,9 +30,15 @@ afterEach(() => {
 	clearStore();
 });
 
-test.each(["operator", "unsafe", "automatic"] as const)(
-	"hydrates a missing %s notice from persisted policy in a fresh store",
-	async (mode) => {
+test.each([
+	["operator", "os-stage-operator", true],
+	["unsafe", "os-stage-unresolved", true],
+	["automatic", "os-stage-retry", true],
+	// No tick takes the retry then, so the notice asks for Install now.
+	["automatic", "os-stage-operator", false],
+] as const)(
+	"hydrates a missing %s notice as %s in a fresh store, automatic installs %p",
+	async (mode, kind, systemAuto) => {
 		// Given restart with no notice in memory and no surviving witness.
 		const f = runtimeFixture();
 		fixtures.push(f);
@@ -60,15 +67,15 @@ test.each(["operator", "unsafe", "automatic"] as const)(
 		});
 		const unrelated = getPersistentNotifications(true).show[0];
 		// When production startup hydrates its validated persisted policy.
-		await startUpdateOrchestrator(f.deps);
+		await startUpdateOrchestrator({
+			...f.deps,
+			loadSettings: async () => ({
+				...(await f.deps.loadSettings()),
+				systemAuto,
+			}),
+		});
 		// Then the missing policy notice appears and unrelated notices are byte-untouched.
 		const notices = getPersistentNotifications(true).show;
-		const kind =
-			mode === "unsafe"
-				? "os-stage-unresolved"
-				: mode === "automatic"
-					? "os-stage-retry"
-					: "os-stage-operator";
 		expect(
 			notices.find(
 				(n) =>
@@ -80,6 +87,41 @@ test.each(["operator", "unsafe", "automatic"] as const)(
 		).toEqual(unrelated);
 	},
 );
+
+test("unreadable update settings neither end the start nor promise a retry", async () => {
+	// Given a failed round waiting for its retry and a rejected settings file.
+	const f = runtimeFixture();
+	fixtures.push(f);
+	const state = identifiedState();
+	const record = state.osStageRecovery;
+	if (!record) throw new Error("fixture record missing");
+	saveOrchestratorState(
+		{
+			...state,
+			phase: "os-available",
+			failureReason: "rauc_install_failed",
+			osStageRecovery: {
+				...record,
+				mode: "automatic",
+				reason: "rauc_install_failed",
+				nextRetryAt: 1790999999999,
+			},
+		},
+		f.file,
+	);
+	// When the device starts.
+	await startUpdateOrchestrator({
+		...f.deps,
+		loadSettings: async () => {
+			throw new Error("settings rejected");
+		},
+	});
+	// Then the start completes, and the notice asks for Install now.
+	expect(await awaitUpdateStartupAdjudication()).toBe(true);
+	expect(getPersistentNotifications(true).show.map((n) => n.name)).toContain(
+		`update:os-stage-operator:${osStageNoticeId(record.candidateKey)}`,
+	);
+});
 
 test("does not remove or re-show the accepted operator notice during failed consume replay", async () => {
 	// Given an accepted settlement whose witness consumption failed after durable state.
