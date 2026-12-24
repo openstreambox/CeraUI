@@ -345,7 +345,7 @@ describe("operator_disabled — snapshot + sources", () => {
 		});
 		expect(info.srt).toEqual({
 			service_active: true,
-			url: "srt://192.168.1.100:4001",
+			url: "srt://192.168.1.100:4001?streamid=publish:publish/live",
 		});
 	});
 

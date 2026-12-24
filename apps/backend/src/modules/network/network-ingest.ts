@@ -88,9 +88,12 @@ export function buildRtmpUrl(lanIp: string): string {
 	return `rtmp://${lanIp}:${RTMP_INGEST_PORT}/${RTMP_INGEST_PATH}`;
 }
 
-/** The SRT listener URL a same-LAN encoder targets (srt-live-transmit). */
+/**
+ * The SRT publish URL a same-LAN encoder targets. MediaMTX refuses a sender
+ * without this stream ID; the older srt-live-transmit listener ignores it.
+ */
 export function buildSrtUrl(lanIp: string): string {
-	return `srt://${lanIp}:${SRT_INGEST_PORT}`;
+	return `srt://${lanIp}:${SRT_INGEST_PORT}?streamid=publish:${RTMP_INGEST_PATH}`;
 }
 
 /** The source kinds the board's capability contract offers (e.g. rtmp/srt/hdmi). */

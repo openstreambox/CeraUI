@@ -15,8 +15,10 @@ gateways themselves are baked into the device image. See image-building-pipeline
 - SRT has **two topologies during the B2 fleet transition** (Task 16 makes CeraUI tolerate
   both): **OLD** — a standalone `ceralive-srt-gateway.service` (srt-live-transmit) on :4001;
   **NEW** — the SAME MediaMTX unit terminating SRT too (Task 14), proved by `/etc/mediamtx.yml`
-  top-level keys `srt: yes` + `srtAddress: :4001`. The published SRT URL stays `srt://<lan>:4001`
-  in BOTH. **No SRT passphrase in v1** — see the DEFERRED.md item 7 follow-up.
+  top-level keys `srt: yes` + `srtAddress: :4001`. The published SRT URL is
+  `srt://<lan>:4001?streamid=publish:publish/live` in BOTH: MediaMTX refuses a sender without
+  that stream ID, srt-live-transmit ignores it. **No SRT passphrase in v1** — see the DEFERRED.md
+  item 7 follow-up.
 
 **Backend status surface** (`apps/backend/src/modules/network/network-ingest.ts`):
 - `getNetworkIngestInfo(): NetworkIngest` — sync read of a cached snapshot combining the
