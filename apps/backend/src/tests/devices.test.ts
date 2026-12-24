@@ -1,6 +1,6 @@
 import { describe, expect, mock, test } from "bun:test";
-
 import { logger } from "../helpers/logger.ts";
+import { beginConnectionRestart } from "../modules/streaming/connection-restarting.ts";
 import {
 	buildDeviceList,
 	createDeviceRegistry,
@@ -291,6 +291,46 @@ describe("reconcileSelectedInput — the libuvc release gap is not a disconnect"
 			return next as never;
 		};
 	}
+
+	test("a reconnect that briefly sees only the other camera keeps the chosen input", async () => {
+		const chosen = { ...OSMO, kind: "usb" } as const;
+		const other = {
+			...chosen,
+			input_id: "/dev/video0",
+			device_path: "/dev/video0",
+		};
+		const clearSelectedVideoInput = mock(() => undefined);
+		const registry = createDeviceRegistry(
+			makeDeps({
+				getEngineDevices: engineSequence([
+					null,
+					[other],
+					null,
+					[other, chosen],
+					null,
+					[other],
+				]),
+				getSelectedVideoInput: () => OSMO.input_id,
+				getRememberedDeviceKind: () => "usb",
+				clearSelectedVideoInput,
+			}),
+		);
+		const end = beginConnectionRestart(() => {});
+		try {
+			await registry.rescan();
+			expect((await registry.rescan()).devices).toEqual([other]);
+			expect(clearSelectedVideoInput).not.toHaveBeenCalled();
+			await registry.rescan();
+			await registry.rescan();
+		} finally {
+			end();
+		}
+		expect(clearSelectedVideoInput).not.toHaveBeenCalled();
+		// A later, independent start still discards a stale selection.
+		await registry.rescan();
+		await registry.rescan();
+		expect(clearSelectedVideoInput).toHaveBeenCalledTimes(1);
+	});
 
 	test("a uvc_h264 selection absent for ONE observation is NOT cleared", async () => {
 		const clearSelectedVideoInput = mock(() => undefined);

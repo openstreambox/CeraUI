@@ -144,3 +144,7 @@ Every row is one of four `origin` variants (`capture`/`coarse`/`virtual`/
   second consecutive `null` tick is suppressed). See `apps/frontend/AGENTS.md`
   → "Telemetry-clears-on-stop" for the matching frontend-side guarantee.
 
+During a connection restart, an engine scan still publishes the cameras it
+sees. A scan that overlaps the restart cannot clear the saved input when a
+USB camera is temporarily missing. The next attempt needs that choice.
+A later independent start still checks for a stale selection.

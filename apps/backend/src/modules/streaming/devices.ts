@@ -47,6 +47,7 @@ import { getConfig, saveConfig } from "../config.ts";
 import { notificationBroadcast } from "../ui/notifications.ts";
 import { getAudioDevices } from "./audio.ts";
 import { captureWritePending } from "./config-change-staging.ts";
+import { isConnectionRestarting } from "./connection-restarting.ts";
 import {
 	VIDEO_HOTPLUG_DEBOUNCE_MS,
 	VIDEO_HOTPLUG_POLL_INTERVAL_MS,
@@ -483,6 +484,10 @@ export function createDeviceRegistry(
 	}
 
 	async function scan(): Promise<CaptureDevice[]> {
+		// A retry can open a control connection while the USB hub that
+		// carried both the camera and the links is still coming back. Publish
+		// what is present, but keep the selection for the next attempt.
+		const restarting = isConnectionRestarting();
 		const engineDevices = await deps.getEngineDevices();
 		if (engineDevices !== null) {
 			// Engine reachable → authoritative source (engine ids + typed kinds).
@@ -490,7 +495,8 @@ export function createDeviceRegistry(
 			// selection against the engine's newly-reported device list.
 			if (!engineWasReachable) {
 				engineWasReachable = true;
-				reconcileSelectedInput(engineDevices);
+				if (!restarting && !isConnectionRestarting())
+					reconcileSelectedInput(engineDevices);
 			}
 			return engineDevices;
 		}
