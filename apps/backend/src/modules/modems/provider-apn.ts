@@ -16,12 +16,12 @@
 */
 
 /**
- * The APN a NEW gsm profile starts with, when Automatic APN would get it wrong.
+ * The APN listed for a SIM's own network, which Automatic APN loses elsewhere.
  *
- * New profiles are created with `gsm.auto-config yes`, so NetworkManager picks
- * the APN at connect time from mobile-broadband-provider-info. Its rule
- * (`nm-modem-broadband.c` + `nm-service-providers.c`, unchanged from 1.22 to
- * 1.58) has two properties that matter here:
+ * With `gsm.auto-config yes`, NetworkManager picks the APN at connect time from
+ * mobile-broadband-provider-info. Its rule (`nm-modem-broadband.c` +
+ * `nm-service-providers.c`, unchanged from 1.22 to 1.58) has two properties that
+ * matter here:
  *
  *  1. it is keyed on the SERVING network (`Modem3gpp.OperatorCode`), not on the
  *     SIM's home network;
@@ -34,14 +34,14 @@
  * gives Verizon's `vzwims` (an IMS APN listed first with usage "internet") for
  * any Verizon SIM.
  *
- * So this module answers one narrow question for a profile that does not exist
- * yet: would NetworkManager's automatic choice differ from the APN the database
- * lists for the SIM's OWN network? Only then does CeraUI apply that APN itself
- * (NetworkManager's lookup off, the profile still automatic to CeraUI, the
- * choice recorded in `apn-provenance.ts`), and the UI says where the value
- * comes from so it can be corrected. In every other case the profile is
- * created exactly as before.
- * A SIM whose home network the database does not list keeps Automatic APN too:
+ * So where the database lists an APN for the SIM's OWN network, CeraUI applies
+ * it itself (NetworkManager's lookup off, the profile still automatic to CeraUI,
+ * the choice recorded in `apn-provenance.ts`), and the UI says where the value
+ * comes from so it can be corrected. A new profile gets it even at home, where
+ * the lookup finds the same one, because the modem can travel later. A profile
+ * that is still on the lookup gets it once the lookup would go wrong
+ * (`automatic-carrier-profile.ts`).
+ * A SIM whose home network the database does not list keeps Automatic APN:
  * there is nothing better to write (an empty APN is not reliably the network's
  * default on every modem), but the UI says so instead of failing silently.
  * A network the carrier table (`subscription-policy.ts`) has a qualified row for
@@ -313,8 +313,8 @@ export function describeHomeApn(
 }
 
 /**
- * Whether a NEW profile should be written with the home network's APN instead
- * of Automatic APN: only when NetworkManager's automatic choice differs from it.
+ * Whether a profile on NetworkManager's lookup needs the home network's APN
+ * written: only when NetworkManager's automatic choice differs from it.
  *
  * NetworkManager looks up `gsm.network-id` when the profile pins one, otherwise
  * the serving network. `servingNetwork` is optional because a profile can be

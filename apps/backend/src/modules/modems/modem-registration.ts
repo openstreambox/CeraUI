@@ -205,25 +205,13 @@ async function getModemConfig(
 	if (operatorId && gsmConnections.byOperator[operatorId]) {
 		// Copy the settings from an existing config for the same operator
 		const ci = gsmConnections.byOperator[operatorId];
-		// The template's own pinned network is what NetworkManager will look up.
-		const writeForTemplate = shouldWriteHomeApn(
-			providerDb,
-			apnHint,
-			modemInfo["modem.3gpp.operator-code"],
-			ci.roaming ? ci.network : undefined,
-		);
-		// A database APN was looked up for the template's SIM, so this SIM gets
-		// its own lookup instead of a copy. An automatic template would hand this
-		// SIM the same wrong automatic choice. Any other template carries an APN
-		// someone chose (the operator, or the carrier table for its own SIM) and
-		// is copied as it always was.
-		if (
-			ci.apnOrigin?.origin === "provider-database" ||
-			(ci.autoconfig === true && writeForTemplate)
-		) {
+		// An automatic template's APN was chosen for the template's SIM, so this
+		// SIM gets its own. Any other template carries an APN someone chose and is
+		// copied as it always was.
+		if (ci.autoconfig === true) {
 			return {
 				config: {
-					...newProfileConfig(apnHint, writeForTemplate),
+					...newProfileConfig(apnHint),
 					roaming: ci.roaming,
 					network: ci.network,
 				},
@@ -231,19 +219,17 @@ async function getModemConfig(
 		}
 		return {
 			config: {
-				autoconfig: ci.autoconfig === true,
+				autoconfig: false,
 				apn: ci.apn,
 				username: ci.username,
 				password: ci.password,
 				roaming: ci.roaming,
 				network: ci.network,
-				...(ci.autoconfig === true ? notListed : {}),
 			},
 		};
 	}
 
 	const servingNetwork = plmn(modemInfo["modem.3gpp.operator-code"]);
-	const differs = shouldWriteHomeApn(providerDb, apnHint, servingNetwork);
 	// With version evidence alone, require a lookup known to find the same APN on
 	// the network the modem is on, which can be another code of the same carrier.
 	// An override or earlier profile read already enabled lookup on the base. The
@@ -254,15 +240,8 @@ async function getModemConfig(
 		(apnHint?.source === "provider-database" &&
 			servingNetwork !== undefined &&
 			recordableApn(apnHint.apn) &&
-			!differs);
-	// A modem is often listed minutes before it registers. Its SIM's own APN is
-	// known by then and needs no lookup, so it is written instead of "internet".
-	const writeHomeApn =
-		differs || (!allowLookup && servingNetwork === undefined);
-	return {
-		config: newProfileConfig(apnHint, writeHomeApn),
-		allowLookup,
-	};
+			!shouldWriteHomeApn(providerDb, apnHint, servingNetwork));
+	return { config: newProfileConfig(apnHint), allowLookup };
 }
 
 /**
@@ -294,23 +273,16 @@ function storedApnHint(
 }
 
 /**
- * A new profile keeps Automatic APN unless NetworkManager's automatic choice is
- * known to differ from the APN listed for the SIM's own network (see
- * `provider-apn.ts`). Then CeraUI applies that APN itself: the profile stays
- * automatic to CeraUI (`autoconfig`), NetworkManager gets the APN with its own
- * lookup off, and `addConnectionForModem` records the choice as the provider
- * database's in the carrier intent store.
+ * A new profile gets the APN listed for the SIM's own network, because
+ * NetworkManager's automatic choice changes with the network the modem is on
+ * (see `provider-apn.ts`). CeraUI applies it itself: the profile stays automatic
+ * to CeraUI (`autoconfig`), NetworkManager gets the APN with its own lookup off,
+ * and `addConnectionForModem` records the choice as the provider database's in
+ * the carrier intent store. Without a listed APN the lookup stays.
  */
-export function newProfileConfig(
-	hint: ApnHint | undefined,
-	writeHomeApn: boolean,
-): ModemConfig {
+export function newProfileConfig(hint: ApnHint | undefined): ModemConfig {
 	const base = { roaming: true, network: "" };
-	if (
-		writeHomeApn &&
-		hint?.source === "provider-database" &&
-		recordableApn(hint.apn)
-	) {
+	if (hint?.source === "provider-database" && recordableApn(hint.apn)) {
 		return {
 			...base,
 			autoconfig: true,
@@ -665,10 +637,11 @@ async function recordCarrierApn(
 }
 
 /**
- * The carrier intent and provenance of a database APN for a profile about to
- * be created. The uuid is new, so no other writer can hold this key yet.
+ * The carrier intent and provenance of a database APN, written before the
+ * profile holds it. The caller is this key's only writer: the uuid is new, or
+ * it holds the modem's lease.
  */
-async function recordDatabaseApn(
+export async function recordDatabaseApn(
 	identity: CarrierIntentIdentity,
 	hint: Extract<ApnHint, { source: "provider-database" }>,
 ): Promise<boolean> {

@@ -23,8 +23,9 @@
  * applied automatic intent holds what a carrier table row applied
  * (`automatic-carrier-profile.ts`, a new profile, or a dialog save with
  * Automatic APN on). The third writer, the provider database
- * (`provider-apn.ts`), applies an APN when a SIM's profile is created and has
- * no carrier row. Its profile keeps a PENDING automatic intent whose expected
+ * (`provider-apn.ts`), applies an APN where no carrier row does: in a new
+ * profile, or in one that NetworkManager's lookup would get wrong. Its
+ * profile keeps a PENDING automatic intent whose expected
  * APN is the database's, exactly what that intent already means: automatic,
  * nothing applied by the carrier table, NetworkManager holding this APN. Every
  * backend, including one that predates this record, therefore keeps the
