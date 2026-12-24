@@ -577,6 +577,7 @@ export const streamingSetConfigInputSchema = streamingConfigInputSchema.extend({
 	unset_only: z.array(z.enum(['resolution', 'framerate'])).optional(),
 	encode_seen: z
 		.object({
+			source_stable_id: z.string().optional(),
 			source: z.string().nullable(),
 			resolution: resolutionSchema.nullable(),
 			framerate: framerateSchema.nullable(),

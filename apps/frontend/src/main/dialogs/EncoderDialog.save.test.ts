@@ -758,7 +758,12 @@ describe("EncoderDialog — an axis with nothing stored is written on Save", () 
 			resolution: "1080p",
 			framerate: 30,
 			unset_only: ["resolution", "framerate"],
-			encode_seen: { source: "cam-h265", resolution: null, framerate: null },
+			encode_seen: {
+				source_stable_id: CHOSEN_CAMERA.source_stable_id,
+				source: "cam-h265",
+				resolution: null,
+				framerate: null,
+			},
 		});
 	});
 });

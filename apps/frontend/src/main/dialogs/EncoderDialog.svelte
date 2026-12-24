@@ -92,6 +92,7 @@ export interface EncoderConfig {
 	// the encode axes the device stored when the dialog chose them.
 	automaticAxes?: readonly ('resolution' | 'framerate')[];
 	encodeSeen?: {
+		source_stable_id?: string;
 		source: string | null;
 		resolution: Resolution | null;
 		framerate: Framerate | null;
@@ -736,6 +737,7 @@ function handleSave() {
 			...(fillFramerate ? (['framerate'] as const) : []),
 		],
 		encodeSeen: {
+			...(savedConfig?.source_stable_id ? { source_stable_id: savedConfig.source_stable_id } : {}),
 			source: savedConfig?.source ?? null,
 			resolution: storedResolution ?? null,
 			framerate: storedFramerate ?? null,

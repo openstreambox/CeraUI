@@ -407,6 +407,49 @@ describe("streaming.setConfig — device-truth validation (todo 11a)", () => {
 
 	// ── Fill-in axes (`unset_only` + `encode_seen`) ──────────────────────────
 	describe("unset_only fills axes only over the encode axes the dialog saw", () => {
+		test.each([
+			["other camera on the node", "A", "A", "B", false],
+			["another page picked the replacement", "A", "B", "B", false],
+			["same camera", "A", "A", "A", true],
+		] as const)(
+			"%s keeps the bitrate and only matching fills",
+			async (_, seen, saved, live, keep) => {
+				applyObservedEngineDevices([{ ...OSMO_H264, stable_id: live }]);
+				const config = getConfig();
+				const prior = {
+					source_stable_id: config.source_stable_id,
+					max_br: config.max_br,
+				};
+				config.source = "video1";
+				config.source_stable_id = saved;
+				try {
+					const result = await call(
+						setConfigProcedure,
+						{
+							max_br: 3333,
+							resolution: "720p",
+							framerate: 30,
+							unset_only: ["resolution", "framerate"],
+							encode_seen: {
+								source: "video1",
+								source_stable_id: seen,
+								resolution: null,
+								framerate: null,
+							},
+						},
+						{ context: makeContext() },
+					);
+					expect(result.success).toBe(true);
+					expect(config.max_br).toBe(3333);
+					expect(config.source_stable_id).toBe(saved);
+					expect(config.resolution).toBe(keep ? "720p" : undefined);
+					expect(config.framerate).toBe(keep ? 30 : undefined);
+				} finally {
+					Object.assign(config, prior);
+				}
+			},
+		);
+
 		test("an absent resolution is filled", async () => {
 			applyObservedEngineDevices([HDMI_RX]);
 			const config = getConfig();

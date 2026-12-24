@@ -1056,6 +1056,12 @@ function fillsPassSaveGates(
 	sources: readonly StreamSource[],
 	inputMode: InputMode | undefined,
 ): boolean {
+	// Fills describe the row the dialog saw. A different camera may now
+	// own that node, even if the original camera is present elsewhere.
+	if (config.source && config.source_stable_id) {
+		const live = resolveSelectionAnchor(config.source, sources);
+		if (live !== undefined && live !== config.source_stable_id) return false;
+	}
 	const pipeline = searchPipelines(input.pipeline ?? config.pipeline ?? "");
 	if (pipeline) {
 		try {
@@ -1079,7 +1085,12 @@ function fillsPassSaveGates(
 			framerate: input.framerate ?? config.framerate,
 			inputMode,
 		},
-		{ sources, lastSeenDevices: config.last_seen_devices },
+		{
+			sources,
+			lastSeenDevices: config.last_seen_devices,
+			sourceStableId:
+				input.source === undefined ? config.source_stable_id : undefined,
+		},
 	).supported;
 }
 
@@ -1110,6 +1121,8 @@ export const setConfigProcedure = liveWriteProcedure
 			const unchanged =
 				seen !== undefined &&
 				(config.source ?? null) === seen.source &&
+				config.source_stable_id === seen.source_stable_id &&
+				(input.source === undefined || input.source === config.source) &&
 				(config.resolution ?? null) === seen.resolution &&
 				(config.framerate ?? null) === seen.framerate &&
 				fills.every((axis) => config[axis] === undefined);
@@ -1264,7 +1277,12 @@ export const setConfigProcedure = liveWriteProcedure
 					// MJPEG.
 					inputMode: effectiveInputMode,
 				},
-				{ sources: sourcesSnapshot, lastSeenDevices: config.last_seen_devices },
+				{
+					sources: sourcesSnapshot,
+					lastSeenDevices: config.last_seen_devices,
+					sourceStableId:
+						input.source === undefined ? config.source_stable_id : undefined,
+				},
 			);
 			if (!verdict.supported) {
 				logger.warn("setConfig: device cannot deliver the requested mode", {
