@@ -576,7 +576,7 @@ is the WRONG answer for the two INTERNAL boot origins:
 - stream restoration converts an unhandled refusal into a terminal `start_failed`
   and retires its one-shot marker (`stream-restoration.ts`), so a refusal does not
   defer the intent — it destroys it;
-- boot autostart records a failed result with no retry at all (`autostart.ts`).
+- boot autostart does not retry a refusal (`autostart.ts`).
 
 So `startStreamSession` gates EVERY origin with TWO semantics: `autostart` and
 `restoration` AWAIT the promise; `ui`, `remote-control` and `set-profile` get the

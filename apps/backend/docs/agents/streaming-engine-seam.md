@@ -33,8 +33,8 @@ The OTA sentinel follows physical liveness: retain through parked,
 failed or unknown stops and clear only on confirmed idle/cleanup. Reconciliation
 sets/clears that sentinel on authoritative streaming/idle and retains it on unknown.
 Host regression coverage does not qualify image activation on either board.
-The Start at boot (autostart) is asked once and nobody retries it, so it waits
-where another origin is refused. A stream restoration run that is in flight when
+The Start at boot (autostart) is asked once, and a refusal is not retried, so it
+waits where another origin is refused. A stream restoration run that is in flight when
 autostart begins (the boot's run) goes first: autostart waits for it for at most
 30 s, the time the run records as its target, so a stream the run brings back is
 not started again and the run's launch is not refused as busy. A run that an

@@ -402,6 +402,19 @@ export async function reconnectAfterStartWithoutInput(
 	}
 }
 
+/**
+ * The Start at boot found no link, or its receiver did not answer: the window
+ * retries it. `current` is that Start's fence, asked in the same turn the
+ * window opens, so no operator Stop falls between the two. False when nothing
+ * retries and the failure is told.
+ */
+export async function reconnectAfterBootStartFailure(
+	current: () => boolean,
+): Promise<boolean> {
+	const reconnect = await streamReconnect();
+	return current() && reconnect.afterBootStartFailed();
+}
+
 /** The reconnect settings were saved: an end state may say something else now. */
 export function noteReconnectSettingsChanged(): void {
 	instance?.settingsChanged();

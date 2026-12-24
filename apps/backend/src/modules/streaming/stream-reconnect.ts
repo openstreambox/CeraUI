@@ -55,6 +55,13 @@
 
   A Stop ends all of it, as everywhere.
 
+  THE START AT BOOT. It opens too when the Start at boot found no link in its
+  own few checks, or failed for a cause that is not on the box
+  (`afterBootStartFailed`): a modem has its address long after the backend is
+  up, a modem in router mode has one before it is online, and a receiver can
+  come up after the box. Its status says `first_start`, and its end is the
+  Start at boot's own (`tellAutostartWaitEnded`).
+
   It also opens when stream restoration's one attempt fails
   (stream-restoration.ts), links up or not: the streaming engine restarted
   under a running stream, most often because the receiver stopped taking data,
@@ -1055,6 +1062,26 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 				maxMs: deps.settings().maxMs,
 				startWithoutInput: true,
 				...(ep.atBoot ? { atBoot: true } : {}),
+			});
+			run(ep, { afterFailedStart: true });
+			return true;
+		},
+
+		/**
+		 * The Start at boot found no link, or failed for a cause that is not on
+		 * the box: with the window on, it opens and retries that Start. A window
+		 * that already reconnects retries for this Start too. False when nothing
+		 * retries, and the Start's own failure stands.
+		 */
+		afterBootStartFailed(): boolean {
+			if (deps.isStreaming() || !deps.settings().enabled) return false;
+			if (episode !== undefined) return episode.phase === "reconnecting";
+			const ep = open();
+			ep.firstStart = true;
+			ep.atBoot = true;
+			deps.log("window opened", {
+				maxMs: deps.settings().maxMs,
+				atBoot: true,
 			});
 			run(ep, { afterFailedStart: true });
 			return true;

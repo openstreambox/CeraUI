@@ -323,6 +323,8 @@ describe("the list of links at a Start at boot", () => {
 	});
 
 	test("a Start at boot that the engine refuses stops following the networks", async () => {
+		// The reconnect window would follow them next, to try this Start again.
+		getConfig().auto_reconnect = false;
 		const b = box();
 		b.engineAnswers(async () => {
 			throw new StreamStartFailure({
@@ -444,6 +446,8 @@ describe("the list of links at a Start at boot", () => {
 	});
 
 	test("without a link for the receiver the Start at boot fails before a sender is started", async () => {
+		// The reconnect window would follow the networks next.
+		getConfig().auto_reconnect = false;
 		const b = box();
 		// The link check passed, and the link was gone when the launch chose.
 		b.prepared.mockImplementationOnce(async () => {

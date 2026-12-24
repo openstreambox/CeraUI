@@ -97,8 +97,13 @@ state. User copy is keyed across all 10 locales, and terminal copy points at the
 in-app log viewer (Settings → System Logs) — never at `journalctl`, a systemd unit
 name, or any other shell command, and never at the engine's raw diagnostic string;
 that detail rides the structured record into the log the dialog downloads.
-Autostart's no-link loop is capped at five checks; permanent
-configuration/engine failures stop immediately with a visible reason.
+Autostart's own no-link loop is capped at five checks, about four seconds. With
+automatic reconnect on (the default) the reconnect window takes over then, and
+also after a Start at boot that failed for a cause that is not on the box
+(`isLocalStartFailure`): the page says that the stream starts and is tried
+again, and only the end of the window is a failure. With automatic reconnect
+off, and for permanent configuration/engine failures, it stops immediately with
+a visible reason.
 
 **A bounded pre-engine gate DEFERS the per-attempt deadline — it never loses to it.**
 The 10 s launch cap bounds engine work, but the audio-source probe

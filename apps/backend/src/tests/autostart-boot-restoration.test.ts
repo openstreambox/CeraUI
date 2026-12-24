@@ -853,6 +853,12 @@ describe("a Start at boot whose start fails", () => {
 
 	test("leaves one notice that stays and one event, and no start notice beside it", async () => {
 		const box = await booted();
+		// With automatic reconnect on, this Start is tried again first
+		// (autostart-late-link.test.ts).
+		const saved = spyOn(config, "getConfig").mockReturnValue({
+			...config.getConfig(),
+			auto_reconnect: false,
+		});
 		box.launch.mockResolvedValueOnce({
 			success: false,
 			phase: "start-rpc",
@@ -860,7 +866,12 @@ describe("a Start at boot whose start fails", () => {
 			error: "receiver",
 		} as never);
 
-		await box.autostart();
+		try {
+			await box.autostart();
+		} finally {
+			saved.mockRestore();
+			resetStreamReconnectForTest();
+		}
 
 		expect(box.starts).toEqual(["failed"]);
 		// The page: the box tried by itself, and why, kept for whoever comes.
