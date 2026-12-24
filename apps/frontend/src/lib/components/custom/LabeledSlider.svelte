@@ -9,6 +9,14 @@
   direction of the active locale: bits-ui runs left to right unless told, so in
   Arabic it would run against the mirrored layout around it.
 
+  A FINGER THAT SCROLLS THE PAGE MUST NOT CHANGE THE VALUE. bits-ui moves the
+  value the moment a finger lands on the track, and `touch-action: pan-y` lets
+  that finger go on and scroll the page. So a touch is held back until it is one
+  of the two things meant for the slider: a slide sideways, or a tap. The browser
+  says what a tap is by its `click`; it sends none after a scroll, and none after
+  a touch that only stops a page still rolling. A mouse, a pen and the keyboard
+  reach bits-ui at once, as before.
+
   Every other attribute (test id, id, key and pointer listeners) goes to the root,
   as with the primitive.
 -->
@@ -20,7 +28,18 @@ import { cn, type WithoutChildrenOrChild } from '$lib/utils';
 
 type RootAttributes = Omit<
 	WithoutChildrenOrChild<SliderPrimitive.RootProps>,
-	'dir' | 'disabled' | 'max' | 'min' | 'onValueChange' | 'onValueCommit' | 'step' | 'type' | 'value'
+	| 'dir'
+	| 'disabled'
+	| 'max'
+	| 'min'
+	| 'onclickcapture'
+	| 'onpointercancelcapture'
+	| 'onpointermovecapture'
+	| 'onValueChange'
+	| 'onValueCommit'
+	| 'step'
+	| 'type'
+	| 'value'
 >;
 
 interface Props extends RootAttributes {
@@ -63,6 +82,57 @@ const nearestStep = $derived.by(() => {
 	const index = Math.min(last, Math.max(0, Math.round((value - min) / step)));
 	return Number((min + index * step).toFixed(decimals));
 });
+
+/** Sideways travel, in CSS pixels, that makes a touch a slide. */
+const SLIDE_PX = 8;
+
+// A touch that has landed here and may still turn out to scroll the page.
+let landed: PointerEvent | undefined;
+
+/** Gives bits-ui a touch it was kept from, at the place `at` names. */
+function handOver(type: 'pointerdown' | 'pointerup', at: PointerEvent): void {
+	at.target?.dispatchEvent(
+		new PointerEvent(type, {
+			bubbles: true,
+			cancelable: true,
+			composed: true,
+			clientX: at.clientX,
+			clientY: at.clientY,
+			pointerId: at.pointerId,
+		}),
+	);
+}
+
+const holdTouch: RootAttributes['onpointerdowncapture'] = (event) => {
+	landed = undefined;
+	if (event.pointerType === 'touch') {
+		event.stopPropagation();
+		landed = event;
+	} else rest.onpointerdowncapture?.(event);
+};
+
+function watchTouch(event: PointerEvent): void {
+	if (event.pointerId !== landed?.pointerId) return;
+	const across = Math.abs(event.clientX - landed.clientX);
+	if (across < SLIDE_PX || across <= Math.abs(event.clientY - landed.clientY)) return;
+	landed = undefined;
+	handOver('pointerdown', event);
+}
+
+function tapTouch(): void {
+	if (landed === undefined) return;
+	const tap = landed;
+	landed = undefined;
+	handOver('pointerdown', tap);
+	handOver('pointerup', tap);
+}
+
+// The browser took the touch away. bits-ui listens for no `pointercancel`, so a
+// slide that was under way ends here instead of following the next finger.
+function dropTouch(event: PointerEvent): void {
+	if (landed === undefined) handOver('pointerup', event);
+	landed = undefined;
+}
 </script>
 
 <SliderPrimitive.Root
@@ -76,6 +146,10 @@ const nearestStep = $derived.by(() => {
 	{disabled}
 	{max}
 	{min}
+	onclickcapture={tapTouch}
+	onpointercancelcapture={dropTouch}
+	onpointerdowncapture={holdTouch}
+	onpointermovecapture={watchTouch}
 	{onValueChange}
 	{onValueCommit}
 	{step}
