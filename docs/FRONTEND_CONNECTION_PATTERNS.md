@@ -211,7 +211,8 @@ unchecked successful login clears any previous saved credential. Token login
 returns success without a replacement and retains the existing token.
 An explicit clear-saved-session action also attempts device-side revocation;
 a confirmed password change clears the obsolete local token because the device
-revokes all outstanding credentials.
+revokes all outstanding credentials. The page then signs in once with the new
+password, remembered as before, so the next dropped link does not ask for it.
 
 The function is dependency-injected and rune-free, so it runs under the plain vitest environment.
 

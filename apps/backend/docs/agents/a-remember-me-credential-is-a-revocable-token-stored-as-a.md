@@ -37,7 +37,9 @@ Six rules carry it:
   credential issued against the old password must not outlive it, or changing the
   password after losing a device leaves that device signed in. The calling socket
   is re-issued a fresh token so the operator who just changed it is not thrown out
-  — do not delete that as redundant.
+  — do not delete that as redundant. That token stays on the socket:
+  `setPassword` does not return it, so the page signs in once more with the new
+  password to have one for its next socket.
 - **`revokeToken` scopes explicitly** (`token` | `all`) rather than by boolean
   flag, because the two differ only in blast radius. Absent `token` means the
   caller's own; `revoked` is a COUNT, so retiring an already-gone credential

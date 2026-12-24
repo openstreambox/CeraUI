@@ -50,17 +50,17 @@ async function save() {
 	try {
 		const saved = await savePassword(password);
 		if (!saved) {
-			toast.error(m["advanced.copyFailed"]());
+			toast.error(m["live.encoder.applyPhase.unconfirmedRetry"]());
 			return;
 		}
-		toast.success(m["advanced.passwordCopied"]());
+		toast.success(m["notifications.saved"]());
 		password = '';
 		confirm = '';
 		show = false;
 		open = false;
 	} catch (error) {
 		console.error('Failed to set device password:', error);
-		toast.error(m["advanced.copyFailed"]());
+		toast.error(m["live.encoder.applyPhase.unconfirmedRetry"]());
 	} finally {
 		saving = false;
 	}
@@ -86,9 +86,12 @@ async function save() {
 			<div class="relative">
 				<Input
 					id="device-password"
+					autocapitalize="none"
 					autocomplete="new-password"
+					autocorrect="off"
 					class="pe-11"
 					placeholder={m["advanced.newPassword"]()}
+					spellcheck={false}
 					type={show ? 'text' : 'password'}
 					bind:value={password}
 				/>
@@ -122,8 +125,11 @@ async function save() {
 			</Label>
 			<Input
 				id="device-password-confirm"
+				autocapitalize="none"
 				autocomplete="new-password"
+				autocorrect="off"
 				placeholder={m["settings.dialogs.confirmPassword"]()}
+				spellcheck={false}
 				type={show ? 'text' : 'password'}
 				bind:value={confirm}
 			/>

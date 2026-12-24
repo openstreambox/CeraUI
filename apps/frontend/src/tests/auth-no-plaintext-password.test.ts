@@ -187,17 +187,43 @@ describe("remember-me persists a token, not a password", () => {
 		expect(mod.getAuthStatus()).toBe(true);
 	});
 
-	it("a password change CLEARS the stored credential", async () => {
-		localStorage.setItem("auth", ISSUED_TOKEN);
+	it.each([
+		["a remembered page stays remembered", ISSUED_TOKEN, "new-token"],
+		["any other page stores nothing", null, null],
+	])("after a password change %s", async (_, before, after) => {
+		if (before) localStorage.setItem("auth", before);
 		setPassword.mockResolvedValue({ success: true });
-
+		login.mockResolvedValue({ success: true, auth_token: "new-token" });
 		const { savePassword } = await import("../lib/helpers/SystemHelper");
+		const mod = await authStatus();
+		mod.beginSession(ISSUED_TOKEN);
+
 		const saved = await savePassword("a-brand-new-password");
 
 		expect(saved).toBe(true);
 		expect(setPassword).toHaveBeenCalledWith({
 			password: "a-brand-new-password",
 		});
+		// The device has ended the old token: every new socket (a locked phone)
+		// needs the new one.
+		await waitFor(() => expect(mod.getSessionToken()).toBe("new-token"));
+		expect(login).toHaveBeenCalledExactlyOnceWith({
+			password: "a-brand-new-password",
+			persistent_token: before !== null,
+		});
+		expect(localStorage.getItem("auth")).toBe(after);
+		expect(browserStorageContents()).not.toContain("a-brand-new-password");
+	});
+
+	it("a lost link after a password change retires the old credential", async () => {
+		localStorage.setItem("auth", ISSUED_TOKEN);
+		setPassword.mockResolvedValue({ success: true });
+		login.mockRejectedValue(new Error("connection reset"));
+		const { savePassword } = await import("../lib/helpers/SystemHelper");
+
+		expect(await savePassword("a-brand-new-password")).toBe(true);
+
+		await waitFor(() => expect(login).toHaveBeenCalledTimes(1));
 		expect(localStorage.getItem("auth")).toBeNull();
 	});
 
