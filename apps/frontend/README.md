@@ -126,7 +126,7 @@ bun run --filter frontend build
 Output goes to `dist/`.
 
 Production notification coverage [EXISTS]: every SPA build executes the emitted
-namespace functions for all backend notification keys in all ten locales. The
+language files for all backend notification keys in all ten locales. The
 notification resolver also has real-facade unit coverage, without an injected
 translation map. Cached packaging builds must pass the same artifact guard.
 See [the guard contract](../../scripts/ci/NOTIFICATION-BUNDLE.md).
@@ -141,7 +141,7 @@ backend runtime/ledger tests, and installed-board qualification remains separate
 
 ### Production chunk boundaries
 
-The SPA keeps its lazy dialog and i18n namespace boundaries. Development tools
+The SPA keeps its lazy dialog boundaries and one file per language. Development tools
 are removed through `import.meta.env.DEV`; they must not receive a manual
 application chunk. A manual chunk also gathers shared dependencies before dead
 code is removed, which can pull production views and libraries into one large
@@ -157,13 +157,19 @@ The eSIM image decoder (`jsqr`) has its own `vendor-qr-reader` chunk. Its
 dynamic import runs after an image is selected; keep it separate from the
 startup vendor group so opening the app does not download the decoder. It
 remains in the offline precache, so this split primarily reduces startup JS.
+The animation library (`gsap`) has a `vendor-motion` chunk for the same reason:
+the bond animation in the HUD loads it when a stream runs.
+
+Live is part of the first download. Network and Settings are files of their own
+(`src/main/navigation/lazy-views.ts`), fetched when the first status has arrived.
+A static import of either view from shared code puts it back into the start.
 
 ### Other Commands
 
 The separately hosted Encoder/Audio/Server bundles are built with
 `bun run build:federation` from the repository root. Federation compiles the full
 ten-locale catalog in isolated locale-module layout and minifies the final ES
-modules; SPA namespace loading is unaffected. Run `bun run test:federation-abi`
+modules; the SPA's language files are unaffected. Run `bun run test:federation-abi`
 for built-dialog and frozen-catalog parity, and after building both SPA and
 federation run `bun scripts/ci/bundle-report.mjs` to check both size budgets.
 

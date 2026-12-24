@@ -49,6 +49,12 @@ function root(container: HTMLElement): HTMLElement {
 	return el as HTMLElement;
 }
 
+/** Lets a timeline that is due start: the component fetches GSAP first. */
+async function gsapLoaded(): Promise<void> {
+	await import("gsap");
+	await new Promise((resolve) => setTimeout(resolve));
+}
+
 let fromToSpy: ReturnType<typeof vi.spyOn>;
 
 // A pulse tween is `fromTo(el, {scale:0.4}, {scale:3,...})`; a packet tween uses
@@ -86,44 +92,46 @@ afterEach(() => {
 });
 
 describe("BondConstellation — stable animation lifecycle (T17)", () => {
-	it("live + frozen → no timeline, data-animated='false'", () => {
+	it("live + frozen → no timeline, data-animated='false'", async () => {
 		const { container } = render(BondConstellation, {
 			props: { links: [link("usb0", 0)], live: true, frozen: true },
 		});
 		flushSync();
+		await gsapLoaded();
 
 		expect(root(container).getAttribute("data-animated")).toBe("false");
 		expect(fromToSpy).not.toHaveBeenCalled();
 	});
 
-	it("two successive same-topology pushes do NOT rebuild the timeline (no restart)", () => {
+	it("two successive same-topology pushes do NOT rebuild the timeline (no restart)", async () => {
 		const links = [link("usb0", 0)];
 		const { container, rerender } = render(BondConstellation, {
 			props: { links, live: true, frozen: false },
 		});
 		flushSync();
 
+		await expect.poll(buildCount).toBe(1);
 		expect(root(container).getAttribute("data-animated")).toBe("true");
-		expect(buildCount()).toBe(1);
 
 		// Fresh arrays + fresh element identities, identical topology (signal ticks).
 		rerender({ links: sameTopology(links), live: true, frozen: false });
 		flushSync();
 		rerender({ links: sameTopology(links), live: true, frozen: false });
 		flushSync();
+		await gsapLoaded();
 
 		// The fingerprint is unchanged, so the effect never re-runs — still 1 build.
 		expect(buildCount()).toBe(1);
 	});
 
-	it("a topology change triggers exactly one rebuild", () => {
+	it("a topology change triggers exactly one rebuild", async () => {
 		const links = [link("usb0", 0), link("usb1", 1)];
 		const { container, rerender } = render(BondConstellation, {
 			props: { links, live: true, frozen: false },
 		});
 		flushSync();
 
-		expect(buildCount()).toBe(1);
+		await expect.poll(buildCount).toBe(1);
 
 		// usb1 drops (isConnected flips) → the fingerprint changes → one rebuild.
 		rerender({
@@ -133,11 +141,13 @@ describe("BondConstellation — stable animation lifecycle (T17)", () => {
 		});
 		flushSync();
 
+		await expect.poll(buildCount).toBe(2);
+		await gsapLoaded();
 		expect(buildCount()).toBe(2);
 		expect(root(container).getAttribute("data-animated")).toBe("true");
 	});
 
-	it("every pulse fromTo carries transformOrigin '50% 50%' on BOTH from-vars and to-vars (GSAP owns the SVG origin)", () => {
+	it("every pulse fromTo carries transformOrigin '50% 50%' on BOTH from-vars and to-vars (GSAP owns the SVG origin)", async () => {
 		render(BondConstellation, {
 			props: {
 				links: [link("usb0", 0), link("usb1", 1)],
@@ -146,6 +156,7 @@ describe("BondConstellation — stable animation lifecycle (T17)", () => {
 			},
 		});
 		flushSync();
+		await expect.poll(buildCount).toBe(1);
 
 		// With the CSS origin block deleted, GSAP is the SOLE origin owner; a missing
 		// transformOrigin on either end re-introduces the top-left scale drift.
@@ -161,11 +172,12 @@ describe("BondConstellation — stable animation lifecycle (T17)", () => {
 		}
 	});
 
-	it("idle (!live) hides packets — no parked topology implying an active bond", () => {
+	it("idle (!live) hides packets — no parked topology implying an active bond", async () => {
 		const { container } = render(BondConstellation, {
 			props: { links: [link("usb0", 0)], live: false, frozen: false },
 		});
 		flushSync();
+		await gsapLoaded();
 
 		expect(root(container).getAttribute("data-animated")).toBe("false");
 		expect(fromToSpy).not.toHaveBeenCalled();
@@ -174,5 +186,45 @@ describe("BondConstellation — stable animation lifecycle (T17)", () => {
 		);
 		expect(packet).not.toBeNull();
 		expect(packet?.getAttribute("opacity")).toBe("0");
+	});
+
+	it("does not start when the stream stops while GSAP is still loading", async () => {
+		const links = [link("usb0", 0)];
+		const { container, rerender } = render(BondConstellation, {
+			props: { links, live: true, frozen: false },
+		});
+		flushSync();
+		rerender({ links, live: false, frozen: false });
+		flushSync();
+		await gsapLoaded();
+
+		expect(root(container).getAttribute("data-animated")).toBe("false");
+		expect(fromToSpy).not.toHaveBeenCalled();
+	});
+
+	it("starts once when the stream stops and starts while GSAP is still loading", async () => {
+		const links = [link("usb0", 0)];
+		const { rerender } = render(BondConstellation, {
+			props: { links, live: true, frozen: false },
+		});
+		flushSync();
+		rerender({ links, live: false, frozen: false });
+		flushSync();
+		rerender({ links, live: true, frozen: false });
+		flushSync();
+		await gsapLoaded();
+
+		expect(buildCount()).toBe(1);
+	});
+
+	it("does not start after the component is gone", async () => {
+		const { unmount } = render(BondConstellation, {
+			props: { links: [link("usb0", 0)], live: true, frozen: false },
+		});
+		flushSync();
+		unmount();
+		await gsapLoaded();
+
+		expect(fromToSpy).not.toHaveBeenCalled();
 	});
 });

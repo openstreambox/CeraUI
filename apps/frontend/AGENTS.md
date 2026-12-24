@@ -62,6 +62,6 @@ bun run test:federation-abi
 - Unknown, absent and explicit unsupported are distinct states; render typed refusals through keyed localized copy, never raw tokens.
 - The update-evidence, Start/Stop settlement, SSH and add-on/kiosk disruptive-refusal hard rules are binding and live verbatim in [Contract 33](docs/agents/update-and-stream-evidence-hard-rules.md); read it before touching those paths.
 - Preserve authentication ownership, lazy dialog loading and bounded persistent notifications; read the routed subsystem before editing.
-- Use the Paraglide facade; namespace activation owns boot/destination loading. Never import /eager in app code.
+- Use the Paraglide facade; `lib/i18n/app-language.ts` loads the language file before mount and on a switch. Never import /eager in app code.
 - Never hand-edit CLI-managed shadcn primitives; retain accessibility, focus and clipped-disclosure behavior.
 - Federation builds/signatures/publish must agree with the hosted bundle graph and support window; read all three federation contracts.

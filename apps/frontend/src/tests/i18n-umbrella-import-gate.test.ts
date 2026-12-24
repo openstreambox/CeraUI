@@ -2,12 +2,12 @@
  * NO-UMBRELLA-IMPORT gate.
  *
  * Paraglide's `paraglide/messages.js` re-exports EVERY compiled message eagerly.
- * One import of it anywhere pulls the whole catalog into that chunk and makes
- * `ensureNamespace()` structurally incapable of splitting anything — the failure
- * is silent, since the app keeps working perfectly and only the bundle grows.
+ * One import of it anywhere pulls all ten languages into that chunk, beside the one
+ * language file the app loads. The failure is silent, since the app keeps working
+ * perfectly and only the bundle grows.
  *
  * App code therefore imports messages ONLY through `@ceraui/i18n/svelte`, which
- * is backed by the generated per-namespace barrels. This scan fails the build if
+ * is backed by the generated language files. This scan fails the build if
  * the umbrella (or the raw paraglide outdir) is reached for directly.
  */
 import { readdirSync, readFileSync } from "node:fs";

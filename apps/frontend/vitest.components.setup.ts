@@ -56,7 +56,7 @@ afterAll(async () => {
 });
 
 /**
- * Component tests mount below `main.ts`, so they do not run the application's
- * namespace activation. Register the full generated catalog before rendering.
+ * Component tests mount below `main.ts`, which loads the language before it
+ * renders. Register the full generated catalog instead.
  */
 registerAllNamespaces();

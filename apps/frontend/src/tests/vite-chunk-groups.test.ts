@@ -1,10 +1,7 @@
-import { NAMESPACES } from "@ceraui/i18n/svelte";
 import { describe, expect, it } from "vitest";
 
-import { BOOT_NAMESPACES } from "$lib/i18n/namespace-activation";
-import { SHARED_NAMESPACES } from "../../../../packages/i18n/scripts/generate-registry";
 import { chunkGroups } from "../../vite.config";
-import { MESSAGE_RUNTIME_CHUNK } from "../../vite.i18n";
+import { chunkFileName, MESSAGE_RUNTIME_CHUNK } from "../../vite.i18n";
 
 /** The chunk of the first group that takes the module, as the bundler picks it. */
 function chunkOf(id: string): string | null {
@@ -23,7 +20,9 @@ describe("chunk groups", () => {
 		expect(chunkOf(`${i18n}/src/paraglide/runtime.js`)).toBe(
 			MESSAGE_RUNTIME_CHUNK,
 		);
-		expect(chunkOf("\0ceraui:plain-message")).toBe(MESSAGE_RUNTIME_CHUNK);
+		expect(chunkOf(`${i18n}/generated/locales/compiled/registry.js`)).toBe(
+			MESSAGE_RUNTIME_CHUNK,
+		);
 		const first = chunkGroups[0]?.name;
 		if (typeof first !== "function") throw new TypeError("expected a function");
 		expect(first(`${i18n}/src/paraglide/runtime.js`)).toBe(
@@ -31,11 +30,25 @@ describe("chunk groups", () => {
 		);
 	});
 
-	it("keeps the registry, which names every namespace file, out of that chunk", () => {
+	it("leaves a language file to the bundler, which gives it a chunk of its own", () => {
+		expect(chunkOf(`${i18n}/generated/locales/de.js`)).toBeNull();
+	});
+
+	it("keeps the registry, which names every language file, out of that chunk", () => {
 		expect(chunkOf(`${i18n}/generated/registry.js`)).not.toBe(
 			MESSAGE_RUNTIME_CHUNK,
 		);
 	});
+
+	it.each([
+		["jsqr/dist/jsQR.js", "vendor-qr-reader"],
+		["gsap/index.js", "vendor-motion"],
+	])(
+		"keeps %s out of the vendor chunks the page starts with",
+		(file, chunk) => {
+			expect(chunkOf(`/repo/node_modules/${file}`)).toBe(chunk);
+		},
+	);
 
 	it("takes the framework before a chunk that imports it can", () => {
 		const second = chunkGroups[1]?.name;
@@ -50,22 +63,20 @@ describe("chunk groups", () => {
 	});
 });
 
-describe("namespaces that load as one module", () => {
-	it("leave few files to fetch before mount", () => {
-		// The bundle report counts the scripts index.html names, not these.
-		const own = BOOT_NAMESPACES.filter((ns) => !SHARED_NAMESPACES.includes(ns));
-		expect(own.length).toBeLessThanOrEqual(6);
+describe("chunk file names", () => {
+	it("mark a language file, which the service worker's rules look for", () => {
+		expect(
+			chunkFileName({ facadeModuleId: `${i18n}/generated/locales/pt-BR.js` }),
+		).toBe("assets/language-[name]-[hash].js");
 	});
 
-	it("are all awaited before mount", () => {
-		const boot = new Set<string>(BOOT_NAMESPACES);
-		expect(SHARED_NAMESPACES.filter((ns) => !boot.has(ns))).toEqual([]);
-	});
-
-	it("leave the large namespaces a file each, so other copy does not change them", () => {
-		const own = NAMESPACES.filter((ns) => !SHARED_NAMESPACES.includes(ns));
-		expect(own).toEqual(
-			expect.arrayContaining(["live", "network", "notifications", "settings"]),
-		);
+	it.each([
+		undefined,
+		null,
+		`${i18n}/generated/registry.js`,
+		`${i18n}/generated/locales/compiled/messages/pt-BR.js`,
+		"/repo/apps/frontend/src/main/de.js",
+	])("leave %s its own name", (facadeModuleId) => {
+		expect(chunkFileName({ facadeModuleId })).toBe("assets/[name]-[hash].js");
 	});
 });

@@ -8,24 +8,19 @@ import type { LogBootInfo } from "@ceraui/rpc/schemas";
 import { isMissingProcedure } from "./viewer-availability";
 
 /**
- * Whether the header boot button can be offered: its copy must load, and only a
- * device without the boot list (an older backend) withholds it. Any other read
- * failure still offers it, because the picker it opens can retry.
+ * Whether the header boot button can be offered: only a device without the boot
+ * list (an older backend) withholds it. Any other read failure still offers it,
+ * because the picker it opens can retry.
  */
 export async function canListBoots(
-	loadCopy: () => Promise<void>,
 	read: () => Promise<unknown>,
 ): Promise<boolean> {
-	const missing = Promise.resolve()
-		.then(read)
-		.then(() => false, isMissingProcedure);
 	try {
-		await loadCopy();
+		await read();
+		return true;
 	} catch (error) {
-		console.error("System Logs boot picker could not load its copy:", error);
-		return false;
+		return !isMissingProcedure(error);
 	}
-	return !(await missing);
 }
 
 export class BootList {

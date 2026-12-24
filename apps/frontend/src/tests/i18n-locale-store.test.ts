@@ -28,28 +28,32 @@ describe("locale store — startup priority", () => {
 		vi.restoreAllMocks();
 	});
 
-	it("prefers the saved preference over the browser locale", () => {
-		expect(initLocale({ saved: "ja", navigatorLanguage: "de-DE" })).toBe("ja");
+	it("prefers the saved preference over the browser locale", async () => {
+		expect(await initLocale({ saved: "ja", navigatorLanguage: "de-DE" })).toBe(
+			"ja",
+		);
 		expect(getLocale()).toBe("ja");
 	});
 
-	it("falls back to the browser locale when nothing is saved", () => {
-		expect(initLocale({ navigatorLanguage: "de-DE" })).toBe("de");
+	it("falls back to the browser locale when nothing is saved", async () => {
+		expect(await initLocale({ navigatorLanguage: "de-DE" })).toBe("de");
 	});
 
-	it("falls back to en when neither input names a shipped locale", () => {
-		expect(initLocale({ navigatorLanguage: "sv-SE" })).toBe("en");
+	it("falls back to en when neither input names a shipped locale", async () => {
+		expect(await initLocale({ navigatorLanguage: "sv-SE" })).toBe("en");
 	});
 
-	it("warns about an unsupported saved locale instead of failing silently", () => {
+	it("warns about an unsupported saved locale instead of failing silently", async () => {
 		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-		expect(initLocale({ saved: "xx", navigatorLanguage: "sv-SE" })).toBe("en");
+		expect(await initLocale({ saved: "xx", navigatorLanguage: "sv-SE" })).toBe(
+			"en",
+		);
 		expect(warn).toHaveBeenCalledTimes(1);
 		expect(String(warn.mock.calls[0]?.[0])).toContain("xx");
 	});
 
-	it("applies the resolved locale to the document at startup", () => {
-		initLocale({ saved: "ar" });
+	it("applies the resolved locale to the document at startup", async () => {
+		await initLocale({ saved: "ar" });
 		expect(document.documentElement.lang).toBe("ar");
 		expect(document.documentElement.dir).toBe("rtl");
 	});

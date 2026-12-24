@@ -34,19 +34,7 @@ const boots = vi.hoisted(() => vi.fn<() => Promise<LogBootInfo[]>>());
 const rpc = vi.hoisted(
 	() => ({ logs: { boots } }) as { logs?: { boots: typeof boots } },
 );
-const ensureNamespaces = vi.hoisted(() =>
-	vi.fn<(namespaces: readonly string[]) => Promise<void>>(),
-);
 vi.mock("$lib/rpc/client", () => ({ rpc }));
-vi.mock(
-	"@ceraui/i18n/svelte",
-	async (
-		importOriginal: () => Promise<typeof import("@ceraui/i18n/svelte")>,
-	) => ({
-		...(await importOriginal()),
-		ensureNamespaces,
-	}),
-);
 
 beforeAll(() => {
 	const proto = window.Element.prototype as unknown as Record<string, unknown>;
@@ -60,8 +48,6 @@ beforeEach(() => {
 	rpc.logs = { boots };
 	boots.mockReset();
 	boots.mockResolvedValue(fourBoots());
-	ensureNamespaces.mockReset();
-	ensureNamespaces.mockResolvedValue(undefined);
 });
 
 afterEach(() => {
@@ -85,15 +71,11 @@ async function settled(): Promise<void> {
 }
 
 describe("BootButton: when it appears", () => {
-	it("appears once the view's copy loaded and the device answered the boot list", async () => {
+	it("appears once the device answered the boot list", async () => {
 		render(BootButton);
 
 		expect(screen.queryByTestId("boot-button")).toBeNull();
 		expect(await button()).toBeTruthy();
-		expect(ensureNamespaces).toHaveBeenCalledExactlyOnceWith([
-			"systemLogs",
-			"timeline",
-		]);
 		expect(boots).toHaveBeenCalledTimes(1);
 	});
 
@@ -127,21 +109,6 @@ describe("BootButton: when it appears", () => {
 		render(BootButton);
 		await settled();
 
-		expect(ensureNamespaces).toHaveBeenCalled();
-		expect(screen.queryByTestId("boot-button")).toBeNull();
-	});
-
-	it("stays hidden and reports it when the view's copy cannot load", async () => {
-		const failure = new Error("chunk fetch failed");
-		const error = vi.spyOn(console, "error").mockImplementation(() => {});
-		ensureNamespaces.mockRejectedValueOnce(failure);
-		render(BootButton);
-		await settled();
-
-		expect(error).toHaveBeenCalledExactlyOnceWith(
-			"System Logs boot picker could not load its copy:",
-			failure,
-		);
 		expect(screen.queryByTestId("boot-button")).toBeNull();
 	});
 });

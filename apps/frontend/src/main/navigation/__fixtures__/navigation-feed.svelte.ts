@@ -7,8 +7,12 @@
  * that the first destination renders.
  */
 import type { Component } from "svelte";
+import type { LazyDialogRegistration } from "$lib/components/dialogs/lazy-dialog.svelte";
 
-type NavEntry = Record<string, { component?: Component }>;
+type NavEntry = Record<
+	string,
+	{ component?: Component; view?: LazyDialogRegistration }
+>;
 
 let current = $state<NavEntry>({});
 

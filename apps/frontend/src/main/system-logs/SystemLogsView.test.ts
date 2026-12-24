@@ -33,9 +33,6 @@ const rpc = vi.hoisted(
 );
 const getDeviceLog = vi.hoisted(() => vi.fn());
 const getSystemLog = vi.hoisted(() => vi.fn());
-const ensureNamespaces = vi.hoisted(() =>
-	vi.fn<(namespaces: readonly string[]) => Promise<void>>(),
-);
 
 vi.mock("$lib/rpc/client", () => ({ rpc }));
 vi.mock("$lib/rpc/subscriptions.svelte", async () => ({
@@ -60,15 +57,6 @@ vi.mock("$lib/helpers/SystemHelper", async () => {
 		getSystemLog: answering(getSystemLog, "ceralive_system_log.txt"),
 	};
 });
-vi.mock(
-	"@ceraui/i18n/svelte",
-	async (
-		importOriginal: () => Promise<typeof import("@ceraui/i18n/svelte")>,
-	) => ({
-		...(await importOriginal()),
-		ensureNamespaces,
-	}),
-);
 
 const WIDE = "(min-width: 1024px)";
 let media: MediaQueryControl | undefined;
@@ -92,8 +80,6 @@ beforeEach(() => {
 	};
 	getStorage.mockReset();
 	getStorage.mockResolvedValue(logStorage());
-	ensureNamespaces.mockReset();
-	ensureNamespaces.mockResolvedValue(undefined);
 	getDeviceLog.mockReset();
 	getSystemLog.mockReset();
 	vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
@@ -162,16 +148,12 @@ describe("SystemLogsView: Downloads never wait", () => {
 		},
 	);
 
-	it("loads the dialog's own copy and makes one storage RPC on desktop", async () => {
+	it("makes one storage RPC on desktop", async () => {
 		viewport(true);
 		getStorage.mockResolvedValue(logStorage());
 		render(SystemLogsView);
 
 		await screen.findByRole("tablist");
-		expect(ensureNamespaces).toHaveBeenCalledExactlyOnceWith([
-			"systemLogs",
-			"timeline",
-		]);
 		expect(getStorage).toHaveBeenCalledTimes(1);
 	});
 });
@@ -475,7 +457,6 @@ describe("SystemLogsView: check failures", () => {
 			expect(await screen.findByRole("tablist")).toBeTruthy();
 			expect(screen.queryByTestId("system-logs-check-failed")).toBeNull();
 			expect(getStorage).toHaveBeenCalledTimes(2);
-			expect(ensureNamespaces).toHaveBeenCalledTimes(2);
 		},
 	);
 
@@ -492,20 +473,6 @@ describe("SystemLogsView: check failures", () => {
 
 		expect(screen.getByTestId("system-logs-loading")).toBeTruthy();
 		expect(screen.queryByTestId("system-logs-check-failed")).toBeNull();
-	});
-
-	it("fails the same way when the view's copy cannot load", async () => {
-		viewport(false);
-		vi.spyOn(console, "error").mockImplementation(() => {});
-		ensureNamespaces.mockRejectedValueOnce(new Error("chunk fetch failed"));
-		getStorage.mockResolvedValue(logStorage());
-		render(SystemLogsView);
-
-		expect(await screen.findByTestId("system-logs-check-failed")).toBeTruthy();
-		expect(screen.queryByRole("tablist")).toBeNull();
-		const downloads = screen.getByTestId("system-logs-downloads");
-		expect(within(downloads).queryByRole("heading")).toBeNull();
-		expect(within(downloads).getByTestId("log-row-device")).toBeTruthy();
 	});
 });
 
@@ -670,8 +637,10 @@ describe("SystemLogsView: anatomy", () => {
 		expect(screen.queryByTestId("system-logs-boots")).toBeNull();
 		expect(screen.queryByTestId("system-logs-storage")).toBeNull();
 		expect(
-			region("system-logs-downloads").hasAttribute("aria-labelledby"),
-		).toBe(false);
+			within(region("system-logs-downloads")).getByRole("heading", {
+				name: en.systemLogs.sharing.heading,
+			}),
+		).toBeTruthy();
 	});
 });
 

@@ -4,10 +4,10 @@ import {
 	Settings as SettingsIcon,
 } from "@lucide/svelte";
 import type { Component } from "svelte";
+import type { LazyDialogRegistration } from "$lib/components/dialogs/lazy-dialog.svelte";
 import { deviceName, siteName } from "$lib/config/branding";
 import LiveView from "$main/LiveView.svelte";
-import NetworkView from "$main/NetworkView.svelte";
-import SettingsView from "$main/SettingsView.svelte";
+import { networkView, settingsView } from "$main/navigation/lazy-views";
 import DevTools from "$main/tabs/DevTools.svelte";
 import IdentityPreview from "$main/tabs/IdentityPreview.svelte";
 
@@ -19,7 +19,9 @@ export const isDev: boolean = import.meta.env.DEV;
 
 export type NavElement = {
 	label: string;
-	component: Component;
+	/** A destination the page starts with, or `view` for one that is a file of its own. */
+	component?: Component;
+	view?: LazyDialogRegistration;
 	/** Lucide icon component rendered in the nav rail / tab bar. */
 	icon?: Component;
 	isDev?: boolean;
@@ -35,8 +37,16 @@ export type NavElements = {
 // Wired to Wave 1 views.
 const baseNavElements = {
 	live: { label: "live", component: LiveView, icon: Radio },
-	network: { label: "network", component: NetworkView, icon: NetworkIcon },
-	settings: { label: "settings", component: SettingsView, icon: SettingsIcon },
+	network: {
+		label: "network",
+		view: networkView,
+		icon: NetworkIcon,
+	},
+	settings: {
+		label: "settings",
+		view: settingsView,
+		icon: SettingsIcon,
+	},
 } satisfies NavElements;
 
 export const liveNavElement: NavElement = baseNavElements.live;

@@ -236,23 +236,20 @@ density. It is not a redesign.
   `advanced.systemLogDownloadHint`, `advanced.download`, `advanced.downloading`,
   `advanced.downloadFailed`, `advanced.retryDownload`). Each download action
   carries its button variant in `data-variant`. The Downloads region renders
-  immediately with the legacy rows; the Sharing group renders only once the
-  viewer check is ready (`main/system-logs/SystemLogsView.svelte:197-199`), and
-  the headings and the rule only once this view's copy has loaded (`:194-205`).
+  immediately with the legacy rows; the Sharing group and the
+  rule below it render only once the viewer check is ready
+  (`main/system-logs/SystemLogsView.svelte`, `data-testid="system-logs-downloads"`).
 - **Older backend.** If the log procedures are missing, the tabs and the Storage
   region are replaced by one calm notice ("not available on this device
   version"); Downloads still renders.
 - **Load failure.** Any other failed check shows the amber recovery band with
-  Try again and, once this view's copy has loaded, an `outline` Support bundle
-  that opens the same preview dialog (`copyLoaded` in
-  `main/system-logs/SystemLogsView.svelte`). A copy load that failed offers
-  Try again alone, because the dialog's copy is in this view's namespace.
+  Try again and an `outline` Support bundle that opens the same preview dialog.
   Below 640 px both actions sit in a `data-touch-region`, so a phone gets 44 px
   targets.
 - **Deep links.** The "View logs" action next to log-pointing messages uses the
-  key `notifications.viewLogs` in the boot-time `notifications` namespace (not in
-  this inventory) and opens this view on Raw logs at the message's moment: a
-  toast at its arrival, and a refusal band at the moment the device answered.
+  key `notifications.viewLogs` (not in this inventory) and opens this view on Raw
+  logs at the message's moment: a toast at its arrival, and a refusal band at
+  the moment the device answered.
   The device explicitly marks its post-authentication snapshot as a replay, so a
   standing notice opens at the exact entry of the timeline event it emitted
   (an update notice named `update:<kind>:<id>` emits `update_<kind>` with that
@@ -412,7 +409,7 @@ consequence, Save limits); then the four actions, destructive ones last.
 
 Rules for this copy:
 
-- Two new lazy namespaces only: systemLogs (screen chrome, raw tab, storage,
+- Two new namespaces only: systemLogs (screen chrome, raw tab, storage,
   sharing) and timeline (event titles and detail sentences). The namespace is
   timeline, not events, because the backend i18n-key gate treats any
   backend string literal that starts with a namespace name and a dot as a

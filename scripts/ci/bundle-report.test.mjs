@@ -137,3 +137,29 @@ test('matches URL-safe chunk hashes without consuming hyphenated stems or admitt
 		rmSync(root, { recursive: true, force: true });
 	}
 });
+
+test('counts one language file, the largest, towards the first open', () => {
+	const root = mkdtempSync(join(tmpdir(), 'bundle-report-'));
+	try {
+		mkdirSync(join(root, 'dist/public/assets'), { recursive: true });
+		writeFileSync(join(root, 'package.json'), JSON.stringify({ version: 'test' }));
+		writeFileSync(join(root, 'dist/public/index.html'), '<script src="/assets/app.js"></script>');
+		writeFileSync(join(root, 'dist/public/sw.js'), 'precacheAndRoute([{url:"assets/app.js"}])');
+		writeFileSync(join(root, 'dist/public/assets/app.js'), 'export {};');
+		const firstOpen = () => {
+			const { stdout } = spawnSync(process.execPath, [report, '--exact'], {
+				cwd: root,
+				encoding: 'utf8',
+			});
+			return Number(/bytes first open JS gzip, one language: (\d+)/.exec(stdout)?.[1]);
+		};
+		const alone = firstOpen();
+		writeFileSync(join(root, 'dist/public/assets/language-en-12345678.js'), randomBytes(1000));
+		const withEnglish = firstOpen();
+		expect(withEnglish).toBeGreaterThan(alone + 1000);
+		writeFileSync(join(root, 'dist/public/assets/language-de-12345678.js'), randomBytes(3000));
+		expect(firstOpen()).toBe(withEnglish + 2000);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});

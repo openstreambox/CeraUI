@@ -1,12 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { recoverBootNamespace } from "./boot-namespace-recovery";
+import { reloadOnceAfterFetchFailure } from "./reload-once";
 
 const fetchFailure = new TypeError(
-	"Failed to fetch dynamically imported module: https://device.local/assets/navigation.js",
+	"Failed to fetch dynamically imported module: https://device.local/assets/language-de.js",
 );
 
-describe("boot namespace recovery", () => {
+describe("reload after a failed file fetch", () => {
 	const reload = vi.fn();
 
 	beforeEach(() => {
@@ -20,11 +20,11 @@ describe("boot namespace recovery", () => {
 	});
 
 	it("allows one reload across failed documents in the same tab", async () => {
-		recoverBootNamespace(fetchFailure);
+		expect(reloadOnceAfterFetchFailure(fetchFailure)).toBe(true);
 		await vi.runAllTimersAsync();
 		expect(reload).toHaveBeenCalledTimes(1);
 
-		recoverBootNamespace(fetchFailure);
+		expect(reloadOnceAfterFetchFailure(fetchFailure)).toBe(false);
 		await vi.runAllTimersAsync();
 		expect(reload).toHaveBeenCalledTimes(1);
 	});
@@ -32,20 +32,20 @@ describe("boot namespace recovery", () => {
 	it.each([
 		new TypeError("Cannot read properties of undefined"),
 		new Error(fetchFailure.message),
-	])("leaves other boot exceptions to the watchdog: %s", async (error) => {
-		recoverBootNamespace(error);
+	])("does not reload for another exception: %s", async (error) => {
+		expect(reloadOnceAfterFetchFailure(error)).toBe(false);
 		await vi.runAllTimersAsync();
 		expect(reload).not.toHaveBeenCalled();
 	});
 
-	it("leaves manual recovery available when storage rejects the reservation", async () => {
+	it("does not reload when storage rejects the reservation", async () => {
 		vi.stubGlobal("sessionStorage", {
 			getItem: () => null,
 			setItem: () => {
 				throw new DOMException("Storage is blocked", "QuotaExceededError");
 			},
 		});
-		recoverBootNamespace(fetchFailure);
+		expect(reloadOnceAfterFetchFailure(fetchFailure)).toBe(false);
 		await vi.runAllTimersAsync();
 		expect(reload).not.toHaveBeenCalled();
 	});

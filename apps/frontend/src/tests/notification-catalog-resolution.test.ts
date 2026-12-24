@@ -1,4 +1,4 @@
-import { ensureNamespace, LOCALES, m, setLocale } from "@ceraui/i18n/svelte";
+import { LOCALES, m, setLocale, switchLocale } from "@ceraui/i18n/svelte";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { resolveNotificationText } from "../lib/stores/notifications.svelte";
@@ -15,9 +15,8 @@ describe("backend notification resolution through the real message facade", () =
 			"notifications.updateSlotSyncRecovered",
 			"notifications.updatesAvailableMessage",
 		])(`resolves %s when the active locale is ${code}`, async (key) => {
-			// Given the actual generated namespace, not an injected translation map
-			await ensureNamespace("notifications");
-			setLocale(code);
+			// Given the actual language file, not an injected translation map
+			await switchLocale(code);
 			const pattern: unknown =
 				CATALOGS[code].notifications[key.split(".")[1] ?? ""];
 			if (typeof pattern !== "string")

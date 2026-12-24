@@ -227,6 +227,17 @@ the SPA splits the catalog into lazy namespace chunks where the federation bundl
 so the SPA pays the ten-locale tax per namespace rather than all at once. It is recorded
 separately because the remedies and the exit measurements differ.
 
+**2026-12-24: One file per language.** The remedy named above, in the form of one
+complete file per language: a page loads the active one, and the service worker stores
+English and whatever else was used. The production build with Bun 1.4.5 measured
+**1,694,766 B SPA gzip** and **1,089,689 B precache gzip**, against 1,632,224 B and
+1,831,893 B for the same source with a chunk per namespace. The precache baseline is
+lowered accordingly. The total rises by 62,542 B, because ten files each carry their
+own keys, and its baseline moves with it; nobody downloads that total. Both headrooms
+return to 16 KiB, which gives caps of **1,711,150 B** and **1,106,073 B**. A new check
+bounds the initial route plus the largest language file. The entry stays open for the
+total alone.
+
 **2026-12-17: Modem lending page (#453) and smaller changes (#433, #440 and #373).**
 The composed production build with Bun 1.4.5 measured **1,682,937 B SPA gzip**
 and **1,883,763 B precache gzip**, exceeding the previous caps by **26,348 B**

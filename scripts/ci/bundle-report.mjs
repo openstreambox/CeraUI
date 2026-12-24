@@ -25,6 +25,15 @@ import { assertFederationAssetSet, discoverFederationAssets } from '../federatio
 const KIB = 1024;
 
 const SPA_BASELINE = {
+	// ONE FILE PER LANGUAGE, measured 2026-12-24 with Bun 1.4.5: total 1,694,766 B,
+	// precache 1,089,689 B. The total grew by about 61 KiB because each of the ten
+	// files carries its own keys, but a page loads one of them, and the service
+	// worker stores English only. The precache baseline falls by 40%. Both absolute
+	// headrooms return to their original 16 KiB: the later raises paid for copy that
+	// every page loaded in ten languages. `firstOpenGzip` is new and is the figure a
+	// phone pays: the initial route plus the largest language file. The displaced
+	// 1,608,461/1,809,184 B baselines stay below. Tracked by
+	// TD-spa-i18n-catalog-size (still open for the total).
 	// ACCEPTED footprint, measured 2026-11-30 on the composed train build with
 	// Bun 1.4.5: total 1,608,461 B, precache 1,809,184 B, over the 2026-11-25
 	// ceilings (1,585,569/1,786,257 B) by 22,892/22,927 B. The growth is this
@@ -126,10 +135,11 @@ const SPA_BASELINE = {
 	// single-chunk ceilings are NOT widened. Both aggregates now carry a SECOND,
 	// absolute ceiling so a re-derivation cannot hand back a fresh 12% to spend
 	// silently — precache gained one here for the reason totalGzip already had.
-	totalGzip: 1_608_461,
+	totalGzip: 1_694_766,
 	initialRouteGzip: 497_196,
 	largestChunkGzip: 461_577,
-	precacheGzip: 1_809_184,
+	precacheGzip: 1_089_689,
+	firstOpenGzip: 589_362,
 };
 
 // Requests, not bytes: browsers that fetch the files of a page one after the
@@ -137,8 +147,7 @@ const SPA_BASELINE = {
 // take many seconds on a weak link. 70 files were 10 after grouping
 // (`chunkGroups` in apps/frontend/vite.config.ts); the limit leaves room for a
 // few more named chunks, not for the small shared ones to come back.
-// Only scripts named in index.html are counted. The translation files awaited
-// before mount are limited in apps/frontend/src/tests/vite-chunk-groups.test.ts.
+// Only scripts named in index.html are counted; one language file comes on top.
 const INITIAL_ROUTE_FILES = 16;
 
 // The aggregate's binding constraint. A ratio applied to a freshly re-derived
@@ -153,16 +162,20 @@ const INITIAL_ROUTE_FILES = 16;
 // are unchanged. Track reduction in TD-spa-i18n-catalog-size. #662 adds an
 // approved 2 KiB to both absolute ceilings (TD-spa-i18n-catalog-size); #784
 // adds 2 more, #806 1 more, #424/#425 10 more, and #453 with #433, #440 and
-// #373 27 more.
-const SPA_TOTAL_ABSOLUTE_HEADROOM = 74 * KIB;
+// #373 27 more. Back to 16 KiB on 2026-12-24, when the catalog became one file per
+// language and both baselines were measured again.
+const SPA_TOTAL_ABSOLUTE_HEADROOM = 16 * KIB;
 
 // The precache aggregate's binding constraint, added 2026-09-04 for exactly the
 // reason the total has one: re-deriving it under the 1.12 ratio alone would
 // release ~135 KiB of unearned headroom, 20x the growth that forced the
 // re-derivation. Same sizing as the total — roughly 32 further message keys,
 // plus #662's approved 2 KiB, #784's 2 KiB, #806's 1 KiB, #424/#425's 10 KiB and
-// 27 KiB for #453 with #433, #440 and #373.
-const SPA_PRECACHE_ABSOLUTE_HEADROOM = 74 * KIB;
+// 27 KiB for #453 with #433, #440 and #373. Back to 16 KiB together with the total.
+const SPA_PRECACHE_ABSOLUTE_HEADROOM = 16 * KIB;
+
+// What a first visit downloads before anything shows, in the largest language.
+const SPA_FIRST_OPEN_ABSOLUTE_HEADROOM = 32 * KIB;
 
 // The baselines a tracked, accepted regression displaced, newest last. Kept so a
 // budget above can never read as "the size it has always been", and re-stated on
@@ -189,6 +202,7 @@ const SPA_DISPLACED_BASELINES = {
 		{ bytes: 1_467_857, label: 'footprint-2026-11-20', debt: 'TD-spa-i18n-catalog-size' },
 		{ bytes: 1_508_794, label: 'footprint-2026-11-21', debt: 'TD-spa-i18n-catalog-size' },
 		{ bytes: 1_550_753, label: 'footprint-2026-11-25', debt: 'TD-spa-i18n-catalog-size' },
+		{ bytes: 1_608_461, label: 'footprint-2026-11-30', debt: 'TD-spa-i18n-catalog-size' },
 	],
 	precacheGzip: [
 		{ bytes: 903_286, label: 'pre-Phase-C', debt: 'TD-modem-phase-c-spa-size' },
@@ -232,6 +246,7 @@ const SPA_DISPLACED_BASELINES = {
 		{ bytes: 1_668_503, label: 'footprint-2026-11-20', debt: 'TD-spa-i18n-catalog-size' },
 		{ bytes: 1_709_422, label: 'footprint-2026-11-21', debt: 'TD-spa-i18n-catalog-size' },
 		{ bytes: 1_751_441, label: 'footprint-2026-11-25', debt: 'TD-spa-i18n-catalog-size' },
+		{ bytes: 1_809_184, label: 'footprint-2026-11-30', debt: 'TD-spa-i18n-catalog-size' },
 	],
 };
 
@@ -382,11 +397,15 @@ function measureSpa(dist) {
 		}))
 		.sort((left, right) => right.gzip - left.gzip);
 
+	const initialRouteGzip = initialSet.reduce((total, ref) => total + gzipBytes(dist, ref), 0);
+	const largestLanguage = rows.find((row) => row.ref.startsWith('assets/language-'));
+
 	return {
 		rows,
 		totalGzip: rows.reduce((total, row) => total + row.gzip, 0),
 		initialRouteFiles: initialSet.length,
-		initialRouteGzip: initialSet.reduce((total, ref) => total + gzipBytes(dist, ref), 0),
+		initialRouteGzip,
+		firstOpenGzip: initialRouteGzip + (largestLanguage?.gzip ?? 0),
 		largestChunkGzip: rows[0].gzip,
 		precacheGzip: precacheUrls(dist)
 			.filter((url) => existsSync(join(dist, url)))
@@ -460,6 +479,12 @@ if (!federationOnly) {
 		spa.initialRouteGzip,
 		budget(SPA_BASELINE.initialRouteGzip, 1.1, 200 * KIB),
 		SPA_BASELINE.initialRouteGzip,
+	);
+	check(
+		'first open JS gzip, one language',
+		spa.firstOpenGzip,
+		SPA_BASELINE.firstOpenGzip + SPA_FIRST_OPEN_ABSOLUTE_HEADROOM,
+		SPA_BASELINE.firstOpenGzip,
 	);
 	const filesVerdict = spa.initialRouteFiles > INITIAL_ROUTE_FILES ? 'FAIL' : 'ok';
 	process.stdout.write(

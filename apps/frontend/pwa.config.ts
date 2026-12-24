@@ -38,6 +38,10 @@ export const pwaConfig: VitePWAOptions = {
 		// Simplified precaching - only essential files, avoid duplicates with includeAssets
 		globPatterns: ["**/*.{js,css,html,woff2}"],
 
+		// Of the languages only English, the one the page falls back to. A phone
+		// uses one or two of the ten; `languages` below keeps those.
+		globIgnores: ["**/language-!(en)-*.js"],
+
 		// Workbox writes its own `sourceMappingURL` comment into sw.js and
 		// workbox-*.js — a comment the SPA's `hidden` mode does not control. With
 		// maps relocated out of the packaged tree, that comment would point at a
@@ -45,13 +49,8 @@ export const pwaConfig: VitePWAOptions = {
 		// little debug value, so it opts out of maps entirely instead.
 		sourcemap: false,
 
-		// Workbox's own 2 MiB default, restored. It was briefly raised to 6 MiB
-		// while the Paraglide catalog was all-eager: a compiled message module
-		// inlines all ten locales, so the fused entry chunk crossed 2 MiB and the
-		// build failed outright. Every namespace is now a lazily-imported chunk
-		// (`EAGER_NAMESPACES` in the registry generator), which puts the largest
-		// emitted asset back under 1.6 MiB. Keep this at the default: a raise here
-		// hides exactly the regression the bundle budget exists to catch.
+		// Workbox's own 2 MiB default. Keep it: a raise here hides exactly the
+		// regression the bundle budget exists to catch.
 		maximumFileSizeToCacheInBytes: 2 * 1024 * 1024,
 
 		// Navigation fallback for SPA routing
@@ -78,6 +77,17 @@ export const pwaConfig: VitePWAOptions = {
 						maxEntries: 50,
 						maxAgeSeconds: 30 * 24 * 60 * 60, // 30 days
 					},
+				},
+			},
+			// The chosen language: the file name changes with its content, so a cached
+			// copy is never stale. A few are kept, across updates.
+			{
+				urlPattern: /\/assets\/language-[\w-]+\.js$/,
+				handler: "CacheFirst",
+				options: {
+					cacheName: "languages",
+					cacheableResponse: { statuses: [200] },
+					expiration: { maxEntries: 6 },
 				},
 			},
 			// Fonts: CacheFirst since they rarely change

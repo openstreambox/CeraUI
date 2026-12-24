@@ -12,8 +12,6 @@ const missingProcedure = () =>
 		code: "INTERNAL_ERROR",
 	});
 
-const resolved = () => Promise.resolve();
-
 afterEach(() => {
 	vi.restoreAllMocks();
 });
@@ -67,81 +65,40 @@ describe("isMissingProcedure", () => {
 });
 
 describe("checkLogViewer", () => {
-	it("is ready when the copy loads and the probe answers", async () => {
+	it("is ready when the probe answers", async () => {
 		const error = vi.spyOn(console, "error");
-		const loadCopy = vi.fn(resolved);
 		const probe = vi.fn(() => Promise.resolve({ journalBytes: null }));
 
-		await expect(checkLogViewer(loadCopy, probe)).resolves.toBe("ready");
-		expect(loadCopy).toHaveBeenCalledTimes(1);
+		await expect(checkLogViewer(probe)).resolves.toBe("ready");
 		expect(probe).toHaveBeenCalledTimes(1);
 		expect(error).toHaveBeenCalledTimes(0);
-	});
-
-	it("starts the probe without waiting for the copy", async () => {
-		let releaseCopy: () => void = () => {};
-		const loadCopy = () =>
-			new Promise<void>((resolve) => {
-				releaseCopy = resolve;
-			});
-		const probe = vi.fn(resolved);
-
-		const outcome = checkLogViewer(loadCopy, probe);
-		await vi.waitFor(() => expect(probe).toHaveBeenCalledTimes(1));
-		releaseCopy();
-		await expect(outcome).resolves.toBe("ready");
 	});
 
 	it("is unavailable, without an error report, when the backend lacks the procedure", async () => {
 		const error = vi.spyOn(console, "error");
 		await expect(
-			checkLogViewer(resolved, () => Promise.reject(missingProcedure())),
+			checkLogViewer(() => Promise.reject(missingProcedure())),
 		).resolves.toBe("unavailable");
 		expect(error).toHaveBeenCalledTimes(0);
 	});
 
 	it("is unavailable when the probe throws synchronously because the logs client is absent", async () => {
 		const rpc = {} as { logs: { getStorage: () => Promise<unknown> } };
-		await expect(
-			checkLogViewer(resolved, () => rpc.logs.getStorage()),
-		).resolves.toBe("unavailable");
+		await expect(checkLogViewer(() => rpc.logs.getStorage())).resolves.toBe(
+			"unavailable",
+		);
 	});
 
 	it("fails and reports any other probe failure", async () => {
 		const failure = new Error("Request timeout: logs.getStorage");
 		const error = vi.spyOn(console, "error").mockImplementation(() => {});
 
-		await expect(
-			checkLogViewer(resolved, () => Promise.reject(failure)),
-		).resolves.toBe("failed");
+		await expect(checkLogViewer(() => Promise.reject(failure))).resolves.toBe(
+			"failed",
+		);
 		expect(error).toHaveBeenCalledExactlyOnceWith(
 			"System Logs availability check failed:",
 			failure,
 		);
-	});
-
-	it("fails and reports a copy that cannot load, even when the probe answers", async () => {
-		const failure = new Error("chunk fetch failed");
-		const error = vi.spyOn(console, "error").mockImplementation(() => {});
-
-		await expect(
-			checkLogViewer(() => Promise.reject(failure), resolved),
-		).resolves.toBe("failed");
-		expect(error).toHaveBeenCalledExactlyOnceWith(
-			"System Logs availability check failed:",
-			failure,
-		);
-	});
-
-	it("fails on missing copy even when the backend also lacks the procedure", async () => {
-		const failure = new Error("chunk fetch failed");
-		vi.spyOn(console, "error").mockImplementation(() => {});
-
-		await expect(
-			checkLogViewer(
-				() => Promise.reject(failure),
-				() => Promise.reject(missingProcedure()),
-			),
-		).resolves.toBe("failed");
 	});
 });

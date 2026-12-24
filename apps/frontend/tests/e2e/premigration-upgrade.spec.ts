@@ -18,12 +18,10 @@
  * WHAT IT PROVES. An installed pre-migration service worker holds a precache
  * manifest naming assets the post-migration build no longer emits. If the SW did
  * not take the update, a device that had CeraUI open across an OTA would serve a
- * stale shell forever. And because the app now awaits `ensureBootNamespaces()`
- * before `mount()`, with the first-paint shell and default destination covered
- * by `BOOT_NAMESPACES` while other destination namespaces activate on
- * navigation, `window.__ceraAppMounted` going true WHILE OFFLINE is a direct,
- * non-circumstantial proof that the boot-required i18n chunks were precached
- * and served from the cache. A missing boot chunk cannot produce a mounted app.
+ * stale shell forever. And because the app awaits its language file before
+ * `mount()`, `window.__ceraAppMounted` going true WHILE OFFLINE is a direct,
+ * non-circumstantial proof that the file was precached and served from the
+ * cache. A missing one cannot produce a mounted app.
  *
  * It serves both builds from ONE repo-local static server whose document root is
  * swapped between phases, so the origin (and therefore the SW registration and
@@ -166,18 +164,17 @@ test.describe('@premigration-upgrade PWA offline upgrade across the i18n migrati
 				{ timeout: 90_000 },
 			);
 
-			// PHASE 3 — offline. The app must still boot, and booting requires every
-			// i18n namespace chunk (main.ts awaits them before mount).
+			// PHASE 3 — offline. The app must still boot, and booting requires the
+			// language file (main.ts awaits it before mount).
 			await context.setOffline(true);
 			await page.reload({ waitUntil: 'load' });
 			await page.waitForFunction(() => window.__ceraAppMounted === true, undefined, {
 				timeout: 60_000,
 			});
 
-			// The app itself is the assertion. `main.ts` awaits every lazily-imported
-			// i18n namespace chunk before `mount()`, so `__ceraAppMounted` cannot go
-			// true unless all of them were served from the upgraded cache with the
-			// network cut. A missing chunk hangs the boot instead.
+			// The app itself is the assertion. `main.ts` awaits the language file
+			// before `mount()`, so `__ceraAppMounted` cannot go true unless it was
+			// served from the upgraded cache with the network cut.
 			expect(await page.evaluate(() => window.__ceraAppMounted === true)).toBe(true);
 
 			// Falsification guard: without proof the network is genuinely cut, a boot

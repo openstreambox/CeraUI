@@ -131,11 +131,13 @@ export async function navigateTo(page: Page, destination: Destination): Promise<
 /**
  * Wait for a destination's CONTENT, not just its nav state.
  *
- * The shell paints before the destination does: each destination's i18n
- * namespaces are lazy chunks resolved at the navigation activation point, so an
- * active nav tab no longer implies the view is mounted. A one-shot read
+ * The shell and its nav are separate from the view, and a destination change runs
+ * through a transition, so an active nav tab does not imply that the new view is
+ * mounted. A one-shot read
  * (`locator.count()`, `page.evaluate`) taken on the nav signal alone therefore
  * races the view — auto-waiting assertions hid it, non-waiting reads did not.
+ * Network and Settings are files of their own, so the destination can also be
+ * there while its view is still loading: wait for something other than that.
  */
 export async function settleDestination(
 	page: Page,
@@ -145,7 +147,11 @@ export async function settleDestination(
 		destination === undefined
 			? '[data-testid="destination-content"]'
 			: `[data-testid="destination-content"][data-destination="${destination}"]`;
-	await page.locator(selector).waitFor({ state: 'attached', timeout: 30_000 });
+	const view = ':not([data-testid="view-loading"], [data-testid="view-failed"])';
+	await page
+		.locator(`${selector} > ${view}`)
+		.first()
+		.waitFor({ state: 'attached', timeout: 30_000 });
 }
 
 /**

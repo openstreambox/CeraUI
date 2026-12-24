@@ -46,12 +46,11 @@ let registered = false;
 /**
  * Loads the dialogs' message catalog into a federation bundle, statically.
  *
- * The SPA registers namespaces through `ensureAllNamespaces()`, which resolves
- * lazily-imported per-namespace chunks — that split is what keeps the ten-locale
- * Paraglide catalog out of its entry chunk. A federation bundle cannot use it:
- * the platform fetches ONE hosted module under a strict CSP, against a signed
- * manifest that pins an exact chunk graph, so a sibling chunk the manifest never
- * described is unreachable and every string would render as its own dotted key.
+ * The SPA imports one file per language when it needs it. A federation bundle
+ * cannot do that: the platform fetches ONE hosted module under a strict CSP,
+ * against a signed manifest that pins an exact chunk graph, so a sibling chunk the
+ * manifest never described is unreachable and every string would render as its own
+ * dotted key.
  *
  * Called at module scope by each dialog entry, so the catalog is in the registry
  * before the host can call `mountDialog`. The three entries share this module,

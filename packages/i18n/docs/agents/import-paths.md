@@ -3,7 +3,7 @@
 ## IMPORT PATHS
 
 ```typescript
-import { m, setLocale, getLocale } from '@ceraui/i18n/svelte';    // frontend — the facade
+import { m, switchLocale, getLocale } from '@ceraui/i18n/svelte';    // frontend — the facade
 import { formatBytes } from '@ceraui/i18n/formatters';             // anywhere
 import { LOCALES, RTL_LANGUAGES } from '@ceraui/i18n';             // locale constants
 import { registerAllNamespaces } from '@ceraui/i18n/eager';        // standalone builds ONLY
@@ -13,10 +13,8 @@ import { live, registerNamespaces } from '@ceraui/i18n/eager';     // standalone
 `m` is keyed on the **verbatim dotted key**: `m["live.setup.title"]()`. There is no
 `/node` subpath and no legacy adapter subpath.
 
-`/eager` is the fourth entry and is NOT for the app. Every namespace is lazy (see
-below), and the SPA resolves them in two phases — `ensureBootNamespaces()` before
-mount, then `ensureNamespace()`/`ensureNamespaces()` at each destination's
-activation point (`apps/frontend/src/lib/i18n/namespace-activation.ts`).
+`/eager` is the fourth entry and is NOT for the app. The SPA loads one file per
+language, before mount and on a switch (`apps/frontend/src/lib/i18n/app-language.ts`).
 `/eager` registers the whole catalog from STATIC imports instead,
 for a build that cannot fetch a sibling chunk: the federation dialog bundles (one
 hosted module, strict CSP, signed manifest pinning an exact chunk graph) and the
