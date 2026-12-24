@@ -404,12 +404,14 @@ export type StreamSessionOrchestratorDeps = {
 	 */
 	readonly admitLifecycle?: () => LifecycleAdmission;
 	/**
-	 * Every origin waits for dead-bearer teardown. Restoration also waits for
-	 * active per-device mutations, within the same budget. Admission still
-	 * refuses with `modem_transition_active` if a hold outlasts the budget.
+	 * Every origin waits for dead-bearer teardown and for active per-device
+	 * mutations, within one budget. The box starts such mutations itself (it sets
+	 * up the profile of a SIM that became readable late), and a refused restart
+	 * leaves the stream it stopped down. Admission still refuses with
+	 * `modem_transition_active` if a hold outlasts the budget.
 	 */
 	readonly modemAdmissionWait?: {
-		readonly held: (origin: StreamLaunchOrigin) => boolean;
+		readonly held: () => boolean;
 		readonly onRelease: (listener: () => void) => () => void;
 		/** Blocks new teardowns until the returned function runs. */
 		readonly beginWait: () => () => void;
@@ -1372,7 +1374,10 @@ export function createStreamSessionOrchestrator(
 		// Only an operator Stop moves this intent.
 		if (!currentIntent())
 			return { result: "cancelled", attemptId, stopCause: "operator" };
-		const blocked = deps.blockingMutation?.(restoration);
+		// A change that is still running is left to the modem wait below.
+		const wait = deps.modemAdmissionWait;
+		const changeRunning = wait?.held() === true;
+		const blocked = deps.blockingMutation?.(true);
 		if (blocked !== undefined) {
 			return refuseStart(attemptId, "mutation_blocked", blocked.stableKey);
 		}
@@ -1485,8 +1490,8 @@ export function createStreamSessionOrchestrator(
 		// every wake; the loop's last ask, the end of the wait and the admission
 		// below run with no await between them, so a new teardown cannot slip in.
 		// With no eligible hold there is no await.
-		const wait = deps.modemAdmissionWait;
-		const firstHold = wait?.held(request.origin) === true;
+		// A Start on a live stream is a duplicate and is answered at once.
+		const firstHold = ownership.state !== "streaming" && wait?.held() === true;
 		if (wait !== undefined && firstHold) {
 			const endWait = wait.beginWait();
 			// Monotonic: an NTP step at boot must not end the wait early.
@@ -1499,7 +1504,7 @@ export function createStreamSessionOrchestrator(
 					currentIntent() &&
 					deps.recoveryPending?.() !== true &&
 					now() < deadline &&
-					wait.held(request.origin)
+					wait.held()
 				)
 					await waitForModemHoldChange(wait.onRelease, deadline - now());
 			} finally {
@@ -1516,11 +1521,12 @@ export function createStreamSessionOrchestrator(
 			return { result: "cancelled", attemptId };
 		if (request.stillWanted?.() === false)
 			return { result: "cancelled", attemptId };
-		if (firstHold || restoration) {
-			// Settlement may have raised the replay barrier or published a block.
+		if (changeRunning || firstHold || restoration) {
+			// Settlement may have raised the replay barrier or published a block. A
+			// change that outlasted the wait is refused by the admission below.
 			if (deps.recoveryPending?.() === true)
 				return refuseStart(attemptId, "recovery_pending", "recovery_pending");
-			const blocked = deps.blockingMutation?.();
+			const blocked = deps.blockingMutation?.(true);
 			if (blocked !== undefined)
 				return refuseStart(attemptId, "mutation_blocked", blocked.stableKey);
 		}

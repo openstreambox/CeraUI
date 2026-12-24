@@ -307,6 +307,62 @@ describe("lifecycle interlock — streaming admission (both race orders)", () =>
 		journal.release();
 	});
 
+	test.each([
+		"ui",
+		"autostart",
+		"remote-control",
+		"set-profile",
+		"link-recovery",
+	] as const)(
+		"a %s start waits for a running modem change, then starts",
+		async (origin) => {
+			const change = tryAcquireModemMutation("registering-modem");
+			if (!change.admitted) throw new Error("expected the modem lease");
+			const orchestrator = interlockedOrchestrator({
+				modemAdmissionWait,
+				blockingMutation: globalStreamHold,
+			});
+			let launches = 0;
+			const starting = orchestrator.start({
+				origin,
+				launch: async () => {
+					launches += 1;
+				},
+			});
+			await settleMicrotasks();
+			expect(launches).toBe(0);
+			change.lease.release();
+			expect(await starting).toMatchObject({ result: "started" });
+			expect(launches).toBe(1);
+			expect(isLifecycleHeld()).toBe(false);
+		},
+	);
+
+	test("a start on a live stream answers busy at once during a modem change", async () => {
+		const orchestrator = interlockedOrchestrator({
+			modemAdmissionWait,
+			blockingMutation: globalStreamHold,
+		});
+		await orchestrator.start({ origin: "ui", launch: async () => {} });
+		const change = tryAcquireModemMutation("registering-modem");
+		if (!change.admitted) throw new Error("expected the modem lease");
+		const duplicate = orchestrator.start({
+			origin: "ui",
+			launch: async () => {
+				throw new Error("a duplicate Start must never launch");
+			},
+		});
+		try {
+			expect(
+				await Promise.race([duplicate, Bun.sleep(20).then(() => "waiting")]),
+			).toMatchObject({ result: "busy" });
+			expect(orchestrator.snapshot().state).toBe("streaming");
+		} finally {
+			change.lease.release();
+			await duplicate;
+		}
+	});
+
 	test.each(["Stop", "replay"] as const)(
 		"restoration leaves its modem wait as soon as %s intervenes",
 		async (interruption) => {
@@ -371,9 +427,7 @@ describe("lifecycle interlock — streaming admission (both race orders)", () =>
 					result: "failed",
 					failure: { class: "modem_transition_active" },
 				});
-				expect(beginWait).toHaveBeenCalledTimes(
-					origin === "restoration" ? 1 : 0,
-				);
+				expect(beginWait).toHaveBeenCalledTimes(1);
 				expect(releaseListeners).toBe(0);
 			} finally {
 				beginWait.mockRestore();
@@ -405,6 +459,70 @@ describe("lifecycle interlock — streaming admission (both race orders)", () =>
 		]);
 		mutation.lease.release();
 		expect(await restoring).toMatchObject({
+			result: "failed",
+			failure: { class: "mutation_blocked" },
+		});
+	});
+
+	test("a start that outlasts its wait is told a modem change is running, not that one failed", async () => {
+		const change = tryAcquireModemMutation("registering-modem");
+		if (!change.admitted) throw new Error("expected the modem lease");
+		setMutationBlocks([
+			{
+				stableKey: "registering-modem",
+				refusal: "mutation_in_progress",
+				blocksStreaming: true,
+			},
+		]);
+		const orchestrator = interlockedOrchestrator({
+			modemAdmissionWait: { ...modemAdmissionWait, budgetMs: 20 },
+			blockingMutation: globalStreamHold,
+		});
+		try {
+			expect(
+				await orchestrator.start({
+					origin: "ui",
+					launch: async () => {
+						throw new Error("a refused Start must never launch");
+					},
+				}),
+			).toMatchObject({
+				result: "failed",
+				failure: { class: "modem_transition_active" },
+			});
+		} finally {
+			change.lease.release();
+		}
+	});
+
+	test("a start refuses a modem change that lost its lease before the wait was asked", async () => {
+		const change = tryAcquireModemMutation("interrupted-modem");
+		if (!change.admitted) throw new Error("expected the modem lease");
+		setMutationBlocks([
+			{
+				stableKey: "interrupted-modem",
+				refusal: "mutation_in_progress",
+				blocksStreaming: true,
+			},
+		]);
+		const engineRead = Promise.withResolvers<"idle">();
+		const orchestrator = interlockedOrchestrator({
+			modemAdmissionWait,
+			blockingMutation: globalStreamHold,
+			// The Start reads the engine first, and the change ends meanwhile.
+			initialLiveness: "unknown",
+			queryRuntime: () => engineRead.promise,
+		});
+		const starting = orchestrator.start({
+			origin: "ui",
+			launch: async () => {
+				throw new Error("a blocked Start must never launch");
+			},
+		});
+		await settleMicrotasks();
+		change.lease.release();
+		engineRead.resolve("idle");
+		expect(await starting).toMatchObject({
 			result: "failed",
 			failure: { class: "mutation_blocked" },
 		});
