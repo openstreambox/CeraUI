@@ -335,6 +335,13 @@ export function clearOsStageNotices(id: string): void {
 	for (const kind of OS_STAGE_NOTICE_KINDS) clearUpdateNotice(kind, id);
 }
 
+/** The staging-failure notice of one exact OS candidate that is open now. */
+export function openOsStageNotice(id: string): OsStageNoticeKind | undefined {
+	return OS_STAGE_NOTICE_KINDS.find((kind) =>
+		notificationExists(`update:${kind}:${id}`),
+	);
+}
+
 /**
  * One notice per settled staging job: the candidate's previous notice is
  * replaced, so a retry notice gives way when the policy turns operator-only.

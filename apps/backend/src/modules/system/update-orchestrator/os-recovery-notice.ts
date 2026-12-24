@@ -2,6 +2,7 @@ import {
 	announceOsStageSettlement,
 	notifyUpdate,
 	type OsStageNoticeKind,
+	openOsStageNotice,
 } from "./notifications.ts";
 import { osStageCandidateVersion, osStageNoticeId } from "./os-stage-retry.ts";
 import type { OrchestratorState } from "./types.ts";
@@ -42,6 +43,18 @@ export function replaceOsStageRecoveryNotice(
 ): void {
 	const notice = recoveryNotice(state, automaticInstalls);
 	if (notice) announceOsStageSettlement(notice.kind, notice.id, notice.version);
+}
+
+/** An open notice follows a changed setting; one that is gone stays gone. */
+export function correctOsStageRecoveryNotice(
+	state: OrchestratorState,
+	automaticInstalls: boolean,
+): void {
+	const notice = recoveryNotice(state, automaticInstalls);
+	if (!notice) return;
+	const open = openOsStageNotice(notice.id);
+	if (open !== undefined && open !== notice.kind)
+		announceOsStageSettlement(notice.kind, notice.id, notice.version);
 }
 
 export function hydrateOsStageRecoveryNotice(

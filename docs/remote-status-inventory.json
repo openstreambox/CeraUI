@@ -20656,7 +20656,7 @@
 		"apps/backend/src/modules/system/software-updates.ts": "1ccba92457ad6eb131de107404e24ac5bba7eaab2a4daf98ac38500498f45f65",
 		"apps/backend/src/modules/system/ssh.ts": "3c2fd9865020a67001824a04716c93b7bca290b686cd90a2215c29c6935aba59",
 		"apps/backend/src/modules/system/tailscale.ts": "b2731b7eed6258db2efef8de0187b03dbf66cdeed37cee035f4c5788dc7f2fdf",
-		"apps/backend/src/modules/system/update-orchestrator/runtime.ts": "bf9dfb42d1df21d2d56659fb46659cdad0bc61a763359a51921abbdf49589b6b",
+		"apps/backend/src/modules/system/update-orchestrator/runtime.ts": "32abdd52c1b254adb729793a95c7cac23990b8d708f04d8740fccf32367d1a68",
 		"apps/backend/src/modules/ui/notifications.ts": "27391dfacad50ec26b4ee77357d35bdd85fb067d39de88b6a5d4f0b4dd9a52b5",
 		"apps/backend/src/modules/ui/status.ts": "c98e5c1840c12c039004a8fc3eed45768a8994bab8b04ebe7acff32b4ec1e72f",
 		"apps/backend/src/modules/wifi/wifi-adapter-mode-outcome.ts": "e2c3ce9b12f5eba0d9a91779327bb0990eb240656dcf5aa8d6b160e974700cac",
