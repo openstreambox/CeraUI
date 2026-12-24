@@ -972,5 +972,7 @@
 	"settings.dialogs.rebootUnknownBody": "Le moteur de stream ne répond pas, l’appareil ne peut donc pas confirmer qu’aucun stream n’est en cours. Un redémarrage relance le moteur et arrête tout stream encore en cours.",
 	"settings.dialogs.sshUnknownBody": "Le moteur de stream ne répond pas, l’appareil ne peut donc pas confirmer qu’aucun stream n’est en cours. Vous pouvez quand même démarrer SSH, par exemple pour examiner le moteur.",
 	"settings.dialogs.rebootAnyway": "Redémarrer quand même",
-	"settings.dialogs.sshStartAnyway": "Démarrer SSH quand même"
+	"settings.dialogs.sshStartAnyway": "Démarrer SSH quand même",
+	"settings.validateHostNotFound": "L'appareil ne trouve pas cette adresse. Vérifiez l'orthographe et la connexion internet de l'appareil.",
+	"settings.validateSaveAnyway": "Vous pouvez enregistrer quand même."
 }

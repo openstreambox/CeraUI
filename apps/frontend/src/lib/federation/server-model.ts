@@ -1,8 +1,5 @@
 import type { RelayProtocol, RelayValidateInput } from "@ceraui/rpc/schemas";
-import {
-	manualSaveEnabled,
-	type Validation,
-} from "$lib/components/streaming/relay-validation";
+import { manualSaveEnabled } from "$lib/components/streaming/relay-validation";
 import { isPortValid } from "$lib/components/streaming/ValidationAdapter";
 import type { ReceiverDestinationChoice } from "$lib/streaming/receiver-experience";
 
@@ -60,7 +57,6 @@ interface ServerSaveGate {
 	readonly addr: string;
 	readonly portStr: string;
 	readonly hasPortError: boolean;
-	readonly validation: Validation;
 	readonly selectedManagedActive: boolean;
 	readonly hasManagedSlots: boolean;
 	readonly hasActiveSlot: boolean;

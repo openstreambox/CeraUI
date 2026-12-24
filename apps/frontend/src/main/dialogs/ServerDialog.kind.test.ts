@@ -264,6 +264,49 @@ describe("ServerDialog — latency-only save + field-lock coverage", () => {
 	});
 });
 
+describe("ServerDialog — the receiver check is advice", () => {
+	const validateButton = () =>
+		document.getElementById("relay-validate") as HTMLButtonElement;
+
+	/** An own receiver, typed in, with a check whose answer the test decides. */
+	async function checkOwnReceiver() {
+		let answer!: (result: unknown) => void;
+		relayValidate.mockImplementationOnce(
+			() => new Promise((resolve) => (answer = resolve)),
+		);
+		render(ServerDialog, { props: { open: true } });
+		await fireEvent.click(screen.getByTestId("destination-custom"));
+		await typeInto("srtla-addr", "custom.example");
+		await typeInto("srtla-port", "5000");
+		await waitFor(() => expect(validateButton().disabled).toBe(false));
+		await fireEvent.click(validateButton());
+		await waitFor(() => expect(relayValidate).toHaveBeenCalledTimes(1));
+		return (result: unknown) => answer(result);
+	}
+
+	it("keeps Save available while a check runs and after it failed", async () => {
+		const answer = await checkOwnReceiver();
+		expect(screen.getByTestId("validate-stages")).toBeTruthy();
+		expect(saveButton().disabled).toBe(false);
+
+		answer({ valid: false, stage: "probe", reason: "timeout" });
+		await screen.findByRole("alert");
+		expect(saveButton().disabled).toBe(false);
+		await fireEvent.click(saveButton());
+		await waitFor(() => expect(setConfig).toHaveBeenCalledTimes(1));
+	});
+
+	it("does not show the answer about an address that was changed meanwhile", async () => {
+		const answer = await checkOwnReceiver();
+		await typeInto("srtla-addr", "other.example");
+		answer({ valid: false, stage: "probe", reason: "timeout" });
+		await new Promise((resolve) => setTimeout(resolve, 20));
+
+		expect(screen.queryByRole("alert")).toBeNull();
+		expect(screen.queryByTestId("validate-stages")).toBeNull();
+	});
+});
+
 describe("ServerDialog — streaming lock", () => {
 	it("locks the dialog and disables Save while streaming", () => {
 		state.config = { srtla_addr: "custom.example", srtla_port: 5000 };

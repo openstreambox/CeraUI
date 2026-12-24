@@ -972,5 +972,7 @@
 	"settings.dialogs.rebootUnknownBody": "محرك البث لا يستجيب، لذلك لا يستطيع الجهاز التأكد من عدم وجود بث قيد التشغيل. إعادة التشغيل تعيد تشغيل المحرك وتنهي أي بث لا يزال قيد التشغيل.",
 	"settings.dialogs.sshUnknownBody": "محرك البث لا يستجيب، لذلك لا يستطيع الجهاز التأكد من عدم وجود بث قيد التشغيل. لا يزال بإمكانك تشغيل SSH، مثلًا لفحص المحرك.",
 	"settings.dialogs.rebootAnyway": "إعادة التشغيل على أي حال",
-	"settings.dialogs.sshStartAnyway": "تشغيل SSH على أي حال"
+	"settings.dialogs.sshStartAnyway": "تشغيل SSH على أي حال",
+	"settings.validateHostNotFound": "لا يستطيع الجهاز العثور على هذا العنوان. تحقّق من كتابته ومن اتصال الجهاز بالإنترنت.",
+	"settings.validateSaveAnyway": "يمكنك الحفظ على أي حال."
 }

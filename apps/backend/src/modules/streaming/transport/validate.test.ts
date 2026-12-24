@@ -17,6 +17,25 @@ afterEach(() => {
 	}
 });
 
+/**
+ * What srtla_rec does with an unregistered address: a REG2 for a group it does
+ * not know gets REG_NGP, every other packet is dropped without a reply.
+ */
+async function srtlaReceiver({ lost = 0 } = {}): Promise<AnyUdpSocket> {
+	let received = 0;
+	const receiver = await Bun.udpSocket({
+		socket: {
+			data(socket, packet, port, addr) {
+				if (++received <= lost) return;
+				if (packet.length === 258 && packet[0] === 0x92 && packet[1] === 0x01)
+					socket.send(new Uint8Array([0x92, 0x11]), port, addr);
+			},
+		},
+	});
+	open.push(receiver);
+	return receiver;
+}
+
 describe("probeReachability", () => {
 	it.each(["ENETUNREACH", "EHOSTUNREACH"])(
 		"reports refused when socket setup throws %s synchronously",
@@ -58,6 +77,18 @@ describe("probeReachability", () => {
 		open.push(server);
 
 		const result = await probeReachability("127.0.0.1", server.port, 1000);
+		expect(result).toEqual({ reachable: true });
+	});
+
+	it("reports reachable for an SRTLA receiver, which only answers registrations", async () => {
+		const receiver = await srtlaReceiver();
+		const result = await probeReachability("127.0.0.1", receiver.port, 1000);
+		expect(result).toEqual({ reachable: true });
+	});
+
+	it("asks again when the first packet is lost", async () => {
+		const receiver = await srtlaReceiver({ lost: 1 });
+		const result = await probeReachability("127.0.0.1", receiver.port, 2500);
 		expect(result).toEqual({ reachable: true });
 	});
 

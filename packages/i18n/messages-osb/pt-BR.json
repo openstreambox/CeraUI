@@ -972,5 +972,7 @@
 	"settings.dialogs.rebootUnknownBody": "O mecanismo de transmissão não está respondendo, então o dispositivo não consegue confirmar que nenhuma transmissão está em andamento. Reiniciar reinicia o mecanismo e encerra qualquer transmissão que ainda esteja em andamento.",
 	"settings.dialogs.sshUnknownBody": "O mecanismo de transmissão não está respondendo, então o dispositivo não consegue confirmar que nenhuma transmissão está em andamento. Você ainda pode iniciar o SSH, por exemplo para verificar o mecanismo.",
 	"settings.dialogs.rebootAnyway": "Reiniciar mesmo assim",
-	"settings.dialogs.sshStartAnyway": "Iniciar SSH mesmo assim"
+	"settings.dialogs.sshStartAnyway": "Iniciar SSH mesmo assim",
+	"settings.validateHostNotFound": "O dispositivo não encontra este endereço. Verifique se está escrito corretamente e a conexão de internet do dispositivo.",
+	"settings.validateSaveAnyway": "Você pode salvar mesmo assim."
 }

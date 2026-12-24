@@ -70,3 +70,39 @@ for (const family of ["IPv4", "IPv6"]) {
 		);
 	});
 }
+
+describe("CustomEndpointForm — a failed check", () => {
+	const alertOf = (validation: Validation) =>
+		render(CustomEndpointForm, {
+			props: { ...baseProps(), validation },
+		})
+			.container.querySelector('[role="alert"]')
+			?.textContent?.replace(/\s+/g, " ")
+			.trim();
+
+	for (const reason of ["timeout", "refused"]) {
+		it(`says that the receiver did not answer and that saving is possible (${reason})`, () => {
+			expect(alertOf({ state: "fail", stage: "probe", reason })).toBe(
+				"The relay server or receiver didn't answer. Check it's running and the address is right. You can still save.",
+			);
+		});
+	}
+
+	it("says that the address was not found", () => {
+		expect(
+			alertOf({ state: "fail", stage: "dns", reason: "getaddrinfo ENOTFOUND" }),
+		).toBe(
+			"The device can't find this address. Check the spelling and the device's internet connection. You can still save.",
+		);
+	});
+
+	it("does not blame the receiver or print a raw error when the check never reached the device", () => {
+		expect(
+			alertOf({
+				state: "fail",
+				stage: "endpoint",
+				reason: "WebSocket not connected",
+			}),
+		).toBe("Validation failed");
+	});
+});

@@ -344,6 +344,18 @@ unexpected setup failures propagate only if no address succeeds. Message text al
 is not a system-error classifier. If every address fails, the last probe reason
 is returned. This probe demonstrates UDP reachability, not an SRT handshake.
 
+An SRTLA receiver drops every packet of an unregistered address that is not a
+registration, so any other payload reads as a timeout even when the receiver is
+fine. The probe therefore sends an SRTLA REG2 for a random group, once a second
+until the timeout. The receiver answers REG_NGP ("no such group") and stores
+nothing; a REG1 would leave a pending group behind. A plain SRT listener does not
+answer it, which is right: the device sends SRTLA only.
+
+The check is advice. Save in the receiver dialog depends on the address and port
+alone: a receiver may be started later or not answer the device yet. The dialog
+names a cause only for the `dns` and `probe` stages, and drops an answer that
+arrives after a field was edited or the dialog was reopened.
+
 Validation interleaves IPv4 and IPv6 answers, starting with IPv4 (the live
 sender's preference when an IPv4 bond is available). A nine-second total budget
 includes DNS and socket setup, with at most three seconds per probe. This leaves
