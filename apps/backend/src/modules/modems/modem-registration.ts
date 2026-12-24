@@ -706,10 +706,14 @@ async function resolveModemProfile(
 	modemInfo: ModemInfo,
 	simInfo: SimInfo,
 	isCurrent: () => boolean = () => true,
+	createOnly = false,
 ): Promise<ModemConfig | undefined> {
 	const { config, allowLookup } =
 		(await getModemConfig(modemInfo, simInfo)) ?? {};
 	if (!isCurrent()) return undefined;
+	// A profile appeared after we journaled creation. Only a fresh poll
+	// with its own settings record may update an existing profile.
+	if (createOnly && config?.conn) return undefined;
 	// A matching profile must never be replaced by a newly created clone.
 	if (config && !config.conn) {
 		await addConnectionForModem(modemInfo, simInfo, config, allowLookup);
@@ -995,13 +999,28 @@ export async function resolveLateModemConfig(
 	const guarded = await withJournaledModemMutation(
 		stableKey,
 		"modem-config",
-		{
-			apn: before.apn,
-			username: before.username,
-			roaming: before.roaming,
-			network: before.network,
-			autoconfig: before.autoconfig,
-			network_type: getModem(id)?.network_type.active ?? "",
+		async () => {
+			// A new automatic profile has no previous settings to restore.
+			// Registration will find the added profile or create it again.
+			// Only the same modem with unchanged descriptors can clear the row.
+			if (!before.conn) {
+				const descriptor = await captureModemState(stableKey).catch(
+					() => undefined,
+				);
+				if (!isCurrent() || modemStableKeyForId(id) !== stableKey)
+					return { value: undefined };
+				if (descriptor !== undefined) return { preState: descriptor };
+			}
+			return {
+				preState: {
+					apn: before.apn,
+					username: before.username,
+					roaming: before.roaming,
+					network: before.network,
+					autoconfig: before.autoconfig,
+					network_type: getModem(id)?.network_type.active ?? "",
+				},
+			};
 		},
 		async (mutation) => {
 			const fresh = await readReadyModemSim(id);
@@ -1027,6 +1046,7 @@ export async function resolveLateModemConfig(
 				fresh.modemInfo,
 				fresh.simInfo,
 				() => isCurrent() && modemStableKeyForId(id) === stableKey,
+				!before.conn,
 			);
 			return { confirmed: true, value: config };
 		},
