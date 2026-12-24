@@ -107,9 +107,10 @@ A second save changed nothing (unchanged, so no reconnect), and the bond
 switch for the link had left the page with the address. `nmcli conn up` from a
 shell brought data back in about 12 s.
 
-Nothing else in the backend covers this either. The redial after a drop acts
-only on profiles the preparation owns (`connection.autoconnect no` plus the
-grant), and the first-activation dial runs once per ModemManager object.
+Nothing else in the backend covers this either. The redial after a drop acts on
+profiles the preparation owns (`connection.autoconnect no` plus the grant) and
+on those NetworkManager has left at rest, never on one with reason 39, and the
+first-activation dial runs once per ModemManager object.
 
 `applyModemConfig` now dials the profile itself (`ModemApplyDeps.connect`,
 `nmcli -w 10 conn up`) after the writes, in two cases:

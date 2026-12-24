@@ -891,7 +891,7 @@ export const defaultModemApplyDeps: ModemApplyDeps = {
 		// that ended connected is marked as one: the next registration then waits
 		// the short return delay, not the five minutes that follow a failed dial.
 		const key = modemStableKeyForId(device);
-		if (key !== undefined) noteModemDial(key);
+		if (key !== undefined) noteModemDial(key, connectionUuid);
 		const up = await dialModemProfile(connectionUuid);
 		if (up && key !== undefined) noteModemDialConnected(key);
 		return up;

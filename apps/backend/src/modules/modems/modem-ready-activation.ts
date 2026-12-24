@@ -29,7 +29,6 @@ import {
 	backgroundModemRefusal,
 	withBackgroundModemLease,
 	withJournaledModemMutation,
-	withModemMutation,
 } from "./mutation-lease.ts";
 import { captureModemState } from "./mutation-rollback.ts";
 
@@ -69,16 +68,20 @@ export interface ModemReadyActivationDeps {
 	readonly readDevice: typeof readModemNmDeviceProp;
 	readonly readAutoconnect: (uuid: string) => Promise<string | undefined>;
 	readonly readProfileSimId: (uuid: string) => Promise<string | undefined>;
+	/** NetworkManager has had this profile up before, also before a reboot. */
+	readonly everConnected: (uuid: string) => Promise<boolean>;
 	readonly automaticReady: typeof automaticActivationReady;
 	readonly connect: typeof nmConnect;
-	readonly mutate: typeof withModemMutation;
 	/** The takeover's lease: it replaces an active bearer, so it is journaled. */
 	readonly journaled: typeof withJournaledModemMutation;
 	/** The modem's descriptor state, the takeover's journaled pre-state. */
 	readonly captureState: typeof captureModemState;
 	readonly sleep: (ms: number) => Promise<void>;
 	readonly settleSwap: typeof settleModemSimSwap;
-	/** The redial's lease: same-modem exclusion that never refuses a Stream Start. */
+	/**
+	 * The lease of a dial that takes nothing down: same-modem exclusion that
+	 * never refuses a Stream Start.
+	 */
 	readonly backgroundMutate: typeof withBackgroundModemLease;
 	readonly readSim: typeof readReadyModemSim;
 	readonly isUsb: typeof isUsbModem;
@@ -95,9 +98,14 @@ const defaultDeps: ModemReadyActivationDeps = {
 		(await nmConnGetFields(uuid, ["connection.autoconnect"] as const))?.[0],
 	readProfileSimId: async (uuid) =>
 		(await nmConnGetFields(uuid, ["gsm.sim-id"] as const))?.[0],
+	// NetworkManager stamps a profile when it comes up, and writes 0 for one
+	// that was tried and never did.
+	everConnected: async (uuid) =>
+		Number(
+			(await nmConnGetFields(uuid, ["connection.timestamp"] as const))?.[0],
+		) > 0,
 	automaticReady: automaticActivationReady,
 	connect: nmConnect,
-	mutate: withModemMutation,
 	journaled: withJournaledModemMutation,
 	captureState: captureModemState,
 	sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
@@ -113,6 +121,8 @@ const intents = new Map<ModemId, ActivationIntent>();
 interface DialStamp {
 	/** When the dial started (`deps.now()` time base). */
 	readonly at: number;
+	/** The profile dialled, where the caller names it. */
+	readonly uuid: string | undefined;
 	/** NetworkManager reported this dial's activation as successful. */
 	connected: boolean;
 	/** Registrations in a row that appeared within COOLDOWN_MS of a dial. */
@@ -137,7 +147,9 @@ const lastDispatch = new Map<string, DialStamp>();
   COOLDOWN_MS or more after the last dial starts the ladder again.
 
   A failed dial, a dial whose outcome is unknown (nmcli timed out, a
-  dead-bearer reconnect) and a takeover keep COOLDOWN_MS.
+  dead-bearer reconnect) and a takeover keep COOLDOWN_MS. A dial of another
+  profile says nothing about this one: a SIM put in after one that did not work
+  waits RETURN_DELAYS_MS too.
 */
 const COOLDOWN_MS = 300_000;
 const RETURN_DELAYS_MS = [
@@ -149,7 +161,11 @@ const RETURN_DELAYS_MS = [
 ] as const;
 
 /** Stamp a dial; a first activation passes its registration's arm time. */
-function stampDial(key: string, armedAt?: number): DialStamp {
+function stampDial(
+	key: string,
+	uuid: string | undefined,
+	armedAt?: number,
+): DialStamp {
 	const previous = lastDispatch.get(key);
 	const quickReturns =
 		previous === undefined
@@ -159,14 +175,21 @@ function stampDial(key: string, armedAt?: number): DialStamp {
 				: armedAt - previous.at < COOLDOWN_MS
 					? previous.quickReturns + 1
 					: 0;
-	const stamp = { at: deps.now(), connected: false, quickReturns };
+	const stamp = { at: deps.now(), uuid, connected: false, quickReturns };
 	lastDispatch.set(key, stamp);
 	return stamp;
 }
 
-function activationCooldown(key: string, takeover: boolean): number {
+function activationCooldown(
+	key: string,
+	uuid: string,
+	takeover: boolean,
+): number {
 	const previous = lastDispatch.get(key);
-	if (takeover || previous?.connected !== true) return COOLDOWN_MS;
+	const failed =
+		previous?.connected !== true &&
+		(previous?.uuid === undefined || previous.uuid === uuid);
+	if (takeover || previous === undefined || failed) return COOLDOWN_MS;
 	return (
 		RETURN_DELAYS_MS[
 			Math.min(previous.quickReturns, RETURN_DELAYS_MS.length - 1)
@@ -184,19 +207,37 @@ function activationCooldown(key: string, takeover: boolean): number {
   that reactivated it) stayed down until the modem re-enumerated or the
   backend restarted.
 
-  Only profiles that preparation owns qualify: autoconnect is "no" AND the
-  preparation grant still matches this SIM, modem and USB generation. Manual
-  profiles keep NetworkManager's own autoconnect and retry handling.
+  A profile preparation owns qualifies: autoconnect is "no" AND the preparation
+  grant still matches this SIM, modem and USB generation.
+
+  So does one NetworkManager keeps up itself (autoconnect "yes": hand-entered
+  APNs, and modems, firmware or carriers without a prepared profile) once it
+  has left it at rest on a registered modem. It gives a profile two tries. A
+  drop spends one, the try that follows without coverage the other; so do two
+  quick refusals after power-on. It then rests 300 s and does not look again
+  when the modem registers. A try that meets a modem still hanging up has no
+  network to take an automatic APN from, and that ends its tries for good. An
+  activation somebody asks for runs all the same and lengthens neither. Only a
+  profile it has had up before is dialled: one that never worked is left to its
+  schedule, and one that somebody took down (reason 39) stays down.
 
   - The device must read NetworkManager state 30 (disconnected) with the modem
     registered on two polls at least REDIAL_DWELL_MS apart, so a transient
     state between NetworkManager's own steps never triggers a dial.
   - Dials per physical modem are spaced 30, 60, 120, 240, then 300 s apart,
     counted from the last dial of any kind (the first-activation cooldown uses
-    the same clock). After REDIAL_TAIL_AFTER dials without a lasting
-    connection the spacing becomes REDIAL_TAIL_MS (30 min): a SIM whose plan
-    has lapsed or whose APN is wrong is not dialled every five minutes forever.
-    The spacing resets once the link has stayed connected for REDIAL_STABLE_MS.
+    the same clock). The spacing resets once the link has stayed connected for
+    REDIAL_STABLE_MS.
+  - After REDIAL_TAIL_AFTER dials in a row that did not connect the spacing
+    becomes REDIAL_TAIL_MS (30 min): a SIM whose plan has lapsed or whose APN
+    is wrong is not dialled every five minutes forever. A dial that connected
+    never counts towards it, however soon the link dropped again.
+  - A modem that comes back from no coverage starts over: the half hour ends,
+    and where the link had been up before the gap, so does the spacing. A drive
+    through tunnels is not a SIM that does not work.
+  - The count belongs to the profile, not to the port: another SIM in the same
+    modem starts its own. Any dial that connects ends the half hour, also a
+    first activation or the one a settings save makes.
   - A profile CeraUI itself took down (a network scan, a dead-bearer reconnect
     whose `up` never went out) is owed a dial (`oweModemDial`), whoever keeps
     it up otherwise: NetworkManager takes that `down` for the operator's wish
@@ -233,8 +274,14 @@ const NOT_STARTED_MS = 60_000;
 const NOT_STARTED_PREPARING_MS = 180_000;
 
 interface RedialState {
+	/** The profile these dials were for. */
+	readonly uuid: string;
 	/** Dials since the link last stayed connected for REDIAL_STABLE_MS. */
+	dials: number;
+	/** The dials among them, the latest in a row, that did not connect. */
 	failures: number;
+	/** The link was up since the modem last had no coverage. */
+	wasUp?: boolean;
 	disconnectedSince?: number;
 	connectedSince?: number;
 	/** Registered with the device at rest since then, whoever dials it. */
@@ -265,8 +312,8 @@ export function setModemReadyActivationDepsForTest(
 export function lastModemDialAt(key: string): number | undefined {
 	return lastDispatch.get(key)?.at;
 }
-export function noteModemDial(key: string): void {
-	stampDial(key);
+export function noteModemDial(key: string, uuid?: string): void {
+	stampDial(key, uuid);
 }
 /**
  * CeraUI takes this profile down: the redial brings it back. Where nobody could
@@ -304,6 +351,10 @@ export function endModemFirstActivation(id: ModemId): void {
 export function noteModemDialConnected(key: string): void {
 	const stamp = lastDispatch.get(key);
 	if (stamp) stamp.connected = true;
+	const state = redials.get(key);
+	if (state === undefined) return;
+	state.failures = 0;
+	state.wasUp = true;
 }
 export function modemDialClock(): number {
 	return deps.now();
@@ -528,16 +579,19 @@ async function carriesAnotherSim(
 	return activeSim !== "" && activeSim !== iccid;
 }
 
-function redialDelay(failures: number): number {
+function redialDelay({ dials, failures }: RedialState): number {
 	if (failures >= REDIAL_TAIL_AFTER) return REDIAL_TAIL_MS;
 	return (
-		REDIAL_DELAYS_MS[Math.min(failures, REDIAL_DELAYS_MS.length - 1)] ?? 300_000
+		REDIAL_DELAYS_MS[Math.min(dials, REDIAL_DELAYS_MS.length - 1)] ?? 300_000
 	);
 }
 
 /** `disabled`: a failed enable left it there, and the dial enables it again. */
 const dialableForRedial = (state: string | undefined): boolean =>
 	state === "registered" || state === "connected" || state === "disabled";
+/** Read, enabled and on no network. An unreadable modem says nothing. */
+const outOfCoverage = (state: string | undefined): boolean =>
+	state === "searching" || state === "enabled";
 
 /**
  * The one value a device property read returned. The reader drops nmcli's
@@ -550,14 +604,22 @@ export function singleDeviceValue(
 	return fields?.length === 1 ? fields[0]?.trim() : undefined;
 }
 
-/** NetworkManager state code of the profile's device, or undefined. */
-async function readDeviceState(uuid: string): Promise<string | undefined> {
+/** NetworkManager's device state reason: a disconnect someone asked for. */
+export const NM_REASON_USER_REQUESTED = "39";
+
+/** NetworkManager's code for the state of the profile's device, or its reason. */
+async function readDeviceCode(
+	uuid: string,
+	property: "GENERAL.STATE" | "GENERAL.REASON",
+): Promise<string | undefined> {
 	const device = await deps.resolveDevice(uuid);
 	if (device === undefined) return undefined;
-	const fields = await deps.readDevice(device, "GENERAL.STATE");
-	const raw = singleDeviceValue(fields);
+	const raw = singleDeviceValue(await deps.readDevice(device, property));
 	return raw?.match(/^(\d+)(?: \([^()\r\n]+\))?$/)?.[1];
 }
+
+const readDeviceState = (uuid: string): Promise<string | undefined> =>
+	readDeviceCode(uuid, "GENERAL.STATE");
 
 /** Read only for a connected device: is it this profile that it is up on? */
 async function profileIsUp(uuid: string): Promise<boolean> {
@@ -579,21 +641,34 @@ function redialEligible(id: ModemId, uuid: string, key: string): boolean {
 	);
 }
 
+/** NetworkManager keeps this profile up, had it up, and let it go itself. */
+async function leftAtRest(uuid: string): Promise<boolean> {
+	const reason = await readDeviceCode(uuid, "GENERAL.REASON");
+	return (
+		reason !== undefined &&
+		reason !== NM_REASON_USER_REQUESTED &&
+		(await deps.everConnected(uuid))
+	);
+}
+
 /**
- * Why the redial may dial this profile: preparation owns it, or CeraUI took it
- * down itself. An automatic profile with autoconnect off and no live grant is
- * left to preparation in both cases.
+ * Why the redial may dial this profile: preparation owns it, CeraUI took it
+ * down itself, or NetworkManager has left it at rest. An automatic profile with
+ * autoconnect off and no live grant is left to preparation in every case.
  */
 async function redialReason(
 	id: ModemId,
 	key: string,
 	uuid: string,
-): Promise<"prepared" | "owed" | "owed-once" | undefined> {
+): Promise<"prepared" | "owed" | "owed-once" | "left at rest" | undefined> {
 	const autoconnect = (await deps.readAutoconnect(uuid))?.trim();
 	if (autoconnect === "no" && (await deps.automaticReady(uuid)))
 		return "prepared";
 	const owed = owedDials.get(key);
-	if (owed?.uuid !== uuid) return undefined;
+	if (owed?.uuid !== uuid)
+		return autoconnect === "yes" && (await leftAtRest(uuid))
+			? "left at rest"
+			: undefined;
 	if (autoconnect === "yes") return "owed-once";
 	return autoconnect === "no" &&
 		owed.wasUp &&
@@ -646,7 +721,9 @@ async function redialAutomaticProfile(
 		registration !== undefined &&
 		modemRegistrationToken(id) === registration &&
 		redialEligible(id, uuid, key);
-	const state: RedialState = redials.get(key) ?? { failures: 0 };
+	const known = redials.get(key);
+	const state: RedialState =
+		known?.uuid === uuid ? known : { uuid, dials: 0, failures: 0 };
 	redials.set(key, state);
 	const owed = owedDials.get(key);
 	const code = await readDeviceState(uuid);
@@ -660,8 +737,12 @@ async function redialAutomaticProfile(
 		delete state.disconnectedSince;
 		delete state.restingSince;
 		if (back) settleOwedDial(key, uuid, owed);
+		state.wasUp = true;
 		state.connectedSince ??= now;
-		if (now - state.connectedSince >= REDIAL_STABLE_MS) state.failures = 0;
+		if (now - state.connectedSince >= REDIAL_STABLE_MS) {
+			state.dials = 0;
+			state.failures = 0;
+		}
 		return;
 	}
 	delete state.connectedSince;
@@ -671,18 +752,23 @@ async function redialAutomaticProfile(
 		delete state.restingSince;
 		return;
 	}
-	if (!dialableForRedial(await deps.readRegistration(id))) {
+	const network = await deps.readRegistration(id);
+	if (!dialableForRedial(network)) {
 		delete state.disconnectedSince;
 		delete state.restingSince;
+		if (outOfCoverage(network)) {
+			if (state.wasUp) state.dials = 0;
+			state.failures = 0;
+			state.wasUp = false;
+		}
 		return;
 	}
 	state.restingSince ??= now;
 	const reason = await redialReason(id, key, uuid);
-	if (reason === undefined) {
+	if (reason === undefined || reason === "left at rest")
 		await noteNotStarted(id, uuid, now - state.restingSince, configured);
-		return;
-	}
-	if (reason === "prepared") {
+	if (reason === undefined) return;
+	if (reason === "prepared" || reason === "left at rest") {
 		if (state.disconnectedSince === undefined) {
 			state.disconnectedSince = now;
 			return;
@@ -692,8 +778,7 @@ async function redialAutomaticProfile(
 	const spaced = (): boolean => {
 		const previous = lastDispatch.get(key)?.at;
 		return (
-			previous === undefined ||
-			deps.now() - previous >= redialDelay(state.failures)
+			previous === undefined || deps.now() - previous >= redialDelay(state)
 		);
 	};
 	if (!spaced()) return;
@@ -709,12 +794,13 @@ async function redialAutomaticProfile(
 		// This lease lets a Stream Start in: none may be launching by now.
 		if (backgroundModemRefusal(key) !== undefined) return;
 		if (still === "owed-once") owedDials.delete(key);
-		const stamp = stampDial(key);
+		stampDial(key, uuid);
+		state.dials += 1;
 		state.failures += 1;
 		delete state.disconnectedSince;
 		const result = await deps.connect(uuid, 45);
 		if (result === true) {
-			stamp.connected = true;
+			noteModemDialConnected(key);
 			// It is back. A disconnect from here on is somebody's wish.
 			owedDials.delete(key);
 		}
@@ -731,10 +817,15 @@ async function redialAutomaticProfile(
 		logger.info("automatic profile redial", {
 			id,
 			stableKey: key,
-			reason: still === "prepared" ? "prepared" : "owed",
+			reason:
+				still === "prepared"
+					? "prepared"
+					: still === "left at rest"
+						? "left at rest"
+						: "owed",
 			result,
-			attempt: state.failures,
-			nextSpacingS: redialDelay(state.failures) / 1000,
+			attempt: state.dials,
+			nextSpacingS: redialDelay(state) / 1000,
 		});
 	});
 	if (!outcome.ok && currentSample())
@@ -862,11 +953,11 @@ async function takeOver(
 		// No await between consumption and dispatch; failure never rearms it.
 		consumeActivation(id, intent);
 		settleOwedDial(key, uuid, owedDials.get(key));
-		const stamp = stampDial(key, intent.armedAt);
+		stampDial(key, uuid, intent.armedAt);
 		const result = await deps
 			.connect(uuid, 45, undefined, undefined, device)
 			.catch(() => false);
-		if (result === true) stamp.connected = true;
+		if (result === true) noteModemDialConnected(key);
 		const settled =
 			result === true
 				? "settled"
@@ -1000,7 +1091,7 @@ export async function runModemReadyActivations(
 				const previous = lastDispatch.get(key)?.at;
 				return (
 					previous === undefined ||
-					deps.now() - previous >= activationCooldown(key, takeover)
+					deps.now() - previous >= activationCooldown(key, uuid, takeover)
 				);
 			};
 			if (!cooledDown()) continue;
@@ -1008,7 +1099,7 @@ export async function runModemReadyActivations(
 				await takeOver(id, intent, uuid, key, cooledDown, configured);
 				continue;
 			}
-			const outcome = await deps.mutate(key, async () => {
+			const outcome = await deps.backgroundMutate(key, async () => {
 				const current = (): boolean =>
 					isPending(id, intent) &&
 					deps.stableKey(id) === key &&
@@ -1025,13 +1116,15 @@ export async function runModemReadyActivations(
 					return;
 				}
 				if (!current()) return;
+				// This lease lets a Stream Start in: none may be launching by now.
+				if (backgroundModemRefusal(key) !== undefined) return;
 				// No await between consumption and dispatch; failure never rearms it.
 				consumeActivation(id, intent);
 				// This is the dial CeraUI owed the profile, if it took it down.
 				settleOwedDial(key, uuid, owedDials.get(key));
-				const stamp = stampDial(key, intent.armedAt);
+				stampDial(key, uuid, intent.armedAt);
 				const result = await deps.connect(uuid, 45);
-				if (result === true) stamp.connected = true;
+				if (result === true) noteModemDialConnected(key);
 				const currentModem = getModem(id);
 				if (
 					result === false &&

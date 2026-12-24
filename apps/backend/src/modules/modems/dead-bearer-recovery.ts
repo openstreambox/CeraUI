@@ -215,6 +215,7 @@ import {
 import {
 	lastModemDialAt,
 	modemDialClock,
+	NM_REASON_USER_REQUESTED,
 	noteModemDial,
 	oweModemDial,
 	singleDeviceValue,
@@ -805,7 +806,7 @@ export interface DeadBearerDeps {
 	readonly nmState: (uuid: string) => Promise<string | undefined>;
 	readonly mmState: typeof readModemRegistrationState;
 	readonly lastDial: (key: string) => number | undefined;
-	readonly noteDial: (key: string) => void;
+	readonly noteDial: (key: string, uuid?: string) => void;
 	/** This module took the profile down and sent no `up`. */
 	readonly oweDial: (key: string, uuid: string) => void;
 	readonly disconnect: (uuid: string) => Promise<unknown>;
@@ -885,9 +886,6 @@ async function readNmState(uuid: string): Promise<string | undefined> {
 	);
 	return raw?.match(/^(\d+)(?: \([^()\r\n]+\))?$/)?.[1];
 }
-
-/** NetworkManager's device state reason: a disconnect someone asked for. */
-const NM_REASON_USER_REQUESTED = "39";
 
 async function readNmStateReason(uuid: string): Promise<string | undefined> {
 	const device = await resolveModemNmDeviceForConnection(uuid);
@@ -2101,7 +2099,7 @@ export async function runDeadBearerRecovery(
 							// the read before the device lookup.
 							stepFailures: final.record?.probes.failures ?? 0,
 						});
-					deps.noteDial(key);
+					deps.noteDial(key, fresh.uuid);
 					logger.warn("modem data session carries no traffic; reconnecting", {
 						id,
 						stableKey: key,
