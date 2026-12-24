@@ -29,7 +29,10 @@ import {
 	reachabilityFromSelection,
 } from "./apt-transport-result.ts";
 import { isStreamConfirmedIdle } from "./stream-liveness-source.ts";
-import type { TransportSelection } from "./update-transport/core.ts";
+import {
+	rankTransports,
+	type TransportSelection,
+} from "./update-transport/core.ts";
 
 export {
 	classifyAptFetchFailure,
@@ -156,14 +159,19 @@ export function legacyAptTransaction(
 	};
 }
 
-/** Probe every (uplink, family), then pin each apt run to the ranked winner. */
+/**
+ * Probe every (uplink, family), then pin each apt run to the ranked winner.
+ * Without `meteredAllowed` a link that is not known to be unmetered counts as
+ * absent, in the verdict as in every run and its failover.
+ */
 export async function openPinnedAptTransaction(
 	admission: AptTransferAdmission = captureAptTransferAdmission(),
+	meteredAllowed = true,
 ): Promise<AptTransaction> {
-	let selection: TransportSelection;
+	let probed: TransportSelection;
 	const owner = admission.owner;
 	try {
-		selection = await select(owner);
+		probed = await select(owner);
 	} catch (error) {
 		// The transaction's owner has ended: nothing to report, nothing to open.
 		if (isOwnerEnded(error) || owner?.ended())
@@ -177,14 +185,21 @@ export async function openPinnedAptTransaction(
 			detail: [],
 		});
 	}
+	const selection = meteredAllowed
+		? probed
+		: rankTransports(
+				probed.ranked.filter(({ candidate }) => candidate.metered === false),
+			);
 	if (selection.status === "none") {
 		logger.warn("No healthy update transport", {
 			profile: "apt",
-			findings: selection.ranked.map((row) => ({
+			// Every probed link, also those left out: the log shows why none is used.
+			findings: probed.ranked.map((row) => ({
 				ifname: row.candidate.ifname,
 				family: row.family,
 				reason: row.reason,
 			})),
+			...(meteredAllowed ? {} : { metered_allowed: false }),
 		});
 	}
 	const controller = new AbortController();

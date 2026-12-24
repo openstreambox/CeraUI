@@ -268,6 +268,25 @@ describe("runOrchestratorTick — auto-acknowledges terminal rest phases", () =>
 		expect(getOrchestratorState().phase).toBe("idle");
 	});
 
+	test("only Check now tells the package check that somebody pressed for it", async () => {
+		const manual: (boolean | undefined)[] = [];
+		setOrchestratorRuntimeDepsForTest(
+			fakeDeps({
+				runPackageCheck: async (pressed) => {
+					manual.push(pressed);
+					return null;
+				},
+			}),
+		);
+		// When the schedule is due, then the check may not use a metered link.
+		setOrchestratorStateForTest(initialOrchestratorState(0));
+		await runOrchestratorTick();
+		expect(manual).toEqual([false]);
+		// When Check now is pressed, then it may.
+		await checkUpdatesNow();
+		expect(manual).toEqual([false, true]);
+	});
+
 	test("os checks are gated on the rauc-verity-streaming capability even when due", async () => {
 		let osCheckCount = 0;
 		setOrchestratorRuntimeDepsForTest(

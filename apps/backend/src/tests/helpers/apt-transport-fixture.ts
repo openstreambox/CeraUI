@@ -21,9 +21,10 @@ export function sample(
 	kind: UplinkKind,
 	family: 4 | 6,
 	state: ProbeState = "clear",
+	metered: boolean | null = false,
 ): TransportSample {
 	return {
-		candidate: { ifname, kind, metered: false },
+		candidate: { ifname, kind, metered },
 		family,
 		hosts: [{ host: "apt.ceralive.tv", state, latencyMs: 10 }],
 	};
@@ -54,7 +55,7 @@ export async function pinFixture(swept = true) {
 			const line = args.join(" ");
 			calls.push(line);
 			return line.endsWith("route show default")
-				? "default dev eth0\ndefault dev wlan0"
+				? "default dev eth0\ndefault dev wlan0\ndefault dev wwan0"
 				: "";
 		},
 	});

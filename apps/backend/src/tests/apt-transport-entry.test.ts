@@ -1,4 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { logger } from "../helpers/logger.ts";
 import * as gateways from "../modules/network/gateways.ts";
 import { withDeviceType } from "../modules/system/device-detection.ts";
@@ -99,6 +101,33 @@ test("the package-list refresh fails over to the next pair under the pin", async
 	]);
 	expect(runs.every(({ pinned }) => pinned)).toBe(true);
 });
+
+test.each([
+	["an automatic", false],
+	["a manual", true],
+] as const)(
+	"with packages kept off cellular, %s check over a modem alone fetches: %p",
+	async (_name, manual) => {
+		// Given an offline Wi-Fi, a working modem and the switch off.
+		await writeFile(
+			join(t.dir, "settings.json"),
+			JSON.stringify({ allowPackagesOverCellular: false }),
+		);
+		await pinned([
+			sample("wlan0", "wifi", 4, "blocked"),
+			sample("wwan0", "cellular", 4, "clear", true),
+		]);
+		updates.setSoftwareUpdateSizeRunner(async () => null);
+		// When the check runs.
+		await withDeviceType("real", async () => {
+			expect(await updates.runSoftwareUpdateCheck(manual)).toBe(
+				manual ? null : "repos_unreachable",
+			);
+		});
+		// Then only the check a person asked for reached the servers.
+		expect(t.commands.some(({ argv }) => argv[1] === "update")).toBe(manual);
+	},
+);
 
 test.each([
 	[

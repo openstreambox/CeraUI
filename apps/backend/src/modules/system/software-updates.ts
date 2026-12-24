@@ -319,8 +319,12 @@ async function prepareAptNetwork(
 // `admission.owner` is the install this network is opened for (image apt
 // source): every command of its probes and routing is then run for it, and
 // refused once it has ended (OwnerEndedError).
+// `mayCost`: this run may use a metered link whatever the settings say. The
+// uplink gates before an automatic check and an install only see which links
+// are joined, and a joined Wi-Fi without internet passes them.
 async function openAptNetwork(
 	capabilities: UpdateCapabilities,
+	mayCost: boolean,
 	options?: { readonly maxAgeMs?: number },
 	admission?: AptTransferAdmission,
 ): Promise<AptTransaction> {
@@ -328,7 +332,11 @@ async function openAptNetwork(
 	return (await hasCapability("os-updates")) &&
 		capabilities.mode === "capable" &&
 		capabilities.features.includes("transport-uidrange")
-		? openPinnedAptTransaction(admission)
+		? openPinnedAptTransaction(
+				admission,
+				// Unreadable or invalid consent (null) counts as no consent.
+				mayCost || (await readPackageCellularConsent()) === true,
+			)
 		: legacyAptTransaction(await prepareAptNetwork(options, admission?.owner));
 }
 
@@ -1602,6 +1610,7 @@ function isConclusiveAptRefresh(result: SpawnWithTimeoutResult): boolean {
 // `owner` is the install this check starts (image apt source): once it no
 // longer owns the install, the check starts no further probe or refresh and
 // writes nothing; it still reports back, so its caller can let go.
+// `manual`: somebody pressed for this check, so it may use a metered link.
 function checkForSoftwareUpdates(
 	callback: (
 		err: SoftwareUpdateError,
@@ -1609,6 +1618,7 @@ function checkForSoftwareUpdates(
 		refresh?: string,
 	) => unknown,
 	owner: InstallOwner = null,
+	manual = false,
 ): boolean {
 	// The continuation (an install's preparation, a discovery) runs detached
 	// from this check: a rejection it does not handle is logged, not lost.
@@ -1684,7 +1694,12 @@ function checkForSoftwareUpdates(
 			await reconcileAptChannel(capabilities.mode);
 			if (abandoned()) return;
 			const admission = owner === null ? undefined : ownedAptAdmission(owner);
-			const network = await openAptNetwork(capabilities, undefined, admission);
+			const network = await openAptNetwork(
+				capabilities,
+				manual,
+				undefined,
+				admission,
+			);
 			if (abandoned()) return;
 			const reachability = network.reachability;
 			pendingPackageSuccess.assertEffectsAllowed();
@@ -1807,6 +1822,7 @@ type SoftwareUpdateCheckRunner = (
 	) => unknown,
 	// The install this check starts, on an image with its own apt source.
 	owner?: InstallAttempt | null,
+	manual?: boolean,
 ) => boolean;
 
 let softwareUpdateCheckRunner: SoftwareUpdateCheckRunner =
@@ -1841,7 +1857,9 @@ export function resetSoftwareUpdateSizeRunner(): void {
 }
 
 // Orchestrator checks own a full cycle, not discovery against previously fetched lists.
-export function runSoftwareUpdateCheck(): Promise<SoftwareUpdateError> {
+export function runSoftwareUpdateCheck(
+	manual = false,
+): Promise<SoftwareUpdateError> {
 	// The orchestrator has its own background cadence. Match the legacy loop's
 	// mock gate before reaching the real refresh runner (including its busy guard).
 	if (shouldUseMocks()) return Promise.resolve(null);
@@ -1849,21 +1867,25 @@ export function runSoftwareUpdateCheck(): Promise<SoftwareUpdateError> {
 	// Image apt source: an install that ended still has a wait in flight. This
 	// check starts once that has returned, instead of answering busy.
 	if (launchFence.draining())
-		return launchFence.drained().then(runSoftwareUpdateCheck);
+		return launchFence.drained().then(() => runSoftwareUpdateCheck(manual));
 	return new Promise((resolve, reject) => {
-		const started = softwareUpdateCheckRunner((refresh, _, refreshed) => {
-			// Exit-zero warnings are benign; discovery must retain a real refresh failure.
-			const failure =
-				refresh === true && lastCheckFailure === null ? null : refresh;
-			if (failure !== null) {
-				resolve(failure);
-				return;
-			}
-			void runUpdateDiscoveryAndReport(refreshed).then(
-				(discovery) => resolve(failure ?? discovery),
-				reject,
-			);
-		});
+		const started = softwareUpdateCheckRunner(
+			(refresh, _, refreshed) => {
+				// Exit-zero warnings are benign; discovery must retain a real refresh failure.
+				const failure =
+					refresh === true && lastCheckFailure === null ? null : refresh;
+				if (failure !== null) {
+					resolve(failure);
+					return;
+				}
+				void runUpdateDiscoveryAndReport(refreshed).then(
+					(discovery) => resolve(failure ?? discovery),
+					reject,
+				);
+			},
+			null,
+			manual,
+		);
 		if (!started) resolve("busy");
 	});
 }
@@ -1899,7 +1921,8 @@ export async function runUpdateDiscoveryAndReport(
 			if (lastCheckFailure === null) failCurrentCheck("refresh_failed");
 			return "refresh_failed";
 		}
-		const network = await openAptNetwork(capabilities);
+		// Reads the lists just fetched, downloads nothing: any link will do.
+		const network = await openAptNetwork(capabilities, true);
 		const reachability = network.reachability;
 		pendingPackageSuccess.assertEffectsAllowed();
 		lastAptReachability = aptReachabilityWire(reachability);
@@ -2148,9 +2171,13 @@ export function triggerManualUpdateCheck(): boolean {
 	lastPreflightFailure = null;
 	lastCleanupWarning = undefined;
 
-	const started = softwareUpdateCheckRunner(async (_, __, refresh) => {
-		await runUpdateDiscoveryAndReport(refresh);
-	});
+	const started = softwareUpdateCheckRunner(
+		async (_, __, refresh) => {
+			await runUpdateDiscoveryAndReport(refresh);
+		},
+		null,
+		true,
+	);
 	if (!started) {
 		lastUpdateFailure = priorFailure;
 		lastUpdateSucceeded = priorSucceeded;
@@ -2830,6 +2857,7 @@ async function prepareSoftwareUpdate(
 	}
 	const network = await openAptNetwork(
 		capabilities,
+		false,
 		{ maxAgeMs: 0 },
 		admission,
 	);

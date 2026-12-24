@@ -522,7 +522,7 @@ salvage. An explicit settings save repairs both files.
 | `systemAuto` | `true` | the scheduled OS pipeline |
 | `schedule` | `{mode: "any-idle", start: "03:00", end: "05:00"}` | any idle moment, or a local HH:mm window |
 | `channel` | `beta` | system-image channel only: `stable` or `beta`; packages always use stable APT, and the bench `drill` channel is not selectable |
-| `allowPackagesOverCellular` | `true` | package check and install on a metered-only uplink |
+| `allowPackagesOverCellular` | `true` | automatic package check and package install over a metered link |
 | `allowSystemOverCellular` | `false` | OS bundle and kernel download on a metered-only uplink without asking; off = one-time approval per candidate |
 
 The `system.getUpdateSettings`, `system.setUpdateSettings` and
@@ -1418,6 +1418,17 @@ stage pin requires candidate approval for it exactly as for a metered link.
 | packages, check or install | allowed when `allowPackagesOverCellular` |
 | OS check (small manifest) | always allowed |
 | OS install (bundle or kernel) | allowed when `allowSystemOverCellular` is on or the exact candidate has one-time approval |
+
+The gate looks at which uplinks are connected, not at whether they work: a
+joined Wi-Fi without internet is still an unmetered uplink. With
+`allowPackagesOverCellular` off, an automatic package check and every package
+install therefore also leave out each link that is not positively unmetered,
+for the probe's verdict, the download and its failover alike. If nothing else
+works, they end as unreachable, just as on a device without a modem. The switch
+is read once per transaction, before its first transfer; one already
+downloading keeps the answer it started with. A check somebody asked for
+(**Check now**) may use any link. An image without `transport-uidrange` has only
+the gate.
 
 The package install gate is evaluated again immediately before the install unit
 is launched, not only at check time: an offer discovered over Ethernet does not
