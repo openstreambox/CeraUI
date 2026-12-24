@@ -77,6 +77,9 @@ async function arrangeLive(page: Page, initial: "ready" | "blocked") {
 		});
 		server.onMessage((raw) => {
 			const frame = parseFrame(raw);
+			// The mock's dongles never connect, and would add a line of their own.
+			if (record(frame.status) && frame.status.modems) frame.status.modems = {};
+			if (frame.modems) frame.modems = {};
 			if (record(frame.config)) {
 				Object.assign(frame.config, {
 					source: stage === "blocked" ? "e2e-unavailable" : "usb",
@@ -93,9 +96,6 @@ async function arrangeLive(page: Page, initial: "ready" | "blocked") {
 				frame.result.orchestrator = update;
 			} else if (stage !== "ready" && "netif" in frame) {
 				frame.netif = {};
-			} else {
-				ws.send(raw);
-				return;
 			}
 			push(frame);
 		});

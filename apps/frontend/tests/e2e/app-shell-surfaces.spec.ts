@@ -300,6 +300,17 @@ test.describe('the install banner at 390 px wide, as the height changes', { tag:
 	test.describe.configure({ timeout: 90_000 });
 
 	test('shows exactly where it leaves the page at least as much room as it takes', async ({ authedPage: page }) => {
+		// The mock's dongles never connect and would add lines of their own. With several lines
+		// the Live bar leaves its fixed place on a short phone, and the room above it says nothing.
+		await page.routeWebSocket(isRpcSocket, (socket) => {
+			const server = socket.connectToServer();
+			server.onMessage((raw) => {
+				const frame = JSON.parse(raw.toString());
+				if (frame.status?.modems) frame.status.modems = {};
+				if (frame.modems) frame.modems = {};
+				socket.send(JSON.stringify(frame));
+			});
+		});
 		await page.goto('/');
 		await ensureAuthenticated(page);
 		await expect(page.getByTestId('pwa-install-banner')).toBeAttached();

@@ -20,7 +20,7 @@
  */
 import { expect, type Page } from '@playwright/test';
 
-import { closeDialog } from '../helpers/aria.js';
+import { closeDialog, openDialog } from '../helpers/aria.js';
 import { ShellPage } from './shell.js';
 
 export class NetworkPage {
