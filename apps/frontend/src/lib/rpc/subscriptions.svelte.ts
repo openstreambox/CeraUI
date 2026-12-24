@@ -142,9 +142,12 @@ import {
 	noteHeard,
 	noteLifecycleDelivered,
 	noteLinkState,
+	noteModemsHeard,
+	noteNetifHeard,
 	noteSensorsHeard,
 	noteSessionRestored,
 	noteStreamActivity,
+	noteStreamingState,
 	noteStreamSessionBoundary,
 	type Receipt,
 	type RequestDispatch,
@@ -851,6 +854,7 @@ function handleMessage(
 			if (statusData.is_streaming !== undefined) {
 				if (streamingChanged) noteStreamSessionBoundary();
 				isStreamingState = statusData.is_streaming;
+				noteStreamingState(statusData.is_streaming);
 				// Admission proves provenance; connectivity is checked when Stop is used.
 				streamingStatusReceipt = received;
 			}
@@ -896,6 +900,7 @@ function handleMessage(
 				noteHotspotRoster(wifiState);
 			}
 			if (statusData.modems !== undefined) {
+				noteModemsHeard();
 				modemsState = mergeModemList(modemsState, statusData.modems);
 			}
 			if (statusData.linkTelemetry !== undefined) {
@@ -986,6 +991,7 @@ function handleMessage(
 		}
 
 		case "netif": {
+			noteNetifHeard();
 			const previousLinkNetif = currentStartEvidence("netif")
 				? netifState
 				: undefined;
@@ -1335,6 +1341,7 @@ function handleMessage(
 		case "modems":
 			// Modems data is usually part of status, but can come separately
 			if (data && typeof data === "object") {
+				noteModemsHeard();
 				modemsState = mergeModemList(modemsState, data as ModemList);
 			}
 			break;

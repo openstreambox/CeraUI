@@ -16,7 +16,10 @@ import {
 	getHeardAt,
 	getLifecycleDelivery,
 	getLinkEpoch,
+	getModemsHeardAt,
+	getNetifHeardAt,
 	getSensorsHeardAt,
+	getStreamingStartedAt,
 } from "$lib/rpc/session-epoch.svelte";
 import {
 	getConfig,
@@ -41,16 +44,15 @@ import type {
 	HudTimestamps,
 	LinkSignal,
 } from "$lib/types/hud";
-import { STALE_THRESHOLD_MS } from "./constants";
+import { MODEMS_STALE_THRESHOLD_MS, STALE_THRESHOLD_MS } from "./constants";
 import { deriveHudState } from "./derive";
 import {
 	createStalenessClock,
-	type InterfaceFreshnessMap,
-	interfaceFingerprints,
+	isModemsStale,
+	isNetifStale,
 	isTimestampStale,
 	shouldClockRun,
-	staleInterfaceIds,
-	trackInterfaceFreshness,
+	staleLinkInterfaces,
 } from "./staleness";
 
 interface HudStore {
@@ -100,24 +102,21 @@ function readSources(): HudSources {
  * functions above directly.
  */
 function createHudStore(): HudStore {
-	// Without `streaming` and `sensors`: those say when the device was last heard,
-	// not when a value changed, so `snapshot()` reads them where messages arrive.
-	const timestamps = $state<Omit<HudTimestamps, "streaming" | "sensors">>({
-		modems: null,
+	// Without `streaming`, `sensors` and `modems`: those say when the device was
+	// last heard, not when a value changed, so `snapshot()` reads them where
+	// messages arrive.
+	const timestamps = $state<
+		Omit<HudTimestamps, "streaming" | "sensors" | "modems">
+	>({
 		wifi: null,
 		connectionLostAt: null,
 	});
 	let nowTick = $state(Date.now());
 
 	// Previous references for change detection (plain — not reactive).
-	let prevModems: unknown;
 	let prevWifi: unknown;
 	// What `timestamps.connectionLostAt` holds, for the effect that writes it.
 	let lostAt: number | null = null;
-
-	// Plain (like the prev* refs) so updating it inside the tracking effect never
-	// re-triggers that effect; staleness still tracks nowTick via the snapshot.
-	let freshness: InterfaceFreshnessMap = new Map();
 
 	const clock = createStalenessClock(
 		() =>
@@ -132,13 +131,66 @@ function createHudStore(): HudStore {
 		},
 	);
 
+	// One-shot staleness latches (frozen-stream dimming without idle polling).
+	//
+	// A FROZEN sensor or modem stream (WS frames stop WITHOUT a disconnect, so
+	// `connectionLostAt` never sets and the gated clock stays parked) must still
+	// mark values stale once they age past their cadence threshold. Gating the
+	// interval clock on them would re-tick forever (the foot-gun
+	// `isClockTickNeeded` avoids), so each uses a single deferred check: every
+	// frame reschedules it, including one with identical values (perpetually
+	// deferred in steady state); the instant frames stop it fires once, advancing
+	// `nowTick` so staleness flips. Disconnect staleness stays covered by the
+	// gated clock via `isFullyStale`.
+	let sensorStaleLatch: ReturnType<typeof setTimeout> | null = null;
+	const clearSensorStaleLatch = (): void => {
+		if (sensorStaleLatch !== null) {
+			clearTimeout(sensorStaleLatch);
+			sensorStaleLatch = null;
+		}
+	};
+	const armSensorStaleLatch = (sensorsAt: number): void => {
+		clearSensorStaleLatch();
+		const delay = Math.max(0, sensorsAt + STALE_THRESHOLD_MS - Date.now());
+		sensorStaleLatch = setTimeout(() => {
+			sensorStaleLatch = null;
+			nowTick = Date.now();
+		}, delay);
+	};
+
+	let modemsStaleLatch: ReturnType<typeof setTimeout> | null = null;
+	const clearModemsStaleLatch = (): void => {
+		if (modemsStaleLatch !== null) {
+			clearTimeout(modemsStaleLatch);
+			modemsStaleLatch = null;
+		}
+	};
+	const armModemsStaleLatch = (modemsAt: number): void => {
+		clearModemsStaleLatch();
+		const delay = Math.max(
+			0,
+			modemsAt + MODEMS_STALE_THRESHOLD_MS - Date.now(),
+		);
+		modemsStaleLatch = setTimeout(() => {
+			modemsStaleLatch = null;
+			nowTick = Date.now();
+		}, delay);
+	};
+
 	// A kiosk never backgrounds, but a phone/desktop tab does: pause the clock
 	// while hidden and re-evaluate the gate the moment it returns.
 	const onVisibilityChange = (): void => {
-		// A connection that ended while hidden may have aged out already, and
-		// then the gate stays closed: read the clock once.
-		nowTick = Date.now();
+		// A connection or feed that aged out while hidden may have passed its
+		// threshold already, and then the gate stays closed: read the clock once.
+		const now = Date.now();
+		nowTick = now;
 		clock.sync();
+		if (isDocumentVisible()) {
+			const sAt = untrack(getSensorsHeardAt);
+			if (sAt !== null && !isTimestampStale(sAt, now)) armSensorStaleLatch(sAt);
+			const mAt = untrack(getModemsHeardAt);
+			if (mAt !== null && !isModemsStale(mAt, now)) armModemsStaleLatch(mAt);
+		}
 	};
 	if (typeof document !== "undefined") {
 		document.addEventListener("visibilitychange", onVisibilityChange);
@@ -150,56 +202,15 @@ function createHudStore(): HudStore {
 		nowTick = Date.now();
 	});
 
-	// One-shot sensor-staleness latch (frozen-stream dimming).
-	//
-	// A FROZEN telemetry stream (WS frames stop WITHOUT a disconnect, so
-	// `connectionLostAt` never sets and the gated clock stays parked) must still dim
-	// live SoC values once they age past STALE_THRESHOLD_MS. Gating the interval clock
-	// on sensor freshness would re-tick forever (the foot-gun `isClockTickNeeded`
-	// avoids), so this is a single deferred check, not an interval: each sensor
-	// frame reschedules it, also one with the same values (perpetually deferred in
-	// steady state); the instant frames stop it fires exactly once, advancing
-	// `nowTick` so `isSensorsStale` flips.
-	// Disconnect staleness stays covered by the gated clock via `isFullyStale`.
-	let sensorStaleLatch: ReturnType<typeof setTimeout> | null = null;
-	const clearSensorStaleLatch = (): void => {
-		if (sensorStaleLatch !== null) {
-			clearTimeout(sensorStaleLatch);
-			sensorStaleLatch = null;
-		}
-	};
-	const armSensorStaleLatch = (sensorsAt: number): void => {
-		clearSensorStaleLatch();
-		// Fire one tick the moment this frame ages past the threshold; a fresher frame
-		// re-arms first (so healthy data never ticks).
-		const delay = Math.max(0, sensorsAt + STALE_THRESHOLD_MS - Date.now());
-		sensorStaleLatch = setTimeout(() => {
-			sensorStaleLatch = null;
-			nowTick = Date.now();
-		}, delay);
-	};
-
 	const stopRoot = $effect.root(() => {
 		$effect(() => {
 			const t = Date.now();
-
-			const modems = getModems();
-			if (modems !== prevModems) {
-				timestamps.modems = t;
-				prevModems = modems;
-			}
 
 			const wifi = getWifi();
 			if (wifi !== prevWifi) {
 				timestamps.wifi = t;
 				prevWifi = wifi;
 			}
-
-			freshness = trackInterfaceFreshness(
-				freshness,
-				interfaceFingerprints(modems, wifi, getNetif()),
-				t,
-			);
 
 			if (!getIsConnected()) {
 				// The first moment without the device; later drops of one loss keep it.
@@ -220,6 +231,13 @@ function createHudStore(): HudStore {
 		$effect(() => {
 			const sensorsAt = getSensorsHeardAt();
 			if (sensorsAt !== null) armSensorStaleLatch(sensorsAt);
+			else clearSensorStaleLatch();
+		});
+
+		$effect(() => {
+			const modemsAt = getModemsHeardAt();
+			if (modemsAt !== null) armModemsStaleLatch(modemsAt);
+			else clearModemsStaleLatch();
 		});
 
 		// Resume/stop the clock when a reactive gate input changes: `sync()` reads
@@ -230,21 +248,52 @@ function createHudStore(): HudStore {
 		});
 	});
 
-	// The same reading again redraws nothing, unless the values show grey: only
-	// then does the snapshot watch for the next one.
+	// The same reading again redraws nothing, unless it already shows stale: only
+	// then does the snapshot watch for the next receipt.
 	const sensorsAt = (): number | null => {
 		const at = untrack(getSensorsHeardAt);
 		return isTimestampStale(at, nowTick) ? getSensorsHeardAt() : at;
 	};
+	const modemsAt = (): number | null => {
+		const at = untrack(getModemsHeardAt);
+		return isModemsStale(at, nowTick) ? getModemsHeardAt() : at;
+	};
+	const netifAt = (
+		streaming: boolean,
+		streamingStartedAt: number | null,
+	): number | null => {
+		const at = untrack(getNetifHeardAt);
+		return isNetifStale(at, streaming, streamingStartedAt, nowTick)
+			? getNetifHeardAt()
+			: at;
+	};
 
-	const snapshot = (): HudState =>
-		deriveHudState(
-			readSources(),
-			{ ...timestamps, streaming: getHeardAt(), sensors: sensorsAt() },
+	const snapshot = (): HudState => {
+		const sources = readSources();
+		const mAt = modemsAt();
+		const streamingStartedAt = getStreamingStartedAt();
+		const nAt = netifAt(sources.isStreaming, streamingStartedAt);
+		return deriveHudState(
+			sources,
+			{
+				...timestamps,
+				streaming: getHeardAt(),
+				sensors: sensorsAt(),
+				modems: mAt,
+			},
 			nowTick,
-			staleInterfaceIds(freshness, nowTick),
+			staleLinkInterfaces(
+				sources.modems,
+				sources.netif,
+				mAt,
+				nAt,
+				sources.isStreaming,
+				streamingStartedAt,
+				nowTick,
+			),
 			getLinkNames(),
 		);
+	};
 
 	return {
 		getHudState: () => snapshot(),
@@ -270,6 +319,7 @@ function createHudStore(): HudStore {
 		destroy: () => {
 			clock.stop();
 			clearSensorStaleLatch();
+			clearModemsStaleLatch();
 			stopRoot();
 			releaseRefresh();
 			if (typeof document !== "undefined") {

@@ -38,7 +38,12 @@ export type {
 } from "$lib/types/hud";
 
 // Shared constants (CLOCK_INTERVAL_MS stays internal to hud/).
-export { MAX_LINKS, STALE_THRESHOLD_MS } from "./hud/constants";
+export {
+	MAX_LINKS,
+	MODEMS_STALE_THRESHOLD_MS,
+	NETIF_STALE_THRESHOLD_MS,
+	STALE_THRESHOLD_MS,
+} from "./hud/constants";
 // Pure HUD-state composition.
 export { deriveHudState, isUpdateInProgress } from "./hud/derive";
 
@@ -57,18 +62,17 @@ export {
 	parseSensorNumber,
 	parseVolts,
 } from "./hud/soc-telemetry";
-// Staleness: per-interface freshness tracking + the gated clock.
+// Staleness: receipt-based per-interface staleness + the gated clock.
 export {
 	createStalenessClock,
-	type InterfaceFreshness,
-	type InterfaceFreshnessMap,
-	interfaceFingerprints,
+	effectiveNetifHeardAt,
 	isClockTickNeeded,
+	isModemsStale,
+	isNetifStale,
 	isTimestampStale,
 	type StalenessClock,
 	shouldClockRun,
-	staleInterfaceIds,
-	trackInterfaceFreshness,
+	staleLinkInterfaces,
 } from "./hud/staleness";
 
 // Reactive store + public selectors (runes — lazily created).
