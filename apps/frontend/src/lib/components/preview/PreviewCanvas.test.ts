@@ -6,6 +6,11 @@ import { tick } from "svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+	getLinkEpoch,
+	noteAuthenticatedLink,
+	noteLinkState,
+} from "$lib/rpc/session-epoch.svelte";
+import {
 	resetHarnessConfig,
 	setHarnessSource,
 } from "../../../tests/fixtures/preview-config-harness.svelte";
@@ -450,6 +455,63 @@ describe("PreviewCanvas", () => {
 		);
 		expect(FakeWebSocket.instances).toHaveLength(0);
 	});
+
+	// The page's own connection and the preview socket end together, and a token
+	// needs the first: every retry of the preview comes too early then.
+	for (const [name, lose] of [
+		[
+			"the connection drops while the picture is watched",
+			async () => {
+				FakeWebSocket.instances.at(-1)?.onclose?.({ code: 1006 });
+				await flushFake();
+				vi.advanceTimersByTime(700);
+			},
+		],
+		[
+			"the phone is unlocked before the connection is back",
+			async () => {
+				setDocumentHidden(true);
+				await flushFake();
+				vi.advanceTimersByTime(30000);
+				await flushFake();
+				setDocumentHidden(false);
+			},
+		],
+	] as const) {
+		it(`shows the picture again by itself after ${name}`, async () => {
+			vi.useFakeTimers();
+			try {
+				vi.stubGlobal("VideoDecoder", DecoderStub);
+				vi.stubGlobal("WebSocket", FakeWebSocket);
+				noteLinkState("connected");
+				noteAuthenticatedLink(getLinkEpoch());
+
+				const { getByTestId, queryByTestId } = render(PreviewCanvas);
+				await turnOn(getByTestId);
+				goLive(FakeWebSocket.instances.at(-1));
+				await flushFake();
+
+				noteLinkState("disconnected");
+				mintMock.mockRejectedValue(new Error("not sent"));
+				await lose();
+				await flushFake();
+				expect(
+					getByTestId("preview-unavailable").getAttribute("data-reason"),
+				).toBe("mintFailed");
+
+				mintMock.mockResolvedValue({ token: "tok-2", ttlMs: 30000 });
+				noteLinkState("connected");
+				noteAuthenticatedLink(getLinkEpoch());
+				await flushFake();
+
+				expect(queryByTestId("preview-unavailable")).toBeNull();
+				expect(FakeWebSocket.instances).toHaveLength(2);
+				expect(FakeWebSocket.instances.at(-1)?.url).toContain("tok-2");
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+	}
 
 	it("maps close code 4502 with backpressure_overflow to its own band, not engineOffline", async () => {
 		vi.stubGlobal("VideoDecoder", DecoderStub);

@@ -40,7 +40,8 @@ import type { CapabilitiesMessage } from "@ceraui/rpc/schemas";
  *                           is reachable; the authorization failed.
  *  • `mintFailed`         — minting a preview token failed outright (the RPC
  *                           threw): the control session is unauthenticated or the
- *                           backend is unreachable. Nothing was dialed.
+ *                           backend is unreachable. Nothing was dialed. A restored
+ *                           session dials once more.
  *  • `interrupted`        — preview WAS live (or awaiting the first frame) and the
  *                           stream then dropped and could not be re-established
  *                           within the reconnect budget: the engine crashed, or
