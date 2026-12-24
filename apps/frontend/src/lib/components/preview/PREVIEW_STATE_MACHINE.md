@@ -55,7 +55,7 @@ distinct `data-reason` band (or `live`) is rendered.
 | `engineOffline` | `caps.engineUnavailable` **or** close `4502` (non-backpressure) **or** reconnect cap exhausted with never-progressed | pre-dial derive / `handleSocketClose` / `scheduleReconnect` | re-toggle | yes |
 | `previewUnavailable` | `caps.preview.{bound,enabled}===false` **or** close `4503` | pre-dial derive / `handleSocketClose` | re-toggle | yes |
 | `tokenRejected` | second close `4401` (after one silent re-mint) | `handleSocketClose` | re-toggle | yes |
-| `mintFailed` | `mintPreviewToken()` RPC threw | `connect()` catch | re-toggle | yes |
+| `mintFailed` | `mintPreviewToken()` RPC threw | `connect()` catch | one dial when the page's session is restored, or re-toggle | yes, until either |
 | `interrupted` | reconnect cap exhausted **after** the session had reached waiting/live | `scheduleReconnect` (`everProgressed`) | re-toggle | yes |
 | `noVideo` | socket open + `start` sent, no media before the 8s watchdog | media watchdog | re-toggle | yes |
 | `backpressure` | close `4502` with reason `backpressure_overflow` | `handleSocketClose` | re-toggle | yes |
