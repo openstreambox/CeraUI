@@ -187,8 +187,8 @@ const LAN_PREFERRED_RE = /^(?:eth|en)/;
 // advertising one would be a lie. WiFi is handled separately (AP-mode included,
 // station excluded) so `wl` is deliberately absent here.
 const LAN_EXCLUDE_RE = /^(?:usb|ww|lo$|docker|veth|l4tbr|tun|tap|tailscale)/;
-// The image's ingest firewall drops these names, so clients of a hotspot there cannot reach it.
-const HOTSPOT_FIREWALL_EXCLUDE_RE = /^(?:usb|enx|ww|ppp)/;
+// The image's ingest firewall drops publishers that arrive on these names.
+const INGEST_FIREWALL_EXCLUDE_RE = /^(?:usb|enx|ww|ppp)/;
 
 function isHotspotIface(entry: { error?: number }): boolean {
 	return ((entry.error ?? 0) & NETIF_ERR_HOTSPOT) !== 0;
@@ -197,7 +197,8 @@ function isHotspotIface(entry: { error?: number }): boolean {
 /**
  * Resolve the address a same-network encoder reaches the gateways at, from
  * LAN/hotspot interfaces ONLY — NEVER a cellular/WWAN IP. Ranking:
- *   1. a wired ethernet link (`eth*`/`en*`);
+ *   1. a wired ethernet link (`eth*`/`en*`, not `enx*`: USB modems take that name
+ *      too and the ingest firewall drops it);
  *   2. a live registry AP or a marked, active registry Hybrid leg, even when disabled for bonding,
  *      unless the image's ingest firewall drops that interface name;
  *   3. any other non-cellular, non-virtual LAN link (e.g. a bridge).
@@ -222,11 +223,11 @@ export function resolvePrimaryLanIp(
 			continue;
 		}
 		if (hasWifiIfnameEvidence(name)) {
-			if (!HOTSPOT_FIREWALL_EXCLUDE_RE.test(name) && isRadioInApMode(name))
+			if (!INGEST_FIREWALL_EXCLUDE_RE.test(name) && isRadioInApMode(name))
 				hotspot ??= entry.ip;
 			continue;
 		}
-		if (!entry.enabled) continue;
+		if (!entry.enabled || INGEST_FIREWALL_EXCLUDE_RE.test(name)) continue;
 		if (LAN_PREFERRED_RE.test(name)) {
 			preferred ??= entry.ip;
 			continue;

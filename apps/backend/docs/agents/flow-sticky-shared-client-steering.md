@@ -5,7 +5,9 @@
 `modules/network/uplink-steering/` is the desired-state controller for hotspot and
 Ethernet `shared-lan` client traffic. It owns only `inet ceralive_share`, the
 priority-110 namespaced fwmark rules, priority-100 IPv4 source rules selecting
-its managed tables, and private route tables 30000–95535. The image's
+its managed tables, two priority-99 rules that keep the device's TCP and SRT
+listener answers on its own networks (never a sender link, see
+`docs/UPLINK_STEERING.md`), and private route tables 30000–95535. The image's
 `inet ceralive_ingest_fw` table (input hook priority -10) is foreign and is
 never named by generated rule text. The carrier effects are isolated in
 `modules/network/uplink-sharing.ts`: fsynced temp → `nft --check` → atomic rename

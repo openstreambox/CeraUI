@@ -4,6 +4,7 @@ import {
 	parseHasDefaultRoute,
 	parseIpRules,
 } from "../modules/network/uplink-steering/route-parsers.ts";
+import { missingOwnNetworksRules } from "../modules/network/uplink-steering/route-policy.ts";
 
 const IP_RULE_SHOW_COMPLETE = `0:\tfrom all lookup local
 100:\tfrom 192.168.2.100 lookup 110
@@ -38,6 +39,33 @@ describe("parseIpRules", () => {
 		expect(parseIpRules("this is not ip rule output at all")).toBeNull();
 		expect(parseIpRules("")).toBeNull();
 		expect(parseIpRules("\n\n   \n")).toBeNull();
+	});
+});
+
+describe("missingOwnNetworksRules", () => {
+	// Without /etc/protocols iproute2 prints a protocol by its number.
+	it.each([
+		["tcp", "udp"],
+		["ipproto-6", "ipproto-17"],
+	])("finds installed rules printed as %s and %s", (tcp, udp) => {
+		const rule = (selector: string) =>
+			`99:\tfrom all iif lo ipproto ${selector} lookup main suppress_prefixlength 0\n`;
+		const missing = (...installed: string[]) =>
+			missingOwnNetworksRules(
+				IP_RULE_SHOW_COMPLETE + installed.map(rule).join(""),
+			).map((argv) => argv.join(" "));
+		const addTcp =
+			"rule add priority 99 iif lo ipproto 6 lookup main suppress_prefixlength 0";
+		const addSrt =
+			"rule add priority 99 iif lo ipproto 17 sport 4001 lookup main suppress_prefixlength 0";
+		const srt = `${udp} sport 4001`;
+
+		expect(missing(tcp, srt)).toEqual([]);
+		expect(missing(tcp)).toEqual([addSrt]);
+		expect(missing(srt)).toEqual([addTcp]);
+		expect(missing()).toEqual([addTcp, addSrt]);
+		// Another port or every UDP packet is not this rule.
+		expect(missing(tcp, `${udp} sport 40010`, udp)).toEqual([addSrt]);
 	});
 });
 

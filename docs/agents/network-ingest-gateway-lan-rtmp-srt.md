@@ -23,10 +23,11 @@ gateways themselves are baked into the device image. See image-building-pipeline
 **Backend status surface** (`apps/backend/src/modules/network/network-ingest.ts`):
 - `getNetworkIngestInfo(): NetworkIngest` — sync read of a cached snapshot combining the
   systemd probe results (`systemctl is-active`, gated on `isRealDevice()`), a LAN IP,
-  and the board's capability source kinds. `resolvePrimaryLanIp` prefers wired
-  Ethernet, then an active device hotspot (unless the image's ingest firewall
-  drops its name: `usb*`, `enx*`, `ww*`, `ppp*`) or a marked Hybrid leg with a
-  registered active binding, then other eligible LAN links. The hotspot radio's
+  and the board's capability source kinds. `resolvePrimaryLanIp` skips every name
+  the image's ingest firewall drops (`usb*`, `enx*`, `ww*`, `ppp*`; USB modems
+  also come up as `enx<mac>`). It prefers wired Ethernet, then an active device
+  hotspot or a marked Hybrid leg with a registered active binding, then other
+  eligible LAN links. The hotspot radio's
   registry row and the Hybrid binding count only while the netdev holding the
   name is still the incarnation they were stamped with. Wi-Fi stations are
   excluded regardless of name. The refresh resolves the address after the

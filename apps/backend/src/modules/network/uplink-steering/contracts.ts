@@ -21,6 +21,10 @@ export const FOREIGN_NFT_TABLES = [
 	},
 ] as const;
 
+/** Before the source rules: answers to the device's own networks stay direct. */
+export const OWN_NETWORKS_RULE_PRIORITY = 99 as const;
+/** `SRT_INGEST_PORT`, repeated here because the contracts import no ingest code. */
+export const SRT_LISTENER_PORT = 4001 as const;
 /** Existing source-routing rules use priority 100; steering must run later. */
 export const SOURCE_ROUTE_RULE_PRIORITY = 100 as const;
 export const FWMARK_RULE_PRIORITY = 110 as const;

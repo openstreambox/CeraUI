@@ -30,6 +30,7 @@ import {
 } from "./readiness.ts";
 import {
 	discoverOwnedUplinkRoutes,
+	ensureOwnNetworksRules,
 	ensureUplinkRoute,
 	removeUplinkRoute,
 	rollbackUplinkRoute,
@@ -84,6 +85,8 @@ const coordinator = new UplinkSteeringCoordinator({
 		await applier.apply(previous, next);
 	},
 	verifyApplied: async (next) => {
+		// Runs on every pass, so a rule that something else removed comes back.
+		if (next.routes.length > 0) await ensureOwnNetworksRules({ run });
 		await verifySteeringState(next);
 	},
 	publishReady: (next) => {

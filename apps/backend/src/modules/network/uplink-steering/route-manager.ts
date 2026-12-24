@@ -20,6 +20,7 @@ import {
 	fwmarkRuleArgv,
 	hasFwmarkRule,
 	hasSourceRule,
+	missingOwnNetworksRules,
 	parseOwnedFwmarkRules,
 	parseSteeringSourceRules,
 	sourceRuleArgv,
@@ -95,6 +96,19 @@ export async function discoverOwnedUplinkRoutes(
 			});
 		}
 		return routes;
+	} catch (error) {
+		throw asRouteError("uplink-steering", error);
+	}
+}
+
+/** Shared by every source rule, so they are no part of one uplink's receipt. */
+export async function ensureOwnNetworksRules(
+	deps: UplinkRouteManagerDeps = defaultDeps,
+): Promise<void> {
+	try {
+		const rules = await deps.run("ip", ["rule", "show"]);
+		for (const argv of missingOwnNetworksRules(rules))
+			await deps.run("ip", argv);
 	} catch (error) {
 		throw asRouteError("uplink-steering", error);
 	}
