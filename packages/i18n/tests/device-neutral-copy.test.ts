@@ -65,7 +65,6 @@ function homeCopy(locale: Locale): [string, string][] {
 // family must stay non-empty so a rename cannot silently drop it from the check.
 const DEVICE_FAMILIES: readonly string[] = [
 	"network.portal.",
-	"settings.portal.",
 	"live.networkIngest.",
 	"settings.networkIngest.",
 	"settings.dialogs.sources.",
@@ -85,7 +84,6 @@ const REWORDED_KEYS: readonly string[] = [
 	"network.portal.closed",
 	"network.portal.busy_other_phone",
 	"network.portal.privacyHint",
-	"settings.portal.experimentalDescription",
 	"live.networkIngest.infoBody",
 	"live.networkIngest.instructions",
 	"live.networkIngest.subtitle",
@@ -264,10 +262,10 @@ describe("English Home and sign-in copy makes no promise about the stream", () =
 		expect(REASSURANCE.test("Restarting the box usually fixes it.")).toBe(false);
 	});
 
-	it("has none in live.phone.*, network.portal.* or the sign-in setting", () => {
+	it("has none in live.phone.* or network.portal.*", () => {
 		const offenders = copyWhere(
 			"en",
-			(key) => key.startsWith("live.phone.") || key.startsWith("network.portal.") || key.startsWith("settings.portal."),
+			(key) => key.startsWith("live.phone.") || key.startsWith("network.portal."),
 		)
 			.filter(([, value]) => REASSURANCE.test(value))
 			.map(([key]) => key);

@@ -1,11 +1,8 @@
 import type { Page } from '@playwright/test';
 
 import { expect, test } from './fixtures/index.js';
-import { closeDialog } from './helpers/aria.js';
 import { isBackendSocket } from './helpers/backend-socket.js';
 import { ensureAuthenticated, navigateTo } from './helpers/index.js';
-
-const OPT_IN = 'Wi-Fi sign-in (experimental)';
 
 // The card lists only connected Wi-Fi stations whose uplink reads captive. A mock
 // worker publishes neither: its radio rows carry no mode and uplink health is
@@ -46,30 +43,12 @@ async function markStationsCaptive(page: Page) {
  });
 }
 
-// The opt-in is one Settings row that opens its own dialog; the row reads the saved state.
-async function setOptIn(page: Page, want: boolean) {
- await navigateTo(page, 'settings');
- const entry = page.getByTestId('settings-entry-wifiSignIn');
- await expect(page.getByRole('switch', {name: OPT_IN})).toHaveCount(0);
- await entry.click();
- const dialog = page.getByRole('dialog', {name: OPT_IN});
- const gate = dialog.getByRole('switch', {name: OPT_IN});
- if (await gate.getAttribute('aria-checked') !== String(want)) await gate.click();
- await expect(gate).toHaveAttribute('aria-checked', String(want));
- await closeDialog(page, OPT_IN);
- await expect(entry).toContainText(want ? 'On' : 'Off');
-}
-
 for (const width of [390, 1280]) {
  test(`sign-in window explains local admission at ${width}px`, async ({ page }) => {
   await markStationsCaptive(page);
   await page.setViewportSize({width, height: 900});
   await page.goto('/');
   await ensureAuthenticated(page);
-  await setOptIn(page, false);
-  await navigateTo(page, 'network');
-  await expect(page.getByRole('region', {name: 'Sign the box in'})).toHaveCount(0);
-  await setOptIn(page, true);
   await navigateTo(page, 'network');
   const card = page.getByRole('region', {name: 'Sign the box in'});
   await expect(card.getByRole('heading', {name: 'Sign the box in'})).toBeVisible();

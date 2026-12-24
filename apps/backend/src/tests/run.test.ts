@@ -12,6 +12,7 @@
  */
 
 import { afterEach, describe, expect, it, mock, spyOn } from "bun:test";
+import { resolve } from "node:path";
 
 import * as execMod from "../helpers/exec.ts";
 import { logger } from "../helpers/logger.ts";
@@ -260,7 +261,12 @@ it("does not grant arbitrary Python interpretation", async () => {
 	await expect(run("python3", ["-c", "print(1)"])).rejects.toThrow(
 		"not allowlisted",
 	);
-	await expect(runWithStdin("python3", ["other.py"], "")).rejects.toThrow(
-		"not allowlisted",
-	);
+	// The portal helper's one-shot actions only; its proxy is a supervised child.
+	for (const args of [
+		["other.py"],
+		["-I", resolve("captive-portal-window.py"), "proxy"],
+	])
+		await expect(runWithStdin("python3", args, "")).rejects.toThrow(
+			"not allowlisted",
+		);
 });

@@ -36,7 +36,6 @@ import {
 	resetAddonProcedureDeps,
 	setAddonProcedureDeps,
 } from "../rpc/procedures/addons.procedure.ts";
-import { captivePortalProcedure } from "../rpc/procedures/captive-portal.procedure.ts";
 import type { AppWebSocket } from "../rpc/types.ts";
 import { useConfigClient } from "./helpers/config-client.ts";
 
@@ -110,28 +109,6 @@ describe("Autostart echoes only its own setting", () => {
 			autostart: true,
 			max_br: 6000,
 		});
-	});
-});
-
-test("enabling the hotel sign-in echoes only that setting", async () => {
-	storeSecrets();
-	tab.sent = [];
-	const ws = {
-		remoteAddress: "::ffff:10.42.0.2",
-		data: { isAuthenticated: true, lastActive: 0 },
-	} as unknown as AppWebSocket;
-
-	await call(
-		captivePortalProcedure,
-		{ action: "configure", enabled: true },
-		{ context: createContext(ws) },
-	);
-
-	expect(tab.sent.join("\n")).not.toContain(SEED);
-	expect(lastConfig()).toEqual({
-		captive_portal_enabled: true,
-		srt_streamid_configured: true,
-		relay_streamid_override_configured: false,
 	});
 });
 

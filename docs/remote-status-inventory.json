@@ -12591,11 +12591,6 @@
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
 				},
 				{
-					"path": "captive_portal_enabled",
-					"types": ["undefined", "false", "true"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
 					"path": "autostart",
 					"types": ["undefined", "false", "true"],
 					"decision": "needed: typed scalar or closed enum"
@@ -18755,11 +18750,6 @@
 					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
 				},
 				{
-					"path": "captive_portal_enabled",
-					"types": ["undefined", "false", "true"],
-					"decision": "not needed for core remote start/stop, bitrate and link diagnosis: local only"
-				},
-				{
 					"path": "autostart",
 					"types": ["undefined", "false", "true"],
 					"decision": "needed: typed scalar or closed enum"
@@ -20533,7 +20523,7 @@
 		}
 	],
 	"dependencies": {
-		"apps/backend/src/helpers/config-schemas.ts": "ca81c3979c4904219c60fe9b386de34b39c38b54f3547a89fe861b5dd5ac5983",
+		"apps/backend/src/helpers/config-schemas.ts": "c5731384a78a22989c4a4dbaf6a35018420b6f8d5ccf4441ec15b8083a578db5",
 		"apps/backend/src/main.ts": "e9e70f24d89c982f1fd242b2c49481d909841ec1adf8026079057a17ad1fe0dd",
 		"apps/backend/src/mocks/mock-service.ts": "e9019b245e4740bd0def5b5298f5b9016390c555b5b6dd8c3cd8f90764f17e54",
 		"apps/backend/src/mocks/providers/streaming.ts": "aa8d1ee753797c37af8cf68213ab9dd7e5533b44f33008f6f2b07a43e7348ae5",
@@ -20631,11 +20621,11 @@
 		"packages/rpc/src/schemas/sources-visibility.schema.ts": "254330ea41e6a19f57b8f1959e1bec7f996d7283dc7deb75f740fcbed4659313",
 		"packages/rpc/src/schemas/sources.schema.ts": "299ebbb4c5b4d61ba0bf1aaf936908e5c8f3303c1bf113ba16d220814104af19",
 		"packages/rpc/src/schemas/status.schema.ts": "d6ccf300e8dd290222fe353db3d5556d4a4b54e8d19d9660a1e63eb0eb987d7e",
-		"packages/rpc/src/schemas/streaming.schema.ts": "e3d38677cbc8262f32b918ebc7b405bed09a360e00bb3d2e2ba7ad81047f8818",
+		"packages/rpc/src/schemas/streaming.schema.ts": "4cc371df16721ff98687fc0e18e929097c740d5f32e962e6045086512bfad641",
 		"packages/rpc/src/schemas/system.schema.ts": "f95a6fbecfcf1792a898fab63cd31312e756e9c392e59c17ed825ae1ddc6b1d6",
 		"packages/rpc/src/schemas/update-orchestrator.schema.ts": "cdb0cb54b9a5afb71289ca5cf60be12d23de8ca28527a1f6af7703366b710160",
 		"packages/rpc/src/schemas/usb-devices.schema.ts": "0d840933a0d31877d51fd2bf6b91469ec890e96103714c2ee9bf4aaa539cdb7c",
 		"packages/rpc/src/schemas/usb-helper.schema.ts": "08cbf5027f8a0b6ce74de10472ba28efacdd2dfb873846b7eaacf5aaa28713a0",
-		"packages/rpc/src/schemas/wifi.schema.ts": "534af056676dd8aacb0fb9bc6496b1f6714446b9c289028b16bce7c9f33bd20b"
+		"packages/rpc/src/schemas/wifi.schema.ts": "1b334025956594ee1c14c4e96a950e98c10103ef4bbda28bf78b38017d2a1a70"
 	}
 }

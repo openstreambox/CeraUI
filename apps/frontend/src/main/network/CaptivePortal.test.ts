@@ -11,20 +11,17 @@ const venue = {
 	mode: "station",
 	incarnation: "venue-2",
 } as Record<string, unknown>;
-const { portal, gate, wifi, uplinks } = vi.hoisted(() => ({
+const { portal, wifi, uplinks } = vi.hoisted(() => ({
 	portal: vi.fn(),
-	gate: { enabled: true as boolean | undefined },
 	wifi: { rows: {} as Record<string, Record<string, unknown>> },
 	uplinks: { rows: [] as Array<Record<string, unknown>> },
 }));
 vi.mock("$lib/rpc/client", () => ({ rpc: { wifi: { portal } } }));
 vi.mock("$lib/rpc/subscriptions.svelte", () => ({
-	getConfig: () => ({ captive_portal_enabled: gate.enabled }),
 	getWifi: () => wifi.rows,
 	getUplinks: () => uplinks.rows,
 }));
 beforeEach(() => {
-	gate.enabled = true;
 	wifi.rows = { "2": { ...venue } };
 	uplinks.rows = [
 		{ iface: "wlan2", kind: "wifi", state: "down", reason: "captive_portal" },
@@ -114,7 +111,7 @@ it.each([
 it("keeps an uncertain window closable and shows its expiry", async () => {
 	portal.mockResolvedValue({
 		phase: "cleanup_unknown",
-		expiresAt: Date.now() + 600000,
+		secondsLeft: 600,
 	});
 	const view = render(CaptivePortal);
 	await waitFor(() =>
@@ -126,7 +123,7 @@ it("keeps an uncertain window closable and shows its expiry", async () => {
 it("hides a forwarding deadline that has already passed", async () => {
 	portal.mockResolvedValue({
 		phase: "cleanup_unknown",
-		expiresAt: Date.now() - 1000,
+		secondsLeft: 0,
 	});
 	const view = render(CaptivePortal);
 	await waitFor(() =>
@@ -135,44 +132,11 @@ it("hides a forwarding deadline that has already passed", async () => {
 	expect(view.queryByText(/Web forwarding ends by/)).toBeNull();
 });
 
-it.each([undefined, false])(
-	"hides the experimental card when the gate is %s",
-	async (enabled) => {
-		gate.enabled = enabled;
-		const view = render(CaptivePortal);
-		expect(view.queryByRole("region")).toBeNull();
-		expect(view.queryByRole("button")).toBeNull();
-		expect(portal).not.toHaveBeenCalled();
-	},
-);
-
 it("labels the venue selector with localized copy", () => {
 	const view = render(CaptivePortal);
 	expect(view.getByRole("combobox", { name: "Venue Wi-Fi" })).toBeTruthy();
 });
 
-it.each(["signing_in", "checking", "cleanup_unknown"])(
-	"retains %s controls after the gate is disabled",
-	async (phase) => {
-		portal.mockResolvedValue({ phase });
-		const view = render(CaptivePortal);
-		await waitFor(() => expect(view.getByRole("region")).toBeTruthy());
-		gate.enabled = false;
-		portal.mockResolvedValue({ phase });
-		await new Promise((resolve) => setTimeout(resolve, 3100));
-		await waitFor(() => expect(view.getByRole("region")).toBeTruthy());
-		expect(view.queryByRole("combobox")).toBeNull();
-		if (phase !== "checking") {
-			portal.mockResolvedValue({ phase: "needs_sign_in" });
-			await fireEvent.click(
-				view.getByRole("button", {
-					name: phase === "signing_in" ? "Cancel sign-in" : "Close again",
-				}),
-			);
-			await waitFor(() => expect(view.queryByRole("region")).toBeNull());
-		}
-	},
-);
 it("offers a privacy-settings hint while signing in", async () => {
 	portal.mockResolvedValue({ phase: "signing_in" });
 	const view = render(CaptivePortal);

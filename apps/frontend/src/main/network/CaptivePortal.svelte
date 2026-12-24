@@ -3,7 +3,7 @@ import { m } from '@ceraui/i18n/svelte';
 import { onMount } from 'svelte';
 import { rpc } from '$lib/rpc/client';
 import { NotSentError } from '$lib/rpc/rpc-error';
-import { getConfig, getUplinks, getWifi } from '$lib/rpc/subscriptions.svelte';
+import { getUplinks, getWifi } from '$lib/rpc/subscriptions.svelte';
 
 let phase = $state('idle');
 let now = $state(Date.now());
@@ -34,7 +34,7 @@ async function act(action: 'start' | 'finish' | 'status') {
  try {
   const status = await rpc.wifi.portal({action, ...(action === 'start' ? {radio: Number(radio), incarnation} : {})});
   phase = status.phase;
-  expiresAt = status.expiresAt;
+  expiresAt = status.secondsLeft ? Date.now() + status.secondsLeft * 1000 : undefined;
   error = '';
   if (popup) popup.location.href = 'http://www.gstatic.com/generate_204';
  } catch (cause) {
@@ -45,7 +45,6 @@ async function act(action: 'start' | 'finish' | 'status') {
  } else if (action !== 'status') {
  const reason = cause instanceof Error ? cause.message : '';
  switch (reason) {
- case 'experimental_disabled': error = m['network.portal.experimentalDisabled'](); break;
  case 'ipv4_required': error = m['network.portal.ipv4_required'](); break;
  case 'not_captive': error = m['network.portal.not_captive'](); break;
  case 'wifi_changed': error = m['network.portal.wifi_changed'](); choose(''); break;
@@ -61,10 +60,10 @@ async function act(action: 'start' | 'finish' | 'status') {
  }
  finally { busy = false; }
 }
-onMount(() => { if (getConfig()?.captive_portal_enabled !== true) return; void act('status'); const timer = setInterval(() => { now = Date.now(); void act('status'); }, 3000); return () => clearInterval(timer); });
+onMount(() => { void act('status'); const timer = setInterval(() => { now = Date.now(); void act('status'); }, 3000); return () => clearInterval(timer); });
 </script>
 
-{#if active || (getConfig()?.captive_portal_enabled === true && (radios.length > 0 || result))}
+{#if active || radios.length > 0 || result}
 <section aria-label={m['network.portal.title']()} class="rounded-lg border p-4 space-y-2">
  <h3>{m['network.portal.title']()}</h3>
  <p>{m['network.portal.intro']()}</p>

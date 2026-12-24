@@ -393,7 +393,7 @@ function openModemConfig(id: string) {
 			{hotspotInterfaces}
 			linkName={getLinkNames().label}
 		/>
-		{#if getConfig()?.captive_portal_enabled === true}<CaptivePortal />{/if}
+		<CaptivePortal />
 		<WifiSection
 			wifiRadios={wifiEntries}
 			looking={wifiLooking}

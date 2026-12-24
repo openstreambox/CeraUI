@@ -10,7 +10,7 @@ const start = mock(
 		_incarnation: string,
 		_via?: string,
 	) => ({
-		phase: "signing_in",
+		phase: "signing_in" as const,
 	}),
 );
 const finish = mock(async (_peer: string, _via?: string) => ({
@@ -22,29 +22,11 @@ const refresh = mock(async (_peer: string, _via?: string) => ({
 const { createCaptivePortalProcedure } = await import(
 	"../rpc/procedures/captive-portal.procedure.ts"
 );
-let enabled: boolean | undefined = true;
-let failSave = false;
-let failRead = false;
-let ownerPhase: "idle" | "signing_in" = "idle";
-const config: { captive_portal_enabled?: boolean | undefined } = {};
-const captivePortalProcedure = createCaptivePortalProcedure({
-	owner: async () => ({
-		start,
-		status: () => ({ phase: ownerPhase }),
-		finish,
-		refresh,
-	}),
-	settings: async () => ({
-		getConfig: () => {
-			if (failRead) throw Error("config unavailable");
-			return config;
-		},
-		saveConfig: () => {
-			if (failSave) throw Error("disk full");
-		},
-		broadcastConfig: () => undefined,
-	}),
-});
+const captivePortalProcedure = createCaptivePortalProcedure(async () => ({
+	start,
+	finish,
+	refresh,
+}));
 const context = (authenticated = true) =>
 	createContext({
 		remoteAddress: "::ffff:10.42.0.2",
@@ -54,11 +36,6 @@ beforeEach(() => {
 	start.mockClear();
 	finish.mockClear();
 	refresh.mockClear();
-	enabled = true;
-	config.captive_portal_enabled = enabled;
-	failSave = false;
-	failRead = false;
-	ownerPhase = "idle";
 });
 test("anonymous and relayed callers never reach the forwarding owner", async () => {
 	await expect(
@@ -94,7 +71,14 @@ test("the transport peer wins over a caller's requested phone", async () => {
 		"venue-incarnation",
 		undefined,
 		undefined,
+		undefined,
 	);
+	await call(
+		captivePortalProcedure,
+		{ ...input, path: "proxy" },
+		{ context: context() },
+	);
+	expect(start.mock.lastCall?.at(5)).toBe("proxy");
 });
 
 test("a start without the venue row's incarnation never reaches the owner", async () => {
@@ -145,6 +129,7 @@ test("behind the front door the window is keyed by the phone and its AP", async 
 		"venue-incarnation",
 		"wlan1",
 		{ ifindex: 9, incarnation: 4 },
+		undefined,
 	);
 	await call(
 		captivePortalProcedure,
@@ -178,100 +163,6 @@ test("a front-door path that no longer holds drives nothing", async () => {
 	expect(finish).not.toHaveBeenCalled();
 	expect(refresh).not.toHaveBeenCalled();
 });
-test("disabled and absent gates refuse starts but permit retirement", async () => {
-	for (const value of [undefined, false]) {
-		config.captive_portal_enabled = value;
-		await expect(
-			call(
-				captivePortalProcedure,
-				{ action: "start", radio: 2 },
-				{ context: context() },
-			),
-		).rejects.toThrow("experimental_disabled");
-		expect(
-			(
-				await call(
-					captivePortalProcedure,
-					{ action: "finish" },
-					{ context: context() },
-				)
-			).phase,
-		).toBe("needs_sign_in");
-	}
-	expect(start).not.toHaveBeenCalled();
-});
-test("setting is persisted, and a failed save restores the gate", async () => {
-	await call(
-		captivePortalProcedure,
-		{ action: "configure", enabled: false },
-		{ context: context() },
-	);
-	expect(config.captive_portal_enabled).toBe(false);
-	failSave = true;
-	await expect(
-		call(
-			captivePortalProcedure,
-			{ action: "configure", enabled: true },
-			{ context: context() },
-		),
-	).rejects.toThrow("disk full");
-	expect(config.captive_portal_enabled).toBe(false);
-});
-
-test("cleanup and status remain available when settings cannot be read", async () => {
-	failRead = true;
-	expect(
-		(
-			await call(
-				captivePortalProcedure,
-				{ action: "finish" },
-				{ context: context() },
-			)
-		).phase,
-	).toBe("needs_sign_in");
-	expect(
-		(
-			await call(
-				captivePortalProcedure,
-				{ action: "status" },
-				{ context: context() },
-			)
-		).phase,
-	).toBe("idle");
-});
-
-test("changing the gate does not report an active window as idle", async () => {
-	ownerPhase = "signing_in";
-	expect(
-		(
-			await call(
-				captivePortalProcedure,
-				{ action: "configure", enabled: false },
-				{ context: context() },
-			)
-		).phase,
-	).toBe("signing_in");
-});
-
-test("authenticated relayed sessions can configure but cannot open a window", async () => {
-	const remote = context();
-	remote.setSenderId("remote-helper");
-	await call(
-		captivePortalProcedure,
-		{ action: "configure", enabled: false },
-		{ context: remote },
-	);
-	expect(config.captive_portal_enabled).toBe(false);
-	expect(start).not.toHaveBeenCalled();
-	await expect(
-		call(
-			captivePortalProcedure,
-			{ action: "start", radio: 2 },
-			{ context: remote },
-		),
-	).rejects.toThrow("Sign in from the box's Wi-Fi");
-});
-
 test.each(["finish", "status"] as const)(
 	"relayed %s cannot reach the owner",
 	async (action) => {

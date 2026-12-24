@@ -1,10 +1,4 @@
-# Bounded Wi-Fi sign-in (experimental)
-
-Off by default. In Settings › System, open **Wi-Fi sign-in (experimental)** and turn it on to show the
-card in Links. Absent or false `captive_portal_enabled` rejects new starts at
-the backend too. The setting is persisted and broadcast only after a successful
-save. Disabling prevents new windows; existing cleanup, expiry and startup
-recovery remain active. This is experimental and still needs real-network tests.
+# Bounded Wi-Fi sign-in
 
 The Links view offers a ten-minute IPv4 web and DNS window to an authenticated
 phone associated with the box's AP. Select the connected venue Wi-Fi, open the
@@ -117,11 +111,6 @@ kernel expiry and cleanup. It is not a real-radio qualification.
 
 ## Español (Latinoamérica)
 
-Desactivada de forma predeterminada. Activa **Inicio de sesión Wi-Fi (experimental)**
-en Ajustes para mostrar la tarjeta en Enlaces. Desactivarla impide nuevas ventanas;
-el cierre y la caducidad de las ventanas abiertas siguen activos. Aún requiere
-pruebas con redes reales.
-
 En Enlaces, elige el Wi-Fi del hotel y abre su página desde un teléfono conectado
 al Wi-Fi del equipo. El equipo necesita su propio inicio de sesión. Acepta las
 condiciones tú mismo en la página del hotel. La ventana dura como máximo diez
@@ -131,8 +120,7 @@ inicias sesión. Los enlaces que llevan la transmisión no cambian.
 Después de cerrar la ventana, el equipo comprueba el acceso web por ese Wi-Fi.
 Las comprobaciones normales deciden cuándo puede ayudar con la transmisión.
 Si la página no abre, desactiva temporalmente la VPN, Private Relay o DNS privado
-y vuelve a activarlos al terminar. Esta función experimental requiere pruebas
-en el dispositivo antes de publicarse para uso normal.
+y vuelve a activarlos al terminar.
 
 
 ## Recovery and messages
@@ -172,13 +160,6 @@ Detached ingress flags are recovery metadata, not additional rule selectors;
 foreign selectors still cause refusal. Closing clears active route configuration;
 only a one-use binding snapshot remains for the post-close web check.
 
-Authenticated relayed sessions may save the experimental setting; opening or controlling a sign-in window still requires the local phone connection. A failed setting save offers a retry of the same requested value.
-
-Las sesiones remotas autenticadas pueden guardar el ajuste experimental; abrir o controlar una ventana sigue requiriendo la conexión local del teléfono. Si falla el guardado, se puede reintentar el mismo valor.
-
-If the setting is disabled while the local card is open, an active window keeps its Check, Cancel or retry-close controls until closure. New starts remain hidden. Reloading with the setting already disabled hides the card; automatic expiry and cleanup still apply. The selector label is **Venue Wi-Fi**; its placeholder remains **Choose Wi-Fi**. Failed saves say “The setting could not be saved.” above **Try again**.
-
-Si se desactiva el ajuste con la tarjeta local abierta, la ventana activa conserva los controles para comprobar, cancelar o reintentar el cierre. No se pueden abrir ventanas nuevas. Al recargar con el ajuste desactivado, se oculta la tarjeta; la caducidad y la limpieza automáticas siguen activas. La etiqueta es **Wi-Fi del lugar**; el selector muestra **Elige un Wi-Fi**. Un guardado fallido indica “No se pudo guardar el ajuste.” sobre el botón para reintentar.
 ## Protocol fallback during the window
 
 Only the selected station's forwarded IPv6 TCP 53/80/443/853 and UDP 53/443/853
