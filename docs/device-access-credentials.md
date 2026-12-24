@@ -112,6 +112,9 @@ password" flow below uses. There is no separate first-boot-only code path;
 first boot is just the state where `setPassword` is allowed without being
 authenticated yet (see next section).
 
+Once the first password is saved, every other page that is not signed in is
+sent `set_password: false` and asks for that password instead.
+
 ### Hashing + storage
 
 `auth.setPassword` (`apps/backend/src/rpc/procedures/auth.procedure.ts`):
