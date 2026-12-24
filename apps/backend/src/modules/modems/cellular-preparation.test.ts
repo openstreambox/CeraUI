@@ -1,4 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
+import { tryAcquireModemMutation } from "../streaming/lifecycle-admission.ts";
 import {
 	automaticActivationReady,
 	type CellularPreparationDeps,
@@ -6,6 +7,7 @@ import {
 	type PreparationRecord,
 	preparationKey,
 	prepareCellularActivation,
+	runCellularPreparation,
 } from "./cellular-preparation.ts";
 import type { CellularControlTarget } from "./modems.ts";
 import * as modemReads from "./modems.ts";
@@ -156,6 +158,16 @@ function fixture(equipment = "000000000000001") {
 		target,
 		current: async () => live,
 		raw: () => raw,
+		/** What the host's interface has after the modem came back over USB. */
+		setRaw: (value: typeof raw) => {
+			raw = value;
+		},
+		setInitialEps: (value: typeof initial) => {
+			initial = value;
+		},
+		setAutoconnect: (value: string) => {
+			autoconnect = value;
+		},
 		failSetter: () => {
 			setterFails = true;
 		},
@@ -723,4 +735,241 @@ test("a profile born under preparation keeps its database APN", async () => {
 	).toBe("waiting-usb");
 	expect(f.calls).not.toContain("generic-lookup");
 	expect(apn()).toBe("web");
+});
+
+/** One modem as the status poll meets it, over the production entry point. */
+function onThePoll(
+	f: ReturnType<typeof fixture>,
+	model: "RM520N-GL" | "DW5821e" = "RM520N-GL",
+) {
+	const status = { connection: "registered" };
+	const target = () => ({
+		...f.target(),
+		sim: {
+			simInfo: { "sim.properties.operator-code": "310260" },
+			modemInfo: { "modem.3gpp.registration-state": "home" },
+		} as never,
+		...(model === "DW5821e"
+			? {
+					identity: {
+						model: "DW5821e Snapdragon X20 LTE",
+						firmware: "T77W968.F1.0.0.4.2.GC.010\n026",
+						mode: "mbim" as const,
+					},
+				}
+			: {}),
+	});
+	let reads = 0;
+	const replaced = [
+		"present",
+		"acquire",
+		"raw",
+		"writeRaw",
+		"setEps",
+		"reset",
+		"read",
+		"write",
+		"fields",
+		"setFields",
+		"intent",
+		"provenance",
+		"journal",
+		"autoConfigSupported",
+	] as const;
+	const stubs = [
+		spyOn(modemRoster, "getModemIds").mockReturnValue([1]),
+		spyOn(modemRoster, "getModem").mockReturnValue({
+			status,
+			config: { conn: UUID, autoconfig: true },
+		} as never),
+		spyOn(modemKeys, "modemStableKeyForId").mockReturnValue(target().key),
+		spyOn(modemReads, "readCellularControlTarget").mockImplementation(
+			async () => {
+				reads++;
+				return target();
+			},
+		),
+		spyOn(modemReads, "cellularTargetPresent").mockImplementation(
+			f.deps.present,
+		),
+		spyOn(modemReads, "readCellularRawIp").mockImplementation(async () =>
+			f.raw(),
+		),
+		...replaced.map((name) =>
+			spyOn(defaultCellularPreparationDeps, name).mockImplementation(
+				f.deps[name] as never,
+			),
+		),
+	];
+	return {
+		status,
+		key: target().key,
+		reads: () => reads,
+		/** Prepared with no stream running, as after the box's first start. */
+		prepare: async () => {
+			for (let i = 0; i < 8 && !(await automaticActivationReady(UUID)); i++)
+				await runCellularPreparation(() => false);
+			expect(await automaticActivationReady(UUID)).toBe(true);
+		},
+		/** The same module, SIM and port in a new USB generation. */
+		comeBack: () => {
+			f.move("returned-during-the-stream");
+			f.setRaw("N");
+			f.calls.length = 0;
+		},
+		restore: () => {
+			for (const stub of stubs) stub.mockRestore();
+		},
+	};
+}
+const forget = (
+	f: ReturnType<typeof fixture>,
+	kind: PreparationRecord["kind"],
+) => {
+	for (const [key, record] of f.records)
+		if (record.kind === kind) f.records.delete(key);
+};
+
+for (const model of ["RM520N-GL", "DW5821e"] as const) {
+	test(`a prepared ${model} that comes back while a stream runs may be dialled again`, async () => {
+		const f = fixture("000000000000031");
+		const poll = onThePoll(f, model);
+		try {
+			f.setQmap(0);
+			await poll.prepare();
+			poll.comeBack();
+			expect(await automaticActivationReady(UUID)).toBe(false);
+			await runCellularPreparation(() => true);
+			expect(await automaticActivationReady(UUID)).toBe(true);
+			// Nothing went to the module or its profile, and nothing was journaled:
+			// only the host's own interface was set again.
+			expect(f.calls.filter((call) => !call.startsWith("persist-raw"))).toEqual(
+				model === "RM520N-GL" ? ["raw"] : [],
+			);
+			// The end of the stream does not cut the link for another readback.
+			f.calls.length = 0;
+			await runCellularPreparation(() => false);
+			expect(f.calls).toEqual([]);
+			expect(await automaticActivationReady(UUID)).toBe(true);
+		} finally {
+			poll.restore();
+		}
+	});
+}
+
+for (const [what, change, afterwards] of [
+	[
+		"whose QMAP setting was never read back",
+		(f) => forget(f, "qmap"),
+		"prepared",
+	],
+	[
+		"whose QMAP change was not verified yet",
+		(f) => {
+			for (const [key, record] of f.records)
+				if (record.kind === "qmap")
+					f.records.set(key, { ...record, phase: "awaiting-usb" });
+		},
+		"prepared",
+	],
+	[
+		"whose initial EPS settings are another carrier's",
+		(f) => {
+			forget(f, "eps");
+			f.setInitialEps({ apn: "foreign.invalid", family: "ipv4" });
+		},
+		"prepared",
+	],
+	[
+		"whose profile NetworkManager still dials",
+		(f) => f.setAutoconnect("yes"),
+		"prepared",
+	],
+	[
+		"whose profile was never taken over",
+		(f) => forget(f, "profile"),
+		"left alone",
+	],
+] satisfies [
+	string,
+	(f: ReturnType<typeof fixture>) => void,
+	"prepared" | "left alone",
+][]) {
+	test(`a modem ${what} waits for the end of the stream`, async () => {
+		const f = fixture("000000000000032");
+		const poll = onThePoll(f);
+		try {
+			f.setQmap(0);
+			await poll.prepare();
+			poll.comeBack();
+			change(f);
+			await runCellularPreparation(() => true);
+			expect(f.calls).toEqual([]);
+			expect(await automaticActivationReady(UUID)).toBe(false);
+			for (let i = 0; i < 6; i++) await runCellularPreparation(() => false);
+			expect(await automaticActivationReady(UUID)).toBe(
+				afterwards === "prepared",
+			);
+		} finally {
+			poll.restore();
+		}
+	});
+}
+
+test("a modem released with the EPS settings it has is dialled with them during a stream too", async () => {
+	const f = fixture("000000000000033");
+	const poll = onThePoll(f);
+	try {
+		f.setQmap(0);
+		f.failSetter();
+		await poll.prepare();
+		poll.comeBack();
+		await runCellularPreparation(() => true);
+		expect(await automaticActivationReady(UUID)).toBe(true);
+		expect(f.calls).not.toContain("eps-set");
+		expect(f.calls).not.toContain("armed");
+	} finally {
+		poll.restore();
+	}
+});
+
+test("a connected modem is not even read while a stream runs", async () => {
+	const f = fixture("000000000000034");
+	const poll = onThePoll(f);
+	try {
+		f.setQmap(0);
+		await poll.prepare();
+		poll.comeBack();
+		poll.status.connection = "connected";
+		const before = poll.reads();
+		await runCellularPreparation(() => true);
+		expect(poll.reads()).toBe(before);
+		expect(f.calls).toEqual([]);
+	} finally {
+		poll.restore();
+	}
+});
+
+test("raw-IP is not set during a stream while another change holds the modem", async () => {
+	const f = fixture("000000000000035");
+	const poll = onThePoll(f);
+	try {
+		f.setQmap(0);
+		await poll.prepare();
+		poll.comeBack();
+		const save = tryAcquireModemMutation(poll.key);
+		if (!save.admitted) throw new Error("The fixture's lease was refused");
+		try {
+			await runCellularPreparation(() => true);
+			expect(f.raw()).toBe("N");
+			expect(await automaticActivationReady(UUID)).toBe(false);
+		} finally {
+			save.lease.release();
+		}
+		await runCellularPreparation(() => true);
+		expect(f.raw()).toBe("Y");
+		expect(await automaticActivationReady(UUID)).toBe(true);
+	} finally {
+		poll.restore();
+	}
 });

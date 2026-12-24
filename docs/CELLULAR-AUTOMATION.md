@@ -61,7 +61,12 @@ are rediscovered by USB interface. The inhibition session is revoked if the
 service owner changes or its bus connection is lost. Preparation can reset a
 module, so it waits through stream starts as well as running streams. A start
 before the reset rewinds the QMAP/EPS record to its baseline phase, leaving the EPS attempt
-available for the next idle poll. A rejected setter or failed reset still blocks
+available for the next idle poll. A modem without a connection is still dialled
+during a stream if this unit, SIM and profile completed preparation before, for
+example after a USB dropout or when the stream started before the modem was up.
+CeraUI sends the module nothing for this and sets only raw-IP again, on the box's
+own interface. A setting that still has to be read back or written waits for the
+end of the stream. A rejected setter or failed reset still blocks
 preparation and holds the modem for explicit recovery. Once the modem is released
 on the page, CeraUI dials it with the settings it has, and does not hold it again
 for the same failure. The failed command is not repeated; each time the modem comes
@@ -299,12 +304,17 @@ interfaz USB; perder el servicio o la conexión de control revoca la sesión. La
 preparación puede reiniciar un módulo, así que solo se ejecuta cuando no hay
 ninguna transmisión en curso ni iniciándose. Si una transmisión empieza antes
 del reinicio, el registro QMAP/EPS vuelve a su fase base y conserva el
-intento EPS para la próxima comprobación en reposo. Un cambio rechazado o un
-reinicio fallido sigue bloqueando la preparación y retiene el módem hasta la
-recuperación explícita. Cuando se libera el módem en la página, CeraUI lo conecta
-con la configuración que tiene y no vuelve a retenerlo por el mismo fallo. La orden
-fallida no se repite; cada vez que el módem vuelve por USB se lee de nuevo su
-configuración, que se da por verificada si coincide.
+intento EPS para la próxima comprobación en reposo. Durante una transmisión, un
+módem sin conexión se conecta igualmente si esa unidad, SIM y perfil ya
+completaron la preparación, por ejemplo tras una desconexión USB o cuando la
+transmisión empezó antes de que el módem estuviera listo. Para ello CeraUI no
+envía nada al módulo y solo vuelve a ajustar raw-IP en la interfaz del propio
+equipo. Un ajuste que falte leer o escribir espera al final de la transmisión.
+Un cambio rechazado o un reinicio fallido sigue bloqueando la preparación y
+retiene el módem hasta la recuperación explícita. Cuando se libera el módem en la
+página, CeraUI lo conecta con la configuración que tiene y no vuelve a retenerlo
+por el mismo fallo. La orden fallida no se repite; cada vez que el módem vuelve
+por USB se lee de nuevo su configuración, que se da por verificada si coincide.
 
 Un perfil que la preparación toma a su cargo se desarma primero en
 NetworkManager; CeraUI inicia la conexión cuando termina la preparación.
