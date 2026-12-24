@@ -236,8 +236,8 @@ export function esimView(esim: ModemEsim | undefined): EsimView | undefined {
  * Both counters are REQUIRED inside the optional `data_usage` object, so a
  * usage card either has both figures or does not exist — there is no
  * half-populated state to render. `cycle_day` and `threshold_bytes` are the
- * operator's configured meter bounds and are READ-ONLY on this wire; see the
- * card's own comment for why no control writes them.
+ * bounds these counters were read with and are READ-ONLY here; the card's two
+ * controls write the operator's policy, which is `data_usage_policy`.
  */
 export interface UsageView {
 	readonly sessionBytes: number;

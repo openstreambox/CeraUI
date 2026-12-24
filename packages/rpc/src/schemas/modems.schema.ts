@@ -678,10 +678,9 @@ export type ModemDataUsage = z.infer<typeof modemDataUsageSchema>;
 // The operator's data-usage POLICY — a SETTING, not a measurement, which is why
 // it is its own block rather than more fields on `data_usage`.
 //
-// The distinction is load-bearing on real hardware. `data_usage` is produced ONLY
-// by the D-Bus backend's observation fold, and no shipped device runs that backend
-// (`modem_backend` resolves to `mmcli` everywhere), so on every board in the field
-// `data_usage` is absent — and a policy folded into it would be unreportable and
+// The distinction is load-bearing on real hardware. Only the mock provider fills
+// `data_usage`; no backend reads counters from a modem yet, so on every board in the
+// field it is absent — and a policy folded into it would be unreportable and
 // therefore unsettable on exactly the devices this exists for. A policy is knowable
 // without a single counted byte, so it is published on its own.
 //
