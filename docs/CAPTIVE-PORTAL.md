@@ -125,6 +125,9 @@ this one sign-in:
   accepts only the caller's address, and wants a user name and a password that are
   made for this sign-in. Only the caller's own session is shown them, never a URL
   or a log. Twenty wrong passwords end the proxy.
+- Some browsers send that name and password on to the venue's page too, inside
+  the page's own encrypted connection, where the proxy cannot remove them. They
+  open nothing there: the proxy answers only the caller's device.
 - Every connection to the venue is bound to the selected radio and its address, so
   nothing falls through to another link. Names are asked at the venue's resolver.
 - `CONNECT` to any TCP port and plain `http://` requests pass. The box's own
