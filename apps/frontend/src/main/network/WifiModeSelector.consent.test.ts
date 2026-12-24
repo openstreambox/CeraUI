@@ -419,6 +419,9 @@ describe("saved choices on the next Station tap", () => {
 					success: true,
 				});
 				await fireEvent.click(screen.getByRole("button", { name: "Turn Off" }));
+				await fireEvent.click(
+					screen.getByRole("button", { name: "Stop Hotspot" }),
+				);
 				await dialog.rerender({
 					open: true,
 					deviceId: "0",
@@ -466,6 +469,9 @@ describe("saved choices on the next Station tap", () => {
 					success: true,
 				});
 				await fireEvent.click(screen.getByRole("button", { name: "Turn Off" }));
+				await fireEvent.click(
+					screen.getByRole("button", { name: "Stop Hotspot" }),
+				);
 				expect(rpc.wifi.hotspotStop).toHaveBeenCalledTimes(1);
 			}
 			wire.message("wifi", { hotspot: { stop: { device: 0, success: true } } });

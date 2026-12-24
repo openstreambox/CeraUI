@@ -1304,6 +1304,7 @@ describe("live editor binding and safe Stop", () => {
 		expect(screen.queryByTestId("hotspot-activation-confirm")).toBeNull();
 		expect(input("hotspot-name").readOnly).toBe(true);
 		await fireEvent.click(screen.getByRole("button", { name: "Turn Off" }));
+		await fireEvent.click(screen.getByRole("button", { name: "Stop Hotspot" }));
 		expect(rpc.wifi.hotspotStop).toHaveBeenCalledWith({ device: "0" });
 	});
 	it("keeps Stop available on an otherwise healthy tokenless live AP", async () => {
@@ -1313,6 +1314,7 @@ describe("live editor binding and safe Stop", () => {
 		expect(input("hotspot-name").value).toBe("radio-A-stored");
 		expect(input("hotspot-name").readOnly).toBe(true);
 		await fireEvent.click(screen.getByRole("button", { name: "Turn Off" }));
+		await fireEvent.click(screen.getByRole("button", { name: "Stop Hotspot" }));
 		expect(rpc.wifi.hotspotStop).toHaveBeenCalledWith({ device: "0" });
 	});
 	it("preserves edits on a same-token replacement object", async () => {
@@ -1429,6 +1431,9 @@ describe("live editor binding and safe Stop", () => {
 				screen.getByRole("button", { name: /^Save$/ }).hasAttribute("disabled"),
 			).toBe(true);
 			await fireEvent.click(screen.getByRole("button", { name: "Turn Off" }));
+			await fireEvent.click(
+				screen.getByRole("button", { name: "Stop Hotspot" }),
+			);
 			expect(rpc.wifi.hotspotStop).toHaveBeenCalledWith({
 				device: "0",
 				...(token ? { incarnation: token } : {}),

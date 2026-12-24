@@ -24,8 +24,9 @@ explicit new attempt can send another preparation request.
 
 Once a hotspot start has already been requested, dismissing a view does not
 stop it. Check the reported hotspot state. When it is active, the hotspot
-dialog's **Turn Off** action requests a separate stop; it is not a rollback
-of credential preparation.
+dialog's **Turn Off** action asks before it requests a separate stop, because
+every joined device loses its connection. It is not a rollback of credential
+preparation.
 
 These interface boundaries have component-test coverage. Browser outages,
 device state and restoration of a dropped Wi-Fi link need separate qualification.
