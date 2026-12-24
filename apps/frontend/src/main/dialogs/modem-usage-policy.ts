@@ -78,7 +78,7 @@ export function formatThresholdGb(bytes: number): string {
 export function isThresholdInvalid(thresholdGb: string): boolean {
 	const trimmed = thresholdGb.trim();
 	if (trimmed === "") return false;
-	const parsed = Number(trimmed);
+	const parsed = parseGb(trimmed);
 	return !Number.isFinite(parsed) || parsed < 0;
 }
 
@@ -148,6 +148,7 @@ export function rebaseUsagePolicySeed(
 	seed: UsagePolicyForm,
 	sent: UsagePolicyWireFields,
 	live: UsagePolicyForm,
+	form?: UsagePolicyForm,
 ): UsagePolicyForm {
 	const stored = readUsagePolicyForm({
 		...(typeof sent.data_usage_cycle_day === "number"
@@ -157,17 +158,25 @@ export function rebaseUsagePolicySeed(
 			? { threshold_bytes: sent.data_usage_threshold_bytes }
 			: {}),
 	});
+	const thresholdConfirmed =
+		sent.data_usage_threshold_bytes !== undefined &&
+		live.thresholdGb === stored.thresholdGb;
+	const formMatchesSentThreshold =
+		thresholdConfirmed &&
+		form !== undefined &&
+		!isThresholdInvalid(form.thresholdGb) &&
+		parseThresholdBytes(form.thresholdGb) === sent.data_usage_threshold_bytes;
 	return {
 		cycleDay:
 			sent.data_usage_cycle_day !== undefined &&
 			live.cycleDay === stored.cycleDay
 				? live.cycleDay
 				: seed.cycleDay,
-		thresholdGb:
-			sent.data_usage_threshold_bytes !== undefined &&
-			live.thresholdGb === stored.thresholdGb
-				? live.thresholdGb
-				: seed.thresholdGb,
+		thresholdGb: thresholdConfirmed
+			? formMatchesSentThreshold
+				? form.thresholdGb
+				: live.thresholdGb
+			: seed.thresholdGb,
 	};
 }
 
@@ -182,7 +191,15 @@ function parseCycleDay(raw: string): number | null | typeof INVALID {
 	return parsed;
 }
 
+/**
+ * A German phone offers the comma as its only decimal key. At most two digits
+ * may follow it, so "1,000" stays invalid instead of turning into 1 GB.
+ */
+function parseGb(raw: string): number {
+	return Number(raw.replace(/,(\d{1,2})$/, ".$1"));
+}
+
 function parseThresholdBytes(raw: string): number | null {
 	const threshold = raw.trim();
-	return threshold === "" ? null : Math.round(Number(threshold) * GB);
+	return threshold === "" ? null : Math.round(parseGb(threshold) * GB);
 }

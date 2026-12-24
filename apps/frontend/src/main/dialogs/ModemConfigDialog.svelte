@@ -803,11 +803,22 @@ function reconcileSave() {
 		formSeed = rebaseModemConfigSeed(formSeed, $state.snapshot(formData), expected);
 		if (modem.data_usage_policy !== undefined) {
 			const livePolicy = readUsagePolicyForm(modem.data_usage_policy);
+			const currentPolicy = usagePolicyOf($state.snapshot(formData));
 			formSeed = {
 				...formSeed,
-				...rebaseUsagePolicySeed(usagePolicyOf(formSeed), policySent, livePolicy),
+				...rebaseUsagePolicySeed(
+					usagePolicyOf(formSeed),
+					policySent,
+					livePolicy,
+					currentPolicy,
+				),
 			};
-			usagePolicySeed = rebaseUsagePolicySeed(usagePolicySeed, policySent, livePolicy);
+			usagePolicySeed = rebaseUsagePolicySeed(
+				usagePolicySeed,
+				policySent,
+				livePolicy,
+				currentPolicy,
+			);
 		}
 		saveUnconfirmed = false;
 		unconfirmedExpectation = undefined;

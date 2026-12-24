@@ -402,4 +402,92 @@ describe("a usage policy save whose answer was lost, then checked again", () => 
 			),
 		);
 	});
+
+	it("counts a confirmed comma limit as none after re-check and omits it on a later day-only save", async () => {
+		const GB = 1024 ** 3;
+		const thresholdInput = () =>
+			screen.getByTestId("modem-usage-threshold-input");
+		const withLimit = (
+			cycleDay: number,
+			thresholdBytes?: number,
+			config = CONFIG,
+		) =>
+			({
+				...modem(),
+				config: { ...config },
+				data_usage_policy: {
+					supported: true,
+					cycle_day: cycleDay,
+					...(thresholdBytes !== undefined
+						? { threshold_bytes: thresholdBytes }
+						: {}),
+				},
+			}) as Modem;
+
+		configure.mockRejectedValue(new Error("socket closed"));
+		const { rerender } = mount(withLimit(1));
+		await fireEvent.click(roamingSwitch());
+		await fireEvent.input(thresholdInput(), { target: { value: "7,5" } });
+		await fireEvent.click(saveButton());
+		await screen.findByTestId("modem-save-unconfirmed");
+		expect(configure).toHaveBeenLastCalledWith(
+			expect.objectContaining({ data_usage_threshold_bytes: 7.5 * GB }),
+		);
+
+		const echoed = withLimit(1, 7.5 * GB, { ...CONFIG, roaming: false });
+		publishModems({ "0": echoed });
+		await rerender({ modem: echoed });
+		await fireEvent.click(screen.getByTestId("modem-save-reconcile"));
+		await waitFor(() =>
+			expect(screen.queryByTestId("modem-save-unconfirmed")).toBeNull(),
+		);
+		expect(last()).toBe("none");
+
+		configure.mockResolvedValue({ success: true });
+		await fireEvent.change(cycleDaySelect(), { target: { value: "2" } });
+		await fireEvent.click(saveButton());
+		await waitFor(() =>
+			expect(configure).toHaveBeenLastCalledWith(
+				expect.objectContaining({ data_usage_cycle_day: 2 }),
+			),
+		);
+		expect(configure.mock.calls.at(-1)?.[0]).not.toHaveProperty(
+			"data_usage_threshold_bytes",
+		);
+	});
+
+	it("keeps a newer comma edit unsaved after re-check confirms the earlier limit", async () => {
+		const GB = 1024 ** 3;
+		const thresholdInput = () =>
+			screen.getByTestId("modem-usage-threshold-input");
+		const withLimit = (thresholdBytes?: number, config = CONFIG) =>
+			({
+				...modem(),
+				config: { ...config },
+				data_usage_policy: {
+					supported: true,
+					cycle_day: 1,
+					...(thresholdBytes !== undefined
+						? { threshold_bytes: thresholdBytes }
+						: {}),
+				},
+			}) as Modem;
+
+		configure.mockRejectedValue(new Error("socket closed"));
+		const { rerender } = mount(withLimit());
+		await fireEvent.click(roamingSwitch());
+		await fireEvent.input(thresholdInput(), { target: { value: "7,5" } });
+		await fireEvent.click(saveButton());
+		await screen.findByTestId("modem-save-unconfirmed");
+
+		await fireEvent.input(thresholdInput(), { target: { value: "8,5" } });
+		const echoed = withLimit(7.5 * GB, { ...CONFIG, roaming: false });
+		publishModems({ "0": echoed });
+		await rerender({ modem: echoed });
+		await fireEvent.click(screen.getByTestId("modem-save-reconcile"));
+		await waitFor(() =>
+			expect(screen.queryByTestId("modem-save-unconfirmed")).toBeNull(),
+		);
+		expect(last()).toBe("unsaved");
+	});
 });
