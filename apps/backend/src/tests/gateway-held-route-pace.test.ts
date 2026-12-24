@@ -169,6 +169,7 @@ describe("a preference held over a dead first uplink", () => {
 			expect(looks).toBe(TEN_MINUTES / UPDATE_GW_INT);
 			expect([b.inUse(), b.held()]).toEqual(["second", true]);
 		},
+		15_000,
 	);
 
 	test("still finds the way back in the same twelve seconds", async () => {

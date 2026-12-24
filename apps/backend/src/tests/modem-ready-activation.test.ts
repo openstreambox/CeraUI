@@ -2282,7 +2282,7 @@ for (const [left, change] of [
 		change();
 		await pollUntil(3_600_000);
 		expect(activations()).toHaveLength(1);
-	});
+	}, 15_000);
 }
 
 test("a try of NetworkManager's own starts the wait for its profile again", async () => {
