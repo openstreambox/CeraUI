@@ -304,18 +304,88 @@ describe("a list of links the box no longer sends", () => {
 	});
 });
 
-it("leaves it to the box to say that a modem does not answer", async () => {
+it("marks a non-responding modem stale in Network and the bar while another modem keeps reporting, and clears on recovery", async () => {
+	const modemB = {
+		ifname: "wwan1",
+		name: "Modem B",
+		network_type: { supported: ["4g"], active: "4g" },
+	};
+	const modemBStatus = { ...MODEM_STATUS, signal: 65 };
 	const { first } = await page(true);
 	first.push({
 		status: {
 			modems: {
-				"0": { ...MODEM, availability_reason: "modem_not_responding" },
+				"0": {
+					...MODEM,
+					status: MODEM_STATUS,
+					availability_reason: "modem_not_responding",
+				},
+				"1": { ...modemB, status: modemBStatus },
+			},
+		},
+	});
+	first.push({
+		netif: {
+			...netif(1),
+			wwan1: {
+				tp: 411,
+				enabled: true,
+				tx_bps: 657,
+				rx_bps: 657,
+				ip: "198.51.100.8",
 			},
 		},
 	});
 	await flushReplies();
-	expect(
-		document.querySelector<HTMLElement>('[data-testid="modem-row"]')?.dataset
-			.modemState,
-	).toBe("not-responding");
+
+	for (let second = 1; second <= 95; second += 1) {
+		await vi.advanceTimersByTimeAsync(1_000);
+		if (second % 5 === 0) {
+			first.push({
+				netif: {
+					...netif(second + 1),
+					wwan1: {
+						tp: 411,
+						enabled: true,
+						tx_bps: 657,
+						rx_bps: 657,
+						ip: "198.51.100.8",
+					},
+				},
+			});
+		}
+		if (second % 30 === 0) {
+			first.push({
+				status: {
+					modems: {
+						"0": {
+							status: MODEM_STATUS,
+							availability_reason: "modem_not_responding",
+						},
+						"1": { status: modemBStatus },
+					},
+				},
+			});
+		}
+		await flushReplies();
+	}
+
+	const rows = [
+		...document.querySelectorAll<HTMLElement>('[data-testid="modem-row"]'),
+	];
+	expect(rows.some((row) => row.dataset.modemState === "not-responding")).toBe(
+		true,
+	);
+	expect(oldLinks()).toEqual(["bar: Network L2: 72%, Stale", "wwan0"]);
+
+	first.push({
+		status: {
+			modems: {
+				"0": { status: MODEM_STATUS, availability_reason: "" },
+				"1": { status: modemBStatus },
+			},
+		},
+	});
+	await flushReplies();
+	expect(oldLinks()).toEqual([]);
 });

@@ -79,8 +79,9 @@ export function staleLinkInterfaces(
 	now: number,
 ): Set<string> {
 	const stale = new Set<string>();
-	if (isModemsStale(modemsAt, now)) {
-		for (const [key, modem] of Object.entries(modems ?? {})) {
+	const modemsStale = isModemsStale(modemsAt, now);
+	for (const [key, modem] of Object.entries(modems ?? {})) {
+		if (modemsStale || modem.availability_reason === "modem_not_responding") {
 			stale.add(modem.ifname || key);
 		}
 	}

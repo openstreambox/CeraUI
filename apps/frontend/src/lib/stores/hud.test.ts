@@ -1605,6 +1605,56 @@ describe("staleLinkInterfaces — marks only the feeds that stopped arriving", (
 		const stale = staleLinkInterfaces(modems, netif, T0, T0, true, T0, now);
 		expect(stale).toEqual(new Set(["eth0", "wlan0", "wwan0"]));
 	});
+
+	it("marks a non-responding modem stale even when other modems and sender traffic are fresh", () => {
+		const modems: ModemList = {
+			m0: makeModem({
+				ifname: "wwan0",
+				availability_reason: "modem_not_responding",
+			}),
+			m1: makeModem({ ifname: "wwan1", name: "CarrierB" }),
+		};
+		const netif: NetifMessage = {
+			wwan0: { tp: 10, enabled: true, ip: "10.0.0.5" },
+			wwan1: { tp: 10, enabled: true, ip: "10.0.0.6" },
+		};
+		const stale = staleLinkInterfaces(modems, netif, T0, T0, true, T0, T0);
+		expect(stale).toEqual(new Set(["wwan0"]));
+
+		const state = deriveHudState(
+			makeSources({
+				modems,
+				netif,
+				linkTelemetry: {
+					links: [
+						{
+							conn_id: "0",
+							iface: "wwan0",
+							rtt_ms: 100,
+							nak_count: 0,
+							weight_percent: 50,
+							bitrate_bps: 1_000_000,
+							stale: false,
+						},
+						{
+							conn_id: "1",
+							iface: "wwan1",
+							rtt_ms: 100,
+							nak_count: 0,
+							weight_percent: 50,
+							bitrate_bps: 1_000_000,
+							stale: false,
+						},
+					],
+				},
+			}),
+			makeTimestamps(T0),
+			T0,
+			stale,
+		);
+		expect(state.links.find((l) => l.id === "wwan0")?.isStale).toBe(true);
+		expect(state.links.find((l) => l.id === "wwan1")?.isStale).toBe(false);
+	});
 });
 
 describe("per-interface staleness threads onto one link, not its siblings", () => {
