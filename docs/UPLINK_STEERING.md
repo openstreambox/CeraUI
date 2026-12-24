@@ -363,6 +363,13 @@ in automatic mode. Kernel names beginning `wl` are Wi-Fi, `ww`/`ppp`/`usb` are
 cellular, and `eth`/`en` are wired, matching steering's existing supported
 interface classes. USB Ethernet named `en*` is wired.
 
+A modem whose mobile network answers three checks in a row with its own web page
+(a used-up or blocked SIM) takes no new client connections while another
+permitted link can take them, also one from a backup group. If there is no
+other, it stays in use: blocking it would also block the page where the SIM can
+be topped up. Open connections stay where they are. A Wi-Fi network behind a
+sign-in page keeps its reduced share.
+
 Under **Links clients may use**, turn a link's switch off to withdraw that
 uplink from client traffic without disconnecting it. Links are listed by the
 names used elsewhere in the UI, with the kernel interface name below. This is

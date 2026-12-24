@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import type { SharingPolicy } from "@ceraui/rpc/schemas";
 import { resolveModemPhysicalIdentity } from "../modules/modems/physical-identity-source.ts";
 import {
 	isBondCandidate,
@@ -17,6 +18,7 @@ import {
 	type UplinkHealthOutcome,
 	type UplinkHealthRecord,
 } from "../modules/network/uplink-health/model.ts";
+import { DEFAULT_SHARING_POLICY } from "../modules/network/uplink-steering/policy.ts";
 import {
 	planUplinkRoute,
 	type UplinkRouteCandidate,
@@ -632,5 +634,88 @@ describe("sharing selector on the live state builder", () => {
 		expect(down.clientZones).toEqual(initial.clientZones);
 		policy = { ...policy, administrativelyDown: [] };
 		expect(await readReadySteeringState(h)).toEqual(preferred);
+	});
+});
+
+describe("clients of links that are answered with a web page", () => {
+	const good = (iface: string) => health(iface, "up", 100);
+
+	/** A link after this many probe rounds in a row that got a page. */
+	function page(
+		iface: string,
+		rounds: number = UPLINK_HEALTH_CONFIG.failedRoundsDown,
+	): UplinkHealthRecord {
+		const engine = new UplinkHealthEngine();
+		const { kind } = good(iface);
+		for (let now = 1; now < rounds; now++)
+			engine.observe({ iface, kind, outcome: "captive_portal", now });
+		return engine.observe({
+			iface,
+			kind,
+			outcome: "captive_portal",
+			now: rounds,
+		});
+	}
+
+	/** What each link takes of the new client connections, 0 for none. */
+	async function shares(
+		links: readonly UplinkHealthRecord[],
+		policy: Partial<SharingPolicy> = {},
+	) {
+		const interfaces = harness().interfaces();
+		const names = links.map(({ iface }) => iface);
+		const state = await readReadySteeringState(
+			harness({
+				policy: () => ({ ...DEFAULT_SHARING_POLICY, ...policy }),
+				interfaces: () =>
+					Object.fromEntries(
+						["clap-wlan0", ...names].map((name) => [name, interfaces[name]]),
+					),
+				health: () => links,
+			}),
+		);
+		// Open connections keep their way out, whatever new ones do.
+		expect(state.routes.map(({ ifname }) => ifname)).toEqual(names);
+		return Object.fromEntries(
+			state.uplinks.map(({ ifname, selectable, weight }) => [
+				ifname,
+				selectable ? weight : 0,
+			]),
+		);
+	}
+
+	test("a modem that only gets its carrier's page takes no new clients while another link can", async () => {
+		expect(await shares([page("wwan0"), good("wwan1")])).toEqual({
+			wwan0: 0,
+			wwan1: 100,
+		});
+		// The other link may be in a backup group of the preferred order.
+		expect(
+			await shares([good("wlan0"), page("wwan0")], {
+				priorities: { wired: 0, cellular: 0, wifi: 10 },
+			}),
+		).toEqual({ wlan0: 100, wwan0: 0 });
+	});
+
+	test("such a modem stays in use where nothing else can take clients", async () => {
+		expect(await shares([page("wwan0")])).toEqual({ wwan0: 25 });
+		expect(await shares([page("wwan0"), page("wwan1")])).toEqual({
+			wwan0: 25,
+			wwan1: 25,
+		});
+		expect(
+			await shares([good("wlan0"), page("wwan0")], { mode: "cellular-only" }),
+		).toEqual({ wwan0: 25 });
+	});
+
+	test("a Wi-Fi sign-in page, or fewer pages on a modem, keep the usual reduced share", async () => {
+		expect(await shares([page("wlan0"), good("wwan0")])).toEqual({
+			wlan0: 25,
+			wwan0: 100,
+		});
+		expect(await shares([page("wwan0", 2), good("wwan1")])).toEqual({
+			wwan0: 25,
+			wwan1: 100,
+		});
 	});
 });
