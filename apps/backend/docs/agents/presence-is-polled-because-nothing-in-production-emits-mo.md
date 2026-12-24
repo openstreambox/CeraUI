@@ -44,7 +44,8 @@ Identity/lease refusals keep intent pending.
 A prepared profile whose link drops is redialled 30, 60, 120, 240 and then 300 s
 apart, also when every dial connects. Only five dials in a row that do not
 connect stretch that to 30 min; coverage that comes back, any dial that connects
-and another SIM in the port end that wait.
+(also after the 45 s nmcli waits for it) and another SIM in the port end that
+wait.
 This lease-only exception changes no profile settings or NM retry count.
 The lease is the background one the redial uses (`withBackgroundModemLease`). A
 first dial takes nothing down but can wait 45 s for NetworkManager, and one

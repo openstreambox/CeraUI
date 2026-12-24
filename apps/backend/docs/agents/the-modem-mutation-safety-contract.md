@@ -31,7 +31,11 @@ whether the mutation can cost connectivity:
 Only the retained status poll, after its reconciliation lock is released, may
 activate the resolved `config.conn` once per registration. It positively reads
 NM device state 30 (disconnected), MM `registered`, profile autoconnect `yes`,
-and absence of inhibit/scan, then repeats those reads under `withModemMutation`.
+and absence of inhibit/scan, then repeats those reads under the background
+lease (`withBackgroundModemLease`). That lease excludes other mutations of the
+modem but never refuses a Stream Start: the dial takes nothing down and can wait
+45 s for NM. It is refused while a stream is being launched, which is asked once
+more right before the dial; the intent then stays pending.
 The same registration, stable key and UUID must still hold and the physical key's
 cooldown must have elapsed: 300 s after the start of its last dial, or, when
 that dial connected, 30 s, then 60, 120, 240 and 300 s for each further

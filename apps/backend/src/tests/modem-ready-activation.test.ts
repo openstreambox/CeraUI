@@ -1886,6 +1886,31 @@ test("a first dial that connects ends the half hour after failed redials", async
 	expect((dialTimes[1] ?? 0) - (dialTimes[0] ?? 0)).toBe(300_000);
 }, 30_000);
 
+for (const [whose, up, gap] of [
+	["the profile", UUID, 300_000],
+	["another profile", OTHER_UUID, 1_800_000],
+] as const) {
+	test(`five dials given up after 45 s, ${whose} up a minute after the last: the next waits ${gap / 1000} s`, async () => {
+		await connectAutomaticProfile();
+		const dialTimes: number[] = [];
+		onConnect = async () => {
+			dialTimes.push(now);
+		};
+		nmState = "30 (disconnected)";
+		activationFails = true;
+		while (dialTimes.length < 5) await dialUntil(now + 15_000);
+		// nmcli has stopped waiting; NetworkManager goes on with the dial.
+		await dialUntil(now + 45_000);
+		nmState = "100 (connected)";
+		activeUuid = up;
+		await dialUntil(now + 75_000);
+		nmState = "30 (disconnected)";
+		activeUuid = "";
+		while (dialTimes.length < 6) await dialUntil(now + 15_000);
+		expect((dialTimes[5] ?? 0) - (dialTimes[4] ?? 0)).toBe(gap);
+	}, 30_000);
+}
+
 test("five connected minutes reset the redial spacing", async () => {
 	await connectAutomaticProfile();
 	nmState = "30 (disconnected)";
