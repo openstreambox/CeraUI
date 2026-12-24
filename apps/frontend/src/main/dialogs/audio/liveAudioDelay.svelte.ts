@@ -32,7 +32,7 @@ export interface LiveAudioDelayDialog {
 export interface LiveAudioDelay {
 	readonly streaming: boolean;
 	readonly enabled: boolean;
-	/** Save and the slider stay locked: a request is in flight, or this live viewing lost its owner. */
+	/** Save and the slider are locked: a request is in flight, or the stream cannot take a delay right now. */
 	readonly locked: boolean;
 	readonly pending: boolean;
 	/** The delay to show while streaming; `undefined` when the idle draft applies. */
@@ -53,7 +53,8 @@ export function createLiveAudioDelay(
 	dialog: LiveAudioDelayDialog,
 ): LiveAudioDelay {
 	let openedLive = $state(false);
-	let owner = $state<{ link: number; session: number }>();
+	// A reply belongs to the opening of the dialog that asked for it.
+	let opening = 0;
 	let draft = $state<number>();
 	let receipt = $state<number>();
 	let pending = $state(false);
@@ -66,8 +67,8 @@ export function createLiveAudioDelay(
 			streaming &&
 			!dialog.hosted &&
 			dialog.config !== undefined &&
-			owner?.link === getLinkEpoch() &&
-			owner?.session === getStreamSessionEpoch(),
+			// After a reconnect: only once the stream was reported again.
+			getStatus(true) !== undefined,
 	);
 	const audioOff = $derived(getStatus()?.audio_off_active);
 	const nextStartOnly = $derived(
@@ -109,9 +110,15 @@ export function createLiveAudioDelay(
 	async function save(): Promise<void> {
 		if (!enabled) return;
 		const notStopped = captureStreamingEdit();
-		const saveOwner = owner;
+		const askedIn = opening;
+		const link = getLinkEpoch();
+		const session = getStreamSessionEpoch();
+		const watched = () => dialog.open && opening === askedIn && notStopped();
 		const current = () =>
-			dialog.open && enabled && owner === saveOwner && notStopped();
+			watched() &&
+			enabled &&
+			link === getLinkEpoch() &&
+			session === getStreamSessionEpoch();
 		pending = true;
 		feedback = undefined;
 		try {
@@ -158,12 +165,12 @@ export function createLiveAudioDelay(
 				}
 			}
 		} catch {
-			if (!current()) return;
 			// The connection may have dropped after the device wrote the config.
+			if (!watched()) return;
 			receipt = undefined;
 			feedback = "unknown";
 		} finally {
-			if (owner === saveOwner) draft = undefined;
+			if (opening === askedIn) draft = undefined;
 			pending = false;
 		}
 	}
@@ -214,7 +221,7 @@ export function createLiveAudioDelay(
 		},
 		onOpen() {
 			openedLive = streaming && !dialog.hosted;
-			owner = { link: getLinkEpoch(), session: getStreamSessionEpoch() };
+			opening += 1;
 			draft = undefined;
 			receipt = undefined;
 			feedback = undefined;
