@@ -207,12 +207,21 @@ At continuously queued two-second sweeps, the conservative hourly ceiling is
 `1,800GN` generic curl attempts, held natural observation `3,600RK`, and
 `1,800G` existing unbound attempts. Long sweeps lower that rate; successful
 unowned maintenance disarms the queue, so this is not a permanent healthy timer.
+
+A held preference does keep the timer going, for hours when the first uplink
+stays connected without Internet. While the uplink in use answers the unbound
+attempt, the election then runs once a minute: at most `120R` repository attempts
+per hour on it instead of `3,600R`. The two-second sweeps between keep the unbound
+attempt, so a dead uplink in use is still left at once, and the natural
+observation, so failback stays as quick. A topology change, a failed sweep or an
+apt request runs the election at once.
+
 For five candidates, healthy-first removes the previous **8R extra attempts per
 sweep / 14,400R per hour**. Metered non-winners have **zero candidate probe
 traffic** on that fast path, proven with real nft counters on both modem shapes.
 
 Metered elected paths and metered natural winners still pay for their required
-observations. A single repeatedly observed modem spends at most `3,600R`
+observations. A single modem observed on every sweep spends at most `3,600R`
 repository attempts/hour (twice that if it participates independently in both
 passes), plus generic attempts only after candidate repository failure. The
 oracle's blackholed fixture measured four IPv4 packets / **240 bytes per modem
@@ -401,8 +410,9 @@ required. A failed/unknown result, changed owned/foreign inventory, missing cand
 backwards clock or observation gap exceeding **30 seconds** resets the streak.
 Use the monotonic completion clock; immediately before release re-read both
 families' inventories and evaluate the final clock again. The wrapper keeps
-maintenance queued while a preference remains, including while the natural path
-is still impaired, so recovery does not depend on another operator Check.
+sweeping while a preference remains, including while the natural path is still
+impaired, so recovery does not depend on another operator Check. Most of these
+sweeps end after the natural observation (see "Probe budget and cellular cost").
 
 **Conditional writer release (Q2).** Readiness carries the exact realm-free
 owned/foreign identity and final observation clock as a release condition through
@@ -471,7 +481,8 @@ owner-established clean baseline rather than treat startup as legacy cleanup.
 
 The updater returns false on failed application and re-arms maintenance. Concurrent
 callers join one in-flight promise, which releases on every outcome. Apt's explicit
-request bypasses the queued scheduler's rate/no-work shortcuts, not its serialization.
+request bypasses the queued scheduler's rate/no-work shortcuts, not its serialization;
+a sweep it joins runs through to the election.
 
 On an image without `transport-uidrange` (see "Who uses the pin" above),
 refresh, read-only discovery, and detached installation all await the same
@@ -492,7 +503,7 @@ Regression suites: `repository-uplink-election`, `gateway-repository-policy`,
 `gateway-route-repair`, `gateways-migration`, `default-route-ownership`,
 `default-route-lifecycle`, `default-route-edge`, `default-route-oracle`,
 `default-route-kernel`, `default-route-board`, `default-route-parser`, `gateway-route-lifecycle`,
-`apt-gateway-precondition`, and `repository-probe-socket`
+`gateway-held-route-pace`, `apt-gateway-precondition`, and `repository-probe-socket`
 under `apps/backend/src/tests/`. The socket test runs real curl against private,
 ephemeral loopback HTTP/TLS listeners with an ephemeral trusted certificate. The
 socket suite also reproduces a peer that accepts TCP and resets immediately after
