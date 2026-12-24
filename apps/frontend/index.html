@@ -212,13 +212,17 @@
       <div class="pwa-text">Loading CeraUI...</div>
     </div>
 
-    <!-- Immediate fallback for PWA offline launches -->
+    <!--
+      Shown to an installed page that stopped loading: a slow link, a phone on another
+      network, or a device that is off. The page needs the device, not the internet, so
+      this never says "offline". English only, like #js-failed below.
+    -->
     <div id="offline-fallback">
       <div class="offline-content">
         <picture><source srcset="/brand/ceralive-mark-small-dark.svg" media="(prefers-color-scheme: dark)" /><img class="brand-mark" src="/brand/ceralive-mark-small-light.svg" alt="" width="48" height="48" /></picture>
         <div class="offline-spinner"></div>
-        <h1 class="offline-title">You're Offline</h1>
-        <p class="offline-text" id="offline-description">CeraUI needs an internet connection to manage your CeraLive device.</p>
+        <h1 class="offline-title">Waiting for the device</h1>
+        <p class="offline-text">Check that this phone or computer is on the device's network or hotspot.</p>
         <button onclick="window.location.reload()" class="offline-button">Try Again</button>
       </div>
     </div>
@@ -398,8 +402,7 @@
         // Get brand configuration from Vite build-time variables
         const brandConfig = typeof __BRAND_CONFIG__ !== 'undefined' ? __BRAND_CONFIG__ : {
           siteName: "CeraUI for CeraLive",
-          description: "A modern UI for CeraLive streaming encoder management and configuration",
-          deviceName: "CeraLive"
+          description: "A modern UI for CeraLive streaming encoder management and configuration"
         };
 
         // Update page title
@@ -413,12 +416,6 @@
         // Update meta description
         const metaDescription = document.getElementById('meta-description');
         if (metaDescription) metaDescription.setAttribute('content', brandConfig.description);
-
-        // Update offline description
-        const offlineDescription = document.getElementById('offline-description');
-        if (offlineDescription) {
-          offlineDescription.textContent = `CeraUI needs an internet connection to manage your ${brandConfig.deviceName} device.`;
-        }
       })();
     </script>
 
