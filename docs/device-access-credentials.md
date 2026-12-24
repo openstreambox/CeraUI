@@ -360,8 +360,9 @@ login stays on; a key is an additional way in, not a replacement.
 
 Unlike the UI password (which is purely operator-driven — nothing mints it
 until someone submits the first-boot form), SSH gets an **unconditional
-boot-time provisioning step**, because SSH is enabled at the systemd level
-independently of whether CeraUI has ever generated a credential for it.
+boot-time provisioning step**. On a production image `ssh.service` is not
+enabled until the operator turns SSH on from the page; the password is still
+minted at backend start so it is ready when SSH is enabled.
 
 Boot wiring order in `apps/backend/src/main.ts` (both fail-soft — neither can
 brick boot):
@@ -494,22 +495,11 @@ there is nothing on the rootfs side for it to fall out of sync with.
   production model above.** `CERALIVE_DEBUG_IMAGE=1` builds keep SSH
   enabled-by-default with a build-supplied debug password hash, strictly for
   bench/lab use — never for a fleet artifact. That path, and its full detail,
-  is owned by `image-building-pipeline`'s `v2/docs/ssh-hardening.md`.
+  is owned by `image-building-pipeline`'s `docs/ssh-hardening.md`.
 
-**Known inconsistency in a sibling doc — intentionally NOT fixed here.**
-`image-building-pipeline/v2/docs/ssh-hardening.md` (around lines 108–118)
-currently states that turning on SSH from the UI "reveals its
-**boot-generated** password" — implying the password is minted at boot in a
-way tied to that specific boot/image build. Per the source above, that is not
-quite the mechanism: the password is either (a) the *already-persisted*
-`config.ssh_pass` from a previous boot (re-synced to the OS by
-`ensureSshPasswordSynced()`, not regenerated), or (b) freshly minted by
-`ensureSshPasswordProvisioned()` on the very first boot that has never had
-one, or (c) freshly minted by an explicit operator "Reset." None of these is
-"the" one boot-generated value implied by that phrasing. This inconsistency
-is a known, already-ledgered fix — it is owned by the pipeline repo's build
-documentation todo, not this doc, and this document does not touch
-`ssh-hardening.md`.
+`image-building-pipeline/docs/ssh-hardening.md` states the same three sources
+for the password the page shows: a persisted `ssh_pass`, a first-boot mint, or
+an explicit Reset. Turning SSH on reveals that current password.
 
 ## See also
 
@@ -533,6 +523,5 @@ documentation todo, not this doc, and this document does not touch
 - `image-building-pipeline/docs/partition-contract.md` §6 — the `/data`
   partition contract (`/data/ceralive/config.json` as the canonical persistent
   path).
-- `image-building-pipeline/v2/docs/ssh-hardening.md` — production/debug SSH
-  hardening model, default-credentials section (owns the fix for the
-  inconsistency noted in §5 above — not modified by this document).
+- `image-building-pipeline/docs/ssh-hardening.md` — production/debug SSH
+  hardening model and default-credentials section.

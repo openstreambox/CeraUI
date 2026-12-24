@@ -6,7 +6,7 @@ Two image-baked LAN ingest gateways (image-building-pipeline `feat/network-inges
 branch, Todos 14–15) let a phone or OBS on the same LAN publish directly into cerastream
 without going through the cloud relay. CeraUI is the runtime-verification + UI layer; the
 gateways themselves are baked into the device image. See image-building-pipeline
-`v2/docs/DEFERRED.md` item 7 for the LAN-scoped-in-v1 posture and the on-device QA checklist.
+`docs/DEFERRED.md` item 7 for the LAN-scoped-in-v1 posture and the on-device QA checklist.
 
 **Baked units (image-building-pipeline, NOT this repo):**
 - `ceralive-rtmp-gateway.service` — pinned MediaMTX (`moq: false`), config

@@ -79,15 +79,15 @@ verification build, not the CI-signed release artifact.
 
 CeraUI itself doesn't ship as a `.deb` for this runbook — push it live with
 the fast-reload loop (canonical reference:
-[`image-building-pipeline/v2/docs/fast-reload.md`](../../image-building-pipeline/v2/docs/fast-reload.md)
-and [`dev-loop.md`](../../image-building-pipeline/v2/docs/dev-loop.md)):
+[`image-building-pipeline/docs/fast-reload.md`](../../image-building-pipeline/docs/fast-reload.md)
+and [`dev-loop.md`](../../image-building-pipeline/docs/dev-loop.md)):
 
 ```bash
 # One-time per device:
-ssh root@<device-ip> bash < image-building-pipeline/v2/lib/dev-sync/setup.sh
+ssh root@<device-ip> bash < image-building-pipeline/lib/dev-sync/setup.sh
 
 # From the workspace root, watch and push both frontend + backend on save:
-image-building-pipeline/v2/dev-sync --frontend --backend
+image-building-pipeline/dev-sync --frontend --backend
 ```
 
 Confirm the backend picked up the release pin before starting the numbered

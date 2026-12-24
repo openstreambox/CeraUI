@@ -23,7 +23,7 @@ marker fails the build.
 This register **extends**, rather than duplicates, two existing systems:
 
 - It mirrors the deferred-work ledger pattern from
-  [`image-building-pipeline/v2/docs/DEFERRED.md`](../../image-building-pipeline/v2/docs/DEFERRED.md)
+  [`image-building-pipeline/docs/DEFERRED.md`](../../image-building-pipeline/docs/DEFERRED.md)
   (what / why / where / unblock).
 - It is **not** the status-label system. Pre-existing `[PARTIAL]` claims in prose
   docs stay governed by the root status-label convention; this register covers only
