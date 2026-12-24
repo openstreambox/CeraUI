@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { resolveInitialLocale } from "@ceraui/i18n";
 import { LOCALES } from "@ceraui/i18n/svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -9,14 +10,15 @@ import { chooseLanguage, loadBootLanguage } from "./app-language";
 /** Files per language: a promise the test settles, or one that is there at once. */
 const files = vi.hoisted(() => new Map<string, () => Promise<void>>());
 const active = vi.hoisted(() => ({ code: "en" }));
-const saved = vi.hoisted(() => ({ code: "en" }));
+/** What the operator chose earlier; no code: never chose. */
+const saved = vi.hoisted((): { code: string | undefined } => ({ code: "en" }));
 const toastError = vi.hoisted(() => vi.fn());
 const reloadOnce = vi.hoisted(() => vi.fn<(error: unknown) => boolean>());
 
 vi.mock("svelte-sonner", () => ({ toast: { error: toastError } }));
 vi.mock("./reload-once", () => ({ reloadOnceAfterFetchFailure: reloadOnce }));
 vi.mock("$lib/stores/locale.svelte", () => ({
-	getLocale: () => saved,
+	getLocale: () => (saved.code === undefined ? undefined : saved),
 	setLocale: ({ code }: { code: string }) => {
 		saved.code = code;
 	},
@@ -37,7 +39,9 @@ vi.mock(
 			...(await importOriginal()),
 			switchLocale,
 			initLocale: (options: { saved?: string }) =>
-				switchLocale(options.saved ?? "en"),
+				switchLocale(
+					resolveInitialLocale(options.saved, navigator.language).locale,
+				),
 		};
 	},
 );
@@ -97,6 +101,36 @@ describe("language at startup", () => {
 	it("leaves the page to the boot watchdog when English is missing as well", async () => {
 		saved.code = "de";
 		files.set("de", missing);
+		files.set("en", missing);
+		await expect(loadBootLanguage()).rejects.toBe(gone);
+	});
+});
+
+describe("language at startup when nobody chose one yet", () => {
+	const phone = (language: string) =>
+		vi.spyOn(navigator, "language", "get").mockReturnValue(language);
+
+	beforeEach(() => {
+		saved.code = undefined;
+	});
+
+	it("is the phone's own", async () => {
+		phone("de-DE");
+		await loadBootLanguage();
+		expect(active.code).toBe("de");
+		expect(saved.code).toBeUndefined();
+	});
+
+	it("is English for this visit when that file does not arrive", async () => {
+		phone("de-DE");
+		files.set("de", missing);
+		await loadBootLanguage();
+		expect(active.code).toBe("en");
+		expect(saved.code).toBeUndefined();
+	});
+
+	it("leaves a missing English file to the boot watchdog", async () => {
+		phone("en-US");
 		files.set("en", missing);
 		await expect(loadBootLanguage()).rejects.toBe(gone);
 	});

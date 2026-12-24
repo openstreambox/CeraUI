@@ -99,8 +99,10 @@ isLocaleLoading();                                   // reactive, while a file i
   The two agree for `ar` today, but our list also carries languages CeraUI has
   not shipped yet, and swapping the source silently is not a free change.
 - **Persistence lives in the app**, not here: `apps/frontend/src/lib/stores/locale.svelte.ts`
-  (`$persist`, key `"locale"`). A package under `packages/` may not reach into an
-  app, so `initLocale` takes the saved code as an argument.
+  (`$persist`, key `"locale"`). It holds nothing until somebody picks a language; a
+  default there would be saved at once and hide `navigator.language`. A package
+  under `packages/` may not reach into an app, so `initLocale` takes the saved code
+  as an argument.
 
 ---
 
