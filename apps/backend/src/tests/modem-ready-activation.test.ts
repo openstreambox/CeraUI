@@ -133,6 +133,8 @@ let profileFieldsFailure: "none" | "unreadable" | "incomplete";
 let commands: string[][];
 let unexpected: string[];
 let onStateRead: (() => Promise<void>) | undefined;
+/** The answer to a state read that was already on its way, given once. */
+let lateReading: string | undefined;
 let onConnect: (() => Promise<void>) | undefined;
 let onModemRead: (() => Promise<void>) | undefined;
 let onModify: (() => Promise<void>) | undefined;
@@ -201,6 +203,7 @@ beforeEach(async () => {
 	commands = [];
 	unexpected = [];
 	onStateRead = undefined;
+	lateReading = undefined;
 	onConnect = undefined;
 	onModemRead = undefined;
 	onModify = undefined;
@@ -308,7 +311,9 @@ modem.generic.ports.value[1] : wwan0 (net)`;
 					return nmState === "100 (connected)" ? "activated" : "";
 				}
 				await onStateRead?.();
-				return nmState;
+				const reading = lateReading ?? nmState;
+				lateReading = undefined;
+				return reading;
 			}
 			if (args.includes("connection.autoconnect")) return autoconnect;
 			if (args.includes("uuid,type,state")) {
@@ -1857,6 +1862,39 @@ for (const kept of ["yes", "no"]) {
 	});
 }
 
+for (const scan of ["still runs", "is over"] as const) {
+	test(`a state read from before a network scan does not settle its dial: the scan ${scan}`, async () => {
+		await runModemStatusPoll();
+		nmState = "100 (connected)";
+		await runModemStatusPoll();
+		autoconnect = "no";
+		now = 60_000;
+		const sweeping = Promise.withResolvers<void>();
+		const finish = Promise.withResolvers<void>();
+		onScan = async () => {
+			sweeping.resolve();
+			await finish.promise;
+		};
+		let scanned: ReturnType<typeof modemNetworkScan> | undefined;
+		onStateRead = async () => {
+			onStateRead = undefined;
+			scanned = modemNetworkScan(2);
+			await sweeping.promise;
+			if (scan === "is over") {
+				finish.resolve();
+				await scanned;
+			}
+			lateReading = "100 (connected)";
+		};
+		await runModemReadyActivations();
+		expect(nmState).toBe("30 (disconnected)");
+		finish.resolve();
+		expect(await scanned).toMatchObject({ ok: true });
+		await pollUntil(120_000);
+		expect(activations().length).toBeGreaterThan(1);
+	});
+}
+
 test("a network scan of a modem whose profile was down brings nothing up", async () => {
 	await runModemStatusPoll();
 	nmState = "100 (connected)";
@@ -2338,6 +2376,44 @@ for (const outcome of ["connects", "fails"] as const) {
 		expect(activations()).toHaveLength(1);
 	});
 }
+
+for (const outcome of ["connects", "fails"] as const) {
+	test(`a takeover that ${outcome} settles the dial owed to the modem's own profile`, async () => {
+		oweModemDial(KEY, UUID);
+		modemIccid = SIM_ID;
+		nmState = "100 (connected)";
+		mmState = "connected";
+		activeUuid = OTHER_UUID;
+		activeSimId = OTHER_SIM_ID;
+		activationFails = outcome === "fails";
+		onConnect = async () => {
+			nmState = "30 (disconnected)";
+			mmState = "registered";
+			activeUuid = "";
+		};
+		await runModemStatusPoll();
+		expect(activations()).toEqual([TAKEOVER_DIAL]);
+		// Disconnected by the operator, or never up: not CeraUI's to dial again.
+		await pollUntil(600_000);
+		expect(activations()).toHaveLength(1);
+	});
+}
+
+test("a profile that is already up when its modem registers settles the dial owed to it", async () => {
+	oweModemDial(KEY, UUID);
+	modemIccid = SIM_ID;
+	nmState = "100 (connected)";
+	mmState = "connected";
+	activeUuid = UUID;
+	await runModemStatusPoll();
+	expect(activations()).toEqual([]);
+	// The operator takes it down before the redial saw it up.
+	nmState = "30 (disconnected)";
+	mmState = "registered";
+	activeUuid = "";
+	await pollUntil(600_000);
+	expect(activations()).toEqual([]);
+});
 
 test("a profile that came up during the first activation's last reads is left alone", async () => {
 	let cameUp = false;

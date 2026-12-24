@@ -241,11 +241,12 @@ interface RedialState {
 	restingSince?: number;
 }
 const redials = new Map<string, RedialState>();
+interface OwedDial {
+	readonly uuid: string;
+	readonly wasUp: boolean;
+}
 /** Profiles CeraUI took down and has not brought back, by stable key. */
-const owedDials = new Map<
-	string,
-	{ readonly uuid: string; readonly wasUp: boolean }
->();
+const owedDials = new Map<string, OwedDial>();
 
 export function setModemReadyActivationDepsForTest(
 	overrides: Partial<ModemReadyActivationDeps> | null,
@@ -279,6 +280,17 @@ export function oweModemDial(key: string, uuid: string, wasUp = true): void {
 		uuid,
 		wasUp: wasUp || (owed?.uuid === uuid && owed.wasUp),
 	});
+}
+/**
+ * The dial `seen` stands for has been made, or the profile is up again. One
+ * that came to be owed after `seen` was looked up stays owed.
+ */
+function settleOwedDial(
+	key: string,
+	uuid: string,
+	seen: OwedDial | undefined,
+): void {
+	if (seen?.uuid === uuid && owedDials.get(key) === seen) owedDials.delete(key);
 }
 /**
  * The modem's own profile was already up when CeraUI took it down, so there is
@@ -403,6 +415,8 @@ async function readReadiness(
 		delete intent.stuck;
 		return undefined;
 	}
+	const key = deps.stableKey(id);
+	const owed = key === undefined ? undefined : owedDials.get(key);
 	const fields = await deps.readDevice(device, "GENERAL.STATE");
 	const raw = singleDeviceValue(fields);
 	const code = raw?.match(/^(\d+)(?: \([^()\r\n]+\))?$/)?.[1];
@@ -433,6 +447,8 @@ async function readReadiness(
 		}
 		if (!takeover) {
 			consumeActivation(id, intent);
+			// It is up. A disconnect from here on is somebody's wish.
+			if (key !== undefined) settleOwedDial(key, uuid, owed);
 			return "connected";
 		}
 	} else if (code !== "30") return undefined;
@@ -617,13 +633,16 @@ async function redialAutomaticProfile(
 		redialEligible(id, uuid, key);
 	const state: RedialState = redials.get(key) ?? { failures: 0 };
 	redials.set(key, state);
+	const owed = owedDials.get(key);
 	const code = await readDeviceState(uuid);
 	const now = deps.now();
 	if (code === "100") {
-		if (currentSample()) clearRecoveryLog("ready_redial", id);
+		// A scan may have taken the profile down since: this reading is old then.
+		if (!currentSample() || owedDials.get(key) !== owed) return;
+		clearRecoveryLog("ready_redial", id);
 		delete state.disconnectedSince;
 		delete state.restingSince;
-		owedDials.delete(key);
+		settleOwedDial(key, uuid, owed);
 		state.connectedSince ??= now;
 		if (now - state.connectedSince >= REDIAL_STABLE_MS) state.failures = 0;
 		return;
@@ -825,6 +844,7 @@ async function takeOver(
 		if (!current()) return { confirmed: true, value: undefined };
 		// No await between consumption and dispatch; failure never rearms it.
 		consumeActivation(id, intent);
+		settleOwedDial(key, uuid, owedDials.get(key));
 		const stamp = stampDial(key, intent.armedAt);
 		const result = await deps
 			.connect(uuid, 45, undefined, undefined, device)
@@ -991,7 +1011,7 @@ export async function runModemReadyActivations(
 				// No await between consumption and dispatch; failure never rearms it.
 				consumeActivation(id, intent);
 				// This is the dial CeraUI owed the profile, if it took it down.
-				if (owedDials.get(key)?.uuid === uuid) owedDials.delete(key);
+				settleOwedDial(key, uuid, owedDials.get(key));
 				const stamp = stampDial(key, intent.armedAt);
 				const result = await deps.connect(uuid, 45);
 				if (result === true) stamp.connected = true;
