@@ -279,6 +279,42 @@ describe("while a stream runs, the dead-bearer veto follows the link's own traff
 		expect(at).toEqual([75_000 + DEAD_BEARER_HOLD_MS]);
 	});
 
+	test("a modem the sender holds no link for is reconnected after the hold", async () => {
+		startStream([MODEM, ETH]);
+		const at = await streamUntil(120_000, (t) => [
+			{ link_id: ETH.linkId, iface: "eth0", bytes_sent_total: t * 500 },
+		]);
+		expect(at).toEqual([POLL_MS + DEAD_BEARER_HOLD_MS]);
+		expect(calls).toEqual([`down ${UUID}`, `up ${UUID}`]);
+	});
+
+	test("a modem that loses its link in the stream is reconnected after the hold from then", async () => {
+		startStream([MODEM, ETH]);
+		const goneAt = 60_000;
+		const at = await streamUntil(200_000, (t) => [
+			...(t <= goneAt
+				? [
+						{
+							link_id: MODEM.linkId,
+							iface: "wwan0",
+							bytes_sent_total: t * 300,
+						},
+					]
+				: []),
+			{ link_id: ETH.linkId, iface: "eth0", bytes_sent_total: t * 500 },
+		]);
+		// No row from 61 s, so nothing carried from 65 s; the 75 s poll sees it.
+		expect(at).toEqual([75_000 + DEAD_BEARER_HOLD_MS]);
+	});
+
+	test("a missing link is unknown while the sender names no devices, and unknown never reconnects", async () => {
+		startStream([MODEM, ETH]);
+		const at = await streamUntil(20 * 60_000, (t) => [
+			{ link_id: ETH.linkId, bytes_sent_total: t * 500 },
+		]);
+		expect(at).toEqual([]);
+	});
+
 	test("a link whose data moves again in the snapshot before the reconnect is left up", async () => {
 		startStream([MODEM, ETH]);
 		const due = POLL_MS + DEAD_BEARER_HOLD_MS;
@@ -338,6 +374,15 @@ describe("an IPv6-only modem's CLAT translator counts for the modem", () => {
 
 	test("translator traffic protects the parent modem", async () => {
 		translate();
+		startStream([]);
+		const at = await streamUntil(20 * 60_000, (t) => [
+			{ iface: "clat0", bytes_sent_total: t * 300 },
+			{ iface: "eth0", bytes_sent_total: t * 500 },
+		]);
+		expect(at).toEqual([]);
+	});
+
+	test("translator traffic also protects while nobody knows whose translator it is", async () => {
 		startStream([]);
 		const at = await streamUntil(20 * 60_000, (t) => [
 			{ iface: "clat0", bytes_sent_total: t * 300 },

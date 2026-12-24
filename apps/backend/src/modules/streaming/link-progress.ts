@@ -43,10 +43,19 @@
   every link over, so a sender that went silent never leaves a stale answer
   behind or lends it to the next report.
 
+  No row at all is negative evidence too. The sender reports every link it
+  holds, so an interface without a row has no link there: the sender could not
+  open one (an address family the receiver lacks), or it keeps its earlier
+  links because it refused a change of its list. It counts after
+  LINK_CARRYING_SHOW_MS of consecutive snapshots that leave the interface out
+  and are `complete`: every link in them has a known device. A link nobody can
+  place could be the missing one.
+
   Three answers, and only one of them is a claim:
     - `carrying`: progress within the last LINK_CARRYING_SHOW_MS;
-    - `not_carrying`: the comparable negative evidence above; it clears only
-      after LINK_CARRYING_CLEAR_MS of progress over distinct snapshots;
+    - `not_carrying`: the comparable negative evidence above, which clears only
+      after LINK_CARRYING_CLEAR_MS of progress over distinct snapshots; or no
+      link at all, which ends with the interface's next row;
     - `unknown`: everything else. Nothing should be concluded from it.
 
   What it cannot tell: whether the receiver hears the link, or whether a link
@@ -61,7 +70,8 @@
   for a CLAT translator's row; a row the ladder could not resolve and whose
   interface is a translator TUN is mapped to its parent here. Queries by
   interface combine every row of that interface: one carrying row means
-  carrying, `not_carrying` needs all of them.
+  carrying, `not_carrying` needs all of them. A translator TUN asked by its own
+  name reads unknown, its modem has the answer.
 */
 
 export const LINK_CARRYING_SHOW_MS = 5_000;
@@ -189,6 +199,10 @@ function observeRow(
 export class LinkProgressTracker {
 	private tracks = new Map<string, LinkTrack>();
 	private lastSnapshotMs: number | undefined;
+	/** Since when every snapshot of the chain has been complete. */
+	private completeSinceMs: number | undefined;
+	/** When each interface last had a row in the chain. */
+	private readonly lastRowMs = new Map<string, number>();
 
 	constructor(private readonly parentOf: ParentResolver = () => undefined) {}
 
@@ -200,11 +214,17 @@ export class LinkProgressTracker {
 	/**
 	 * Feed one NEW sender snapshot's rows. The caller drops repeated reads of a
 	 * snapshot it already fed; feeding one twice would count as a second sample.
+	 * `complete`: the rows are all the links the sender holds, each with a known
+	 * device, so an interface without a row has no link.
 	 */
-	observe(rows: readonly LinkProgressRow[], nowMs: number): void {
+	observe(
+		rows: readonly LinkProgressRow[],
+		nowMs: number,
+		complete = false,
+	): void {
 		// A snapshot after the evidence window is not part of the old chain:
 		// every link starts over, as after a reported gap.
-		if (!this.current(nowMs)) this.tracks.clear();
+		if (!this.current(nowMs)) this.startOver();
 		const next = new Map<string, LinkTrack>();
 		for (const row of rows) {
 			const key = linkCarryingKey(row);
@@ -214,9 +234,13 @@ export class LinkProgressTracker {
 			track.iface = iface;
 			observeRow(track, row, nowMs);
 			next.set(key, track);
+			this.lastRowMs.set(iface, nowMs);
 		}
 		// A link that left the bond stops resolving.
 		this.tracks = next;
+		this.completeSinceMs = complete
+			? (this.completeSinceMs ?? nowMs)
+			: undefined;
 		this.lastSnapshotMs = nowMs;
 	}
 
@@ -226,8 +250,14 @@ export class LinkProgressTracker {
 	 * stopped carrying.
 	 */
 	markGap(): void {
-		this.tracks.clear();
+		this.startOver();
 		this.lastSnapshotMs = undefined;
+	}
+
+	private startOver(): void {
+		this.tracks.clear();
+		this.lastRowMs.clear();
+		this.completeSinceMs = undefined;
 	}
 
 	reset(): void {
@@ -246,6 +276,20 @@ export class LinkProgressTracker {
 		return track && this.current(nowMs) ? trackState(track, nowMs) : "unknown";
 	}
 
+	/** The snapshots of the last LINK_CARRYING_SHOW_MS show no link on `iface`. */
+	private hasNoLink(iface: string, nowMs: number): boolean {
+		if (
+			this.completeSinceMs === undefined ||
+			this.parentOf(iface) !== undefined
+		)
+			return false;
+		const since = Math.max(
+			this.completeSinceMs,
+			this.lastRowMs.get(iface) ?? this.completeSinceMs,
+		);
+		return nowMs - since >= LINK_CARRYING_SHOW_MS;
+	}
+
 	/** Combined state of every row whose traffic belongs to `iface`. */
 	stateForIface(iface: string, nowMs: number): LinkCarryingState {
 		if (!this.current(nowMs)) return "unknown";
@@ -258,7 +302,10 @@ export class LinkProgressTracker {
 			if (state === "not_carrying") sawNotCarrying = true;
 			else sawUnknown = true;
 		}
-		return sawNotCarrying && !sawUnknown ? "not_carrying" : "unknown";
+		if (sawUnknown) return "unknown";
+		return sawNotCarrying || this.hasNoLink(iface, nowMs)
+			? "not_carrying"
+			: "unknown";
 	}
 
 	/**

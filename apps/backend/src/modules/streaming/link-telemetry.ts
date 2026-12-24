@@ -212,10 +212,19 @@ function feedCarrying(telemetry: Telemetry): void {
 	lastFedSnapshotMs = stamp;
 	// The tracker reads traffic only: no presentation, which would record a
 	// shown class for the wire rows.
-	carrying.observe(
-		buildLinkRows(telemetry, false, isBondMappingActive(), () => ({})),
-		carryingNowFn(),
+	const rows = buildLinkRows(
+		telemetry,
+		false,
+		isBondMappingActive(),
+		() => ({}),
 	);
+	// The sender's own word for each link's device, which holds without an
+	// active mapping too: a refused change is just when a modem has no link. A
+	// translator whose modem is not known could be the missing modem's.
+	const complete =
+		telemetry.connections.every((conn) => conn.iface !== undefined) &&
+		rows.every((row) => !isClatTunName(carrying.ifaceOf(row)));
+	carrying.observe(rows, carryingNowFn(), complete);
 }
 
 function resetCarrying(): void {
@@ -700,8 +709,9 @@ export function buildLinkTelemetry(): LinkTelemetryMessage | null {
 /**
  * Is stream data going out on `iface` right now? The one shared answer for
  * every consumer that must not treat a listed link as a working one (a modem
- * recovery veto, a UI line). `unknown` whenever there is no live, fresh
- * telemetry: callers that act on a dead link must treat it as "do not act".
+ * recovery veto, a UI line). `not_carrying` also for a device the sender holds
+ * no link for. `unknown` whenever there is no live, fresh telemetry: callers
+ * that act on a dead link must treat it as "do not act".
  * Also from the first snapshot on in which a link that carried nothing moves
  * data again: a view waits for that to last, a teardown must not.
  * `iface` is the kernel interface of the device; a CLAT translator's traffic

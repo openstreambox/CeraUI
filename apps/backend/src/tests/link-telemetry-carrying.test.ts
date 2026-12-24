@@ -200,6 +200,67 @@ describe("a link that is in the bond but carries nothing", () => {
 	});
 });
 
+/*
+  The sender leaves a link out when it cannot open one: a source whose address
+  family the receiver lacks, a socket that fails. While such a row stands in its
+  list it can also refuse the whole change, and then a modem that came back
+  during the stream has no link either. The modem is up and in the list, and
+  nothing goes out on it.
+*/
+describe("a modem the sender holds no link for", () => {
+	const wifiOnly = (t: number): Conn[] => [
+		{ link_id: WIFI.linkId, iface: "wlan0", bytes_sent_total: t * 500 },
+	];
+
+	/** As `feed`, from a sender that refused its last list and kept its links. */
+	function feedRefused(to: number, at: (t: number) => Conn[]): void {
+		for (let t = 0; t <= to; t += 1_000) {
+			clock = t;
+			ingestTelemetryForTest({
+				...snapshot(at(t), t),
+				bind_map_status: { state: "degraded" },
+				disposition: { state: "retained_last_valid" },
+			});
+		}
+	}
+
+	test("it carries nothing once the reports have left it out for the dwell", () => {
+		start([MODEM, WIFI]);
+		feed(0, LINK_CARRYING_SHOW_MS - 1_000, wifiOnly);
+		expect(linkCarryingState("wwan0")).toBe("unknown");
+		feed(LINK_CARRYING_SHOW_MS, LINK_CARRYING_SHOW_MS, wifiOnly);
+		expect(linkCarryingState("wwan0")).toBe("not_carrying");
+		expect(linkCarryingState("wlan0")).toBe("carrying");
+		// The page's list is about rows, and there is none.
+		expect(buildLinkTelemetry()?.not_carrying_ifaces).toEqual([]);
+	});
+
+	test("also while the sender keeps its links after a change it refused", () => {
+		start([MODEM, WIFI]);
+		feedRefused(LINK_CARRYING_SHOW_MS, wifiOnly);
+		expect(linkCarryingState("wwan0")).toBe("not_carrying");
+	});
+
+	test("a report that does not name every device leaves it open", () => {
+		start([MODEM, WIFI]);
+		feed(0, 3 * LINK_CARRYING_SHOW_MS, (t) => [
+			{ link_id: WIFI.linkId, iface: "wlan0", bytes_sent_total: t * 500 },
+			{ bytes_sent_total: t * 300 },
+		]);
+		expect(linkCarryingState("wwan0")).toBe("unknown");
+	});
+
+	test("a translator's row whose modem is not known leaves it open", () => {
+		// The translation has left the list, and the sender still sends on it.
+		start([WIFI]);
+		feedRefused(3 * LINK_CARRYING_SHOW_MS, (t) => [
+			...wifiOnly(t),
+			{ link_id: CLAT.linkId, iface: "clat0", bytes_sent_total: t * 300 },
+		]);
+		expect(linkCarryingState("wwan1")).toBe("unknown");
+	});
+});
+
 describe("broadcasts do not count as reports", () => {
 	test("building the payload many times between two snapshots changes nothing", () => {
 		start([WIFI]);
