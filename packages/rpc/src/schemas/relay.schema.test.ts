@@ -98,6 +98,15 @@ describe('relay.schema — new fields validate', () => {
 		expect(parsedAccount.provider?.kind).toBe('ceralive');
 	});
 
+	test('(b) the mark of a switched off account reaches the page', () => {
+		const parsed = relayMessageSchema.parse({
+			servers: {},
+			accounts: { a: { name: 'Primary [disabled]', disabled: true }, b: { name: 'Second' } },
+		});
+		expect(parsed.accounts['a']?.disabled).toBe(true);
+		expect(parsed.accounts['b']?.disabled).toBeUndefined();
+	});
+
 	test('(b) provider kind enum accepts ceralive/belabox/custom', () => {
 		for (const kind of ['ceralive', 'belabox', 'custom'] as const) {
 			expect(() => relayProviderKindSchema.parse(kind)).not.toThrow();
