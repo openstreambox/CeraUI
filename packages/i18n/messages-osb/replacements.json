@@ -297,6 +297,48 @@
 			"text": "某个调制解调器正在切换 USB 模式或重新连接，其链路即将变化。请等完成后再重新开始。"
 		}
 	},
+	"network.modem.advanced.description": {
+		"en": {
+			"upstream": "Network type, data usage, cell detail, messages and USB mode.",
+			"text": "Network type, cell detail, messages and USB mode."
+		},
+		"ar": {
+			"upstream": "نوع الشبكة واستهلاك البيانات وتفاصيل الخلية والرسائل ووضع USB.",
+			"text": "نوع الشبكة وتفاصيل الخلية والرسائل ووضع USB."
+		},
+		"de": {
+			"upstream": "Netztyp, Datenverbrauch, Zelldetails, Nachrichten und USB-Modus.",
+			"text": "Netztyp, Zelldetails, Nachrichten und USB-Modus."
+		},
+		"es": {
+			"upstream": "Tipo de red, uso de datos, detalle de celda, mensajes y modo USB.",
+			"text": "Tipo de red, detalle de celda, mensajes y modo USB."
+		},
+		"fr": {
+			"upstream": "Type de réseau, consommation de données, détail cellule, messages et mode USB.",
+			"text": "Type de réseau, détail cellule, messages et mode USB."
+		},
+		"hi": {
+			"upstream": "नेटवर्क प्रकार, डेटा उपयोग, सेल विवरण, संदेश और USB मोड।",
+			"text": "नेटवर्क प्रकार, सेल विवरण, संदेश और USB मोड।"
+		},
+		"ja": {
+			"upstream": "ネットワーク種別、データ使用量、セル情報、メッセージ、USB モード。",
+			"text": "ネットワーク種別、セル情報、メッセージ、USB モード。"
+		},
+		"ko": {
+			"upstream": "네트워크 유형, 데이터 사용량, 셀 정보, 메시지, USB 모드.",
+			"text": "네트워크 유형, 셀 정보, 메시지, USB 모드."
+		},
+		"pt-BR": {
+			"upstream": "Tipo de rede, uso de dados, detalhes da célula, mensagens e modo USB.",
+			"text": "Tipo de rede, detalhes da célula, mensagens e modo USB."
+		},
+		"zh": {
+			"upstream": "网络类型、数据用量、小区详情、短信与 USB 模式。",
+			"text": "网络类型、小区详情、短信与 USB 模式。"
+		}
+	},
 	"network.modem.fiveG.intro": {
 		"en": {
 			"upstream": "Rank 5G against LTE on this modem. Changing it re-registers the radio, so the connection drops briefly.",

@@ -29,11 +29,11 @@ mutation-freedom contract; nothing here goes near it.
   been attempted. `isUsagePolicySupported()` is therefore constant, and it stays a
   named function only because `supported` is an EXPLICIT wire field.
 - **`modem.data_usage_policy` is its OWN wire block, not more fields on
-  `data_usage`.** `data_usage` is produced only by the D-Bus backend's observation
-  fold, and no shipped device runs that backend, so on every board in the field it
-  is ABSENT — a policy folded into it would be unreportable, and therefore
-  unsettable, on exactly the devices this exists for. A policy is knowable before a
-  byte is counted.
+  `data_usage`.** Only the mock sets `data_usage`: the D-Bus observation fold does
+  not fill it, so on every board in the field it is ABSENT and a policy folded into
+  it could not be reported. A policy is knowable before a byte is counted. The modem
+  dialog offers the two settings only next to counters, because nothing else uses
+  them.
 - **`supported` is published EXPLICITLY on every row**, never
   present-only-when-true: the frontend merge preserves an omitted optional field,
   so a true-only flag could be raised and never lowered — the

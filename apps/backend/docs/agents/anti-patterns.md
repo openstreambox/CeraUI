@@ -59,7 +59,7 @@
   hardware that is fine. Don't make `data_usage_policy.supported`
   present-only-when-true (the `policy_route_missing` latch), and don't fold the
   policy into `data_usage` — no shipped device produces
-  that block, so the controls would be unreachable on every board in the field.
+  that block, so a stored setting could not be reported on any board in the field.
   Don't collapse the tri-state input into two states either: `undefined` must leave
   a persisted bound alone, or an APN-only save silently clears the operator's meter.
 - Don't add a persistent notification without a retraction path — `duration` does
