@@ -466,21 +466,26 @@ async function* prepareEps(
 		await deps.write({ ...record, phase: "baseline", attempted: false });
 		return "pending";
 	}
-	if (!(await deps.setEps(target, desired))) {
+	const set = await deps.setEps(target, desired);
+	if (set === false) {
 		await deps.write({ ...attempt, phase: "blocked" });
 		return "blocked";
 	}
-	if (deps.busy?.()) {
-		// A stream interrupted preparation, not a failed firmware attempt.
+	if (!set || deps.busy?.()) {
+		// Not sent, or a stream interrupted preparation: no failed firmware attempt.
 		await deps.write({ ...record, phase: "baseline", attempted: false });
 		return "pending";
 	}
-	// A modem that left without answering did reset; its return is read back.
-	if (!(await deps.reset(target)) && (await deps.present(target))) {
-		await deps.write({ ...attempt, phase: "blocked" });
-		return "blocked";
+	const reset = await deps.reset(target);
+	// A modem that left is restarting, answered or not: its return is read back.
+	if (reset || !(await deps.present(target))) return "waiting-usb";
+	if (reset === undefined) {
+		// Not sent: the next poll reads whether the setting held without it.
+		await deps.write({ ...record, phase: "baseline", attempted: false });
+		return "pending";
 	}
-	return "waiting-usb";
+	await deps.write({ ...attempt, phase: "blocked" });
+	return "blocked";
 }
 /** Raw-IP is set on the host's own interface; its baseline is durable first. */
 async function prepareRawIp(

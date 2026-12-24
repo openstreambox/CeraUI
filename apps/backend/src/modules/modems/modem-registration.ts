@@ -1673,8 +1673,8 @@ export interface ModemPairReadDeps {
 	readonly readSim: typeof readReadyModemSim;
 }
 
-/** Fresh transport projection for recovery before roster hydration. */
-export async function isModemPairAtStableKey(
+/** ModemManager's present number for the one modem with this pair, at the key. */
+export async function modemIdOfPairAtStableKey(
 	key: string,
 	pair: { readonly deviceId: string; readonly simId: string },
 	deps: ModemPairReadDeps = {
@@ -1682,10 +1682,10 @@ export async function isModemPairAtStableKey(
 		list: mmList,
 		readSim: readReadyModemSim,
 	},
-): Promise<boolean> {
+): Promise<ModemId | undefined> {
 	const paths = await deps.paths();
 	let pairMatches = 0;
-	let keyMatches = false;
+	let idAtKey: ModemId | undefined;
 	for (const id of (await deps.list()) ?? []) {
 		const sim = await deps.readSim(id);
 		if (!sim || sim === "unreadable") continue;
@@ -1704,7 +1704,16 @@ export async function isModemPairAtStableKey(
 				return path !== undefined && deriveModemStableKey(path) === key;
 			})
 		)
-			keyMatches = true;
+			idAtKey = id;
 	}
-	return pairMatches === 1 && keyMatches;
+	return pairMatches === 1 ? idAtKey : undefined;
+}
+
+/** Fresh transport projection for recovery before roster hydration. */
+export async function isModemPairAtStableKey(
+	key: string,
+	pair: { readonly deviceId: string; readonly simId: string },
+	deps?: ModemPairReadDeps,
+): Promise<boolean> {
+	return (await modemIdOfPairAtStableKey(key, pair, deps)) !== undefined;
 }

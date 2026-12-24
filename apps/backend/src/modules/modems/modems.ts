@@ -117,6 +117,7 @@ import {
 import {
 	isModemPairAtStableKey,
 	type ModemIdentityRead,
+	modemIdOfPairAtStableKey,
 	modemReadConfirmsModem,
 	type ReadyModemSim,
 	readReadyModemSim,
@@ -2213,41 +2214,22 @@ export async function acquireCellularControl(
 	}
 }
 
-export async function setCellularInitialEps(
+/**
+ * A restarted ModemManager numbers its modems anew, so the number has to be
+ * this modem's right before the command. `undefined`: not certain, nothing was
+ * sent. `false`: the command failed.
+ */
+async function commandCellularTarget(
 	target: CellularControlTarget,
-	settings: InitialEpsSettings,
-): Promise<boolean> {
-	if (
-		!/^[a-zA-Z0-9._-]{1,100}$/.test(settings.apn) ||
-		!(await cellularTargetPresent(target)) ||
-		!(await isModemPairAtStableKey(target.key, target))
-	)
-		return false;
+	command: string,
+): Promise<boolean | undefined> {
+	if (!(await cellularTargetPresent(target))) return undefined;
+	const id = await modemIdOfPairAtStableKey(target.key, target).catch(
+		() => undefined,
+	);
+	if (id !== target.id) return undefined;
 	try {
-		await run(
-			mmcliBinary,
-			[
-				"-m",
-				String(target.id),
-				`--3gpp-set-initial-eps-bearer-settings=apn=${settings.apn},ip-type=${settings.family}`,
-			],
-			{ timeout: 60_000, maxBuffer: 16384 },
-		);
-		return true;
-	} catch {
-		return false;
-	}
-}
-export async function resetCellularTarget(
-	target: CellularControlTarget,
-): Promise<boolean> {
-	if (
-		!(await cellularTargetPresent(target)) ||
-		!(await isModemPairAtStableKey(target.key, target))
-	)
-		return false;
-	try {
-		await run(mmcliBinary, ["-m", String(target.id), "--reset"], {
+		await run(mmcliBinary, ["-m", String(id), command], {
 			timeout: 60_000,
 			maxBuffer: 16384,
 		});
@@ -2255,6 +2237,21 @@ export async function resetCellularTarget(
 	} catch {
 		return false;
 	}
+}
+export async function setCellularInitialEps(
+	target: CellularControlTarget,
+	settings: InitialEpsSettings,
+): Promise<boolean | undefined> {
+	if (!/^[a-zA-Z0-9._-]{1,100}$/.test(settings.apn)) return false;
+	return commandCellularTarget(
+		target,
+		`--3gpp-set-initial-eps-bearer-settings=apn=${settings.apn},ip-type=${settings.family}`,
+	);
+}
+export async function resetCellularTarget(
+	target: CellularControlTarget,
+): Promise<boolean | undefined> {
+	return commandCellularTarget(target, "--reset");
 }
 export async function readCellularRawIp(
 	target: CellularControlTarget,

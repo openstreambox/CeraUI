@@ -1,10 +1,20 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs/promises";
+import * as runner from "../helpers/run.ts";
+import * as usbSerial from "../helpers/usb-serial.ts";
+import * as mmcli from "../modules/modems/mmcli.ts";
 import { parseModemInfo, parseSimInfo } from "../modules/modems/mmcli.ts";
+import * as idPaths from "../modules/modems/modem-id-path-source.ts";
 import {
 	isModemPairAtStableKey,
 	type ModemPairReadDeps,
 	type ReadyModemSim,
 } from "../modules/modems/modem-registration.ts";
+import {
+	type CellularControlTarget,
+	resetCellularTarget,
+	setCellularInitialEps,
+} from "../modules/modems/modems.ts";
 
 function fixture(): { ready: ReadyModemSim; deps: ModemPairReadDeps } {
 	const modem = parseModemInfo({
@@ -67,3 +77,111 @@ test("missing, unreadable and ambiguous pair observations fail closed", async ()
 		}),
 	).toBe(false);
 });
+
+/** Modem A, read while it had number 0, and an equal modem B on the next port. */
+const TARGET = {
+	id: 0,
+	key: KEY,
+	...PAIR,
+	ifname: "up0",
+	ifindex: "7",
+	netDevice: "synthetic-net-device",
+	usbDevice: "synthetic-usb",
+	generation: "epoch-one",
+} as CellularControlTarget;
+function twoModems() {
+	const { ready: a } = fixture();
+	const b: ReadyModemSim = {
+		modemInfo: {
+			...a.modemInfo,
+			"modem.generic.device-identifier": "device-b",
+			"modem.generic.ports": ["up1 (net)"],
+		},
+		simInfo: { ...a.simInfo, "sim.properties.iccid": "89000000000000000001" },
+	};
+	/** Who has which ModemManager number; nothing moves on USB. */
+	let numbers: readonly ReadyModemSim[] = [a, b];
+	let refused = false;
+	const sent: string[] = [];
+	const paths = spyOn(idPaths, "readModemIdPaths").mockResolvedValue(
+		new Map([
+			["up0", "platform-xhci-hcd.0.auto-usb-0:1.4.1:1.4"],
+			["up1", "platform-xhci-hcd.0.auto-usb-0:1.4.2:1.4"],
+		]),
+	);
+	const stubs = [
+		paths,
+		spyOn(usbSerial, "usbGeneration").mockResolvedValue(TARGET.generation),
+		spyOn(fs, "realpath").mockResolvedValue(TARGET.netDevice as never),
+		spyOn(fs, "readFile").mockResolvedValue(TARGET.ifindex as never),
+		spyOn(mmcli, "mmList").mockImplementation(async () => [...numbers.keys()]),
+		spyOn(mmcli, "mmGetModem").mockImplementation(async (id) => {
+			const modem = numbers[id]?.modemInfo;
+			const sim = `/org/freedesktop/ModemManager1/SIM/${id}`;
+			return modem && { ...modem, "modem.generic.sim": sim };
+		}),
+		spyOn(mmcli, "mmGetSim").mockImplementation(
+			async (id) => numbers[id]?.simInfo,
+		),
+		spyOn(runner, "run").mockImplementation(async (_binary, args) => {
+			sent.push(args.join(" "));
+			if (refused) throw new Error("Synthetic refusal");
+			return "";
+		}),
+	];
+	return {
+		sent,
+		becomes: (now: "b-first" | "none-yet" | "unreadable") => {
+			if (now === "unreadable")
+				paths.mockRejectedValue(new Error("Synthetic timeout"));
+			else numbers = now === "b-first" ? [b, a] : [];
+		},
+		refuse: () => {
+			refused = true;
+		},
+		restore: () => {
+			for (const stub of stubs) stub.mockRestore();
+		},
+	};
+}
+
+for (const [what, command, argument] of [
+	[
+		"attach setting",
+		(target: CellularControlTarget) =>
+			setCellularInitialEps(target, { apn: "fast.example", family: "ipv4" }),
+		"--3gpp-set-initial-eps-bearer-settings=apn=fast.example,ip-type=ipv4",
+	],
+	["reset", resetCellularTarget, "--reset"],
+] as const) {
+	for (const [when, now] of [
+		["a restarted ModemManager gave its number to another modem", "b-first"],
+		["a restarted ModemManager lists no modem yet", "none-yet"],
+		["the USB paths cannot be read", "unreadable"],
+	] as const) {
+		test(`the ${what} is not sent when ${when}`, async () => {
+			const box = twoModems();
+			try {
+				box.becomes(now);
+				const answer = await command(TARGET);
+				expect(box.sent).toEqual([]);
+				// Not `false`: that is a modem's refusal and holds it.
+				expect(answer).toBeUndefined();
+			} finally {
+				box.restore();
+			}
+		});
+	}
+
+	test(`the ${what} is sent under the modem's own number, and a refusal is told`, async () => {
+		const box = twoModems();
+		try {
+			expect(await command(TARGET)).toBe(true);
+			box.refuse();
+			expect(await command(TARGET)).toBe(false);
+			expect(box.sent).toEqual([`-m 0 ${argument}`, `-m 0 ${argument}`]);
+		} finally {
+			box.restore();
+		}
+	});
+}

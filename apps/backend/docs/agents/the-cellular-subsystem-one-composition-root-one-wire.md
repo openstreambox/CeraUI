@@ -523,7 +523,14 @@ spent-attempt authority are per equipment/SIM. Failed setters consume the EPS
 attempt. Reset return must verify the result, otherwise it blocks. The module
 holds one EPS setting for all its SIMs, so a verified attempt is not spent (nor
 one that an older build verified and left `attempted`): a SIM put back in gets
-its setting again. Raw-IP's private baseline precedes its write; global addresses
+its setting again. The EPS setter and its reset go by ModemManager's number, and
+a restarted ModemManager numbers its modems anew. Right before each of the two,
+the one modem with this pair must have that number; if not, nothing is sent and
+nothing held. The record returns to its baseline with the attempt unspent, and
+the next idle poll reads the modem under its new number, and with it whether the
+setting held without the reset. A command that was sent and failed blocks. A
+modem that left USB after an accepted setter is awaited as after its reset, with
+the attempt spent. Raw-IP's private baseline precedes its write; global addresses
 must be absent, link down, and readback successful before explicit activation.
 Firmware effects whose restoration is unverified retain the existing mutation
 block and private baseline for explicit recovery. No automatic repeated reset is
