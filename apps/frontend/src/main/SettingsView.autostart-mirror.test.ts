@@ -59,6 +59,7 @@ const setAutostart = vi.hoisted(() => vi.fn());
 
 vi.mock("$lib/rpc/client", () => ({
 	rpc: { system: { setAutostart } },
+	rpcClient: { onConnectionChange: () => () => undefined },
 }));
 
 vi.mock("$lib/rpc/subscriptions.svelte", async () => {

@@ -38,6 +38,7 @@ vi.mock("$lib/components/custom/mode-toggle.svelte", noop);
 
 vi.mock("$lib/rpc/client", () => ({
 	rpc: { system: { setAutostart: vi.fn() } },
+	rpcClient: { onConnectionChange: () => () => undefined },
 }));
 
 vi.mock("$lib/rpc/subscriptions.svelte", () => ({

@@ -49,6 +49,7 @@ vi.mock("$lib/stores/navigation-lazy", () => ({
 
 vi.mock("$lib/rpc/client", () => ({
 	rpc: { system: { setAutostart: vi.fn() } },
+	rpcClient: { onConnectionChange: () => () => undefined },
 }));
 
 vi.mock("$lib/rpc/subscriptions.svelte", () => ({

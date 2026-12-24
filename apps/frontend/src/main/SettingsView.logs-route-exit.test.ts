@@ -91,7 +91,10 @@ const rpc = vi.hoisted(() => {
 		events: { list: vi.fn() },
 	};
 });
-vi.mock("$lib/rpc/client", () => ({ rpc }));
+vi.mock("$lib/rpc/client", () => ({
+	rpc,
+	rpcClient: { onConnectionChange: () => () => undefined },
+}));
 vi.mock("$lib/rpc/subscriptions.svelte", async () => ({
 	...(await import(
 		"$lib/components/custom/__fixtures__/connection-state.svelte"
