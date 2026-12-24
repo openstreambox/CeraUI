@@ -26,8 +26,10 @@ function run(
 	fromMs: number,
 	toMs: number,
 	rowsAt: (t: number) => LinkProgressRow[],
+	complete = false,
 ): void {
-	for (let t = fromMs; t <= toMs; t += 1_000) tracker.observe(rowsAt(t), t);
+	for (let t = fromMs; t <= toMs; t += 1_000)
+		tracker.observe(rowsAt(t), t, complete);
 }
 
 describe("linkMadeProgress", () => {
@@ -250,6 +252,94 @@ describe("LinkProgressTracker", () => {
 		tracker.observe([row("wwan0", 20)], 11_000);
 		tracker.observe([row("wwan0", 20)], 16_000);
 		expect(tracker.stateFor(row("wwan0", 20), 16_000)).toBe("unknown");
+	});
+
+	/** Reports of a sender that holds one link, none of them on wwan0. */
+	const withoutModem = (t: number) => [row("wlan0", t * 100)];
+
+	test("an interface that complete reports leave out reads not carrying after the dwell", () => {
+		const tracker = new LinkProgressTracker();
+		const before = LINK_CARRYING_SHOW_MS - 1_000;
+		run(tracker, 0, before, withoutModem, true);
+		expect(tracker.stateForIface("wwan0", before)).toBe("unknown");
+		run(
+			tracker,
+			LINK_CARRYING_SHOW_MS,
+			LINK_CARRYING_SHOW_MS,
+			withoutModem,
+			true,
+		);
+		expect(tracker.stateForIface("wwan0", LINK_CARRYING_SHOW_MS)).toBe(
+			"not_carrying",
+		);
+		// The list names rows of the bond, and this interface has none.
+		expect(tracker.notCarryingIfaces(LINK_CARRYING_SHOW_MS)).toEqual([]);
+	});
+
+	test("a link whose row goes reads not carrying a dwell after its last row", () => {
+		const tracker = new LinkProgressTracker();
+		const last = 20_000;
+		run(
+			tracker,
+			0,
+			last + LINK_CARRYING_SHOW_MS - 1_000,
+			(t) =>
+				t <= last ? [row("wwan0", t), ...withoutModem(t)] : withoutModem(t),
+			true,
+		);
+		expect(
+			tracker.stateForIface("wwan0", last + LINK_CARRYING_SHOW_MS - 1_000),
+		).toBe("unknown");
+		const end = last + LINK_CARRYING_SHOW_MS;
+		run(tracker, end, end, withoutModem, true);
+		expect(tracker.stateForIface("wwan0", end)).toBe("not_carrying");
+		// Back in the bond: its new row speaks for it again.
+		run(
+			tracker,
+			end + 1_000,
+			end + 1_000,
+			(t) => [row("wwan0", 0), ...withoutModem(t)],
+			true,
+		);
+		expect(tracker.stateForIface("wwan0", end + 1_000)).toBe("unknown");
+	});
+
+	test("a report with an unnamed link says nothing about an interface it leaves out", () => {
+		const tracker = new LinkProgressTracker();
+		run(tracker, 0, 60_000, withoutModem);
+		expect(tracker.stateForIface("wwan0", 60_000)).toBe("unknown");
+		run(tracker, 61_000, 70_000, withoutModem, true);
+		expect(tracker.stateForIface("wwan0", 70_000)).toBe("not_carrying");
+		// One such report in between, and the wait starts over.
+		run(tracker, 71_000, 71_000, withoutModem);
+		expect(tracker.stateForIface("wwan0", 71_000)).toBe("unknown");
+		run(tracker, 72_000, 76_000, withoutModem, true);
+		expect(tracker.stateForIface("wwan0", 76_000)).toBe("unknown");
+		run(tracker, 77_000, 77_000, withoutModem, true);
+		expect(tracker.stateForIface("wwan0", 77_000)).toBe("not_carrying");
+	});
+
+	test("a gap in the reports starts the wait for a missing link over", () => {
+		const tracker = new LinkProgressTracker();
+		run(tracker, 0, 10_000, withoutModem, true);
+		tracker.markGap();
+		run(tracker, 11_000, 15_000, withoutModem, true);
+		expect(tracker.stateForIface("wwan0", 15_000)).toBe("unknown");
+		run(tracker, 16_000, 16_000, withoutModem, true);
+		expect(tracker.stateForIface("wwan0", 16_000)).toBe("not_carrying");
+		// The same when the next report simply comes late.
+		const late = 16_000 + LINK_CARRYING_EVIDENCE_MS + 500;
+		run(tracker, late, late + 4_000, withoutModem, true);
+		expect(tracker.stateForIface("wwan0", late + 4_000)).toBe("unknown");
+	});
+
+	test("a CLAT translator asked by its own name is never a missing link", () => {
+		const tracker = new LinkProgressTracker((iface) =>
+			iface === "clat0" ? "wwan1" : undefined,
+		);
+		run(tracker, 0, 10_000, withoutModem, true);
+		expect(tracker.stateForIface("clat0", 10_000)).toBe("unknown");
+		expect(tracker.stateForIface("wwan1", 10_000)).toBe("not_carrying");
 	});
 
 	test("every verdict expires when the sender stops reporting", () => {

@@ -41,10 +41,11 @@
   - while a stream runs, the sender's own per-link evidence says this
     interface carries nothing (`linkCarryingState`: its byte counter stood
     still across fresh snapshots, CLAT translator traffic counted for its
-    modem). A link that moves stream data is not dead, whatever the probe
-    says, and a row's mere presence proves nothing: the sender keeps a row
-    for every uplink in its IP list. When the evidence is missing, stale or
-    too short ("unknown"), nothing happens;
+    modem, or the sender holds no link on it at all). A link that moves stream
+    data is not dead, whatever the probe says, and a row's mere presence
+    proves nothing: the sender keeps a row for every uplink in its IP list.
+    When the evidence is missing, stale or too short ("unknown"), nothing
+    happens;
   - NetworkManager reports the device connected (state 100) and ModemManager
     the modem registered or connected, and the modem is not searching for a
     network. ModemManager keeps a session, and "connected", while the modem
