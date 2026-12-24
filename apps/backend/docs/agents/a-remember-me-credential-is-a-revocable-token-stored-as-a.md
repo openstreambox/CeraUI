@@ -35,7 +35,10 @@ Six rules carry it:
   can use. Affected browsers re-authenticate with the password once.
 - **A password change revokes EVERYTHING, and re-authenticates the caller.** A
   credential issued against the old password must not outlive it, or changing the
-  password after losing a device leaves that device signed in. The calling socket
+  password after losing a device leaves that device signed in. The sweep covers
+  the secrets a signed-in page hands on, too: open modem page sessions and unused
+  picture tokens. A sign-in whose old password is still being checked when the
+  change lands is refused. The calling socket
   is re-issued a fresh token so the operator who just changed it is not thrown out
   — do not delete that as redundant. That token stays on the socket:
   `setPassword` does not return it, so the page signs in once more with the new
@@ -54,4 +57,5 @@ Frontend half: [`../frontend/AGENTS.md`](../../../frontend/AGENTS.md) and the ro
 charter's **G3** gate. Coverage: `src/tests/auth-persistent-token.test.ts` (the
 digest-not-token file assertion, the token round-trip, individual revocation, the
 foreign-token and unauthenticated negatives, log-out-everywhere, logout's own
-scope, and the password-change sweep).
+scope, and the password-change sweep with modem pages, picture tokens and a late
+password check).

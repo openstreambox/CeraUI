@@ -140,7 +140,7 @@ export function cookiesForDongle(header: string | null): string {
 		.join("; ");
 }
 
-/** Test seam: drop every outstanding token and session. */
+/** Drop every outstanding token and session: log-out-everywhere and tests. */
 export function resetDongleAdminSessions(): void {
 	liveTokens.clear();
 	liveSessions.clear();

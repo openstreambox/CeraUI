@@ -19,11 +19,20 @@
  * REAL procedures through `call()` against a temp working directory — the file
  * on disk is part of the contract, not an implementation detail.
  */
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { call } from "@orpc/server";
+import {
+	exchangeDongleAdminToken,
+	isDongleAdminSession,
+	mintDongleAdminToken,
+} from "../modules/ui/dongle-admin-session.ts";
+import {
+	consumePreviewToken,
+	mintPreviewToken,
+} from "../modules/ui/preview-token.ts";
 
 const AUTH_TOKENS_FILE = "auth_tokens.json";
 const PASSWORD = "correct-horse-battery";
@@ -342,5 +351,51 @@ describe("a password change retires every outstanding credential", () => {
 		expect((await login(makeContext(), { password: PASSWORD })).success).toBe(
 			false,
 		);
+	});
+
+	it("ends the modem pages and unused picture tokens opened before it", async () => {
+		const operator = makeContext();
+		await login(operator, { password: NEXT_PASSWORD });
+		const modemPage = exchangeDongleAdminToken(mintDongleAdminToken());
+		const picture = mintPreviewToken().token;
+		expect(isDongleAdminSession(modemPage)).toBe(true);
+
+		await call(
+			setPasswordProcedure,
+			{ password: PASSWORD },
+			{ context: asContext(operator) },
+		);
+
+		expect(isDongleAdminSession(modemPage)).toBe(false);
+		expect(consumePreviewToken(picture)).toBe(false);
+	});
+
+	it("refuses an old password that was still being checked", async () => {
+		const operator = makeContext();
+		await login(operator, { password: PASSWORD });
+		const checked = Promise.withResolvers<boolean>();
+		const verify = spyOn(Bun.password, "verify").mockReturnValue(
+			checked.promise,
+		);
+		try {
+			const late = makeContext();
+			const signIn = login(late, {
+				password: PASSWORD,
+				persistent_token: true,
+			});
+			await call(
+				setPasswordProcedure,
+				{ password: NEXT_PASSWORD },
+				{ context: asContext(operator) },
+			);
+			expect(verify).toHaveBeenCalledTimes(1);
+			checked.resolve(true);
+
+			expect(await signIn).toEqual({ success: false });
+			expect(late.isAuthenticated()).toBe(false);
+			expect(readTokenFile()).toEqual({});
+		} finally {
+			verify.mockRestore();
+		}
 	});
 });
