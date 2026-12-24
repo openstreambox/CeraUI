@@ -551,6 +551,14 @@ per-attempt launch deadline, AND a total-time budget
 - Every failed launch finishes its transactional rollback before the backoff timer
   is armed. Stop cancels that timer by generation and produces `cancelled` with no
   notification.
+- A retry needs proof that the failed launch holds nothing any more. For an
+  attempt-scoped Start that proof is the engine's own refusal plus its answer to the
+  rollback's targeted `cancel-start` (`StreamStartFailure.attemptReleased`). The
+  device itself stays `unknown`, since another client's stream may run, and is
+  observed once the retries end. A lost answer proves nothing and is never retried.
+- A relay that refuses an identical destination and stream ID within 45 seconds of a
+  confirmed stop may still hold the old session (`relay_session_busy`). Its waits are
+  1/2/4/8 seconds, at most five attempts and 45 seconds in total.
 - A launch that remains in flight for 10 seconds has its generation cancelled and
   bounded cleanup awaited before it becomes a retriable connect-phase
   `start_timeout`. The launch itself must then settle before backoff is armed. If

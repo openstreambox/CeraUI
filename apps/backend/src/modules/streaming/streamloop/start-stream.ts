@@ -684,7 +684,7 @@ export async function startStream(
 			);
 		if (
 			error instanceof StreamStartFailure &&
-			error.liveness === "idle" &&
+			(error.liveness === "idle" || error.attemptReleased) &&
 			recentRelaySession.possiblyBusy(
 				relaySessionKey(srtlaAddr, srtlaPort, streamid),
 				error.failure.message,
@@ -702,7 +702,9 @@ export async function startStream(
 					code: "relay_session_busy",
 					retriable: true,
 				},
-				"idle",
+				error.liveness,
+				error.observeRuntime,
+				error.attemptReleased,
 			);
 		}
 		throw error;

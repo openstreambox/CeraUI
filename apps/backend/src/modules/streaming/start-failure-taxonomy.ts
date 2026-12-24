@@ -73,6 +73,12 @@ export class StreamStartFailure extends Error {
 			? "idle"
 			: "unknown",
 		readonly observeRuntime = false,
+		/**
+		 * The engine refused this attempt-scoped Start and then confirmed that the
+		 * attempt holds nothing any more. Somebody else's stream may still run, so
+		 * the device stays `unknown`; a repeated Start cannot double this one.
+		 */
+		readonly attemptReleased = false,
 	) {
 		super(`${failure.phase}:${failure.class}`);
 	}
