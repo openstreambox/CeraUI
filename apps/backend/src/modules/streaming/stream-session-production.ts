@@ -58,7 +58,6 @@ import {
 	otaStreamMarkerWrittenAt,
 	setOtaStreamingMarker,
 } from "./ota-streaming-marker.ts";
-import { relayRefusals } from "./recent-relay-session.ts";
 import { awaitRecoveryBarrier, isRecoveryPending } from "./recovery-barrier.ts";
 import {
 	ownedSessionProcessesRemain,
@@ -264,7 +263,6 @@ export const streamSessionProductionDeps: StreamSessionOrchestratorDeps = {
 	},
 	pendingGateRemainingMs: () => asrcProbeRemainingMs(),
 	suppressionContext: getStartSuppressionContext,
-	relayRefusals,
 	// A reported loss sets this until the engine answers again.
 	engineUnreachable: () => getLastCapabilities()?.engineUnavailable === true,
 	reportRetry: reportStartRetry,

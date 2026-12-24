@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
+import { createRelayRefusals } from "./recent-relay-session.ts";
 import {
 	BACKOFF_MAX_MS,
 	BACKOFF_MIN_MS,
@@ -37,6 +38,7 @@ function fixture(
 	let away: "empty" | "unsure" | undefined;
 	let likelyEmpty = false;
 	let pausedUntil = 0;
+	let refusalPauseMs = () => Math.max(0, pausedUntil - clock);
 	let tokens = 0;
 	const linkListeners = new Set<() => void>();
 	const stopListeners = new Set<() => void>();
@@ -107,7 +109,7 @@ function fixture(
 		networkInput: () => networkInput,
 		publisherAway: () => away,
 		inputLikelyEmpty: () => likelyEmpty,
-		refusalPauseMs: () => Math.max(0, pausedUntil - clock),
+		refusalPauseMs: () => refusalPauseMs(),
 		clearExpired: () => calls.push("clear-expired"),
 		disarmRestoration: () => {
 			markers.armed = undefined;
@@ -195,6 +197,11 @@ function fixture(
 		pauseAfterRefusals: (ms: number) => {
 			pausedUntil = clock + ms;
 		},
+		/** The same pause, as `pause` counts it. */
+		pausedBy: (pause: () => number) => {
+			refusalPauseMs = pause;
+		},
+		now: () => clock,
 		/** The log lost lines; the last one it showed said the input is empty. */
 		setUnsure: (lastSaidEmpty: boolean) => {
 			away = "unsure";
@@ -842,6 +849,81 @@ describe("the reconnect window after every link was lost", () => {
 		expect(f.attempts()).toBe(tried + 1);
 	});
 
+	test("Keep trying asks the receiver at once while the pause holds a window that still runs", async () => {
+		const f = fixture({ links: ["10.0.0.2"], maxMs: 30_000 });
+		// Longer than the window, also than the one the press renews.
+		f.pauseAfterRefusals(62_000);
+		f.reconnect.afterRestartStartFailed({ totalLoss: false });
+		await f.advance(20_000);
+		expect(f.attempts()).toBe(0);
+		expect(f.reconnect.keepTrying("tok-1")).toBe("reconnecting");
+		await f.flush();
+		expect(f.attempts()).toBe(1);
+	});
+
+	test("a link new inside the spacing waits for the spacing only, and the pause holds again after it", async () => {
+		const f = fixture({ links: ["10.0.0.2"] });
+		f.nextStart(async () => {
+			f.pauseAfterRefusals(48_000);
+			return { result: "failed" };
+		});
+		f.reconnect.afterRestartStartFailed({ totalLoss: false });
+		await f.advance(BACKOFF_MIN_MS);
+		expect(f.attempts()).toBe(1);
+		await f.setLinks(["10.0.0.2", "10.0.0.3"]);
+		expect(f.attempts()).toBe(1);
+		await f.advance(EDGE_SPACING_MS);
+		expect(f.attempts()).toBe(2);
+		await f.advance(47_999);
+		expect(f.attempts()).toBe(2);
+		await f.advance(1);
+		expect(f.attempts()).toBe(3);
+	});
+
+	test("a link that only dropped out for a moment is no new one: the pause holds", async () => {
+		const f = fixture({ links: ["10.0.0.2"] });
+		f.nextStart(async () => {
+			f.pauseAfterRefusals(62_000);
+			return { result: "failed" };
+		});
+		f.reconnect.afterRestartStartFailed({ totalLoss: false });
+		await f.advance(BACKOFF_MIN_MS);
+		expect(f.attempts()).toBe(1);
+		// Away for longer than the probe interval.
+		await f.setLinks([]);
+		await f.advance(NO_LINK_PROBE_MS + 10_000);
+		await f.setLinks(["10.0.0.2"]);
+		expect(f.attempts()).toBe(1);
+		await f.advance(62_000 - NO_LINK_PROBE_MS - 10_001);
+		expect(f.attempts()).toBe(1);
+		await f.advance(1);
+		expect(f.attempts()).toBe(2);
+	});
+
+	test("the pause ends with a save that names another receiver, not with any other save", async () => {
+		const f = fixture({ links: ["10.0.0.2"] });
+		f.pauseAfterRefusals(48_000);
+		f.reconnect.afterRestartStartFailed({ totalLoss: false });
+		await f.advance(10_000);
+		f.reconnect.savedLaunchChanged();
+		await f.advance(37_999);
+		expect(f.attempts()).toBe(0);
+		await f.advance(1);
+		expect(f.attempts()).toBe(1);
+
+		const g = fixture({ links: ["10.0.0.2"] });
+		g.pauseAfterRefusals(48_000);
+		g.reconnect.afterRestartStartFailed({ totalLoss: false });
+		await g.advance(1_000);
+		// The other receiver refused nothing.
+		g.pauseAfterRefusals(0);
+		g.reconnect.savedLaunchChanged();
+		await g.advance(BACKOFF_MIN_MS - 1_001);
+		expect(g.attempts()).toBe(0);
+		await g.advance(1);
+		expect(g.attempts()).toBe(1);
+	});
+
 	test("a restart that failed for a cause on the box while links are up does not retry on its own", async () => {
 		const f = fixture({ links: ["10.0.0.2"] });
 		f.reconnect.afterRestartStartFailed({ totalLoss: false, local: true });
@@ -1405,6 +1487,69 @@ describe("a network input with nothing publishing to it", () => {
 		expect(f.attempts()).toBe(4);
 	});
 
+	test("a returning publisher waits for the pause after refusals, past the spacing or inside it", async () => {
+		for (const returnsAfterMs of [EDGE_SPACING_MS, 0]) {
+			const f = fixture({ links: ["10.0.0.2"], maxMs: 120_000 });
+			const w = slowRestoration(f);
+			await failThrice(f, w);
+			f.pauseAfterRefusals(48_000);
+			await f.advance(returnsAfterMs);
+			expect(f.reconnect.inputReturned()).toBe("pending");
+			await f.advance(48_000 - returnsAfterMs - 1);
+			expect([returnsAfterMs, f.attempts()]).toEqual([returnsAfterMs, 3]);
+			await f.advance(1);
+			expect([returnsAfterMs, f.attempts()]).toEqual([returnsAfterMs, 4]);
+		}
+	});
+
+	test("the last attempt for a returning publisher waits for the pause too, and still decides", async () => {
+		const f = fixture({ links: ["10.0.0.2"], maxMs: 30_000 });
+		const w = slowRestoration(f);
+		await failThrice(f, w);
+		f.pauseAfterRefusals(40_000);
+		expect(f.reconnect.inputReturned()).toBe("pending");
+		await f.advance(39_999);
+		expect(f.attempts()).toBe(3);
+		expect(f.reconnect.status()).toMatchObject({
+			state: "reconnecting",
+			remaining_ms: 0,
+		});
+		await f.advance(1);
+		expect(f.attempts()).toBe(4);
+		await w.settle("start_failed");
+		expect(f.reconnect.status()).toMatchObject({
+			state: "expired",
+			reason: "start_failed",
+		});
+		expect(f.attempts()).toBe(4);
+		expect(f.liveTimers()).toBe(0);
+	});
+
+	test("a camera that keeps coming and going never makes the fifth refusal within a minute", async () => {
+		const receiver = "192.0.2.10:5000";
+		const f = fixture({ links: ["10.0.0.2"], maxMs: 120_000 });
+		f.setNetworkInput("rtmp");
+		const refusals = createRelayRefusals(f.now);
+		f.pausedBy(() => refusals.pauseMs(receiver));
+		const refusedAt: number[] = [];
+		f.nextStart(async () => {
+			refusedAt.push(f.now());
+			refusals.note(receiver, "SRT connect failed (reason 1000)");
+			return { result: "failed" };
+		});
+		f.reconnect.afterRestartStartFailed({ totalLoss: false });
+		for (let returns = 0; returns < 39; returns++) {
+			await f.advance(3_000);
+			f.reconnect.inputReturned();
+			await f.flush();
+		}
+		const inTheMinuteFrom = (from: number) =>
+			refusedAt.filter((at) => at >= from && at < from + 60_000).length;
+		expect(Math.max(...refusedAt.map(inTheMinuteFrom))).toBe(4);
+		// It only waited: the tries go on once the first refusal is that old.
+		expect(refusedAt.length).toBeGreaterThan(4);
+	});
+
 	test("a publisher returning during an attempt gets the next one after the spacing", async () => {
 		const f = fixture({ links: ["10.0.0.2"], maxMs: 120_000 });
 		const w = slowRestoration(f);
@@ -1435,6 +1580,22 @@ describe("a network input with nothing publishing to it", () => {
 		f.reconnect.noteStreamStarted();
 		expect(f.reconnect.status()).toBeNull();
 		expect(f.calls.at(-1)).toBe("announce:reconnected");
+	});
+
+	test("a window reopened by the return waits for the pause after refusals first", async () => {
+		const f = fixture({ links: ["10.0.0.2"], maxMs: 30_000 });
+		f.setMissingInput("rtmp");
+		restoration(f);
+		await f.advance(30_000);
+		const attempts = f.attempts();
+		f.pauseAfterRefusals(20_000);
+		f.setMissingInput(undefined);
+		expect(f.reconnect.inputReturned()).toBe("reopened");
+		await f.advance(19_999);
+		expect(f.attempts()).toBe(attempts);
+		expect(f.reconnect.status()).toMatchObject({ state: "reconnecting" });
+		await f.advance(1);
+		expect(f.attempts()).toBe(attempts + 1);
 	});
 
 	test("a window that ran out for another reason stays ended", async () => {

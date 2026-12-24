@@ -3,6 +3,7 @@ import { describe, expect, it } from "bun:test";
 import type { RelaysCache } from "../../../helpers/config-schemas.ts";
 
 import {
+	receiverOf,
 	resolveStreamEndpoint,
 	type StreamResolutionInput,
 } from "./resolve-endpoint.ts";
@@ -407,5 +408,29 @@ describe("resolveStreamEndpoint — RIST capability gate", () => {
 				{ ristAvailable: true },
 			),
 		).toThrow("SRT not yet implemented");
+	});
+});
+
+describe("receiverOf", () => {
+	it("gives one receiver one name, picked from the list or typed by hand", () => {
+		const listed = {
+			relay_server: "ceralive:0",
+			relay_account: "ceralive:acct1",
+		};
+		const typed = {
+			srtla_addr: " relay.example.com ",
+			srtla_port: 5000,
+			srt_streamid: "another-stream",
+		};
+		expect(receiverOf(listed, relays)).toBe("relay.example.com:5000");
+		expect(receiverOf(typed, relays)).toBe("relay.example.com:5000");
+		expect(receiverOf({ ...typed, srtla_port: 5001 }, relays)).toBe(
+			"relay.example.com:5001",
+		);
+	});
+
+	it("gives a selection no launch can dial no name", () => {
+		expect(receiverOf({}, relays)).toBeUndefined();
+		expect(receiverOf({ relay_server: "99" }, relays)).toBeUndefined();
 	});
 });

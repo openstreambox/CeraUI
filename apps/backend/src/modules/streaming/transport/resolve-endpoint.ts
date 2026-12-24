@@ -128,3 +128,20 @@ export function resolveStreamEndpoint(
 		streamid,
 	};
 }
+
+/**
+ * The receiver a launch of this selection dials, as host:port: one name for it,
+ * typed by hand or picked from the relay list. `undefined` when no launch can
+ * dial the selection.
+ */
+export function receiverOf(
+	input: StreamResolutionInput,
+	relays: RelaysCache | undefined,
+): string | undefined {
+	try {
+		const { srtlaAddr, srtlaPort } = resolveStreamEndpoint(input, relays);
+		return `${srtlaAddr}:${srtlaPort}`;
+	} catch {
+		return undefined;
+	}
+}

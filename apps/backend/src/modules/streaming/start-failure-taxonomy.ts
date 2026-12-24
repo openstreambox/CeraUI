@@ -79,6 +79,8 @@ export class StreamStartFailure extends Error {
 		 * the device stays `unknown`; a repeated Start cannot double this one.
 		 */
 		readonly attemptReleased = false,
+		/** The least wait before an automatic retry, which leaves the receiver alone. */
+		public retryPauseMs = 0,
 	) {
 		super(`${failure.phase}:${failure.class}`);
 	}

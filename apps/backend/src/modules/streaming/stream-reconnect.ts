@@ -41,10 +41,11 @@
     is sure.
     A link coming back does not change that: it brings no camera.
   - The publisher coming back is an edge of its own (`inputReturned`): an
-    attempt at once, within the same spacing as a link edge. One that was not
-    tried when the deadline came gets one last attempt, with that spacing
-    too. A return that waits for its attempt is dropped when the log says the
-    input is empty again, or cannot say.
+    attempt at once, within the same spacing as a link edge, but not while a
+    receiver that refused too often has to be left alone (WHEN IT TRIES). One
+    that was not tried when the deadline came gets one last attempt, with the
+    same waits. A return that waits for its attempt is dropped when the log
+    says the input is empty again, or cannot say.
   - When the window runs out with the input empty, it says so (`no_input`),
     not that links were up; also when the log lost lines and the last one it
     showed said the input is empty (`inputLikelyEmpty`). With the automatic
@@ -79,9 +80,11 @@
   starts an attempt at once, at most one per EDGE_SPACING_MS. A Start that fails
   while links are up backs off (BACKOFF_MIN_MS doubling to BACKOFF_MAX_MS), and
   longer when one more refusal would have the receiver shut the box out
-  (recent-relay-session.ts); a new link does not wait for that. With no link to
-  try, a quiet attempt runs at most once per probe interval
-  (NO_LINK_PROBE_MS, or a third of a shorter window), in case an edge was missed.
+  (recent-relay-session.ts). That pause belongs to the receiver the next attempt
+  dials, so a save of another one ends it; a new link and Keep trying do not
+  wait for it. With no link to try, a quiet attempt runs at most once per probe
+  interval (NO_LINK_PROBE_MS, or a third of a shorter window), in case an edge
+  was missed.
   One attempt runs at a time, with at most one retry timer and one deadline
   timer. A backoff, probe or link retry timer is armed only when due before
   the deadline. An attempt already running at the deadline may finish: its
@@ -217,7 +220,7 @@ export type StreamReconnectDeps = {
 	readonly schedule: (run: () => void, ms: number) => () => void;
 	readonly token: () => string;
 	readonly settings: () => StreamReconnectSettings;
-	/** How long the receiver has to be left alone after its refusals. */
+	/** How long the receiver the saved settings name has to be left alone. */
 	readonly refusalPauseMs?: () => number;
 	/** The link sources a Start would bond now, for the configured receiver. */
 	readonly linkSources: () => readonly string[];
@@ -327,6 +330,8 @@ export type RestorationEpisode = {
 	readonly rearm: () => void;
 	/** The network input that launch reads, if it reads one. */
 	readonly networkInput?: () => NetworkInputKind | undefined;
+	/** How long the receiver that launch dials has to be left alone. */
+	readonly refusalPauseMs?: () => number;
 };
 
 /** An attempt's Start, with the contract of `StreamReconnectDeps.start`. */
@@ -360,6 +365,8 @@ type Episode = {
 	spendRestoration: () => void;
 	/** The network input every attempt reads, if it reads one. */
 	networkInput: () => NetworkInputKind | undefined;
+	/** How long the receiver every attempt dials has to be left alone. */
+	refusalPauseMs: () => number;
 	/** Set when the window ran out: what was missing then. */
 	reason: StreamReconnectExpiry;
 	/** With `no_input`: which input. */
@@ -488,17 +495,21 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 		rearm(ep);
 	};
 
-	/** `ms`, or longer while the receiver has to be left alone. */
-	const paced = (ms: number): number =>
-		Math.max(ms, deps.refusalPauseMs?.() ?? 0);
+	/** Is a link up that the last attempt did not have? */
+	const freshLink = (ep: Episode): boolean =>
+		ep.linkSources().some((source) => !ep.lastSources.has(source));
+	/** When the receiver has been left alone long enough; a new link does not wait. */
+	const rested = (ep: Episode): number =>
+		deps.now() + (freshLink(ep) ? 0 : ep.refusalPauseMs());
 
 	const nextDue = (ep: Episode): number => {
+		let due = ep.nextAt;
 		if (ep.linkSources().length === 0)
-			return Math.max(ep.nextAt, ep.lastAttemptStartedAt + ep.probeMs);
+			due = Math.max(due, ep.lastAttemptStartedAt + ep.probeMs);
 		// An empty input, or a log that cannot say: the probe, not the backoff.
-		if (away(ep) !== undefined)
-			return Math.max(ep.nextAt, ep.lastAttemptStartedAt + INPUT_PROBE_MS);
-		return ep.nextAt;
+		else if (away(ep) !== undefined)
+			due = Math.max(due, ep.lastAttemptStartedAt + INPUT_PROBE_MS);
+		return Math.max(due, rested(ep));
 	};
 
 	const arm = (ep: Episode) => {
@@ -660,7 +671,7 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 					BACKOFF_MIN_MS * 2 ** (ep.failures - 1),
 					BACKOFF_MAX_MS,
 				);
-				ep.nextAt = deps.now() + paced(backoff);
+				ep.nextAt = deps.now() + backoff;
 				deps.log("attempt failed", { attempt: ep.attempts, result, backoff });
 				if (ep.phase !== "reconnecting") return;
 				if (automaticOff(ep) || (local === true && !ep.manual)) {
@@ -691,8 +702,11 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 		ep.cancelDeadline = undefined;
 		ep.cancelTimer?.();
 		ep.cancelTimer = undefined;
-		// Like every attempt on an edge, not within the spacing of the last one.
-		const wait = ep.lastAttemptEndedAt + EDGE_SPACING_MS - deps.now();
+		// Like every attempt on an input edge: the spacing, and the pause after
+		// refusals.
+		const wait =
+			Math.max(ep.lastAttemptEndedAt + EDGE_SPACING_MS, rested(ep)) -
+			deps.now();
 		deps.log("deadline with a returned input untried", {
 			waitMs: Math.max(0, wait),
 		});
@@ -729,10 +743,7 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 			return false;
 		}
 		if (!mayAttempt(ep)) return false;
-		const fresh = ep
-			.linkSources()
-			.some((source) => !ep.lastSources.has(source));
-		if (!fresh) return false;
+		if (!freshLink(ep)) return false;
 		if (away(ep) !== undefined) {
 			// A new link brings no camera: while the input is empty, or the log
 			// cannot say, the probe keeps its pace.
@@ -758,14 +769,16 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 		}
 		if (!mayAttempt(ep)) return "ignored";
 		const spaced = ep.lastAttemptEndedAt + EDGE_SPACING_MS;
-		if (deps.now() < spaced) {
-			// The backoff and the probe give way; the spacing does not.
+		const due = Math.max(spaced, rested(ep));
+		if (deps.now() < due) {
+			// The backoff and the probe give way; the spacing and the pause after
+			// refusals do not.
 			ep.inputPending = true;
 			ep.nextAt = Math.min(ep.nextAt, spaced);
 			ep.cancelTimer?.();
 			ep.cancelTimer = deps.schedule(
 				() => onTimer(ep),
-				Math.max(0, spaced - deps.now()),
+				Math.max(0, due - deps.now()),
 			);
 			return "pending";
 		}
@@ -777,8 +790,9 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 		if (episode !== ep) return;
 		ep.cancelTimer = undefined;
 		if (ep.inFlight || !mayAttempt(ep)) return;
-		// A returned publisher waits for the spacing only, not for the probe.
-		if (returned(ep) || deps.now() >= nextDue(ep)) attempt(ep);
+		// A returned publisher waited for the spacing, and does not for the probe.
+		const due = returned(ep) ? rested(ep) : nextDue(ep);
+		if (deps.now() >= due) attempt(ep);
 		else arm(ep);
 	};
 
@@ -815,7 +829,7 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 			// deadline from the same time so a minimum-length window cannot probe.
 			ep.lastAttemptStartedAt = beganAt;
 			ep.lastAttemptEndedAt = beganAt;
-			ep.nextAt = beganAt + paced(BACKOFF_MIN_MS);
+			ep.nextAt = beganAt + BACKOFF_MIN_MS;
 		}
 		ep.probeMs = Math.min(NO_LINK_PROBE_MS, Math.floor(maxMs / 3));
 		refreshSavedRestoration(ep);
@@ -857,6 +871,7 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 		ep.linkSources = deps.linkSources;
 		ep.rearm = deps.rearmRestoration;
 		ep.networkInput = deps.networkInput ?? (() => undefined);
+		ep.refusalPauseMs = deps.refusalPauseMs ?? (() => 0);
 		ep.lastSources = new Set(ep.linkSources());
 		ep.inputPending = false;
 		ep.edgePending = false;
@@ -879,6 +894,8 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 			spendRestoration: deps.holdRestoration(),
 			networkInput:
 				restoration?.networkInput ?? deps.networkInput ?? (() => undefined),
+			refusalPauseMs:
+				restoration?.refusalPauseMs ?? deps.refusalPauseMs ?? (() => 0),
 			reason: "no_link",
 			input: undefined,
 			resumeUntil: undefined,
@@ -895,7 +912,7 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 			lastSources: new Set(linkSources()),
 			lastAttemptStartedAt: deps.now(),
 			lastAttemptEndedAt: deps.now(),
-			nextAt: deps.now() + paced(BACKOFF_MIN_MS),
+			nextAt: deps.now() + BACKOFF_MIN_MS,
 			cancelTimer: undefined,
 			cancelDeadline: undefined,
 			endRestart: undefined,
@@ -1132,7 +1149,9 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 			ep.endTold = false;
 			ep.token = deps.token();
 			deps.log("keep trying", { expired });
-			run(ep, { immediately: expired });
+			// Pressed while the receiver is left alone, it asks at once: it is a
+			// person's Start, and the pause can outlast the whole window.
+			run(ep, { immediately: expired || rested(ep) > deps.now() });
 			return "reconnecting";
 		},
 
@@ -1161,13 +1180,15 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 			deps.clearExpired();
 			if (ep.start !== deps.start) rearm(ep);
 			ep.failures = 0;
-			ep.lastSources = new Set();
+			const paused = rested(ep) > deps.now();
+			ep.lastSources = new Set(ep.linkSources());
+			ep.inputPending = paused && ep.linkSources().length > 0;
 			ep.nextAt = deps.now();
 			ep.input = undefined;
 			ep.manual = false;
 			ep.token = deps.token();
 			deps.log("input returned, window reopened", {});
-			run(ep, { immediately: true });
+			run(ep, { immediately: !paused });
 			return "reopened";
 		},
 
@@ -1185,7 +1206,10 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 		/** A successful save updates the next launch of a saved-settings window. */
 		savedLaunchChanged(): void {
 			const ep = episode;
-			if (ep?.phase === "reconnecting") refreshSavedRestoration(ep);
+			if (ep?.phase !== "reconnecting") return;
+			refreshSavedRestoration(ep);
+			// Another receiver has not refused anything.
+			if (!ep.inFlight && !ep.closing) arm(ep);
 		},
 
 		/**

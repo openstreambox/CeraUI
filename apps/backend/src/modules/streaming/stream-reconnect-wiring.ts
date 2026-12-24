@@ -28,12 +28,18 @@ import {
 	type StreamReconnectExpiry,
 	type StreamReconnectStatus,
 } from "./stream-reconnect.ts";
+import {
+	receiverOf,
+	type StreamResolutionInput,
+} from "./transport/resolve-endpoint.ts";
 
 let instance: StreamReconnect | undefined;
 let building: Promise<StreamReconnect> | undefined;
 /** The links a launch would bond for `receiver`; set by `build`. */
 let linkSourcesFor: (receiver: string | undefined) => readonly string[] =
 	() => [];
+/** How long the receiver `selection` names has to be left alone; set by `build`. */
+let refusalPauseFor: (selection: StreamResolutionInput) => number = () => 0;
 
 onConfigSaved(() => instance?.savedLaunchChanged());
 
@@ -124,6 +130,7 @@ async function build(): Promise<StreamReconnect> {
 			networkInputPublisherAway,
 			networkInputLikelyEmpty,
 		},
+		{ getRelays },
 	] = await Promise.all([
 		import("../config.ts"),
 		import("./srtla.ts"),
@@ -140,12 +147,15 @@ async function build(): Promise<StreamReconnect> {
 		import("./armed-stream-marker.ts"),
 		import("./stream-restoration.ts"),
 		import("./network-input-recovery.ts"),
+		import("../remote/remote-relays.ts"),
 	]);
 	// The same list a launch would bond, by the launch's own selection: a
 	// private receiver takes its subnet links, or the whole bond when none is
 	// on its subnet; any other receiver the bond.
 	linkSourcesFor = (receiver) =>
 		receiver === undefined ? genSrtlaIpList() : receiverLinkSources(receiver);
+	refusalPauseFor = (selection) =>
+		relayRefusals.pauseMs(receiverOf(selection, getRelays()));
 	return createStreamReconnect({
 		now: Date.now,
 		schedule: (run, ms) => {
@@ -154,7 +164,7 @@ async function build(): Promise<StreamReconnect> {
 		},
 		token: randomUUID,
 		settings: () => reconnectSettings(getConfig()),
-		refusalPauseMs: relayRefusals.pauseMs,
+		refusalPauseMs: () => refusalPauseFor(getConfig()),
 		linkSources: () => linkSourcesFor(getConfig().srtla_addr),
 		onLinkChange: (listener) => {
 			const removeNetif = onNetworkInterfaceSourcesChange(listener);
@@ -314,6 +324,8 @@ export type RestorationHandOver = {
 	readonly rearm: () => void;
 	/** The pipeline the snapshot launches. */
 	readonly pipeline?: () => string | undefined;
+	/** The settings the snapshot launches, for the receiver they name now. */
+	readonly selection?: () => StreamResolutionInput;
 };
 
 /**
@@ -332,7 +344,7 @@ export async function reconnectAfterRestorationFailure(
 		"./network-input-recovery.ts"
 	);
 	if (!stillWanted()) return false;
-	const pipeline = handOver.pipeline;
+	const { pipeline, selection } = handOver;
 	return reconnect.afterRestorationFailed(
 		{
 			start: handOver.start,
@@ -340,6 +352,9 @@ export async function reconnectAfterRestorationFailure(
 			rearm: handOver.rearm,
 			...(pipeline !== undefined
 				? { networkInput: () => networkInputOfPipeline(pipeline()) }
+				: {}),
+			...(selection !== undefined
+				? { refusalPauseMs: () => refusalPauseFor(selection()) }
 				: {}),
 		},
 		failure,
