@@ -321,6 +321,59 @@ describe("EncoderDialog — Save sends exactly what the operator changed", () =>
 	});
 });
 
+describe("EncoderDialog — a bitrate typed digit by digit", () => {
+	const field = () =>
+		document.body.querySelector("#encoder-bitrate") as HTMLInputElement;
+
+	/** Types over the selected number: each digit goes behind what the field shows by then. */
+	async function type(digits: string) {
+		let shown = "";
+		for (const digit of digits) {
+			await fireEvent.input(field(), { target: { value: shown + digit } });
+			shown = field().value;
+		}
+	}
+
+	it.each([8000, 3000, 650])("saves %i as typed", async (kbps) => {
+		const onSave = mount();
+		await type(String(kbps));
+		expect(field().value).toBe(String(kbps));
+		expect(
+			document.body.querySelector('[data-testid="bitrate-clamped"]'),
+		).toBeNull();
+		await fireEvent.change(field());
+		expect(await saveRequest(onSave)).toEqual({ max_br: kbps });
+	});
+
+	it("lifts a number below the board's range when the field is left, and says so", async () => {
+		const onSave = mount();
+		await type("8");
+		expect(field().value).toBe("8");
+		await fireEvent.change(field());
+		expect(field().value).toBe("500");
+		expect(q("bitrate-clamped")).toBeTruthy();
+		expect(await saveRequest(onSave)).toEqual({ max_br: 500 });
+	});
+
+	it("lifts it on Save when the field was never left", async () => {
+		const onSave = mount();
+		await type("80");
+		expect(await saveRequest(onSave)).toEqual({ max_br: 500 });
+	});
+
+	it("shows the number that counts again after the field was left empty or too high", async () => {
+		reactiveConfig.value = { ...SAVED, max_br: 20000 } as never;
+		const onSave = mount();
+		await fireEvent.input(field(), { target: { value: "" } });
+		await fireEvent.change(field());
+		expect(field().value).toBe("20000");
+		await fireEvent.input(field(), { target: { value: "200000" } });
+		await fireEvent.change(field());
+		expect(field().value).toBe("20000");
+		expect(await saveRequest(onSave)).toEqual({});
+	});
+});
+
 // An HDMI receiver locked to 1080p59.94, as an RK3588 HDMI-RX input reports it.
 const HDMI_RX: CaptureStreamSource = {
 	id: "/dev/video0",
