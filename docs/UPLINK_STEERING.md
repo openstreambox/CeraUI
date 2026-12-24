@@ -53,8 +53,8 @@ An ordinary gateway check samples candidate addresses, eligibility and the candi
 - desired-state file: `/run/ceralive/share.nft`
 - carrier: `ceralive-share.service`
 - fwmark rule priority: `110`, after steering-owned source rules at priority `100`
-- own-networks rules: priority `99`, `iif lo ipproto 6` and `iif lo ipproto 17 sport 4001`,
-  both `lookup main suppress_prefixlength 0`
+- own-networks rules: priority `99`, `to 10.42.0.0/16 iif lo ipproto 6` and
+  `to 10.42.0.0/16 iif lo ipproto 17 sport 4001`, both `lookup main suppress_prefixlength 0`
 - fixed weighted-selection modulus: `10000`, apportioned by largest remainder
 - foreign image table: `inet ceralive_ingest_fw`, input hook priority `-10`
 
@@ -146,13 +146,21 @@ only when the source address is unique; duplicate-address links use their own
 fwmark tables without an ambiguous source rule.
 
 A managed table holds only its uplink's default route, so a source rule alone sends
-the answer to a hotspot or LAN client that called an uplink's address out through
-that uplink's gateway. The two own-networks rules at priority 99 run before the
-source rules. TCP from the device (page, RTMP) and the SRT listener's answers (UDP
-source port 4001) use the main table's connected and specific routes first, never
-its default. Everything else the device sends keeps to the source rules, above all
-the sender's links: they are UDP from other ports, and one bound to its address
-alone would otherwise leave through another uplink whose network holds the relay.
+the answer to a hotspot or shared-port client that called an uplink's address out
+through that uplink's gateway. The two own-networks rules at priority 99 run before
+the source rules. TCP from the device (page, RTMP) and the SRT listener's answers
+(UDP source port 4001) to a client in `10.42.0.0/16`, the range NetworkManager takes
+every shared subnet from, use the main table's connected and specific routes first,
+never its default. A shared port whose profile states another address is not covered.
+
+Everything else the device sends keeps to the source rules:
+
+- Answers to clients in an uplink's network. Two uplinks can hold the same subnet,
+  and the main table names only one of them. A client in another uplink's network
+  still depends on that network's router.
+- The sender's links. They are UDP from other ports, and a relay can sit in a shared
+  network.
+
 Forwarded client flows never match `iif lo`. Every steering pass with a route
 installs whichever of the two is missing. They stay when sharing ends.
 
