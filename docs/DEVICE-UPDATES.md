@@ -1370,8 +1370,10 @@ limit documented in [HOST-UPLINK-ELECTION.md](./HOST-UPLINK-ELECTION.md).
 The existing pin controller owns the only retry loop: at most **three distinct
 interface/address-family pairs** per staging job. A positively failed pair is
 held unhealthy for 15 minutes, after safe writer recovery and routing teardown.
-Fresh selection can discover a newly restored uplink; it cannot reset the
-attempt budget. Moving the pin does not repair an existing TCP connection:
+A held pair comes after every other usable one and is used again when none is
+left: with one uplink, **Install now** works as soon as the line is back. Fresh
+selection can discover a newly restored uplink; it cannot reset the attempt
+budget. Moving the pin does not repair an existing TCP connection:
 failover starts a new RAUC install after the old writer has retired.
 
 Detection is independent of progress and interface byte counters. Fresh
