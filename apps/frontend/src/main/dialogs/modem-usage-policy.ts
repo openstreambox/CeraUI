@@ -148,6 +148,7 @@ export function rebaseUsagePolicySeed(
 	seed: UsagePolicyForm,
 	sent: UsagePolicyWireFields,
 	live: UsagePolicyForm,
+	form?: UsagePolicyForm,
 ): UsagePolicyForm {
 	const stored = readUsagePolicyForm({
 		...(typeof sent.data_usage_cycle_day === "number"
@@ -157,17 +158,25 @@ export function rebaseUsagePolicySeed(
 			? { threshold_bytes: sent.data_usage_threshold_bytes }
 			: {}),
 	});
+	const thresholdConfirmed =
+		sent.data_usage_threshold_bytes !== undefined &&
+		live.thresholdGb === stored.thresholdGb;
+	const formMatchesSentThreshold =
+		thresholdConfirmed &&
+		form !== undefined &&
+		!isThresholdInvalid(form.thresholdGb) &&
+		parseThresholdBytes(form.thresholdGb) === sent.data_usage_threshold_bytes;
 	return {
 		cycleDay:
 			sent.data_usage_cycle_day !== undefined &&
 			live.cycleDay === stored.cycleDay
 				? live.cycleDay
 				: seed.cycleDay,
-		thresholdGb:
-			sent.data_usage_threshold_bytes !== undefined &&
-			live.thresholdGb === stored.thresholdGb
-				? live.thresholdGb
-				: seed.thresholdGb,
+		thresholdGb: thresholdConfirmed
+			? formMatchesSentThreshold
+				? form.thresholdGb
+				: live.thresholdGb
+			: seed.thresholdGb,
 	};
 }
 
