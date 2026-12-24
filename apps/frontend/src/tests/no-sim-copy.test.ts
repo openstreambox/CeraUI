@@ -153,3 +153,41 @@ describe("the check is falsifiable — it FAILS on a re-pasted English value", (
 		).toEqual([LINK_KEY]);
 	});
 });
+
+/**
+ * A modem looks for its SIM when it starts and can miss one put in later. So a
+ * text for a missing SIM must also help somebody whose SIM is in.
+ */
+describe("a text for a missing SIM also says what to do when one is in", () => {
+	const SLOT_KEYS = {
+		"live.check.modemNoSim": "../lib/streaming/link-notes.ts",
+		"network.modem.noSimHint": "../main/dialogs/ModemConfigDialog.svelte",
+		"network.radio.next.noSim": "../main/network/RadioHealthPanel.svelte",
+	};
+	const REPLUG_AND_RESTART: Record<string, readonly string[]> = {
+		ar: ["أعد توصيله", "أعد تشغيل الجهاز"],
+		de: ["wieder ein", "Gerät neu"],
+		en: ["plug it back in", "restart the device"],
+		es: ["vuelve a conectarlo", "reinicia el dispositivo"],
+		fr: ["rebranchez-le", "redémarrez l'appareil"],
+		hi: ["फिर से लगाएँ", "डिवाइस पुनः चालू करें"],
+		ja: ["もう一度差し込む", "デバイスを再起動"],
+		ko: ["다시 꽂거나", "기기를 재시작"],
+		"pt-BR": ["conecte-o de novo", "reinicie o dispositivo"],
+		zh: ["重新插上", "重启设备"],
+	};
+
+	it.each(Object.entries(SLOT_KEYS))("%s is shown by %s", (key, file) => {
+		expect(
+			readFileSync(path.resolve(import.meta.dirname, file), "utf8"),
+		).toContain(key);
+	});
+
+	it.each(Object.keys(CATALOGS))("%s", (locale) => {
+		for (const key of Object.keys(SLOT_KEYS)) {
+			for (const words of REPLUG_AND_RESTART[locale]) {
+				expect(lookup(CATALOGS[locale], key), key).toContain(words);
+			}
+		}
+	});
+});

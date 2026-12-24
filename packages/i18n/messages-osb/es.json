@@ -673,7 +673,7 @@
 	"network.radio.next.sim": "Revisa el plan y los datos restantes, o prueba la SIM en otro módem.",
 	"network.radio.next.data": "Desconecta este módem y vuelve a conectarlo. Queda sin conexión un minuto aproximadamente.",
 	"network.radio.next.disturbed": "Separa más las antenas o los módems.",
-	"network.radio.next.noSim": "Inserta una SIM para comprobar la radio.",
+	"network.radio.next.noSim": "Inserta una SIM para comprobar la radio. Si ya tiene una, desconecta el módem y vuelve a conectarlo, o reinicia el dispositivo.",
 	"network.radio.next.unchecked": "Se actualiza con la próxima lectura.",
 	"network.radio.nextStep": "Siguiente paso",
 	"network.radio.registration": "Registro",
