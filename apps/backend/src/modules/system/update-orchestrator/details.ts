@@ -172,14 +172,23 @@ export async function readUpdateDetails(
 	return {
 		...(kernel ? { kernel } : {}),
 		slots: slots
-			? slots.map(({ installedAt: _, mirrorUnknown: __, ...slot }) => ({
-					...slot,
-					version:
-						slot.state === "booted" && slot.version === null
-							? (bootedVersion ?? null)
-							: slot.version,
-					...(slot.name === earlierSystem ? { holdsEarlierSystem: true } : {}),
-				}))
+			? slots.map(
+					({
+						installedAt: _,
+						mirrorUnknown: __,
+						fallenBackFrom: ___,
+						...slot
+					}) => ({
+						...slot,
+						version:
+							slot.state === "booted" && slot.version === null
+								? (bootedVersion ?? null)
+								: slot.version,
+						...(slot.name === earlierSystem
+							? { holdsEarlierSystem: true }
+							: {}),
+					}),
+				)
 			: null,
 		os: {
 			bootedVersion: bootedVersion ?? null,

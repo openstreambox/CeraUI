@@ -1879,7 +1879,7 @@ version, so it never stands beside `os-staged`. A package notice stays.
 | `cellular-approval` | an OS install held by D12 |
 | `os-staged` | a successful OS stage |
 | `os-activated` | a forced `@now` activation, and a boot of the staged version whose healthcheck passed (this boot's `healthy-state.json`) |
-| `os-rollback` | a booted version that differs from the staged one after the armed activation ran, including the bootloader fallback after the new slot kept failing its healthcheck before `mark-good`; startup also restores undismissed recorded OS quarantine history, independently of agent validity |
+| `os-rollback` | a booted version that differs from the staged one after the armed activation ran, including the bootloader fallback after the new slot kept failing its healthcheck before `mark-good`; startup also restores undismissed recorded OS quarantine history, independently of agent validity, and names a version that was confirmed once and whose slot ran out of boot attempts later, without setting it aside ([a version left after its confirmation](UPDATE-RECOVERY.md#a-version-left-after-its-confirmation)) |
 | `slots-current` | a confirmed slot mirror |
 | `download-paused` | a D8 admission that actually returns an in-flight package download or OS staging attempt to its offer state; detached intent persistence precedes publication |
 | `credentials-expiring` | independent cached public APT certificate observer, at 90/30/7-day thresholds |

@@ -47,6 +47,8 @@ export type RootSlotStatus = {
 	 * so this slot may hold a mirrored copy nobody can date.
 	 */
 	readonly mirrorUnknown?: true;
+	/** The device started this slot and then fell back from it. */
+	readonly fallenBackFrom?: true;
 };
 
 /**
@@ -58,6 +60,9 @@ export function parseBothSlotStatus(
 	receipt: unknown,
 ): RootSlotStatus[] {
 	const parsed = raucStatusSchema.parse(parseAuthorityJson(stdout));
+	const booted = parsed.slots
+		.flatMap((item) => Object.values(item))
+		.find((slot) => slot.class === "rootfs" && slot.state === "booted");
 	const validReceipt = syncReceiptSchema.safeParse(receipt);
 	const isMirrorTarget = (
 		name: string,
@@ -104,9 +109,40 @@ export function parseBothSlotStatus(
 						? {}
 						: { installedAt }),
 					...(mirrorUnknown ? { mirrorUnknown } : {}),
+					...(booted && wasFallenBackFrom(slot, booted)
+						? { fallenBackFrom: true as const }
+						: {}),
 				},
 			];
 		}),
+	);
+}
+
+/**
+ * RAUC drops the `activated` stamp when it installs, so an image that still
+ * waits for its first start has none. Returning to the other slot on purpose,
+ * or mirroring onto it, makes the running slot the newest activation.
+ */
+function wasFallenBackFrom(
+	slot: z.infer<typeof raucSlotSchema>,
+	booted: z.infer<typeof raucSlotSchema>,
+): boolean {
+	if (slot.state !== "inactive" || slot.boot_status !== "bad") return false;
+	const installed = readStamp(
+		slot.slot_status?.installed?.timestamp ?? slot.installed?.timestamp,
+	);
+	const activated = readStamp(
+		slot.slot_status?.activated?.timestamp ?? slot.activated?.timestamp,
+	);
+	const running = readStamp(
+		booted.slot_status?.activated?.timestamp ?? booted.activated?.timestamp,
+	);
+	return (
+		installed.kind === "at" &&
+		activated.kind === "at" &&
+		activated.ms >= installed.ms &&
+		(running.kind === "absent" ||
+			(running.kind === "at" && activated.ms > running.ms))
 	);
 }
 

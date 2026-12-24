@@ -1600,6 +1600,7 @@ export const SUPPORT_LOG_TEMPLATES: readonly (readonly string[])[] = [
 	],
 	["update-orchestrator: escalated stuck RAUC termination"],
 	["update-orchestrator: failed update recovery deferred"],
+	["update-orchestrator: fallback notice deferred"],
 	["update-orchestrator: intent retirement pending; admission remains closed"],
 	[
 		"update-orchestrator: interrupted download has no install unit; dropping the attempt and re-checking for updates",

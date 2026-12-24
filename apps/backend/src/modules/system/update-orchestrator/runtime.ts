@@ -4591,5 +4591,30 @@ async function startOrchestratorRuntime(
 		);
 	}
 	await hydrateOsRollbackNotices(deps.quarantine);
+	await announceLateOsFallback();
 	scheduleNextTick();
+}
+
+/**
+ * A version that was confirmed once has no receipt left to judge a fallback by,
+ * so RAUC's slot record is the only trace. It did run, so it is not set aside.
+ */
+async function announceLateOsFallback(): Promise<void> {
+	try {
+		if ((await deps.loadCapabilities()).mode !== "capable") return;
+		const version = (await deps.readRootSlots()).find(
+			(slot) => slot.fallenBackFrom,
+		)?.version;
+		if (
+			!version ||
+			version === (await deps.readBootedVersion()) ||
+			(await deps.quarantine.isOsVersionQuarantined(version))
+		)
+			return;
+		notifyUpdate({ kind: "os-rollback", id: version, version });
+	} catch (error: unknown) {
+		logger.warn("update-orchestrator: fallback notice deferred", {
+			error: error instanceof Error ? error : String(error),
+		});
+	}
 }
