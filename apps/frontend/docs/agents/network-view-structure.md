@@ -137,6 +137,19 @@ The row hooks `data-net-row`, `data-net-row-title`, `data-net-row-dot`,
 `data-net-row-actions` and `data-net-row-wide` are what
 `tests/e2e/network-row-anatomy.spec.ts` measures.
 
+**A SIGN-IN PAGE IS THAT WI-FI'S OWN REASON [EXISTS].** `CaptivePortal.svelte`
+sits in the `reasons` slot of a station row and renders nothing until the uplink
+checks read `captive_portal` on that interface, so it has no switch, no card and no
+network picker. Every sign-in belongs to one Wi-Fi: the answer names the
+connection profile, and a row ignores an answer about another one. "The box isn't
+online" appears only when every uplink is down or captive. A row asks for the
+status once when it turns captive and keeps asking only while a sign-in or its
+outcome is there. The new tab opens inside the press, because a browser blocks one
+that opens after the answer. The box and what it does are described in
+[`docs/CAPTIVE-PORTAL.md`](../../../../docs/CAPTIVE-PORTAL.md). Coverage:
+`CaptivePortal.test.ts`, `WifiSection.sign-in.test.ts` and
+`tests/e2e/captive-portal.spec.ts`.
+
 **AN UNCONFIRMED MODEM CHANGE HAS A WAY OUT, SAVE THE SEVEN CASES THE BACKEND
 CONTRACT NAMES [EXISTS].** A `failed` mutation
 journal entry refuses every stream start and every change to that modem and

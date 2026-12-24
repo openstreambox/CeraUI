@@ -77,9 +77,9 @@ const DEVICE_FAMILIES: readonly string[] = [
 // Keys this rewording touched, so renaming one of them fails here instead of
 // slipping out of its family unnoticed.
 const REWORDED_KEYS: readonly string[] = [
-	"network.portal.intro",
+	"network.portal.needed",
+	"network.portal.neededOffline",
 	"network.portal.waiting",
-	"network.portal.duration",
 	"network.portal.closing",
 	"network.portal.closed",
 	"network.portal.busy_other_phone",
@@ -212,14 +212,6 @@ describe("Home copy on a box without an encoder", () => {
 
 describe("Copy about the reader's or the sender's device", () => {
 	for (const locale of ALL_LOCALES) {
-		it(`${locale} quotes the hotel sign-in button exactly in the sign-in intro`, () => {
-			const catalog = readCatalog(locale);
-			const label = normalize(catalog["network.portal.open"] as string);
-			const intro = normalize(catalog["network.portal.intro"] as string);
-			const pairs = QUOTE_PAIRS.filter(([open, close]) => intro.includes(`${open}${label}${close}`));
-			expect(pairs.length).toBe(1);
-		});
-
 		it(`${locale} still has every reworded key, free of phone and viewer words`, () => {
 			const catalog = readCatalog(locale);
 			const missing = REWORDED_KEYS.filter((key) => typeof catalog[key] !== "string");

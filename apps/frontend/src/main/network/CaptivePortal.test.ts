@@ -1,290 +1,409 @@
 // @vitest-environment jsdom
+import { m } from "@ceraui/i18n/svelte";
 import { fireEvent, render, waitFor } from "@testing-library/svelte";
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NotSentError } from "$lib/rpc/rpc-error";
+
 import CaptivePortal from "./CaptivePortal.svelte";
 
-const venue = {
-	ifname: "wlan2",
-	conn: "saved",
-	hw: "Wi-Fi 2",
-	mode: "station",
-	incarnation: "venue-2",
-} as Record<string, unknown>;
-const { portal, wifi, uplinks } = vi.hoisted(() => ({
-	portal: vi.fn(),
-	wifi: { rows: {} as Record<string, Record<string, unknown>> },
-	uplinks: { rows: [] as Array<Record<string, unknown>> },
-}));
+const { portal } = vi.hoisted(() => ({ portal: vi.fn() }));
 vi.mock("$lib/rpc/client", () => ({ rpc: { wifi: { portal } } }));
-vi.mock("$lib/rpc/subscriptions.svelte", () => ({
-	getWifi: () => wifi.rows,
-	getUplinks: () => uplinks.rows,
-}));
+
+const PAGE = "http://10.1.0.1:8880/guest/s/default/";
+const PROXY = {
+	host: "192.168.50.1",
+	port: 40123,
+	username: "box",
+	password: "one-time",
+};
+const WINDOW = { phase: "signing_in", conn: "hotel", secondsLeft: 600 };
+type AppHost = {
+	captivePortalSignIn?: { postMessage(message: string): void };
+};
+
+function mount(props: Record<string, unknown> = {}) {
+	const view = render(CaptivePortal, {
+		props: {
+			device: "2",
+			incarnation: "venue-2",
+			conn: "hotel",
+			captive: true,
+			offline: false,
+			...props,
+		},
+	});
+	return {
+		...view,
+		row: () => view.queryByTestId("wifi-sign-in-2"),
+		press: (name: string) =>
+			fireEvent.click(view.getByRole("button", { name })),
+	};
+}
+
+/** The box answers each action; asking for the state repeats the last answer. */
+function box(answers: Partial<Record<"start" | "finish", unknown>>) {
+	let state: unknown = { phase: "idle" };
+	portal.mockImplementation(({ action }: { action: string }) => {
+		if (action === "status") return Promise.resolve(state);
+		const answer = answers[action as "start" | "finish"];
+		if (answer instanceof Error) return Promise.reject(answer);
+		state = answer;
+		return Promise.resolve(answer);
+	});
+	return (next: unknown) => {
+		state = next;
+	};
+}
+
+function newTab() {
+	const tab = {
+		opener: window as Window | null,
+		document: document.implementation.createHTMLDocument(),
+		location: { href: "about:blank" },
+		close: vi.fn(),
+	};
+	const open = vi
+		.spyOn(window, "open")
+		.mockReturnValue(tab as unknown as Window);
+	return { tab, open };
+}
+
+const started = () =>
+	portal.mock.calls.map(([input]) => input).filter((i) => i.action === "start");
+
 beforeEach(() => {
-	wifi.rows = { "2": { ...venue } };
-	uplinks.rows = [
-		{ iface: "wlan2", kind: "wifi", state: "down", reason: "captive_portal" },
-	];
 	portal.mockReset();
 	portal.mockResolvedValue({ phase: "idle" });
 });
-it("opens only the selected radio and lets the phone cancel", async () => {
-	const close = vi.fn();
-	const popup = { opener: {}, location: { href: "about:blank" }, close };
-	vi.spyOn(window, "open").mockReturnValue(popup as unknown as Window);
-	const view = render(CaptivePortal);
-	await waitFor(() =>
-		expect(portal).toHaveBeenCalledWith({ action: "status" }),
-	);
-	await fireEvent.change(view.getByRole("combobox"), {
-		target: { value: "2" },
+afterEach(() => {
+	vi.useRealTimers();
+	vi.restoreAllMocks();
+	delete (window as AppHost).captivePortalSignIn;
+});
+
+describe("the line that says why this Wi-Fi does not help", () => {
+	it("is absent, and asks the box nothing, while no sign-in page is there", async () => {
+		const { container } = mount({ captive: false });
+		await Promise.resolve();
+		expect(container.textContent).toBe("");
+		expect(portal).not.toHaveBeenCalled();
 	});
-	portal.mockResolvedValue({ phase: "signing_in" });
-	await fireEvent.click(
-		view.getByRole("button", { name: "Open the hotel's page" }),
-	);
-	await waitFor(() =>
-		expect(portal).toHaveBeenCalledWith({
+
+	it("names the box as offline only when nothing else carries it", async () => {
+		const view = mount();
+		expect(view.row()?.textContent).toContain(m["network.portal.needed"]());
+		await view.rerender({ offline: true });
+		expect(view.row()?.textContent).toContain(
+			m["network.portal.neededOffline"](),
+		);
+	});
+
+	it("asks for the state once, and again only while a sign-in runs", async () => {
+		vi.useFakeTimers();
+		const say = box({});
+		const view = mount();
+		await vi.advanceTimersByTimeAsync(20_000);
+		expect(portal).toHaveBeenCalledTimes(1);
+		say(WINDOW);
+		await view.rerender({ captive: false });
+		await view.rerender({ captive: true });
+		await vi.advanceTimersByTimeAsync(0);
+		expect(view.row()?.dataset["view"]).toBe("signing_in");
+		portal.mockClear();
+		await vi.advanceTimersByTimeAsync(9_000);
+		expect(portal).toHaveBeenCalledTimes(3);
+	});
+});
+
+describe("a browser on the box's own Wi-Fi", () => {
+	it("opens the hotel's page in a new tab with one press", async () => {
+		const { tab, open } = newTab();
+		box({ start: { ...WINDOW, page: PAGE } });
+		const view = mount();
+		await view.press("Sign the box in");
+		expect(open).toHaveBeenCalledTimes(1);
+		expect(tab.opener).toBeNull();
+		await waitFor(() => expect(tab.location.href).toBe(PAGE));
+		expect(started()).toEqual([
+			{ action: "start", radio: 2, incarnation: "venue-2" },
+		]);
+		const link = view.getByTestId("wifi-sign-in-open");
+		expect(link.getAttribute("href")).toBe(PAGE);
+		expect(link.getAttribute("rel")).toBe("noopener noreferrer");
+	});
+
+	it("falls back to a plain page when the hotel's own address is unknown", async () => {
+		const { tab } = newTab();
+		box({ start: WINDOW });
+		const view = mount();
+		await view.press("Sign the box in");
+		await waitFor(() =>
+			expect(tab.location.href).toBe("http://www.gstatic.com/generate_204"),
+		);
+	});
+
+	it("leaves a link when the browser blocks the new tab", async () => {
+		vi.spyOn(window, "open").mockReturnValue(null);
+		box({ start: { ...WINDOW, page: PAGE } });
+		const view = mount();
+		await view.press("Sign the box in");
+		await waitFor(() =>
+			expect(view.getByTestId("wifi-sign-in-open").getAttribute("href")).toBe(
+				PAGE,
+			),
+		);
+	});
+
+	it("tells what the detour does to this device and when it ends", async () => {
+		newTab();
+		box({ start: { ...WINDOW, page: PAGE } });
+		const view = mount();
+		await view.press("Sign the box in");
+		await waitFor(() =>
+			expect(view.row()?.textContent).toContain(
+				m["network.portal.privacyHint"](),
+			),
+		);
+		const time = new Date(Date.now() + 600_000).toLocaleTimeString(undefined, {
+			hour: "2-digit",
+			minute: "2-digit",
+		});
+		expect(view.row()?.textContent).toContain(
+			m["network.portal.detour"]({ time }),
+		);
+		expect(view.queryByTestId("wifi-sign-in-proxy")).toBeNull();
+	});
+
+	it("keeps the shown time still while the seconds tick", async () => {
+		vi.useFakeTimers({ now: new Date(2026, 11, 24, 14, 29, 59, 900) });
+		newTab();
+		const say = box({ start: { ...WINDOW, page: PAGE } });
+		const view = mount();
+		await view.press("Sign the box in");
+		await vi.advanceTimersByTimeAsync(0);
+		const line = () => view.row()?.textContent;
+		const shown = line();
+		say({ ...WINDOW, page: PAGE, secondsLeft: 598 });
+		await vi.advanceTimersByTimeAsync(3_000);
+		expect(line()).toBe(shown);
+	});
+
+	it.each([
+		["ipv4_required", m["network.portal.ipv4_required"]()],
+		["not_captive", m["network.portal.not_captive"]()],
+		["wifi_changed", m["network.portal.wifi_changed"]()],
+		["identity_unavailable", m["network.portal.identity_unavailable"]()],
+		["cleanup_required", m["network.portal.cleanup_required"]()],
+		["not_on_box_wifi", m["network.portal.not_on_box_wifi"]()],
+		["busy_other_phone", m["network.portal.busy_other_phone"]()],
+		["wifi_unavailable", m["network.portal.wifi_unavailable"]()],
+		["portal_probe_failed", m["network.portal.unavailable"]()],
+	])("closes the tab again and says why: %s", async (code, text) => {
+		const { tab } = newTab();
+		box({ start: new Error(code) });
+		const view = mount();
+		await view.press("Sign the box in");
+		await waitFor(() =>
+			expect(view.getByTestId("wifi-sign-in-error").textContent).toBe(text),
+		);
+		expect(tab.close).toHaveBeenCalledTimes(1);
+		expect(view.getByTestId("wifi-sign-in-start")).toBeTruthy();
+		expect(view.queryByTestId("wifi-sign-in-use-proxy") !== null).toBe(
+			code === "not_on_box_wifi",
+		);
+	});
+
+	it("asks for another press when the connection to the box came back", async () => {
+		newTab();
+		box({ start: new NotSentError("reconnected") });
+		const view = mount();
+		await view.press("Sign the box in");
+		await waitFor(() =>
+			expect(view.getByTestId("wifi-sign-in-error").textContent).toBe(
+				m["network.portal.reconnected"](),
+			),
+		);
+	});
+});
+
+describe("a device that reaches the box another way", () => {
+	it("gets the proxy to set by hand, and no tab that could not use it", async () => {
+		const { open } = newTab();
+		let state: unknown = { phase: "idle" };
+		portal.mockImplementation(({ action, path }) => {
+			if (action === "start") {
+				if (path !== "proxy") {
+					return Promise.reject(new Error("not_on_box_wifi"));
+				}
+				state = { ...WINDOW, page: PAGE, proxy: PROXY };
+			}
+			return Promise.resolve(state);
+		});
+		const view = mount();
+		await view.press("Sign the box in");
+		const proxy = await waitFor(() =>
+			view.getByRole("button", { name: "Use a proxy" }),
+		);
+		open.mockClear();
+		await fireEvent.click(proxy);
+		const values = await waitFor(() => view.getByTestId("wifi-sign-in-proxy"));
+		expect(started().at(-1)).toEqual({
 			action: "start",
 			radio: 2,
 			incarnation: "venue-2",
-		}),
-	);
-	expect(popup.location.href).toBe("http://www.gstatic.com/generate_204");
-	expect(popup.opener).toBeNull();
-	portal.mockResolvedValue({ phase: "needs_sign_in" });
-	await fireEvent.click(view.getByRole("button", { name: "Cancel sign-in" }));
-	await waitFor(() =>
-		expect(portal).toHaveBeenCalledWith({ action: "finish" }),
-	);
-});
-
-it.each([
-	[
-		"ipv4_required",
-		"This sign-in needs IPv4. Reconnect to the box’s Wi-Fi, then try again.",
-	],
-	["not_captive", "This Wi-Fi does not need sign-in."],
-	["wifi_changed", "The Wi-Fi changed. Choose it again, then retry."],
-	[
-		"identity_unavailable",
-		"The box cannot confirm this Wi-Fi yet. Wait a moment, then retry.",
-	],
-	[
-		"cleanup_required",
-		"The previous sign-in could not be cleared. Try again later.",
-	],
-	["not_on_box_wifi", "Join the box's own Wi-Fi, then try again."],
-	[
-		"Sign in from the box's Wi-Fi.",
-		"Join the box's own Wi-Fi, then try again.",
-	],
-	[
-		"busy_other_phone",
-		"A sign-in is already in progress. Try again in a moment. An open sign-in window closes within ten minutes.",
-	],
-	[
-		"wifi_unavailable",
-		"This Wi-Fi is no longer connected. Connect it, then retry.",
-	],
-	[
-		"unexpected",
-		"The sign-in window could not be opened. Try again in a moment.",
-	],
-])("renders a calm reason for %s", async (reason, copy) => {
-	vi.spyOn(window, "open").mockReturnValue(null);
-	const view = render(CaptivePortal);
-	await waitFor(() =>
-		expect(portal).toHaveBeenCalledWith({ action: "status" }),
-	);
-	await fireEvent.change(view.getByRole("combobox"), {
-		target: { value: "2" },
-	});
-	portal.mockRejectedValueOnce(new Error(reason));
-	await fireEvent.click(
-		view.getByRole("button", { name: "Open the hotel's page" }),
-	);
-	await waitFor(() => expect(view.getByRole("status").textContent).toBe(copy));
-});
-
-it("keeps an uncertain window closable and shows its expiry", async () => {
-	portal.mockResolvedValue({
-		phase: "cleanup_unknown",
-		secondsLeft: 600,
-	});
-	const view = render(CaptivePortal);
-	await waitFor(() =>
-		expect(view.getByRole("button", { name: "Close again" })).toBeTruthy(),
-	);
-	expect(view.getByText(/Web forwarding ends by/)).toBeTruthy();
-});
-
-it("hides a forwarding deadline that has already passed", async () => {
-	portal.mockResolvedValue({
-		phase: "cleanup_unknown",
-		secondsLeft: 0,
-	});
-	const view = render(CaptivePortal);
-	await waitFor(() =>
-		expect(view.getByRole("button", { name: "Close again" })).toBeTruthy(),
-	);
-	expect(view.queryByText(/Web forwarding ends by/)).toBeNull();
-});
-
-it("labels the venue selector with localized copy", () => {
-	const view = render(CaptivePortal);
-	expect(view.getByRole("combobox", { name: "Venue Wi-Fi" })).toBeTruthy();
-});
-
-it("offers a privacy-settings hint while signing in", async () => {
-	portal.mockResolvedValue({ phase: "signing_in" });
-	const view = render(CaptivePortal);
-	await waitFor(() =>
+			path: "proxy",
+		});
 		expect(
-			view.getByText(
-				/temporarily pause VPN, Private Relay or Private DNS \/ secure DNS/,
-			),
-		).toBeTruthy(),
-	);
-});
-
-it.each([
-	"idle",
-	"checking",
-	"web_available",
-	"needs_sign_in",
-	"cleanup_unknown",
-])("hides the privacy hint in phase %s", async (phase) => {
-	portal.mockResolvedValue({ phase });
-	const view = render(CaptivePortal);
-	await waitFor(() =>
-		expect(portal).toHaveBeenCalledWith({ action: "status" }),
-	);
-	await new Promise((resolve) => setTimeout(resolve, 0));
-	expect(view.queryByText(/temporarily pause VPN/)).toBeNull();
-});
-
-// The shapes a box with two USB radios reports: both carry the hotspot
-// capability object, only one runs the hotspot.
-it("offers a station radio that can also host a hotspot, not the hotspot radio", async () => {
-	const capability = {
-		available_channels: {},
-		available_security: {},
-		max_width_mhz: 80,
-	};
-	wifi.rows = {
-		"1": {
-			ifname: "wlan1",
-			incarnation: "hotspot-1",
-			conn: "hotspot-profile",
-			hw: "Hotspot radio",
-			mode: "hotspot",
-			hotspot: { ...capability, name: "Box", channel: "auto", clients: [] },
-		},
-		"2": {
-			ifname: "wlan2",
-			incarnation: "venue-2",
-			conn: "venue-profile",
-			hw: "Venue radio",
-			mode: "station",
-			hotspot: capability,
-		},
-	};
-	uplinks.rows = [
-		{ iface: "wlan1", kind: "wifi", state: "down", reason: "captive_portal" },
-		{ iface: "wlan2", kind: "wifi", state: "down", reason: "captive_portal" },
-	];
-	const view = render(CaptivePortal);
-	const options = await view.findAllByRole("option");
-	expect(options.map((o) => o.textContent)).toEqual([
-		"Choose Wi-Fi",
-		"Venue radio",
-	]);
-});
-
-it("offers a qualified hybrid row that also hosts the box's AP", () => {
-	wifi.rows = {
-		"2": {
-			...venue,
-			supports_ap_sta_concurrency: true,
-			hotspot: { name: "Box AP", available_channels: {} },
-		},
-		"3": {
-			ifname: "wlan3",
-			conn: "ap-profile",
-			hw: "AP radio",
-			mode: "hotspot",
-			incarnation: "ap-3",
-			hotspot: { name: "Box AP", available_channels: {} },
-		},
-	};
-	uplinks.rows = [
-		{ iface: "wlan2", kind: "wifi", state: "down", reason: "captive_portal" },
-		{ iface: "wlan3", kind: "wifi", state: "down", reason: "captive_portal" },
-	];
-	const view = render(CaptivePortal);
-	const options = view
-		.getAllByRole("option")
-		.map((option) => (option as HTMLOptionElement).value);
-	expect(options).toEqual(["", "2"]);
-});
-
-it.each([
-	["an AP-only row", { mode: "hotspot" }],
-	["a row without a station connection", { conn: "" }],
-	["a degraded radio", { degraded_reason: "permanent-mac-unresolved" }],
-	["a row without a published identity", { incarnation: undefined }],
-])("hides %s", (_name, changes) => {
-	wifi.rows = { "2": { ...venue, ...changes } };
-	const view = render(CaptivePortal);
-	expect(view.queryByRole("region")).toBeNull();
-});
-
-it("hides a connected station that does not read captive", () => {
-	uplinks.rows = [{ iface: "wlan2", kind: "wifi", state: "up" }];
-	const view = render(CaptivePortal);
-	expect(view.queryByRole("region")).toBeNull();
-});
-
-it("a changed Wi-Fi must be chosen again before retrying", async () => {
-	vi.spyOn(window, "open").mockReturnValue(null);
-	const view = render(CaptivePortal);
-	await waitFor(() =>
-		expect(portal).toHaveBeenCalledWith({ action: "status" }),
-	);
-	await fireEvent.change(view.getByRole("combobox"), {
-		target: { value: "2" },
+			[...values.querySelectorAll("dt")].map((term) => [
+				term.textContent,
+				term.nextElementSibling?.textContent,
+			]),
+		).toEqual([
+			["Address", "192.168.50.1"],
+			["Port", "40123"],
+			["Username", "box"],
+			["Password", "one-time"],
+		]);
+		expect(view.row()?.textContent).toContain(PAGE);
+		expect(open).not.toHaveBeenCalled();
+		// The page belongs in the other browser, so no link opens it in this one.
+		expect(view.queryByTestId("wifi-sign-in-open")).toBeNull();
+		expect(view.row()?.textContent).not.toContain(
+			m["network.portal.privacyHint"](),
+		);
 	});
-	const open = view.getByRole("button", { name: "Open the hotel's page" });
-	expect((open as HTMLButtonElement).disabled).toBe(false);
-	portal.mockRejectedValueOnce(new Error("wifi_changed"));
-	await fireEvent.click(open);
-	await waitFor(() =>
-		expect(view.getByRole("status").textContent).toBe(
-			"The Wi-Fi changed. Choose it again, then retry.",
-		),
-	);
-	expect((view.getByRole("combobox") as HTMLSelectElement).value).toBe("");
-	expect((open as HTMLButtonElement).disabled).toBe(true);
 });
 
-it("asks to try again when the action was dropped by a reconnect", async () => {
-	const view = render(CaptivePortal);
-	await waitFor(() =>
-		expect(portal).toHaveBeenCalledWith({ action: "status" }),
-	);
-	await fireEvent.change(view.getByRole("combobox"), {
-		target: { value: "2" },
+describe("an app that can open a page through a proxy", () => {
+	it("gets the proxy as one message and opens the page itself", async () => {
+		const postMessage = vi.fn();
+		(window as AppHost).captivePortalSignIn = { postMessage };
+		const { open } = newTab();
+		box({ start: { ...WINDOW, page: PAGE, proxy: PROXY } });
+		const view = mount();
+		await view.press("Sign the box in");
+		await waitFor(() => expect(postMessage).toHaveBeenCalledTimes(1));
+		expect(started()[0]).toMatchObject({ path: "proxy" });
+		expect(JSON.parse(postMessage.mock.calls[0]?.[0])).toEqual({
+			...PROXY,
+			page: PAGE,
+			secondsLeft: 600,
+		});
+		expect(open).not.toHaveBeenCalled();
+		expect(view.queryByTestId("wifi-sign-in-proxy")).toBeNull();
+		await view.press("Open the sign-in page");
+		expect(postMessage).toHaveBeenCalledTimes(2);
 	});
-	vi.spyOn(window, "open").mockReturnValue(null);
-	portal.mockRejectedValue(new NotSentError("reconnected"));
-	await fireEvent.click(
-		view.getByRole("button", { name: "Open the hotel's page" }),
-	);
-	await waitFor(() =>
-		expect(view.getByRole("status").textContent).toBe(
-			"The connection to the box was restored. Try again.",
-		),
-	);
+});
+
+describe("the end of a sign-in", () => {
+	async function running(offer: Record<string, unknown> = {}) {
+		newTab();
+		const say = box({
+			start: { ...WINDOW, page: PAGE, ...offer },
+			finish: { phase: "needs_sign_in", conn: "hotel" },
+		});
+		const view = mount();
+		await view.press("Sign the box in");
+		await waitFor(() => view.getByTestId("wifi-sign-in-cancel"));
+		return { view, say };
+	}
+
+	it("goes back to the plain line after Cancel", async () => {
+		const { view } = await running();
+		await view.press("Cancel sign-in");
+		await waitFor(() => expect(view.row()?.dataset["view"]).toBe("needed"));
+		expect(portal).toHaveBeenCalledWith({ action: "finish" });
+	});
+
+	it.each([
+		[
+			{ phase: "needs_sign_in", conn: "hotel" },
+			"closed",
+			m["network.portal.closed"](),
+		],
+		[
+			{ phase: "web_available", conn: "hotel", relay: true },
+			"available",
+			m["network.portal.available"](),
+		],
+		[
+			{ phase: "web_available", conn: "hotel" },
+			"available",
+			m["network.portal.available"](),
+		],
+		[
+			{ phase: "web_available", conn: "hotel", relay: false },
+			"noRelay",
+			m["network.portal.noRelay"](),
+		],
+		[
+			{ phase: "checking", conn: "hotel" },
+			"checking",
+			m["network.portal.checking"](),
+		],
+	])("says what came of it: %o", async (status, shown, text) => {
+		portal.mockResolvedValue(status);
+		const view = mount();
+		await waitFor(() => expect(view.row()?.dataset["view"]).toBe(shown));
+		expect(view.row()?.textContent).toContain(text);
+	});
+
+	it("disappears once the Wi-Fi is online", async () => {
+		portal.mockResolvedValue({
+			phase: "web_available",
+			conn: "hotel",
+			relay: true,
+		});
+		const view = mount();
+		await waitFor(() => expect(view.row()?.dataset["view"]).toBe("available"));
+		await view.rerender({ captive: false });
+		expect(view.row()).toBeNull();
+	});
+
+	it("shows nothing of a sign-in to another Wi-Fi", async () => {
+		portal.mockResolvedValue({ ...WINDOW, conn: "cafe" });
+		const view = mount();
+		await waitFor(() => expect(portal).toHaveBeenCalled());
+		expect(view.row()?.dataset["view"]).toBe("needed");
+	});
+
+	it("offers Close again, with the time it ends anyway, when closing failed", async () => {
+		portal.mockResolvedValue({ phase: "cleanup_unknown", secondsLeft: 300 });
+		const view = mount();
+		const again = await waitFor(() =>
+			view.getByRole("button", { name: "Close again" }),
+		);
+		expect(view.row()?.textContent).toMatch(/ends by itself at \d/);
+		portal.mockResolvedValue({ phase: "needs_sign_in", conn: "hotel" });
+		await fireEvent.click(again);
+		expect(portal).toHaveBeenCalledWith({ action: "finish" });
+	});
+
+	it("names no time once it has passed", async () => {
+		portal.mockResolvedValue({ phase: "cleanup_unknown", secondsLeft: 0 });
+		const view = mount();
+		await waitFor(() => view.getByRole("button", { name: "Close again" }));
+		expect(view.row()?.textContent).not.toMatch(/ends by itself/);
+	});
+
+	it("drops an answer that was asked for before the press", async () => {
+		newTab();
+		let late: (status: unknown) => void = () => undefined;
+		portal.mockImplementation(({ action }) =>
+			action === "status"
+				? new Promise((resolve) => {
+						late = resolve;
+					})
+				: Promise.resolve({ ...WINDOW, page: PAGE }),
+		);
+		const view = mount();
+		await waitFor(() => expect(portal).toHaveBeenCalledTimes(1));
+		const stale = late;
+		await view.press("Sign the box in");
+		await waitFor(() => expect(view.row()?.dataset["view"]).toBe("signing_in"));
+		stale({ phase: "idle" });
+		await Promise.resolve();
+		expect(view.row()?.dataset["view"]).toBe("signing_in");
+	});
 });

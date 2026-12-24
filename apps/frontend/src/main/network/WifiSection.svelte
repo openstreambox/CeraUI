@@ -1,6 +1,11 @@
 <script lang="ts">
 import { m, resolveMessageKey } from '@ceraui/i18n/svelte';
-import type { NetifMessage, WifiAdapterMode, WifiInterface } from '@ceraui/rpc/schemas';
+import type {
+	NetifMessage,
+	UplinksMessage,
+	WifiAdapterMode,
+	WifiInterface,
+} from '@ceraui/rpc/schemas';
 import {
 	Ban,
 	Check,
@@ -33,6 +38,7 @@ import {
 } from '$lib/rpc/wifi-adapter-modes.svelte';
 import { cn } from '$lib/utils';
 
+import CaptivePortal from './CaptivePortal.svelte';
 import LookingNotice from './LookingNotice.svelte';
 import NetworkRow from './NetworkRow.svelte';
 import WifiModeBadge from './WifiModeBadge.svelte';
@@ -68,6 +74,8 @@ interface Props {
 	isFullyStale: boolean;
 	/** ifnames whose own telemetry aged out while siblings stayed fresh (Task 22). */
 	staleInterfaces: Set<string>;
+	/** What each link's own checks found: which Wi-Fi answers with a sign-in page. */
+	uplinks?: UplinksMessage | undefined;
 	onConnect: (deviceId: string) => void;
 	/**
 	 * Open the regulatory-country surface. Required rather than optional: it is
@@ -84,6 +92,7 @@ const {
 	netif,
 	isFullyStale,
 	staleInterfaces,
+	uplinks,
 	onConnect,
 	onOpenCountry,
 }: Props = $props();
@@ -352,6 +361,19 @@ $effect(() => {
 									<p class="text-muted-foreground text-xs">{resolveMessageKey(degradedReasonKey)}</p>
 								</div>
 							{/if}
+						{#if iface.mode === 'station' && iface.conn && iface.incarnation && !iface.degraded_reason}
+							<CaptivePortal
+								captive={uplinks?.some(
+									(link) => link.iface === iface.ifname && link.reason === 'captive_portal',
+								) ?? false}
+								conn={iface.conn}
+								device={id}
+								incarnation={iface.incarnation}
+								offline={uplinks?.every(
+									(link) => link.state === 'down' || link.reason === 'captive_portal',
+								) ?? false}
+							/>
+						{/if}
 						{#if stationLock.locked && stationLockReason && !isHotspot}
 							<p
 								class="text-status-warning text-xs"
