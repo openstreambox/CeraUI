@@ -47,6 +47,7 @@ import { getConfig, saveConfig } from "../config.ts";
 import { notificationBroadcast } from "../ui/notifications.ts";
 import { getAudioDevices } from "./audio.ts";
 import { captureWritePending } from "./config-change-staging.ts";
+import { isConnectionRestarting } from "./connection-restarting.ts";
 import {
 	VIDEO_HOTPLUG_DEBOUNCE_MS,
 	VIDEO_HOTPLUG_POLL_INTERVAL_MS,
@@ -447,13 +448,17 @@ export function createDeviceRegistry(
 	// SECOND consecutive engine-authored observation to become one. Every other
 	// kind keeps the byte-identical clear-on-first-absence behaviour, because for
 	// them a missing node genuinely is a disconnect.
-	function reconcileSelectedInput(engineDevices: CaptureDevice[]): void {
+	function reconcileSelectedInput(
+		engineDevices: CaptureDevice[],
+		deferAbsence: boolean,
+	): void {
 		const selected = deps.getSelectedVideoInput();
 		if (!selected || captureWritePending()) return;
 		if (engineDevices.some((d) => d.input_id === selected)) {
 			unconfirmedAbsentSelection = undefined;
 			return;
 		}
+		if (deferAbsence) return;
 		if (releasesV4l2Node(deps.getRememberedDeviceKind(selected))) {
 			if (unconfirmedAbsentSelection !== selected) {
 				unconfirmedAbsentSelection = selected;
@@ -483,14 +488,21 @@ export function createDeviceRegistry(
 	}
 
 	async function scan(): Promise<CaptureDevice[]> {
+		// A retry can open a control connection while the USB hub that
+		// carried both the camera and the links is still coming back. Publish
+		// what is present, but keep the selection for the next attempt.
+		const restarting = isConnectionRestarting();
 		const engineDevices = await deps.getEngineDevices();
 		if (engineDevices !== null) {
 			// Engine reachable → authoritative source (engine ids + typed kinds).
 			// On the unreachable→reachable transition, reconcile the persisted
 			// selection against the engine's newly-reported device list.
 			if (!engineWasReachable) {
-				engineWasReachable = true;
-				reconcileSelectedInput(engineDevices);
+				// Seeing the camera still breaks a run of absences. Leave the
+				// edge pending for the first scan outside the restart.
+				const deferAbsence = restarting || isConnectionRestarting();
+				engineWasReachable = !deferAbsence;
+				reconcileSelectedInput(engineDevices, deferAbsence);
 			}
 			return engineDevices;
 		}
