@@ -30,13 +30,14 @@ export class NaturalUplinkRecovery {
 				readonly count: number;
 		  }
 		| undefined;
-	#pending = false;
+	#held: 4 | 6 | undefined;
 	#releaseCondition: DefaultRouteReleaseCondition | undefined;
 
 	constructor(private readonly runner: typeof run) {}
 
-	get pending(): boolean {
-		return this.#pending;
+	/** The address family of the preference that is held, if one is. */
+	get heldFamily(): 4 | 6 | undefined {
+		return this.#held;
 	}
 
 	get releaseCondition(): DefaultRouteReleaseCondition | undefined {
@@ -51,7 +52,7 @@ export class NaturalUplinkRecovery {
 				"invalid-route",
 				new AggregateError(inventory.failures),
 			);
-		this.#pending = inventory.owned.length > 0;
+		this.#held = inventory.owned[0]?.family;
 	}
 
 	async ready(
@@ -60,7 +61,7 @@ export class NaturalUplinkRecovery {
 		now: () => number,
 		isCurrent: (candidate: ProbeCandidate) => boolean = () => true,
 	): Promise<boolean> {
-		this.#pending = false;
+		this.#held = undefined;
 		this.#releaseCondition = undefined;
 		try {
 			const natural = await readNaturalDefaults(this.runner);
@@ -68,7 +69,7 @@ export class NaturalUplinkRecovery {
 				this.#streak = undefined;
 				return false;
 			}
-			this.#pending = true;
+			this.#held = natural.family;
 			const names = new Map(
 				candidates.map((candidate) => [candidate.name, candidate]),
 			);
@@ -122,7 +123,7 @@ export class NaturalUplinkRecovery {
 			this.#releaseCondition = Object.assign(
 				(inventory: Awaited<ReturnType<typeof readOwnedInventory>>) => {
 					this.#streak = undefined;
-					this.#pending = true;
+					this.#held = natural.family;
 					interfaceEffect(current, () => undefined);
 					const live = naturalDefaults(inventory);
 					const releaseAt = now();
@@ -132,7 +133,7 @@ export class NaturalUplinkRecovery {
 						releaseAt - finalAt > OBSERVATION_GAP_MS
 					)
 						return false;
-					this.#pending = false;
+					this.#held = undefined;
 					return true;
 				},
 				{ current },

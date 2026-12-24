@@ -7,6 +7,7 @@ import {
 	spyOn,
 	test,
 } from "bun:test";
+import { isIP } from "node:net";
 import * as time from "../helpers/time.ts";
 import { GatewayRoutePreference } from "../modules/network/gateway-route-lifecycle.ts";
 import {
@@ -39,27 +40,43 @@ afterEach(() => mock.restore());
 /**
  * Three uplinks that NetworkManager ranks first, second, third. Real election,
  * recovery and route owner over a route table; `silent` links have no health,
- * a link behind a `page` stays a candidate and answers no check.
+ * a link behind a `page` stays a candidate and answers no check. The uplinks in
+ * `dual` have IPv6 too, listed as "first6"; `plain` ones reach no repository.
  */
-async function box(silent: string[], page: string[] = []) {
+async function box(
+	silent: string[],
+	page: string[] = [],
+	dual: string[] = [],
+	plain: string[] = [],
+) {
 	const table = new DefaultRouteTable(
 		UPLINKS.map(
 			(name, i) =>
 				`default via 192.0.2.${i + 1} dev ${name} proto dhcp metric ${700 + i}`,
 		),
+		dual.map((name) => {
+			const i = UPLINKS.indexOf(name);
+			return `default via fe80::${i + 1} dev ${name} proto ra metric ${700 + i} pref medium`;
+		}),
 	);
 	const owner = new GatewayRoutePreference(table.runner);
 	const down = new Set([...silent, ...page]);
 	const asked: Record<string, number> = {};
 	let looks = 0;
-	const inUse = () => / dev (\S+)/.exec(table.orderedRows()[0] ?? "")?.[1];
+	const inUse = (family: 4 | 6 = 4) =>
+		/ dev (\S+)/.exec(table.orderedRows(family)[0] ?? "")?.[1];
+	const answers = (addr: string, name = "") =>
+		!down.has(isIP(addr) === 6 ? `${name}6` : name);
 	const deps: GatewayElectionDeps = {
 		canRouteClients: async () => true,
-		resolve: async () => ({ addrs: ["203.0.113.10"], fromCache: false }),
+		resolve: async () => ({
+			addrs: ["203.0.113.10", ...(dual.length > 0 ? ["2001:db8::10"] : [])],
+			fromCache: false,
+		}),
 		validateDns: () => {},
-		checkConnectivity: async () => {
+		checkConnectivity: async (addr) => {
 			looks++;
-			return !down.has(inUse() ?? "");
+			return answers(addr, inUse(isIP(addr) === 6 ? 6 : 4));
 		},
 		interfaces: () =>
 			Object.fromEntries(
@@ -89,12 +106,16 @@ async function box(silent: string[], page: string[] = []) {
 				return deriveVerdict([
 					{
 						origin,
-						ipv4: down.has(name) ? "blocked" : "ok",
-						ipv6: "no_route",
+						ipv4: down.has(name) || plain.includes(name) ? "blocked" : "ok",
+						ipv6: !dual.includes(name)
+							? "no_route"
+							: down.has(`${name}6`)
+								? "blocked"
+								: "ok",
 					},
 				]);
 			},
-			probeViaDevice: async (_addr, name) => !down.has(name),
+			probeViaDevice: async (addr, name) => answers(addr, name),
 			probeViaSourceIp: async () => false,
 		},
 		routeRunner: table.runner,
@@ -106,7 +127,8 @@ async function box(silent: string[], page: string[] = []) {
 		deps,
 		down,
 		inUse,
-		held: () => table.orderedRows().some((row) => row.includes("proto 242")),
+		held: (family: 4 | 6 = 4) =>
+			table.orderedRows(family).some((row) => row.includes("proto 242")),
 		carrier(name: string, up: boolean) {
 			const row = table
 				.rows()
@@ -177,6 +199,21 @@ describe("a preference held over a dead first uplink", () => {
 		await b.pass();
 		expect([b.inUse(), b.held()]).toEqual(["third", true]);
 	});
+
+	test.each([
+		["IPv4", 4, "second", ["first"], ["third"], []],
+		["IPv6", 6, "second6", ["first6"], UPLINKS, UPLINKS],
+	] as const)(
+		"leaves the uplink in use as soon as its %s dies, though the other family answers elsewhere",
+		async (_name, family, dies, page, dual, plain) => {
+			const b = await box([], [...page], [...dual], [...plain]);
+			await b.pass(10_000);
+			expect([b.inUse(family), b.held(family)]).toEqual(["second", true]);
+			b.down.add(dies);
+			await b.pass();
+			expect([b.inUse(family), b.held(family)]).toEqual(["third", true]);
+		},
+	);
 
 	test("runs the whole election at once when an uplink changed", async () => {
 		const b = await box(["first"]);

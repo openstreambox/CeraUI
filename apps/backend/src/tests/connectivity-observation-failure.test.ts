@@ -205,5 +205,5 @@ test("natural recovery joins every tied winner and resets on UNKNOWN", async () 
 	const result = await outcome;
 	expect(result).toEqual({ value: false });
 	expect(pending).toBe(0);
-	expect(recovery.pending).toBe(true);
+	expect(recovery.heldFamily).toBe(4);
 });
