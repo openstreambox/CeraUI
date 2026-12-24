@@ -4,6 +4,7 @@ import { Loader2 } from '@lucide/svelte';
 import type { AlertDialog as AlertDialogDefault, WithoutChild } from 'bits-ui';
 import type { Snippet } from 'svelte';
 
+import { closeOnBack } from '$lib/components/dialogs/close-on-back.svelte';
 import * as AlertDialog from '$lib/components/ui/alert-dialog/index';
 import { type ButtonVariant, buttonVariants } from '$lib/components/ui/button';
 import { cn } from '$lib/utils';
@@ -70,6 +71,9 @@ let {
 // the confirm button is disabled + shows a spinner, and the dialog stays open;
 // it closes only once the promise settles. Synchronous confirms never set this.
 let confirmPending = $state(false);
+
+// Often asked on top of a sheet: back answers the question, not the sheet below.
+closeOnBack(() => open, () => (open = false));
 
 function isPromise(value: unknown): value is Promise<unknown> {
 	return (

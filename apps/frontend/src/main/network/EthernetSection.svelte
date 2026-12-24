@@ -20,6 +20,7 @@ import {
 import Badge from '$lib/components/custom/Badge.svelte';
 import BondToggle from '$lib/components/custom/BondToggle.svelte';
 import InfoPopover from '$lib/components/custom/InfoPopover.svelte';
+import { closeOnBack } from '$lib/components/dialogs/close-on-back.svelte';
 import * as AlertDialog from '$lib/components/ui/alert-dialog';
 import { Button } from '$lib/components/ui/button';
 import { isLinkLocalIpv4 } from '$lib/helpers/ip-classification';
@@ -68,6 +69,7 @@ function settle(proceed: boolean) {
 	resolveConfirm = null;
 	confirmOpen = false;
 }
+closeOnBack(() => confirmOpen, () => settle(false));
 
 // ───────────── Isolated-dongle row (Phase B) ─────────────
 //

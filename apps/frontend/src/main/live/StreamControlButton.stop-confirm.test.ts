@@ -18,6 +18,7 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { StreamingOptimismState } from "$lib/rpc/streaming-optimism.svelte";
+import { installBackGesture } from "../../tests/helpers/back-gesture";
 import { en } from "../../tests/helpers/catalog";
 import StreamControlButton from "./StreamControlButton.svelte";
 
@@ -55,7 +56,10 @@ function stopButton(): HTMLButtonElement {
 }
 
 describe("StreamControlButton — Stop asks first in the Live bar", () => {
-	afterEach(cleanup);
+	afterEach(() => {
+		cleanup();
+		vi.unstubAllGlobals();
+	});
 
 	it("a single tap on Stop never sends the stop", async () => {
 		const { onStop } = mount({ confirmStop: true });
@@ -108,6 +112,17 @@ describe("StreamControlButton — Stop asks first in the Live bar", () => {
 		await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
 		expect(onStop).not.toHaveBeenCalled();
 		expect(document.activeElement).toBe(stopButton());
+	});
+
+	it("Android's back gesture closes the question without stopping or leaving", async () => {
+		const gesture = installBackGesture();
+		const { onStop } = mount({ confirmStop: true });
+		await fireEvent.click(stopButton());
+		await screen.findByRole("alertdialog");
+		expect(gesture.back()).toBe("closed");
+		await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+		expect(onStop).not.toHaveBeenCalled();
+		expect(gesture.back()).toBe("left");
 	});
 
 	it("Keep streaming takes the initial focus, so Enter does not end the stream", async () => {

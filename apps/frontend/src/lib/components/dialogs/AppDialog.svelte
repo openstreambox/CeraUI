@@ -20,7 +20,7 @@
     scrollable body, optional pinned footer.
   • Close affordances: ESC, overlay click, and the header close button — all
     provided by the underlying bits-ui Dialog primitive (focus is trapped while
-    open and restored on close).
+    open and restored on close). Android's back gesture too, see `closeOnBack`.
   • RTL: the close button is pinned to the inline-END edge (`end-3`), so it sits
     on the right in LTR and the left in RTL. Footer buttons follow `dir` flow.
   • Touch: the close button reaches the 44px target through the `app.css`
@@ -80,6 +80,8 @@ import * as Dialog from '$lib/components/ui/dialog';
 import * as Sheet from '$lib/components/ui/sheet';
 import { DESKTOP_CHROME_QUERY } from '$lib/layout';
 import { cn } from '$lib/utils';
+
+import { closeOnBack } from './close-on-back.svelte';
 
 interface Props {
 	open?: boolean;
@@ -175,6 +177,8 @@ function handleCancel() {
 	onSecondary?.();
 	open = false;
 }
+
+closeOnBack(() => open, () => (open = false));
 
 const surfaceClass = cn(
 	'flex max-h-[85svh] w-full flex-col gap-0 overflow-hidden p-0',

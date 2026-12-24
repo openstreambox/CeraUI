@@ -2,6 +2,7 @@
 import { m } from '@ceraui/i18n/svelte';
 import { Loader2, Play, Square } from '@lucide/svelte';
 
+import { closeOnBack } from '$lib/components/dialogs/close-on-back.svelte';
 import * as AlertDialog from '$lib/components/ui/alert-dialog';
 import { Button } from '$lib/components/ui/button';
 import type { StreamingOptimismState } from '$lib/rpc/streaming-optimism.svelte';
@@ -77,6 +78,7 @@ function confirmEnd() {
 $effect(() => {
 	if (stopIntent !== null && !confirmOpen) stopIntent = null;
 });
+closeOnBack(() => confirmOpen, () => (stopIntent = null));
 </script>
 
 <!-- Streaming control — prominent, lime to start, neutral to stop -->

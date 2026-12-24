@@ -24,6 +24,7 @@ import type {
 import type { HudState, LinkSignal } from "$lib/types/hud";
 
 import { setLiveStatus } from "../tests/fixtures/live-status.svelte.ts";
+import { installBackGesture } from "../tests/helpers/back-gesture";
 import HudBar from "./HudBar.svelte";
 
 type SocTelemetry = {
@@ -1331,5 +1332,20 @@ describe("HUD strip trims", () => {
 			"No data",
 		);
 		expect(screen.queryByTestId("strip-links-more")).toBeNull();
+	});
+});
+
+describe("HudBar — Android's back gesture", () => {
+	it("closes the details sheet instead of leaving the tab", async () => {
+		const gesture = installBackGesture();
+		try {
+			render(HudBar);
+			expect(gesture.back()).toBe("left");
+			await openSheet();
+			expect(gesture.back()).toBe("closed");
+			await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+		} finally {
+			vi.unstubAllGlobals();
+		}
 	});
 });
