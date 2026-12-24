@@ -428,7 +428,8 @@ async function readReadiness(
 	}
 	let takeover = false;
 	if (code === "100") {
-		const carrier = await carriesAnotherSim(id, device, uuid);
+		const active = await activeProfile(device);
+		const carrier = await carriesAnotherSim(id, active, uuid);
 		if (
 			carrier === undefined ||
 			!isPending(id, intent) ||
@@ -447,8 +448,10 @@ async function readReadiness(
 		}
 		if (!takeover) {
 			consumeActivation(id, intent);
-			// It is up. A disconnect from here on is somebody's wish.
-			if (key !== undefined) settleOwedDial(key, uuid, owed);
+			// It is up. A disconnect from here on is somebody's wish. Another
+			// profile of the same SIM does not bring this one back.
+			if (key !== undefined && active === uuid.toLowerCase())
+				settleOwedDial(key, uuid, owed);
 			return "connected";
 		}
 	} else if (code !== "30") return undefined;
@@ -493,6 +496,13 @@ async function readReadiness(
 		: undefined;
 }
 
+/** The UUID of the profile the device is up on, "" for none, or undefined. */
+async function activeProfile(device: string): Promise<string | undefined> {
+	return singleDeviceValue(
+		await deps.readDevice(device, "GENERAL.CON-UUID"),
+	)?.toLowerCase();
+}
+
 /**
  * Is the device up on a profile bound to a SIM other than the modem's own?
  *
@@ -506,12 +516,9 @@ async function readReadiness(
  */
 async function carriesAnotherSim(
 	id: ModemId,
-	device: string,
+	active: string | undefined,
 	uuid: string,
 ): Promise<boolean | undefined> {
-	const active = singleDeviceValue(
-		await deps.readDevice(device, "GENERAL.CON-UUID"),
-	)?.toLowerCase();
 	if (active === undefined) return undefined;
 	if (active === "" || active === uuid.toLowerCase()) return false;
 	const iccid = getModem(id)?.iccid?.trim();
@@ -550,6 +557,14 @@ async function readDeviceState(uuid: string): Promise<string | undefined> {
 	const fields = await deps.readDevice(device, "GENERAL.STATE");
 	const raw = singleDeviceValue(fields);
 	return raw?.match(/^(\d+)(?: \([^()\r\n]+\))?$/)?.[1];
+}
+
+/** Read only for a connected device: is it this profile that it is up on? */
+async function profileIsUp(uuid: string): Promise<boolean> {
+	const device = await deps.resolveDevice(uuid);
+	return (
+		device !== undefined && (await activeProfile(device)) === uuid.toLowerCase()
+	);
 }
 
 function redialEligible(id: ModemId, uuid: string, key: string): boolean {
@@ -637,12 +652,14 @@ async function redialAutomaticProfile(
 	const code = await readDeviceState(uuid);
 	const now = deps.now();
 	if (code === "100") {
+		// Only the profile itself settles its dial, not another one that is up.
+		const back = owed?.uuid === uuid && (await profileIsUp(uuid));
 		// A scan may have taken the profile down since: this reading is old then.
 		if (!currentSample() || owedDials.get(key) !== owed) return;
 		clearRecoveryLog("ready_redial", id);
 		delete state.disconnectedSince;
 		delete state.restingSince;
-		settleOwedDial(key, uuid, owed);
+		if (back) settleOwedDial(key, uuid, owed);
 		state.connectedSince ??= now;
 		if (now - state.connectedSince >= REDIAL_STABLE_MS) state.failures = 0;
 		return;

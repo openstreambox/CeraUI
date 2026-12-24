@@ -284,7 +284,9 @@ modem.generic.ports.value[1] : wwan0 (net)`;
 				assertNmDeviceShowFields(fields);
 			}
 			if (args.includes("DEVICE,TYPE")) return "cdc-wdm0:gsm";
-			if (args.includes("GENERAL.CON-UUID")) return activeUuid;
+			// A connected device always names its profile: its own unless set.
+			if (args.includes("GENERAL.CON-UUID"))
+				return activeUuid || (nmState === "100 (connected)" ? UUID : "");
 			if (args[args.indexOf("--get-values") + 1] === "gsm.sim-id") {
 				if (activeSimId === undefined) throw new Error("sim-id unreadable");
 				return activeSimId;
@@ -2394,6 +2396,32 @@ for (const outcome of ["connects", "fails"] as const) {
 		await runModemStatusPoll();
 		expect(activations()).toEqual([TAKEOVER_DIAL]);
 		// Disconnected by the operator, or never up: not CeraUI's to dial again.
+		await pollUntil(600_000);
+		expect(activations()).toHaveLength(1);
+	});
+}
+
+for (const polls of [1, 3]) {
+	test(`another profile of the same SIM, up for ${polls} polls, does not settle the owed dial`, async () => {
+		autoconnect = "no";
+		oweModemDial(KEY, UUID);
+		modemIccid = SIM_ID;
+		nmState = "100 (connected)";
+		mmState = "connected";
+		activeUuid = OTHER_UUID;
+		activeSimId = SIM_ID;
+		for (let poll = 0; poll < polls; poll += 1) await runModemStatusPoll();
+		expect(activations()).toEqual([]);
+		nmState = "30 (disconnected)";
+		mmState = "registered";
+		activeUuid = "";
+		onConnect = async () => {
+			nmState = "100 (connected)";
+		};
+		await pollUntil(60_000);
+		expect(activations()).toHaveLength(1);
+		// Its own profile is up now: a disconnect is the operator's.
+		nmState = "30 (disconnected)";
 		await pollUntil(600_000);
 		expect(activations()).toHaveLength(1);
 	});
