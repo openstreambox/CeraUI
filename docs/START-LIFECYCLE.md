@@ -212,12 +212,15 @@ A dead-bearer reconnect holds the lifecycle interlock while it takes one modem's
 link down (`tryAcquireLinkTeardown`), until NetworkManager shows the device has
 let go of the connection and at most `LINK_TEARDOWN_MAX_HOLD_MS` (6 s); the hold
 releases itself at that bound. A Start of any origin waits for that hold.
-Restoration also waits for active per-device mutations, including a modem's
-first activation after registration. Both holds share one monotonic budget,
-`START_MODEM_ADMISSION_WAIT_MS` (8 s). A journaled mutation keeps its lease
-through publication of the resulting journal state. Restoration can wait past
-an in-progress row backed by that lease. Rows without a matching live owner
-still follow the journal's admission rules.
+Restoration also waits for active per-device mutations. Both holds share one
+monotonic budget, `START_MODEM_ADMISSION_WAIT_MS` (8 s). A journaled mutation
+keeps its lease through publication of the resulting journal state. Restoration
+can wait past an in-progress row backed by that lease. Rows without a matching
+live owner still follow the journal's admission rules.
+
+A modem's first activation after registration, a redial and a reconnect are not
+such mutations. They hold a background lease, which neither delays nor refuses a
+Start of any origin and is not granted while one is being admitted.
 
 The wait comes after reconciliation and before the duplicate-start check.
 No new teardown begins while a Start waits (`beginLinkTeardownWait`). The

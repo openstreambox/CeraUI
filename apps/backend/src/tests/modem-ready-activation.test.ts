@@ -2189,6 +2189,63 @@ test("a failing redial raises the data-call warning once, not on every dial", as
 	expect(getModem(2)?.data_connection_failed).toBe(true);
 });
 
+test("a first activation in flight never refuses a Stream Start", async () => {
+	let admitted: boolean | undefined;
+	onConnect = async () => {
+		const admission = tryAcquireLifecycle("streaming");
+		admitted = admission.admitted;
+		if (admission.admitted) admission.lease.release();
+	};
+	await runModemStatusPoll();
+	expect(activations()).toHaveLength(1);
+	expect(admitted).toBe(true);
+});
+test("no first activation starts while a stream is being launched", async () => {
+	const launch = tryAcquireLifecycle("streaming");
+	if (!launch.admitted) throw new Error("stream admission refused");
+	const warn = spyOn(logger, "warn");
+	try {
+		await runModemStatusPoll();
+		now = 30_000;
+		await runModemStatusPoll();
+		expect(activations()).toEqual([]);
+		expect(
+			warn.mock.calls.filter(
+				([message]) => message === "modem recovery held back: lease refused",
+			),
+		).toEqual([
+			[
+				"modem recovery held back: lease refused",
+				expect.objectContaining({
+					recovery: "first_activation",
+					refusal: "streaming_active",
+					lifecycleHolder: "streaming",
+					recoveryPending: false,
+				}),
+			],
+		]);
+	} finally {
+		launch.lease.release();
+		warn.mockRestore();
+	}
+	now = 60_000;
+	await runModemStatusPoll();
+	expect(activations()).toHaveLength(1);
+});
+test("a Stream Start admitted during a first activation's last read goes first", async () => {
+	await discoverModems();
+	let launch: ReturnType<typeof tryAcquireLifecycle> | undefined;
+	onStateRead = async () => {
+		if (isModemMutationHeld(KEY)) launch ??= tryAcquireLifecycle("streaming");
+	};
+	await runModemReadyActivations();
+	expect(launch?.admitted).toBe(true);
+	expect(activations()).toEqual([]);
+	if (launch?.admitted) launch.lease.release();
+	// The registration still has its dial once the launch is over.
+	await runModemReadyActivations();
+	expect(activations()).toHaveLength(1);
+});
 test("a redial in flight never refuses a Stream Start", async () => {
 	await connectAutomaticProfile();
 	nmState = "30 (disconnected)";

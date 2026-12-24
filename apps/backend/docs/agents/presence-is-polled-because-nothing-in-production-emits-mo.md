@@ -45,6 +45,12 @@ apart, also when every dial connects. Only five dials in a row that do not
 connect stretch that to 30 min; coverage that comes back, any dial that connects
 and another SIM in the port end that wait.
 This lease-only exception changes no profile settings or NM retry count.
+The lease is the background one the redial uses (`withBackgroundModemLease`). A
+first dial takes nothing down but can wait 45 s for NetworkManager, and one
+SIM without data must not refuse the stream over the other links for that long.
+It never begins while a Start is being admitted, and asks again right before the
+dial; the intent then stays pending. The takeover replaces an active bearer and
+keeps the journaled lease, which refuses a Start.
 
 A SIM unreadable during registration leaves config absent. The retained poll
 resolves it once per readable SIM edge outside the update lock, using the same

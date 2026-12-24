@@ -29,7 +29,6 @@ import {
 	backgroundModemRefusal,
 	withBackgroundModemLease,
 	withJournaledModemMutation,
-	withModemMutation,
 } from "./mutation-lease.ts";
 import { captureModemState } from "./mutation-rollback.ts";
 
@@ -71,14 +70,16 @@ export interface ModemReadyActivationDeps {
 	readonly readProfileSimId: (uuid: string) => Promise<string | undefined>;
 	readonly automaticReady: typeof automaticActivationReady;
 	readonly connect: typeof nmConnect;
-	readonly mutate: typeof withModemMutation;
 	/** The takeover's lease: it replaces an active bearer, so it is journaled. */
 	readonly journaled: typeof withJournaledModemMutation;
 	/** The modem's descriptor state, the takeover's journaled pre-state. */
 	readonly captureState: typeof captureModemState;
 	readonly sleep: (ms: number) => Promise<void>;
 	readonly settleSwap: typeof settleModemSimSwap;
-	/** The redial's lease: same-modem exclusion that never refuses a Stream Start. */
+	/**
+	 * The lease of a dial that takes nothing down: same-modem exclusion that
+	 * never refuses a Stream Start.
+	 */
 	readonly backgroundMutate: typeof withBackgroundModemLease;
 	readonly readSim: typeof readReadyModemSim;
 	readonly isUsb: typeof isUsbModem;
@@ -97,7 +98,6 @@ const defaultDeps: ModemReadyActivationDeps = {
 		(await nmConnGetFields(uuid, ["gsm.sim-id"] as const))?.[0],
 	automaticReady: automaticActivationReady,
 	connect: nmConnect,
-	mutate: withModemMutation,
 	journaled: withJournaledModemMutation,
 	captureState: captureModemState,
 	sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
@@ -1056,7 +1056,7 @@ export async function runModemReadyActivations(
 				await takeOver(id, intent, uuid, key, cooledDown, configured);
 				continue;
 			}
-			const outcome = await deps.mutate(key, async () => {
+			const outcome = await deps.backgroundMutate(key, async () => {
 				const current = (): boolean =>
 					isPending(id, intent) &&
 					deps.stableKey(id) === key &&
@@ -1073,6 +1073,8 @@ export async function runModemReadyActivations(
 					return;
 				}
 				if (!current()) return;
+				// This lease lets a Stream Start in: none may be launching by now.
+				if (backgroundModemRefusal(key) !== undefined) return;
 				// No await between consumption and dispatch; failure never rearms it.
 				consumeActivation(id, intent);
 				// This is the dial CeraUI owed the profile, if it took it down.
