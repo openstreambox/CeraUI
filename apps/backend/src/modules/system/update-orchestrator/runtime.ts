@@ -350,7 +350,7 @@ export interface OrchestratorRuntimeDeps {
 	) => Promise<boolean>;
 	readonly isStreamLive: () => boolean;
 	readonly onlyMeteredCandidateExists: () => Promise<boolean>;
-	readonly runPackageCheck: () => Promise<SoftwareUpdateError>;
+	readonly runPackageCheck: (manual?: boolean) => Promise<SoftwareUpdateError>;
 	readonly startPackageInstall: (
 		ticket?: PackageLaunchTicket,
 	) => UpdateStartOutcome;
@@ -1256,7 +1256,7 @@ export async function checkUpdatesNow(): Promise<ManualCheckOutcome> {
 		}
 	}
 	manualCheckHold = undefined;
-	await runPackageCheckCycle();
+	await runPackageCheckCycle(false, true);
 	// Found packages must not hide a system image either, and neither does an
 	// image-source install that never launched (the package check may not
 	// have run: clock gate shut, updates off).
@@ -1658,8 +1658,12 @@ export async function admitAndPrepareStreamStart(): Promise<StreamStartUpdateAdm
  * Resolves true when no check ran for it: nothing was dispatched (a stream is
  * live, an ended install drains, admission closed or the cleanup failed
  * during its waits), and the caller treats the check as deferred.
+ * `manual`: somebody pressed for this check, so it may use a metered link.
  */
-async function runPackageCheckCycle(waitsOutStream = false): Promise<boolean> {
+async function runPackageCheckCycle(
+	waitsOutStream = false,
+	manual = false,
+): Promise<boolean> {
 	// Whether a package check may start at all, on what is there right now.
 	const admitted = () =>
 		!osSettlementPersistence.pending &&
@@ -1726,7 +1730,7 @@ async function runPackageCheckCycle(waitsOutStream = false): Promise<boolean> {
 	regime?.report();
 	const error =
 		(regime ? regime.capabilities : await readCapabilityRegime()) !== null
-			? await deps.runPackageCheck()
+			? await deps.runPackageCheck(manual)
 			: "discovery_failed";
 	const outcomeNow = deps.now();
 	if (error === null) {
