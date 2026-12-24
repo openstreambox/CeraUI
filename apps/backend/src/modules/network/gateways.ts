@@ -68,6 +68,12 @@ export {
 } from "./default-route.ts";
 
 export const UPDATE_GW_INT = 2000;
+/**
+ * Pace of the whole election, with its repository requests over the uplink in
+ * use, while nothing but a held preference keeps the timer going. The passes
+ * between only look at that uplink and at the way back.
+ */
+const HELD_ELECTION_INT = 60_000;
 
 export const NO_INTERNET_NOTIFICATION = "no_internet";
 
@@ -80,7 +86,13 @@ function recordInternetConnectivity(reachable: boolean): void {
 
 let updateGwInFlight: Promise<boolean> | undefined;
 let updateGwLastRun = 0;
+let updateGwLastElection = 0;
 let updateGwQueue = true;
+// Whether the running pass may end before the election.
+let updateGwShort = false;
+
+const holdsPreference = ({ routeRunner }: GatewayElectionDeps) =>
+	routeRunner !== undefined && naturalUplinkRecovery(routeRunner).pending;
 
 export function queueUpdateGw() {
 	updateGwQueue = true;
@@ -152,6 +164,7 @@ function candidateRosterIdentity(
 
 export async function updateGw(
 	deps: GatewayElectionDeps = defaultGatewayElectionDeps(),
+	mayEndEarly: () => boolean = () => false,
 ): Promise<boolean> {
 	if (!(await deps.canRouteClients())) return true;
 	let addrs: Array<string> = [];
@@ -245,6 +258,7 @@ export async function updateGw(
 		}
 		return recovery;
 	}
+	if (defaultReachable && mayEndEarly() && holdsPreference(deps)) return true;
 	// Keep the current default ahead of equal-ranked peers to avoid route churn.
 	candidates.sort(
 		(a, b) => Number(b.name === defaultIf) - Number(a.name === defaultIf),
@@ -380,9 +394,14 @@ export function updateGwWrapper(
 	force = false,
 	deps: GatewayElectionDeps = defaultGatewayElectionDeps(),
 ): Promise<boolean> {
-	if (updateGwInFlight) return updateGwInFlight;
-	// Do nothing if no request is queued
-	if (!force && !updateGwQueue) return Promise.resolve(false);
+	if (updateGwInFlight) {
+		// Whoever forces an election gets a whole one from the pass it joins.
+		if (force) updateGwShort = false;
+		return updateGwInFlight;
+	}
+	// Do nothing if no request is queued and no preference is held
+	if (!force && !updateGwQueue && !holdsPreference(deps))
+		return Promise.resolve(false);
 
 	// Rate limit
 	const ts = getms();
@@ -391,22 +410,21 @@ export function updateGwWrapper(
 
 	// Proceeding, update status
 	updateGwLastRun = ts;
+	updateGwShort =
+		!force && !updateGwQueue && ts < updateGwLastElection + HELD_ELECTION_INT;
+	if (!updateGwShort) updateGwLastElection = ts;
 	updateGwQueue = false;
 
-	updateGwInFlight = updateGw({
-		...deps,
-		onReplacement: deps.onReplacement ?? rereadGateway,
-	})
+	updateGwInFlight = updateGw(
+		{ ...deps, onReplacement: deps.onReplacement ?? rereadGateway },
+		() => updateGwShort,
+	)
 		.catch((error: unknown) => {
 			logger.warn("Gateway election failed", { error });
 			return false;
 		})
 		.then((result) => {
-			if (
-				!result ||
-				(deps.routeRunner && naturalUplinkRecovery(deps.routeRunner).pending)
-			)
-				updateGwQueue = true;
+			if (!result) updateGwQueue = true;
 			return result;
 		})
 		.finally(() => {
