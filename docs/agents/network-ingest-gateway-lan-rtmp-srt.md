@@ -93,8 +93,16 @@ a publisher. "Later" is by the order the records were read in, not by their cloc
 While it is unsure the watch also says what the last line it did read showed (`last`).
 That is enough to word an end state and never enough to act on.
 
-The recovery reads the journal only while the network input's stream is stalled, for a
-minute after, or while the reconnect window names an input. With automatic reconnect on:
+The recovery reads the journal only while a stream has the network input on air, for a
+minute after one that stalled, or while the reconnect window names an input. As soon as the
+log is sure that the camera left, the stream's health is `degraded` with the reason `camera`
+and the standing notice `network-camera-away` is up, which also goes to a remote. That only
+says it, and nothing is stopped: a stall is judged by a new read of the log's tail, not by
+what the watch knew from the healthy stream. Both go when the frames advance again, when
+the stream ends, or after 5 s (`AWAY_SETTLE_MS`) of frames that prove the log wrong. A
+camera that loses its power or network without closing the connection is in the log only
+when the gateway gives it up; until then the stalled frames say "no video". With automatic
+reconnect on:
 
 - frames have stood still for 20 s (`GONE_CONFIRM_MS`), the leg on air is the network
   input (the engine's `active_encode`, not the saved pick) and the publisher is known

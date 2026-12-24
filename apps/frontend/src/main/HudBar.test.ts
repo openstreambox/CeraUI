@@ -713,6 +713,12 @@ describe("HudBar strip — the health reason is visible at EVERY width", () => {
 			text: "Kein Video erreicht deinen Stream",
 		},
 		{
+			component: "camera",
+			detail: "The camera stopped sending to the network input",
+			bond: { linkCount: 3, activeLinks: 3 },
+			text: "Kamera sendet nicht mehr",
+		},
+		{
 			component: "frames",
 			detail: "No frames advancing",
 			bond: { linkCount: 3, activeLinks: 3 },

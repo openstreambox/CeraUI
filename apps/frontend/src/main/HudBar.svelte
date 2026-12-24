@@ -212,6 +212,8 @@ const healthReasonText = $derived.by(() => {
 	switch (healthReason.component) {
 		case 'process':
 			return m["hud.healthExplainDead"]();
+		case 'camera':
+			return m["live.source.cameraAwayTitle"]();
 		case 'capture':
 		case 'frames':
 			return m["live.source.signalLostStreamingTitle"]();

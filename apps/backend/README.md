@@ -671,7 +671,7 @@ place of `connection_restart_failed`. With
 `auto_reconnect` off none of this runs: no automatic stop, no promise in the text, and
 the end state says that nothing is retrying. The publisher signal is the gateway's
 journal (`network/ingest-publisher.ts`, one bounded `journalctl` per second, only
-while such a stream is stalled, for a minute after, or while a window names an input);
+while such a stream is on air, for a minute after a stall, or while a window names an input);
 a journal that may have lost lines answers "unknown", which falls back to the 30 s
 probe and never stops or restarts anything. It never touches a stream on another
 input or one whose frames advance. Each attempt's Start checks

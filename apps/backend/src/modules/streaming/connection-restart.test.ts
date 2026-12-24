@@ -1021,6 +1021,7 @@ describe("network input recovery across a reconcile", () => {
 				restart: request({ inputReturned: true }),
 				stop: request({ inputLost: true }),
 				inputReturned: () => "ignored",
+				cameraAway: () => {},
 				windowChanged: () => {},
 				log: () => {},
 			});

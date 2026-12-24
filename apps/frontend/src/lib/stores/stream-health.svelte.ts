@@ -305,6 +305,8 @@ export function notificationForTransition(
 				duration: 6,
 			};
 		case "degraded": {
+			// The device's own standing notice says it.
+			if (reason?.component === "camera") return null;
 			const cause = reason ? DEGRADED_CAUSE_COPY[reason.component] : undefined;
 			return {
 				name: "stream-health-degraded",
