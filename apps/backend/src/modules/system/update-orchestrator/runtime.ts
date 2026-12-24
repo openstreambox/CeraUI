@@ -183,6 +183,7 @@ import {
 } from "./os-receipt-retirement-store.ts";
 import { sameOsRecoveryIdentity } from "./os-recovery-identity.ts";
 import {
+	correctOsStageRecoveryNotice,
 	hydrateOsStageRecoveryNotice,
 	replaceOsStageRecoveryNotice,
 } from "./os-recovery-notice.ts";
@@ -2827,6 +2828,9 @@ async function maybeStartOsStage(
 			return;
 		}
 		if (activeOsStage !== token || token.controller.signal.aborted) return;
+		// The switch may have changed during the download.
+		const automaticInstalls = await readAutomaticOsInstalls();
+		if (activeOsStage !== token || token.controller.signal.aborted) return;
 		if (
 			getOrchestratorState().phase === "os-staged" &&
 			state.osStageRecovery?.activeAttemptId === attemptId
@@ -2842,7 +2846,7 @@ async function maybeStartOsStage(
 			return;
 		}
 		if (getOrchestratorState().phase !== "os-staging") return;
-		settleOsStageFailure(error, manifest, attemptId, settings.systemAuto);
+		settleOsStageFailure(error, manifest, attemptId, automaticInstalls);
 	} finally {
 		try {
 			if (activeOsStage === token)
@@ -2861,6 +2865,21 @@ async function maybeStartOsStage(
 		}
 	}
 	return undefined;
+}
+
+// Settings that cannot be read stop the retries too.
+async function readAutomaticOsInstalls(): Promise<boolean> {
+	return deps.loadSettings().then(
+		(settings) => settings.systemAuto,
+		() => false,
+	);
+}
+
+/** A saved switch decides at once whether an open notice may promise a retry. */
+export function applySavedUpdateSettings(saved: UpdateSettings): void {
+	reportNoticeSafely(() =>
+		correctOsStageRecoveryNotice(state, saved.systemAuto),
+	);
 }
 
 // An automatic restage is preceded by a fresh signed check unless the offer
@@ -4569,12 +4588,7 @@ async function startOrchestratorRuntime(
 	started = true;
 	startupReadiness.setReady(true);
 	publishWireState();
-	// Settings that cannot be read stop the retries too, but never the start.
-	const automaticInstalls = await deps.loadSettings().then(
-		(settings) => settings.systemAuto,
-		() => false,
-	);
-	hydrateOsStageRecoveryNotice(state, automaticInstalls);
+	hydrateOsStageRecoveryNotice(state, await readAutomaticOsInstalls());
 	try {
 		if (state.recoveredNotice) notifyUpdate(state.recoveredNotice);
 	} catch (error: unknown) {

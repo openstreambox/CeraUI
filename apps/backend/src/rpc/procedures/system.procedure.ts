@@ -110,6 +110,7 @@ import {
 import { readUpdateDetails } from "../../modules/system/update-orchestrator/details.ts";
 import {
 	allowCellularOnce,
+	applySavedUpdateSettings,
 	checkUpdatesNow,
 	installUpdatesNow,
 } from "../../modules/system/update-orchestrator/runtime.ts";
@@ -138,7 +139,9 @@ export const setUpdateSettingsProcedure = authedProcedure
 	.handler(async ({ input }) => {
 		const mode = (await readUpdateCapabilities()).mode;
 		if (mode === "capable") await reconcileAptChannel(mode);
-		return saveUpdateSettings(input);
+		const saved = saveUpdateSettings(input);
+		applySavedUpdateSettings(saved);
+		return saved;
 	});
 
 export const getUpdateCapabilitiesProcedure = authedProcedure
