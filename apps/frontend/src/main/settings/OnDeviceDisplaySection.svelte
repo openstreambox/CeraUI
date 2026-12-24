@@ -67,6 +67,10 @@ let loaded = $state(false);
 // keyed async-operation machine (osCommand) rather than a hand-rolled boolean.
 const oskBusy = $derived(getOperationPhase('kiosk-osk') === 'pending');
 
+// A profile, touch, motion or performance change on its way to the device. The
+// four controls show the device's own values, so they wait for its answer.
+const configuring = $derived(getOperationPhase('kiosk-configure') === 'pending');
+
 // Set when the backend reports the kiosk is unavailable in emulated mode (T13):
 // surfaces a calm banner instead of an error toast, and the toggle reverts.
 let unavailable = $state(false);
@@ -316,12 +320,11 @@ const isRunning = $derived(liveState === 'enabled-running');
 		<div class="space-y-1.5">
 			<Label class="text-muted-foreground text-xs" for="kiosk-display">{m["settings.onDeviceDisplay.displayProfile"]()}</Label>
 			<Select.Root
-				disabled={!loaded}
-				onValueChange={(val) => {
+				bind:value={() => display, (val) => {
 					if (val) void configure({ display: val as KioskDisplay });
 				}}
+				disabled={!loaded || configuring}
 				type="single"
-				value={display}
 			>
 				<Select.Trigger aria-label={m["settings.onDeviceDisplay.displayProfile"]()} class="h-10 w-full text-sm" id="kiosk-display">
 					{displayLabels[display]}
@@ -345,7 +348,7 @@ const isRunning = $derived(liveState === 'enabled-running');
 			</div>
 			<LabeledSwitch
 				checked={touch}
-				disabled={!loaded}
+				disabled={!loaded || configuring}
 				label={m["settings.onDeviceDisplay.touch"]()}
 				onCheckedChange={(next) => void configure({ touch: next })}
 			/>
@@ -360,7 +363,7 @@ const isRunning = $derived(liveState === 'enabled-running');
 			</div>
 			<LabeledSwitch
 				checked={!motion}
-				disabled={!loaded}
+				disabled={!loaded || configuring}
 				label={m["settings.onDeviceDisplay.motion"]()}
 				onCheckedChange={(next) => void configure({ motion: !next })}
 			/>
@@ -370,12 +373,11 @@ const isRunning = $derived(liveState === 'enabled-running');
 		<div class="space-y-1.5">
 			<Label class="text-muted-foreground text-xs" for="kiosk-performance">{m["settings.onDeviceDisplay.performance"]()}</Label>
 			<Select.Root
-				disabled={!loaded}
-				onValueChange={(val) => {
+				bind:value={() => performance, (val) => {
 					if (val) void configure({ performance: val as KioskPerformance });
 				}}
+				disabled={!loaded || configuring}
 				type="single"
-				value={performance}
 			>
 				<Select.Trigger
 					aria-label={m["settings.onDeviceDisplay.performance"]()}

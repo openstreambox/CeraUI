@@ -59,12 +59,11 @@ const capability = $derived(gatedSurfaceCapability(view));
 		<Switch
 			id="modem-fcc-unlock-toggle"
 			data-testid="modem-fcc-unlock-toggle"
-			checked={view.kind === 'toggle' && view.enabled}
+			bind:checked={() => view.kind === 'toggle' && view.enabled, (next) => onToggle(next)}
 			disabled={ctx.disabled}
 			aria-label={ctx.reason}
 			aria-describedby={ctx.reasonId}
 			title={ctx.reason}
-			onCheckedChange={(next) => onToggle(next)}
 		/>
 	{/snippet}
 

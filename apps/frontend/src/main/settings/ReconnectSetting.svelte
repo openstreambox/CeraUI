@@ -76,7 +76,7 @@ function changeMax(value: string) {
 			<span class="block text-sm" id="settings-auto-reconnect-max-label">{m['settings.index.autoReconnectMax']()}</span>
 			<span class="text-muted-foreground block text-xs">{m['settings.index.autoReconnectMaxDesc']()}</span>
 		</span>
-		<Select.Root type="single" value={String(maxS)} disabled={!enabled} onValueChange={changeMax}>
+		<Select.Root type="single" bind:value={() => String(maxS), changeMax} disabled={!enabled}>
 			<Select.Trigger
 				aria-labelledby="settings-auto-reconnect-max-label"
 				class="w-32 shrink-0"
