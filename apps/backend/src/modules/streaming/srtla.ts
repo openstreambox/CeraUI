@@ -417,10 +417,11 @@ export async function revalidateClatBondEntries(
 	return entries.filter((e) => {
 		if (e.clatGeneration === undefined) return true;
 		const live = fresh.get(e.iface);
-		// The next poll may find it unchanged and still has to republish.
-		if (!live) noteClatRowLeftOut();
 		const int = getNetworkInterfaces()[e.iface];
 		const current = describeBondEntry(e.iface, e.ip, false);
+		// Not in this read, or its cached lease just ran out: the next poll may
+		// find it unchanged and still has to republish.
+		if (!live || current.clatGeneration === undefined) noteClatRowLeftOut();
 		return (
 			live?.generation === e.clatGeneration &&
 			live.ipv4 === e.ip &&
