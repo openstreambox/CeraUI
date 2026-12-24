@@ -169,11 +169,6 @@
 		"locales": ["de", "es"],
 		"reason": "de navigation.live reads \"Live\" and live.preview.canvasAria \"Live-Videovorschau\". es: HUD live-state pill shown next to \"Desconectado\" and \"Inactivo\"; ceralive-docs pins \"Live\" in its quoted-label baseline and spanish-style.test.ts."
 	},
-	"hud.offline": {
-		"value": "Offline",
-		"locales": ["de", "pt-BR"],
-		"reason": "de devtools.screenshotUtilityDescription says \"Offline-Modus\"; offline is a standard German adjective; pt-BR devtools.screenshotCount reads \"... + Offline (2 temas)\", keeping the term untranslated."
-	},
 	"hud.status": {
 		"value": "Status",
 		"locales": ["de", "pt-BR"],

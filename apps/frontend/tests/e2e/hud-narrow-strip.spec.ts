@@ -114,7 +114,8 @@ async function installSocket(
 				JSON.stringify({
 					health: {
 						state: "degraded",
-						reason: { component: "frames", detail: LONG_REASON },
+						// A cause the page has no words for shows the backend's own, long here.
+						reason: { component: "other", detail: LONG_REASON },
 						process: { alive: true },
 						frames: { advancing: false, count: 0 },
 						srt: { reconnecting: false, reconnectCount: 0 },

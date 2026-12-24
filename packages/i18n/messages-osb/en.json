@@ -476,6 +476,7 @@
 	"settings.dialogs.powerOverride": "Emergency override (root): run systemctl stop ceralive, then systemctl reboot. This stops streams, disconnects clients and closes this interface.",
 	"hud.active": "Active",
 	"hud.checking": "Checking",
+	"hud.linksDown": "{down} of {total} links down",
 	"carrying.active": "Active · client traffic through this box",
 	"carrying.unknown": "Checking · client traffic through this box",
 	"carrying.idle": "No client traffic through this box",

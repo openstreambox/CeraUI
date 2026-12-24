@@ -141,7 +141,9 @@ const bitrateBelowLimit = $derived(isLive && hud.isBitrateBelowCeiling);
 const bitrateLimitText = $derived(hud.bitrateCeilingKbps != null ? formatBitrate(loc)(hud.bitrateCeilingKbps) : '—');
 
 // Store-and-forward buffering (Task 34): null until the engine advertises it.
-const buffering = $derived(getBufferingState());
+// Offline, this and the stream health below are only the last known answer: like the
+// bitrate and the details sheet, the strip then shows none.
+const buffering = $derived(isOffline ? null : getBufferingState());
 
 // Stream-health rollup (Task 13/14): tri-state liveness surfaced as a dot.
 const health = $derived(getStreamHealthState());
@@ -154,7 +156,7 @@ const healthNeedsWord = $derived(health === 'degraded' || health === 'dead');
 // While buffering crowds a phone strip, a warning's word moves to the reason line.
 const bufferWarning = $derived(buffering?.active === true && healthNeedsWord);
 const hideCompactHealth = $derived(!isLive && (health === 'idle' || health === 'unknown'));
-const showHealth = $derived(!restarting && !(hideCompactHealth && traffic));
+const showHealth = $derived(!isOffline && !restarting && !(hideCompactHealth && traffic));
 const healthLabel = $derived(
 	health === 'healthy'
 		? m["hud.healthHealthy"]()
@@ -202,11 +204,27 @@ const rollupLabel = $derived(
 // Top reason behind a non-healthy rollup (Task 16): the backend names the
 // failing subsystem and a short detail (e.g. "1 of 3 links down"). Surfaced as a
 // secondary label so an operator sees WHY at a glance, not just the dot.
-const healthReason = $derived(rollup && rollup.state !== 'healthy' ? rollup.reason : undefined);
-// The backend's detail is English; the receiver cause has a localized line.
-const healthReasonText = $derived(
-	healthReason?.component === 'receiver' ? m["notifications.streamHealthReceiverUnreachable"]() : healthReason?.detail,
-);
+const healthReason = $derived(!isOffline && rollup && rollup.state !== 'healthy' ? rollup.reason : undefined);
+// The backend's detail is English: say each cause we know in the page's language.
+const healthReasonText = $derived.by(() => {
+	if (!rollup || !healthReason) return undefined;
+	const { linkCount, activeLinks } = rollup.bond;
+	switch (healthReason.component) {
+		case 'process':
+			return m["hud.healthExplainDead"]();
+		case 'capture':
+		case 'frames':
+			return m["live.source.signalLostStreamingTitle"]();
+		case 'receiver':
+			return m["notifications.streamHealthReceiverUnreachable"]();
+		case 'links':
+			return activeLinks === 0
+				? m["live.source.linksDownStreamingTitle"]()
+				: m["hud.linksDown"]({ down: linkCount - activeLinks, total: linkCount });
+		default:
+			return healthReason.detail;
+	}
+});
 
 // SoC telemetry — temp / voltage / current, already parsed by the store
 // (parseSensorNumber / parseVolts / parseCurrentAmps). Each value routes

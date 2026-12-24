@@ -125,7 +125,12 @@ function createHudStore(): HudStore {
 
 	// A kiosk never backgrounds, but a phone/desktop tab does: pause the clock
 	// while hidden and re-evaluate the gate the moment it returns.
-	const onVisibilityChange = (): void => clock.sync();
+	const onVisibilityChange = (): void => {
+		// A connection that ended while hidden may have aged out already, and
+		// then the gate stays closed: read the clock once.
+		nowTick = Date.now();
+		clock.sync();
+	};
 	if (typeof document !== "undefined") {
 		document.addEventListener("visibilitychange", onVisibilityChange);
 	}

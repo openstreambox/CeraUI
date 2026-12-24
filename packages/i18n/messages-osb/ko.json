@@ -473,6 +473,7 @@
 	"settings.dialogs.powerOverride": "긴급 해제(root): systemctl stop ceralive 실행 후 systemctl reboot를 실행하세요. 방송이 중지되고 클라이언트 연결과 이 화면이 닫힙니다.",
 	"hud.active": "활성",
 	"hud.checking": "확인 중",
+	"hud.linksDown": "링크 {total}개 중 {down}개 끊김",
 	"carrying.active": "활성 · 이 박스를 통한 클라이언트 트래픽",
 	"carrying.unknown": "확인 중 · 이 박스를 통한 클라이언트 트래픽",
 	"carrying.idle": "이 박스를 통한 클라이언트 트래픽이 없습니다",
