@@ -135,6 +135,8 @@ interface Props {
 	// ── IngestStats ─────────────────────────────────────────────────────────────
 	telemetry: LinkTelemetryMessage | null | undefined;
 	telemetryConnected?: boolean;
+	/** The page lost the device for longer than the shared grace. */
+	connectionLost?: boolean;
 	telemetryWaiting?: boolean;
 	hudLinks?: LinkSignal[] | undefined;
 	linkNames?: LinkNames;
@@ -210,6 +212,7 @@ const {
 	onSliderCancel,
 	telemetry,
 	telemetryConnected = true,
+	connectionLost = false,
 	telemetryWaiting = false,
 	hudLinks,
 	linkNames,
@@ -522,7 +525,7 @@ const BAND_ICON_CLASS = 'text-status-warning mt-0.5 size-4 shrink-0';
 				{audioPending}
 				{audioEmbedded}
 				{onOpenAudioSettings}
-				held={showRestarting}
+				held={showRestarting || connectionLost}
 			/>
 
 			<!-- Live capture-source switch: the ONLY reachable surface for a live input

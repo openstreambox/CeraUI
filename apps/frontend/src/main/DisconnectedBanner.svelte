@@ -1,6 +1,6 @@
 <script lang="ts">
 import { m } from '@ceraui/i18n/svelte';
-import LoaderCircleIcon from '@lucide/svelte/icons/loader-circle';
+import ClockIcon from '@lucide/svelte/icons/clock';
 import RotateCwIcon from '@lucide/svelte/icons/rotate-cw';
 import WifiOffIcon from '@lucide/svelte/icons/wifi-off';
 
@@ -69,14 +69,17 @@ const ux = $derived(
 			</Button>
 		</div>
 	{:else}
+		<!-- `PWAStatus` names the lost device right above and says that the page keeps
+		     trying. This band says the other half: what stands below it is the last
+		     state the page heard, and the device may well stream on. -->
 		<div
 			aria-live="polite"
 			class="bg-status-warning/10 border-status-warning/30 text-foreground flex items-center gap-2.5 border-b px-4 py-2.5 text-sm backdrop-blur-sm"
 			data-disconnect-banner="reconnecting"
 			role="status"
 		>
-			<LoaderCircleIcon class="text-status-warning size-4 shrink-0 motion-safe:animate-spin" />
-			<span class="font-medium">{m["connection.lost"]()}</span>
+			<ClockIcon class="text-status-warning size-4 shrink-0" />
+			<span class="font-medium">{m["connection.lastKnown"]()}</span>
 		</div>
 	{/if}
 {/if}

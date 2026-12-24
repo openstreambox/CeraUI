@@ -366,6 +366,8 @@
 	"live.reconnectExpiredBody": "Es wird nicht mehr versucht. Weiter versuchen wartet erneut auf eine Verbindung; Stopp beendet den Stream.",
 	"live.reconnectExpiredNoInputBody": "Der Stream startet wieder, sobald Kamera oder Encoder dorthin senden. Weiter versuchen versucht es jetzt; Stopp beendet den Stream.",
 	"live.reconnectExpiredNoInputEndedBody": "Es wird nicht mehr versucht. Weiter versuchen wartet erneut auf das Video; Stopp beendet den Stream.",
+	"live.lastKnownLive": "Zuletzt bekannt: live",
+	"connection.lastKnown": "Diese Seite zeigt den zuletzt bekannten Stand.",
 	"hud.reconnecting": "Verbindet neu",
 	"settings.deviceHealth.power.inputTitle": "Eingangsspannung",
 	"settings.thermal.detail": "Den Verlauf zeigt der Gerätezustand",

@@ -238,7 +238,7 @@ both fired (`task-20-device-stability-wrapup.md` Drill 1).
 ### `ws-backend-disconnect`
 **Current indicator:** `apps/frontend/src/lib/stores/connection-ux.svelte.ts:21-27,224-227`
 consumes client-level connection-state changes;
-`apps/frontend/src/main/DisconnectedBanner.svelte:18-31,64-73` renders the
+`apps/frontend/src/main/DisconnectedBanner.svelte:20-38,71-84` renders the
 reconnecting banner while the WebSocket to the CeraUI backend itself is down
 (distinct from an engine-reachability edge — this is the browser↔backend
 socket).

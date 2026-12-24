@@ -39,8 +39,9 @@ interface Props {
 	audioEmbedded?: boolean;
 	onOpenAudioSettings?: () => void;
 	/**
-	 * The session is held while the connection restarts or reconnects: nothing
-	 * is going out, so the strip names the setup instead of "Now streaming".
+	 * The session is held while the connection restarts or reconnects, or the
+	 * page has lost the device: nothing is known to go out, so the strip names
+	 * the setup instead of "Now streaming".
 	 */
 	held?: boolean;
 }

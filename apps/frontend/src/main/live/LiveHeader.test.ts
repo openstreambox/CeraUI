@@ -31,6 +31,7 @@ describe("LiveHeader — demoted to title + live-state chip (T12)", () => {
 			{ isStreaming: false },
 			{ isStreaming: true },
 			{ isStreaming: false, restarting: true },
+			{ isStreaming: false, unconfirmed: true, lastKnownLive: true },
 		]) {
 			const { container, unmount } = render(LiveHeader, { props });
 			const chip = container.querySelector("header > span");
@@ -43,6 +44,19 @@ describe("LiveHeader — demoted to title + live-state chip (T12)", () => {
 	it("renders the active streaming chip when live", () => {
 		const { getByText } = render(LiveHeader, { props: { isStreaming: true } });
 		expect(getByText(m["live.streamingActive"]())).toBeTruthy();
+	});
+
+	it("names a stream the page lost sight of as the last known state, not as live or ended", () => {
+		const { container, getByText } = render(LiveHeader, {
+			props: { isStreaming: false, unconfirmed: true, lastKnownLive: true },
+		});
+		const chip = container.querySelector("header > span");
+		expect(chip?.textContent?.trim()).toBe(m["live.lastKnownLive"]());
+		expect(chip?.outerHTML).not.toContain("--status-live");
+		expect(chip?.querySelector("svg")).not.toBeNull();
+		// On a phone the chip stands for the whole header, as it does while live.
+		expect(getByText(m["live.title"]()).className).toContain("sr-only");
+		expect(getByText(m["live.description"]()).className).toContain("sr-only");
 	});
 });
 

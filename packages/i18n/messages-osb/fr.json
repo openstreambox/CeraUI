@@ -366,6 +366,8 @@
 	"live.reconnectExpiredBody": "Plus aucune tentative en cours. Continuer d'essayer attend de nouveau un lien ; Arrêter met fin à la diffusion.",
 	"live.reconnectExpiredNoInputBody": "La diffusion redémarre quand votre caméra ou votre encodeur y envoie de nouveau. Continuer d'essayer réessaie maintenant ; Arrêter met fin à la diffusion.",
 	"live.reconnectExpiredNoInputEndedBody": "Plus aucune tentative en cours. Continuer d'essayer attend de nouveau la vidéo ; Arrêter met fin à la diffusion.",
+	"live.lastKnownLive": "Dernier état : en direct",
+	"connection.lastKnown": "Cette page affiche le dernier état connu.",
 	"hud.reconnecting": "Reconnexion",
 	"settings.deviceHealth.power.inputTitle": "Tension d'entrée",
 	"settings.thermal.detail": "Voir l'évolution dans Santé de l'appareil",

@@ -597,6 +597,14 @@ export function getGraceNow(): number {
 	return store().getGraceNow();
 }
 
+/**
+ * Whether the page has been without the device for longer than the shared
+ * grace. What it last heard then says nothing about now.
+ */
+export function getConnectionLost(): boolean {
+	return hasOutlastedBannerGrace(getDisconnectedSince(), getGraceNow());
+}
+
 /** Whether the grace clock is ticking. Exposed for tests; it must never run while connected. */
 export function isGraceClockRunning(): boolean {
 	return store().isGraceClockRunning();
