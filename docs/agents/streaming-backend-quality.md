@@ -71,7 +71,11 @@ generation, awaits bounded cleanup, and classifies the attempt as a retriable
 connect-phase `start_timeout` so a hung engine call cannot hold the lifecycle slot.
 The prior launch must settle after cleanup before backoff is armed; if it does not
 settle within the cleanup bound, `start_cleanup_timeout` is terminal and no later
-attempt is launched.
+attempt is launched. The retry bound and the reconnect window
+(`stream-reconnect-wiring.ts`) run on `performance.now()`, never on `Date.now()`: a
+device without a battery clock boots with an old time, and the first synchronization
+sets it forward by days within seconds of the first link, while the Start at boot is
+running (`tests/stream-start-clock-step.test.ts`).
 Cerastream stop is the deliberate exception to the backend IPC queue: it opens a
 fresh control connection and dispatches `stop` there before closing the session
 client. The engine serves only one request at a time per connection, so reusing the

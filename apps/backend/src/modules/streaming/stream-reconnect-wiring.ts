@@ -146,7 +146,9 @@ async function build(): Promise<StreamReconnect> {
 	linkSourcesFor = (receiver) =>
 		receiver === undefined ? genSrtlaIpList() : receiverLinkSources(receiver);
 	return createStreamReconnect({
-		now: Date.now,
+		// Not the wall clock: the link this window waits for also brings the
+		// first time synchronization, which would end the window by days.
+		now: () => performance.now(),
 		schedule: (run, ms) => {
 			const timer = setTimeout(run, ms);
 			return () => clearTimeout(timer);
