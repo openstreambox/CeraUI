@@ -26,7 +26,11 @@ import { getConfig, saveConfig } from "../config.ts";
 import { setup } from "../setup.ts";
 import { hasCapability } from "../system/board-capabilities.ts";
 import { getHardwareKindCached } from "../system/hardware-kind.ts";
-import { notificationBroadcast } from "../ui/notifications.ts";
+import {
+	notificationBroadcast,
+	notificationExists,
+	notificationRemove,
+} from "../ui/notifications.ts";
 import { broadcastMsg } from "../ui/websocket-server.ts";
 import {
 	CANONICAL_SOUND_CLASS_DIR,
@@ -1092,6 +1096,11 @@ export async function asrcProbe(
 			clearTimeout(timeoutHandle);
 			if (pendingProbe === probe) pendingProbe = undefined;
 			probe.wake?.();
+			// The notice says the device is waiting for this input: true only until
+			// here, whether it came, ran out of time or was cancelled.
+			if (notificationExists("asrc_not_found")) {
+				notificationRemove("asrc_not_found");
+			}
 		};
 		const probe: PendingProbe = {
 			reject: () => {
