@@ -283,6 +283,14 @@ describe("CloudRemoteDialog — managed key gating (T9)", () => {
 		expect(screen.queryByTestId("remote-key-managed")).toBeNull();
 	});
 
+	it("keeps the key EDITABLE after a Save without a key", () => {
+		state.config = { remote_provider: "ceralive", remote_key: "" };
+		render(CloudRemoteDialog, { props: { open: true } });
+
+		expect(screen.getByTestId("remote-key")).toBeTruthy();
+		expect(screen.queryByTestId("remote-key-managed")).toBeNull();
+	});
+
 	it("keeps the key EDITABLE for a Custom provider", async () => {
 		state.config = { remote_provider: "custom" };
 		render(CloudRemoteDialog, { props: { open: true, provider: "custom" } });

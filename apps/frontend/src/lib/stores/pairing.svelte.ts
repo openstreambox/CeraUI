@@ -51,9 +51,12 @@ export type RemoteControlStatus =
 const MANAGED_PROVIDERS: ReadonlySet<ProviderSelection> =
 	new Set<ProviderSelection>(["ceralive", "belabox"]);
 
-/** Paired to a cloud account ⇔ a `remote_key` is present. Provider-agnostic. */
+/**
+ * Paired to a cloud account ⇔ a `remote_key` is stored. Saving the dialog
+ * without a key stores an empty one, which pairs nothing. Provider-agnostic.
+ */
 export function isPairedToCloud(): boolean {
-	return getConfig()?.remote_key !== undefined;
+	return Boolean(getConfig()?.remote_key);
 }
 
 /**
