@@ -211,12 +211,13 @@ Refusal or observer failure unwinds the pending generation; refusal payloads
 A dead-bearer reconnect holds the lifecycle interlock while it takes one modem's
 link down (`tryAcquireLinkTeardown`), until NetworkManager shows the device has
 let go of the connection and at most `LINK_TEARDOWN_MAX_HOLD_MS` (6 s); the hold
-releases itself at that bound. A Start of any origin waits for that hold.
-Restoration also waits for active per-device mutations. Both holds share one
-monotonic budget, `START_MODEM_ADMISSION_WAIT_MS` (8 s). A journaled mutation
-keeps its lease through publication of the resulting journal state. Restoration
-can wait past an in-progress row backed by that lease. Rows without a matching
-live owner still follow the journal's admission rules.
+releases itself at that bound. A Start of any origin waits for that hold and for
+active per-device mutations. A Start on a live stream is a duplicate and does not
+wait. Both holds share one monotonic budget, `START_MODEM_ADMISSION_WAIT_MS`
+(8 s). A journaled mutation keeps its lease through publication of the resulting
+journal state, so a Start can wait past an in-progress row backed by that lease.
+Rows without a matching live owner still follow the journal's admission rules. A
+hold that outlasts the budget refuses the Start as `modem_transition_active`.
 
 A modem's first activation after registration, a redial and a reconnect are not
 such mutations. They hold a background lease, which neither delays nor refuses a

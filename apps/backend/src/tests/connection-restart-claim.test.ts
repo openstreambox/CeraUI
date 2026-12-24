@@ -23,6 +23,11 @@ import {
 	createAutoRestart,
 } from "../modules/streaming/connection-restart.ts";
 import {
+	resetLifecycleInterlock,
+	tryAcquireLifecycle,
+	tryAcquireModemMutation,
+} from "../modules/streaming/lifecycle-admission.ts";
+import {
 	StreamStartFailure,
 	typedStartFailure,
 } from "../modules/streaming/start-failure-taxonomy.ts";
@@ -32,6 +37,7 @@ import {
 	createStreamSessionOrchestrator,
 	type StreamSessionOrchestratorDeps,
 } from "../modules/streaming/stream-session-orchestrator.ts";
+import { streamSessionProductionDeps } from "../modules/streaming/stream-session-production.ts";
 import * as runtime from "../modules/streaming/streamloop/session.ts";
 
 const encoding = {
@@ -188,6 +194,40 @@ test("a link restart alone settles its own Stop and starts the stream again", as
 		generation: generation + 1,
 	});
 	expect(f.calls).toEqual(["announce:new_address"]);
+});
+
+test("a link restart during a modem's registration waits for it and brings the stream back", async () => {
+	// The production interlock and wait: the modem lease is process-wide.
+	resetLifecycleInterlock();
+	const { modemAdmissionWait } = streamSessionProductionDeps;
+	if (modemAdmissionWait === undefined)
+		throw new Error("expected the production wait");
+	const f = fixture({
+		admitLifecycle: () => tryAcquireLifecycle("streaming"),
+		modemAdmissionWait,
+	});
+	await f.startLive();
+	const registration = tryAcquireModemMutation("registering-modem");
+	if (!registration.admitted) throw new Error("expected the modem lease");
+	try {
+		const link = await f.linkRestart();
+		expect(link.result).toBe("restarting");
+		const early = await Promise.race([
+			link.done,
+			Bun.sleep(20).then(() => "waiting" as const),
+		]);
+		registration.lease.release();
+		expect({ early, done: await link.done, calls: f.calls }).toEqual({
+			early: "waiting",
+			done: "started",
+			calls: ["announce:new_address"],
+		});
+		expect(f.reconnectFailures).toEqual([]);
+		expect(f.session.snapshot().state).toBe("streaming");
+	} finally {
+		registration.lease.release();
+		resetLifecycleInterlock();
+	}
 });
 
 test("operator Stop waits for a reconnect Start that can outlive its reply", async () => {

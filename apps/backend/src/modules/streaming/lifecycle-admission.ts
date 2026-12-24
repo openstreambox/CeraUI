@@ -29,8 +29,8 @@
  * refusals can never drift apart). Release is idempotent, so an outer `finally`
  * may release after the body already did, and a stale lease can never free a
  * later holder. The bounded wait sits outside this primitive: a Stream Start
- * waits for dead-bearer teardown, and restoration also waits for active
- * per-device mutations, before asking for admission.
+ * waits for dead-bearer teardown and for active per-device mutations before
+ * asking for admission.
  *
  * SCOPE: this module is the PRIMITIVE plus its streaming-side wiring, GENERALIZED
  * from the single `"modem-transition"` holder to a PER-PHYSICAL-DEVICE mutation

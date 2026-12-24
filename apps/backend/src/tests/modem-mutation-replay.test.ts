@@ -218,9 +218,16 @@ function useUdevDevice(serial: string | undefined, rawSerial?: string): void {
 	});
 }
 
-test.each([true, false])(
-	"restoration waits through mutation publication (row published before Start: %p)",
-	async (publishedBeforeStart) => {
+test.each([
+	["restoration", true],
+	["restoration", false],
+	["ui", true],
+	["ui", false],
+	["link-recovery", true],
+	["link-recovery", false],
+] as const)(
+	"a %s Start waits through mutation publication (row published before Start: %p)",
+	async (origin, publishedBeforeStart) => {
 		useDevice(present());
 		const executing = Promise.withResolvers<void>();
 		const finished = Promise.withResolvers<void>();
@@ -253,8 +260,8 @@ test.each([true, false])(
 				blockingMutation: globalStreamHold,
 			});
 			const launch = Promise.withResolvers<void>();
-			const restoring = orchestrator.start({
-				origin: "restoration",
+			const starting = orchestrator.start({
+				origin,
 				launch: async () => launch.resolve(),
 			});
 			if (!publishedBeforeStart) await refreshMutationBlocks();
@@ -268,10 +275,10 @@ test.each([true, false])(
 			finished.resolve();
 			await refreshing.promise;
 			expect(
-				await Promise.race([restoring, Bun.sleep(0).then(() => "waiting")]),
+				await Promise.race([starting, Bun.sleep(0).then(() => "waiting")]),
 			).toBe("waiting");
 			publish.resolve();
-			expect(await restoring).toMatchObject({ result: "started" });
+			expect(await starting).toMatchObject({ result: "started" });
 			await launch.promise;
 		} finally {
 			finished.resolve();

@@ -316,9 +316,7 @@ export const streamSessionProductionDeps: StreamSessionOrchestratorDeps = {
 	claimLaunchMarker: () => claimOtaMarkerForLaunch(manualUpdateBlocksLaunch),
 	admitLifecycle: () => tryAcquireLifecycle("streaming"),
 	modemAdmissionWait: {
-		held: (origin) =>
-			linkTeardownSettled() !== undefined ||
-			(origin === "restoration" && hasStreamingMutation()),
+		held: () => linkTeardownSettled() !== undefined || hasStreamingMutation(),
 		onRelease: onModemHoldRelease,
 		beginWait: beginLinkTeardownWait,
 		budgetMs: START_MODEM_ADMISSION_WAIT_MS,

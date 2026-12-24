@@ -5,8 +5,9 @@
 `modules/streaming/lifecycle-admission.ts` is a process-wide, fail-fast lease with
 exactly two mutually-exclusive holders — `"streaming"` and `"modem-transition"`.
 Acquisition never waits. The Start orchestrator waits within a single budget
-for a dead-bearer link teardown to release. Restoration also waits for active
-per-device mutation leases before asking for admission.
+for a dead-bearer link teardown and for active per-device mutation leases to
+release before asking for admission. A Start on a live stream is a duplicate and
+does not wait.
 A USB-composition switch re-enumerates a modem and tears its bond link down
 mid-flight, so it must never overlap a stream, in EITHER order.
 
@@ -48,15 +49,20 @@ guard covers the rest. Nothing else changes: `modems.setUsbMode`'s existing
 **USB-composition changes take the per-device mutation lease** through
 `modems.setUsbMode`. Other holders of the same lease include modem registration
 work, operator mutations, remote reconfiguration and disruptive helper jobs.
-Restoration waits for their release within the Start budget. Journal-only keys
+Every Start waits for their release within the Start budget. The device begins
+some of this work itself, for example setting up the profile of a SIM that became
+readable late, and a refused Start of a connection restart or a live profile
+switch would leave the stream it had just stopped down. Journal-only keys
 exclude other writers of the same device without holding Start, unless upgraded
 to a full mutation lease. Remote self-fencing takes the global `"modem-transition"`
 holder and retains immediate refusal.
 
 A published `armed` or `executing` row with a matching live mutation lease is
 part of that wait. The journaled mutation holds the lease through the block
-refresh, so restoration observes the resulting publication before admission.
-An unresolved row without that live lease still refuses Start.
+refresh, so the Start observes the resulting publication before admission.
+An unresolved row without that live lease still refuses Start as
+`mutation_blocked`. A change that is still running when the budget ends refuses it
+as `modem_transition_active`.
 
 **The dead-bearer reconnect takes it across its `down`** (`tryAcquireLinkTeardown`,
 called from `modules/modems/dead-bearer-recovery.ts`). The reconnect's own
@@ -121,7 +127,7 @@ admitted during those reads launched onto a link that went down a moment later.
 frontend renders as "The stream configuration or device is invalid. Check your
 settings." — wrong advice for a modem that is merely re-enumerating, and the reason
 the class split exists. `START_FAILURE_CLASSES` gained `modem_transition_active`
-(non-retriable on every phase: the transition is bounded and operator-initiated, so
+(non-retriable on every phase: the Start has already waited for the change, and
 an automatic retry would race a mutation of the very links the start is bonding),
 with copy in all 10 Paraglide catalogs
 (`live.startFailure.class.modem_transition_active` +
@@ -138,7 +144,12 @@ that no teardown begins while it waits, that a spent budget refuses it as
 `modem_transition_active`, that a wall-clock step does not end the wait, that a hold
 releases itself at its bound, that the test
 reset wakes waiters, that a teardown is refused during an admission, and that an
-operator Stop during the wait cancels the Start.
+operator Stop during the wait cancels the Start. It pins that a Start of every
+origin waits for a running per-device mutation, that one on a live stream answers
+`busy` at once, that a row which lost its lease still refuses, and that a change
+which outlasts the budget is reported as running, not as failed.
+`tests/connection-restart-claim.test.ts` pins that a connection restart during a
+modem's registration brings the stream back.
 `modules/modems/dead-bearer-recovery.test.ts` pins a Start admitted, a stream gone
 live, ended, or admitted and ended during the owner reads, restoration during the
 `down`, release after a throwing `down` or failed bookkeeping, the hold until the
