@@ -400,6 +400,7 @@
 	"settings.srtEncryptionHelp": "Nur zum Ersetzen der gespeicherten Passphrase ändern. Die Verschlüsselung gilt ab dem nächsten Streamstart.",
 	"settings.srtEncryptionInvalid": "10–79 UTF-8-Bytes eingeben oder zum Löschen leeren.",
 	"settings.srtEncryptionKeyLength": "SRT-Schlüssellänge",
+	"settings.errors.srtlaServerAddressFormat": "Nur der Name oder die IP-Adresse, ohne srtla:// und Port.",
 	"settings.streamIdSecurity": "Kann ein Sendeschlüssel sein. Wird auch mit SRT-Verschlüsselung unverschlüsselt übertragen.",
 	"settings.streamIdStored": "Eine Stream-ID ist gespeichert. Unverändert lassen zum Beibehalten, neu eingeben zum Ersetzen oder ausdrücklich löschen.",
 	"settings.streamIdShow": "Eingabe anzeigen",

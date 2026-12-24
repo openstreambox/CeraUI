@@ -14,6 +14,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
 	buildServerSetConfig,
+	type ManagedIngestAccount,
 	type ServerSetDerived,
 	type ServerSetDraft,
 } from "$lib/streaming/receiver-experience";
@@ -39,11 +40,13 @@ const state = vi.hoisted(() => ({
 				srt_streamid_configured?: boolean;
 				srt_latency?: number;
 				remote_provider?: string;
+				selected_ingest_endpoint?: string;
 		  }
 		| undefined,
+	slots: [] as ManagedIngestAccount[],
 	relays: undefined as
 		| {
-				accounts: Record<string, { name: string }>;
+				accounts: Record<string, { name: string; disabled?: true }>;
 				servers: Record<string, ServerInfo>;
 		  }
 		| undefined,
@@ -72,8 +75,8 @@ vi.mock("$lib/rpc/subscriptions.svelte", () => ({
 	getRelays: () => state.relays,
 	getIsStreaming: () => state.isStreaming,
 	getCapabilities: () => state.capabilities,
-	getManagedIngestAccounts: () => [],
-	getSelectedIngestEndpoint: () => undefined,
+	getManagedIngestAccounts: () => state.slots,
+	getSelectedIngestEndpoint: () => state.config?.selected_ingest_endpoint,
 }));
 
 vi.mock("$lib/rpc", () => ({
@@ -105,6 +108,7 @@ beforeAll(() => {
 beforeEach(() => {
 	state.config = undefined;
 	state.relays = undefined;
+	state.slots = [];
 	state.isStreaming = false;
 	state.capabilities = undefined;
 	setConfig.mockReset();
@@ -242,6 +246,59 @@ describe("ServerDialog — latency-only save + field-lock coverage", () => {
 		expect(lockedFields(onRpcResolved)).toEqual(expectedKeys);
 	});
 
+	it("custom: a receiver that needs no Stream ID is saved with an empty one, not with none", async () => {
+		state.config = { srt_streamid_configured: false };
+		render(ServerDialog, { props: { open: true } });
+
+		await fireEvent.click(screen.getByTestId("destination-custom"));
+		await typeInto("srtla-addr", "custom.example");
+		await typeInto("srtla-port", "5000");
+		await fireEvent.click(saveButton());
+		await waitFor(() => expect(setConfig).toHaveBeenCalledTimes(1));
+
+		// The device refuses to start towards a receiver whose ID was never stated.
+		expect(setConfig.mock.calls[0]?.[0]).toHaveProperty("srt_streamid", "");
+	});
+
+	it.each([
+		"srtla://relay.example.com:5000?streamid=abc",
+		"relay.example.com:5000",
+		"relay.example.com/live",
+		"relay example.com",
+	])("custom: %j is no address, Save waits for one", async (value) => {
+		render(ServerDialog, { props: { open: true } });
+
+		await fireEvent.click(screen.getByTestId("destination-custom"));
+		await typeInto("srtla-addr", value);
+		await typeInto("srtla-port", "5000");
+
+		expect(
+			screen.getByText(
+				"Only the name or IP address, without srtla:// and port.",
+			),
+		).toBeTruthy();
+		expect(saveButton().disabled).toBe(true);
+		// "You can save anyway" would be wrong here.
+		expect(
+			document.querySelector<HTMLButtonElement>("#relay-validate")?.disabled,
+		).toBe(true);
+	});
+
+	it.each([
+		"relay.example.com",
+		" relay-1.example.com\n",
+		"192.0.2.10",
+		"2001:db8::1",
+	])("custom: %j is an address", async (value) => {
+		render(ServerDialog, { props: { open: true } });
+
+		await fireEvent.click(screen.getByTestId("destination-custom"));
+		await typeInto("srtla-addr", value);
+		await typeInto("srtla-port", "5000");
+
+		await waitFor(() => expect(saveButton().disabled).toBe(false));
+	});
+
 	it("managed relay (keyed cloud): saves the relay field set + clears any stale slot", async () => {
 		state.relays = {
 			accounts: {},
@@ -261,6 +318,65 @@ describe("ServerDialog — latency-only save + field-lock coverage", () => {
 		expect(sent.selected_ingest_endpoint).toBe("");
 		expect(sent).not.toHaveProperty("srtla_addr");
 		expect(sent).not.toHaveProperty("relay_streamid_override");
+		// A relay saved without an account keeps the Stream ID saved for it.
+		expect(sent).not.toHaveProperty("relay_account");
+	});
+
+	it("own receiver to cloud: the server comes with an account, not with the own receiver's Stream ID", async () => {
+		state.relays = {
+			accounts: {
+				old: { name: "Old", disabled: true },
+				main: { name: "Main account" },
+			},
+			servers: { "srv-eu": { name: "EU West", default: true } },
+		};
+		state.config = {
+			remote_provider: "ceralive",
+			srtla_addr: "custom.example",
+			srtla_port: 5000,
+			srt_streamid_configured: true,
+		};
+		render(ServerDialog, { props: { open: true } });
+
+		await fireEvent.click(screen.getByTestId("destination-ceralive"));
+		await waitFor(() => expect(screen.getByText("Main account")).toBeTruthy());
+		await fireEvent.click(saveButton());
+		await waitFor(() => expect(setConfig).toHaveBeenCalledTimes(1));
+
+		const sent = setConfig.mock.calls[0]?.[0] as Record<string, unknown>;
+		expect(sent.relay_server).toBe("srv-eu");
+		expect(sent.relay_account).toBe("main");
+	});
+
+	it("managed slots: a save that changes no slot keeps the saved one, not the platform's default", async () => {
+		const slot = (endpointId: string, isDefault: boolean) => ({
+			endpointId,
+			host: `${endpointId}.example`,
+			port: 5000,
+			protocol: "srtla",
+			key: `key-${endpointId}`,
+			label: endpointId,
+			default: isDefault,
+		});
+		state.slots = [slot("main", true), slot("second", false)];
+		state.config = {
+			remote_provider: "ceralive",
+			srtla_addr: "second.example",
+			srtla_port: 5000,
+			srt_streamid_configured: true,
+			selected_ingest_endpoint: "second",
+		};
+		render(ServerDialog, { props: { open: true } });
+
+		expect(
+			screen.getByTestId("ingest-slot-second").getAttribute("aria-checked"),
+		).toBe("true");
+		await fireEvent.click(saveButton());
+		await waitFor(() => expect(setConfig).toHaveBeenCalledTimes(1));
+
+		const sent = setConfig.mock.calls[0]?.[0] as Record<string, unknown>;
+		expect(sent.selected_ingest_endpoint).toBe("second");
+		expect(sent.srtla_addr).toBe("second.example");
 	});
 });
 
@@ -349,6 +465,19 @@ describe("ServerDialog — write-only saved ID", () => {
 			"dummy-replacement",
 		);
 		expect(lockedFields(markPending)).not.toContain("srt_streamid");
+	});
+	it("retains the stored ID when the field was typed into and emptied again", async () => {
+		state.config = {
+			srtla_addr: "custom.example",
+			srtla_port: 5000,
+			srt_streamid_configured: true,
+		};
+		render(ServerDialog, { props: { open: true } });
+		await typeInto("srt-streamid", "x");
+		await typeInto("srt-streamid", "");
+		await fireEvent.click(saveButton());
+		await waitFor(() => expect(setConfig).toHaveBeenCalledTimes(1));
+		expect(setConfig.mock.calls[0]?.[0]).not.toHaveProperty("srt_streamid");
 	});
 	it("sends an explicit clear only after Clear and Save", async () => {
 		state.config = {

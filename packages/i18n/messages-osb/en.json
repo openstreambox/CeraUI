@@ -403,6 +403,7 @@
 	"settings.srtEncryptionHelp": "Leave unchanged unless replacing the saved passphrase. Encryption applies at the next stream start.",
 	"settings.srtEncryptionInvalid": "Use 10–79 UTF-8 bytes, or empty to clear.",
 	"settings.srtEncryptionKeyLength": "SRT encryption key length",
+	"settings.errors.srtlaServerAddressFormat": "Only the name or IP address, without srtla:// and port.",
 	"settings.streamIdSecurity": "May be a publish key. Sent in clear on the wire, even with SRT encryption.",
 	"settings.streamIdStored": "A Stream ID is saved. Leave unchanged to retain it, type to replace, or clear explicitly.",
 	"settings.streamIdShow": "Show typed value",

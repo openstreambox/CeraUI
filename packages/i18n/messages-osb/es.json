@@ -400,6 +400,7 @@
 	"settings.srtEncryptionHelp": "No cambies este campo salvo para reemplazar la frase guardada. El cifrado se aplica al iniciar la siguiente transmisión.",
 	"settings.srtEncryptionInvalid": "Usa entre 10 y 79 bytes UTF-8, o déjalo vacío para borrar.",
 	"settings.srtEncryptionKeyLength": "Longitud de clave de cifrado SRT",
+	"settings.errors.srtlaServerAddressFormat": "Solo el nombre o la dirección IP, sin srtla:// ni puerto.",
 	"settings.streamIdSecurity": "Puede ser una clave de publicación. Se envía sin cifrar, incluso con cifrado SRT.",
 	"settings.streamIdStored": "Hay un ID guardado. Déjalo sin cambios para conservarlo, escribe para reemplazarlo o bórralo explícitamente.",
 	"settings.streamIdShow": "Mostrar valor escrito",

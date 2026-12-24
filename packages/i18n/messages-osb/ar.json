@@ -400,6 +400,7 @@
 	"settings.srtEncryptionHelp": "غيّر الحقل فقط لاستبدال عبارة المرور المحفوظة. يبدأ التشفير عند بدء البث التالي.",
 	"settings.srtEncryptionInvalid": "استخدم 10–79 بايت UTF-8، أو اتركه فارغًا للمسح.",
 	"settings.srtEncryptionKeyLength": "طول مفتاح تشفير SRT",
+	"settings.errors.srtlaServerAddressFormat": "الاسم أو عنوان IP فقط، بدون srtla:// وبدون المنفذ.",
 	"settings.streamIdSecurity": "قد يكون مفتاح نشر. يُرسل بنص واضح عبر الشبكة حتى مع تفعيل تشفير SRT.",
 	"settings.streamIdStored": "تم حفظ معرّف بث. اتركه دون تغيير للاحتفاظ به، أو اكتب لاستبداله، أو امسحه صراحةً.",
 	"settings.streamIdShow": "إظهار القيمة المكتوبة",
