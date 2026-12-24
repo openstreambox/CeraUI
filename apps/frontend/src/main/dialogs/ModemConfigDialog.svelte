@@ -2160,7 +2160,7 @@ const powerReading = $derived(radioPowerReading(modem.radio_power));
 							aria-invalid={apnError}
 							autocapitalize="none"
 							autocorrect="off"
-							class={cn('h-10 text-sm', apnError && 'border-status-error focus-visible:ring-status-error')}
+							class={cn('h-10', apnError && 'border-status-error focus-visible:ring-status-error')}
 						disabled={noSim}
 						placeholder={m["network.modem.apnPlaceholder"]()}
 							spellcheck={false}
@@ -2187,7 +2187,7 @@ const powerReading = $derived(radioPowerReading(modem.radio_power));
 								aria-label={m["network.modem.username"]()}
 								autocapitalize="none"
 								autocorrect="off"
-								class="h-10 text-sm"
+								class="h-10"
 								disabled={noSim}
 								placeholder={m["network.modem.username"]()}
 								spellcheck={false}
@@ -2195,7 +2195,7 @@ const powerReading = $derived(radioPowerReading(modem.radio_power));
 							/>
 							<Input
 								aria-label={m["network.modem.password"]()}
-								class="h-10 text-sm"
+								class="h-10"
 								disabled={noSim}
 								placeholder={m["network.modem.password"]()}
 								type="password"
@@ -2606,7 +2606,7 @@ const powerReading = $derived(radioPowerReading(modem.radio_power));
 								</Label>
 								<select
 									id={`modem-${deviceId}-cycle-day`}
-									class="border-input bg-background focus-visible:ring-ring flex h-11 w-full rounded-md border px-3 py-2 text-sm focus-visible:ring-1 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+									class="border-input bg-background focus-visible:ring-ring flex h-11 w-full rounded-md border px-3 py-2 text-base focus-visible:ring-1 md:text-sm focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50"
 									data-testid="modem-usage-cycle-day-select"
 									disabled={!usagePolicyWritable || savePending}
 									bind:value={formData.cycleDay}

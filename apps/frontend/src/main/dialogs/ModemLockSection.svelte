@@ -269,7 +269,7 @@ async function forget(): Promise<void> {
 							autocomplete="off"
 							autocorrect="off"
 							bind:value={username}
-							class="h-9 text-sm"
+							class="h-9"
 							data-testid="dongle-lock-username"
 							dir="ltr"
 							id="dongle-lock-username"
@@ -285,7 +285,7 @@ async function forget(): Promise<void> {
 						<Input
 							autocomplete="off"
 							bind:value={password}
-							class="h-9 text-sm"
+							class="h-9"
 							data-testid="dongle-lock-password"
 							dir="ltr"
 							id="dongle-lock-password"

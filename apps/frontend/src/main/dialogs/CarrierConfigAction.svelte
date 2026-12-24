@@ -135,7 +135,7 @@ function message(result: CarrierConfigStatusOutput): string {
 		{#if offer?.status === 'available' && !pending}
 			<label for={selectionId} class="text-muted-foreground text-xs">{m['network.modem.carrierConfig.change']()}</label>
 			<select id={selectionId} bind:value={selected} disabled={submitting}
-				class="border-input bg-background block min-h-11 w-full rounded-md border px-2 text-sm">
+				class="border-input bg-background block min-h-11 w-full rounded-md border px-2 text-base md:text-sm">
 				<option value="" disabled>{m['network.modem.carrierConfig.choose']()}</option>
 				{#if offer.autoSel !== undefined}
 					<option value="automatic" disabled={offer.autoSel}>

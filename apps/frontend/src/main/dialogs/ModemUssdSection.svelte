@@ -356,7 +356,7 @@ $effect(() => {
 					<Input
 						autocomplete="off"
 						bind:value={response}
-						class="h-9 flex-1 font-mono text-sm"
+						class="h-9 flex-1 font-mono"
 						data-testid="modem-ussd-response"
 						dir="ltr"
 						id="modem-ussd-response"
@@ -396,7 +396,7 @@ $effect(() => {
 					<Input
 						autocomplete="off"
 						bind:value={command}
-						class="h-9 flex-1 font-mono text-sm"
+						class="h-9 flex-1 font-mono"
 						data-testid="modem-ussd-command"
 						dir="ltr"
 						id="modem-ussd-command"
