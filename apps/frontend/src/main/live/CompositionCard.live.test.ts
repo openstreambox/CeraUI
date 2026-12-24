@@ -13,7 +13,9 @@
  *     released, never once per step;
  *   • turning composition on or off still waits for the next start: only the
  *     enable switch stays locked, with the locked text beside it;
- *   • idle, the same tap is the unchanged plain save (no `apply_now`).
+ *   • idle, the same tap is the unchanged plain save (no `apply_now`), and the
+ *     opacity is saved once as well, when it is released;
+ *   • idle, a change that could not be saved says so and the control goes back.
  */
 import { m } from "@ceraui/i18n/svelte";
 import type {
@@ -29,6 +31,7 @@ import {
 	screen,
 	waitFor,
 } from "@testing-library/svelte";
+import { toast } from "svelte-sonner";
 import {
 	afterEach,
 	beforeAll,
@@ -164,6 +167,13 @@ function opacityPart(slot: "slider" | "slider-thumb"): HTMLElement {
 		.querySelector<HTMLElement>(`[data-slot="${slot}"]`);
 	if (part === null) throw new Error(`opacity ${slot} not rendered`);
 	return part;
+}
+
+/** jsdom lays nothing out: a track of 100 px, so the opacity is x / 100. */
+function opacityTrack(): HTMLElement {
+	const track = opacityPart("slider");
+	track.getBoundingClientRect = () => new DOMRect(0, 0, 100, 10);
+	return track;
 }
 
 function expectOneOpacityWrite(alpha: number): void {
@@ -537,5 +547,96 @@ describe("CompositionCard — live layout, opacity and second input", () => {
 		const [input] = setConfig.mock.calls[0] ?? [];
 		expect(input).toEqual({ composition_patch: { layout: "pbp-left-right" } });
 		expect(input).not.toHaveProperty("apply_now");
+	});
+
+	it("streaming: the thumb goes with a finger, and the opacity is sent when it lifts", async () => {
+		setConfig.mockResolvedValue(APPLIED);
+		renderCard(true);
+		const track = opacityTrack();
+		const finger = (clientX: number) => ({
+			clientX,
+			isPrimary: true,
+			pointerId: 7,
+			pointerType: "touch",
+		});
+
+		await fireEvent.pointerDown(track, finger(90));
+		await fireEvent.pointerMove(track, finger(60));
+		const thumb = opacityPart("slider-thumb");
+		expect(Number(thumb.getAttribute("aria-valuenow"))).toBeCloseTo(0.6);
+		expect(setConfig).not.toHaveBeenCalled();
+
+		await fireEvent.pointerUp(track, finger(60));
+		expectOneOpacityWrite(0.6);
+	});
+
+	it("idle: a drag saves the opacity once, when it is released", async () => {
+		setConfig.mockResolvedValue({ success: true, applied: {} });
+		renderCard(false);
+
+		await fireEvent.pointerDown(opacityTrack(), { button: 0, clientX: 80 });
+		await fireEvent.pointerMove(document, { clientX: 70 });
+		await fireEvent.pointerMove(document, { clientX: 60 });
+		expect(setConfig).not.toHaveBeenCalled();
+		expect(screen.getByTestId("composition-alpha-value").textContent).toContain(
+			"0.60",
+		);
+
+		await fireEvent.pointerUp(document);
+		expect(setConfig).toHaveBeenCalledTimes(1);
+		const [input] = setConfig.mock.calls[0] ?? [];
+		expect(input).toEqual({ composition_patch: { alpha: 0.6 } });
+	});
+
+	it("idle: after a tap on the opacity, a finger elsewhere on the page changes nothing", async () => {
+		let answer: (value: StreamingSetConfigOutput) => void = () => undefined;
+		setConfig.mockReturnValue(
+			new Promise<StreamingSetConfigOutput>((resolve) => {
+				answer = resolve;
+			}),
+		);
+		renderCard(false);
+
+		// The device answers only after the finger has left again.
+		await fireEvent.pointerDown(opacityTrack(), { button: 0, clientX: 80 });
+		await fireEvent.pointerUp(document);
+		answer({ success: true, applied: {} });
+		await waitFor(() =>
+			expect(opacityPart("slider-thumb").hasAttribute("data-disabled")).toBe(
+				false,
+			),
+		);
+
+		await fireEvent.pointerMove(document, { clientX: 20 });
+		await fireEvent.pointerUp(document);
+		expect(setConfig).toHaveBeenCalledTimes(1);
+	});
+
+	it("idle: a second camera that could not be saved says so, and its switch goes back", async () => {
+		const toastError = vi.spyOn(toast, "error").mockImplementation(() => "");
+		onTestFinished(() => toastError.mockRestore());
+		setConfig.mockRejectedValue(new Error("not connected"));
+		session.streaming = false;
+		render(CompositionCard, {
+			props: {
+				sources: SOURCES,
+				config: { source: "/dev/video0" } as unknown as ConfigMessage,
+				isStreaming: false,
+			},
+		});
+		const enable = screen.getByTestId("composition-enable");
+
+		await fireEvent.click(enable);
+		await waitFor(() =>
+			expect(toastError).toHaveBeenCalledWith(m["notifications.saveFailed"]()),
+		);
+		expect(enable.getAttribute("aria-checked")).toBe("false");
+
+		await waitFor(() => expect(enable.hasAttribute("disabled")).toBe(false));
+		await fireEvent.click(enable);
+		await waitFor(() => expect(setConfig).toHaveBeenCalledTimes(2));
+		expect(setConfig.mock.calls[1]?.[0]).toMatchObject({
+			composition: { secondary_input_id: "/dev/video1" },
+		});
 	});
 });
