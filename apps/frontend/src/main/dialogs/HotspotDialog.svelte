@@ -649,6 +649,8 @@ async function writeConfig(
 async function handleToggle() {
 	if (stationLock.locked) return;
 	if (isActive) {
+		// One question at a time: an open one of the mode picker gives way.
+		confirmingMode = undefined;
 		confirmingStop = true;
 	} else if (!modeOwnsConsent) {
 		bindingUnsupported = false;
@@ -866,7 +868,7 @@ async function copyPassword() {
 				<WifiModeSelector
 					view={modeView}
 					bind:confirmation={confirmingMode}
-					consentBlocked={confirmingStart}
+					consentBlocked={confirmingStart || confirmingStop}
 					shouldFocusRecoveredGate={enableHasFocus}
 					context={modeContext}
 					lockedReason={stationLockReason}

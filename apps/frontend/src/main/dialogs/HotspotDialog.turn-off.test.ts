@@ -5,7 +5,7 @@
  * end the hotspot, or change what that phone needs to come back, on one tap or
  * with a password a device may be unable to enter.
  */
-import type { WifiInterface } from "@ceraui/rpc/schemas";
+import type { WifiAdapterModeStatus, WifiInterface } from "@ceraui/rpc/schemas";
 import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
 import { tick } from "svelte";
 import {
@@ -22,7 +22,10 @@ import {
 	initAsyncOperations,
 } from "$lib/rpc/async-operation.svelte";
 import { rpc } from "$lib/rpc/client";
-import { resetWifiAdapterModes } from "$lib/rpc/wifi-adapter-modes.svelte";
+import {
+	resetWifiAdapterModes,
+	setWifiAdapterModesForTest,
+} from "$lib/rpc/wifi-adapter-modes.svelte";
 import HotspotDialog from "./HotspotDialog.svelte";
 
 vi.mock("$lib/rpc/client", () => ({
@@ -148,6 +151,69 @@ describe("Turn Off on a live hotspot", () => {
 
 		expect(question()).toBeNull();
 		expect(button("Turn Off")).toBeTruthy();
+	});
+
+	// The mode picker above asks its own question before "Station" ends the
+	// hotspot. Two open at once read as one, and Cancel then answered only half.
+	describe("next to the mode picker", () => {
+		const station = () => screen.getByTestId("wifi-mode-option-0-station");
+		const pickerQuestion = () => screen.queryByTestId("wifi-mode-confirm-0");
+		const cancels = () => screen.getAllByRole("button", { name: "Cancel" });
+		const nothingSent = () => {
+			expect(stop()).not.toHaveBeenCalled();
+			expect(vi.mocked(rpc.wifi.setAdapterMode)).not.toHaveBeenCalled();
+		};
+
+		beforeEach(() => {
+			setWifiAdapterModesForTest({
+				"0": {
+					ifname: "wlan0",
+					mode: "hotspot",
+					options: [
+						{ mode: "station", available: true },
+						{ mode: "hotspot", available: true },
+						{ mode: "hybrid", available: false, reason: "capability-absent" },
+					],
+				},
+			} as WifiAdapterModeStatus);
+		});
+
+		it("takes the place of the picker's open question", async () => {
+			await open();
+			await fireEvent.click(station());
+			await tick();
+			expect(pickerQuestion()).not.toBeNull();
+
+			await fireEvent.click(button("Turn Off"));
+			await tick();
+			expect(question()).not.toBeNull();
+			expect(pickerQuestion()).toBeNull();
+			expect(cancels()).toHaveLength(1);
+
+			await fireEvent.click(cancels()[0] as HTMLElement);
+			await tick();
+			expect(question()).toBeNull();
+			expect(pickerQuestion()).toBeNull();
+			nothingSent();
+		});
+
+		it("keeps the picker closed until its own question is answered", async () => {
+			await open();
+			await fireEvent.click(button("Turn Off"));
+			await tick();
+			await fireEvent.click(station());
+			await tick();
+			expect(question()).not.toBeNull();
+			expect(pickerQuestion()).toBeNull();
+			expect(cancels()).toHaveLength(1);
+
+			await fireEvent.click(cancels()[0] as HTMLElement);
+			await tick();
+			await fireEvent.click(station());
+			await tick();
+			expect(pickerQuestion()).not.toBeNull();
+			nothingSent();
+		});
 	});
 });
 
