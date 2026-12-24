@@ -22,22 +22,23 @@ function launch(standalone: boolean, onLine: boolean) {
 	const document = new DOMParser().parseFromString(html, "text/html");
 	const navigator = { standalone, onLine };
 	const window = Object.assign(new EventTarget(), {
+		__ceraReloadPending: false,
 		navigator,
 		matchMedia: () => ({ matches: false }),
 	});
-	const entries: { initiatorType: string }[] = [];
-	const performance = { getEntriesByType: () => entries };
+	const entries: { initiatorType: string; responseEnd: number }[] = [];
+	const started = Date.now();
+	const now = () => Date.now() - started;
+	const performance = { now, getEntriesByType: () => entries };
 	const context = { document, window, navigator, performance, setTimeout };
 	for (const script of document.querySelectorAll("script:not([src])")) {
 		runInNewContext(script.textContent, context);
 	}
 	return {
+		window,
 		navigator,
-		fileArrives() {
-			entries.push({ initiatorType: "script" });
-		},
-		probeEnds() {
-			entries.push({ initiatorType: "fetch" });
+		requestEnds(initiatorType: string) {
+			entries.push({ initiatorType, responseEnd: now() });
 		},
 		visible: () =>
 			["pwa-preloader", "offline-fallback", "js-failed"].filter(
@@ -51,6 +52,11 @@ function launch(standalone: boolean, onLine: boolean) {
 			window.dispatchEvent(
 				new ErrorEvent("error", { filename: "/assets/index-test.js" }),
 			);
+		},
+		loadError(tagName: string) {
+			const event = new Event("error");
+			Object.defineProperty(event, "target", { value: { tagName } });
+			window.dispatchEvent(event);
 		},
 	};
 }
@@ -69,12 +75,64 @@ it.each([false, true])(
 	},
 );
 
-it("keeps the online standalone timeout when the bundle stalls", () => {
-	const boot = launch(true, true);
-	vi.advanceTimersByTime(1949);
-	expect(boot.visible()).toEqual(["pwa-preloader"]);
-	vi.advanceTimersByTime(1);
+it("offers retry at 500 ms after an offline launch that reconnects first", () => {
+	const boot = launch(true, false);
+	vi.advanceTimersByTime(250);
+	boot.navigator.onLine = true;
+	vi.advanceTimersByTime(250);
 	expect(boot.visible()).toEqual(["offline-fallback"]);
+});
+
+it("keeps the online standalone preloader until the bundle stalls", () => {
+	const boot = launch(true, true);
+	vi.advanceTimersByTime(20_000);
+	boot.requestEnds("script");
+	vi.advanceTimersByTime(29_000);
+	expect(boot.visible()).toEqual(["pwa-preloader"]);
+	vi.advanceTimersByTime(10_000);
+	expect(boot.visible()).toEqual(["offline-fallback"]);
+	boot.scriptError();
+	vi.advanceTimersByTime(1000);
+	expect(boot.visible()).toContain("js-failed");
+});
+
+it.each([false, true])(
+	"keeps loading through a short connection loss (standalone: %s)",
+	(standalone) => {
+		const boot = launch(standalone, true);
+		vi.advanceTimersByTime(1900);
+		boot.requestEnds("script");
+		boot.navigator.onLine = false;
+		vi.advanceTimersByTime(4000);
+		boot.navigator.onLine = true;
+		vi.advanceTimersByTime(20_000);
+		expect(boot.visible()).toEqual(["pwa-preloader"]);
+	},
+);
+
+it.each([false, true])(
+	"leaves a failure to the page's own reload (standalone: %s)",
+	(standalone) => {
+		const boot = launch(standalone, true);
+		vi.advanceTimersByTime(6400);
+		boot.window.__ceraReloadPending = true;
+		boot.loadError("SCRIPT");
+		vi.advanceTimersByTime(1000);
+		expect(boot.visible()).toEqual(["pwa-preloader"]);
+		// The reload itself can hang as well.
+		vi.advanceTimersByTime(30_000);
+		expect(boot.visible()).toContain(
+			standalone ? "offline-fallback" : "js-failed",
+		);
+	},
+);
+
+it("lets a browser tab that started offline load once it is connected", () => {
+	const boot = launch(false, false);
+	vi.advanceTimersByTime(2000);
+	boot.navigator.onLine = true;
+	vi.advanceTimersByTime(10_000);
+	expect(boot.visible()).toEqual(["pwa-preloader"]);
 });
 
 it.each([100, 700, 6000])("retires offline startup on mount at %i ms", (ms) => {
@@ -112,50 +170,49 @@ it("leaves an offline browser tab on the regular watchdog", () => {
 	expect(boot.visible()).toEqual([]);
 });
 
-it("waits while files keep arriving and reports the load once they stop", () => {
+it("says that a slow browser load is still loading", () => {
 	const boot = launch(false, true);
-	for (let period = 0; period < 6; period++) {
-		vi.advanceTimersByTime(4000);
-		boot.fileArrives();
-		vi.advanceTimersByTime(1000);
-		expect(boot.visible()).toEqual(["pwa-preloader"]);
-	}
 	vi.advanceTimersByTime(4999);
-	expect(boot.visible()).toEqual(["pwa-preloader"]);
+	expect(boot.visible()).toEqual([]);
 	vi.advanceTimersByTime(1);
-	expect(boot.visible()).toContain("js-failed");
-	boot.mount();
-	expect(boot.visible()).toEqual([]);
-});
-
-it("does not take the repeated offline probe for progress", () => {
-	const boot = launch(false, true);
-	boot.fileArrives();
-	vi.advanceTimersByTime(5000);
-	expect(boot.visible()).toEqual(["pwa-preloader"]);
-	boot.probeEnds();
-	vi.advanceTimersByTime(5000);
-	expect(boot.visible()).toContain("js-failed");
-});
-
-it("leaves no startup screen when a slow browser load mounts", () => {
-	const boot = launch(false, true);
-	boot.fileArrives();
-	vi.advanceTimersByTime(5000);
-	expect(boot.visible()).toEqual(["pwa-preloader"]);
-	boot.mount();
-	boot.fileArrives();
-	vi.advanceTimersByTime(20_000);
-	expect(boot.visible()).toEqual([]);
-});
-
-it("keeps the online standalone preloader while files keep arriving", () => {
-	const boot = launch(true, true);
-	for (let period = 0; period < 4; period++) {
-		boot.fileArrives();
-		vi.advanceTimersByTime(1950);
+	for (const file of ["link", "script", "script", "script"]) {
 		expect(boot.visible()).toEqual(["pwa-preloader"]);
+		vi.advanceTimersByTime(20_000);
+		boot.requestEnds(file);
 	}
-	vi.advanceTimersByTime(1950);
-	expect(boot.visible()).toEqual(["offline-fallback"]);
+	expect(boot.visible()).toEqual(["pwa-preloader"]);
+	boot.mount();
+	vi.advanceTimersByTime(60_000);
+	expect(boot.visible()).toEqual([]);
+});
+
+it("reports a browser load 30 s after the last file, whatever the app fetches", () => {
+	const boot = launch(false, true);
+	vi.advanceTimersByTime(4000);
+	boot.requestEnds("script");
+	vi.advanceTimersByTime(29_000);
+	boot.requestEnds("fetch");
+	expect(boot.visible()).toEqual(["pwa-preloader"]);
+	vi.advanceTimersByTime(2000);
+	expect(boot.visible()).toContain("js-failed");
+});
+
+type Boot = ReturnType<typeof launch>;
+
+it.each([
+	["an uncaught error", (boot: Boot) => boot.scriptError(), "js-failed"],
+	["a lost script", (boot: Boot) => boot.loadError("SCRIPT"), "js-failed"],
+	["a lost image", (boot: Boot) => boot.loadError("IMG"), "pwa-preloader"],
+])("answers %s without waiting for a stall", (_, fail, screen) => {
+	const early = launch(false, true);
+	fail(early);
+	vi.advanceTimersByTime(5000);
+	expect(early.visible()).toEqual([screen]);
+
+	const late = launch(false, true);
+	vi.advanceTimersByTime(12_000);
+	expect(late.visible()).toEqual(["pwa-preloader"]);
+	fail(late);
+	vi.advanceTimersByTime(1000);
+	expect(late.visible()).toContain(screen);
 });

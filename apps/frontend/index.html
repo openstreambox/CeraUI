@@ -285,38 +285,50 @@
 
         const preloader = document.getElementById('pwa-preloader');
 
-        // The first load can take longer than a deadline on a slow link. While files
-        // keep arriving, wait another period; give up once a whole period brought none.
-        // The offline probe also repeats requests here, so fetches don't count.
-        const filesLoaded = () =>
-          performance
+        // Before the app mounts, an uncaught error or a script that cannot load is final,
+        // unless the page is about to reload itself (src/lib/i18n/reload-once.ts).
+        let broken = false;
+        const failed = () => broken && !window.__ceraReloadPending;
+        window.addEventListener(
+          'error',
+          e => {
+            if (e.target === window || e.target.tagName === 'SCRIPT') broken = true;
+          },
+          true,
+        );
+
+        // A slow link needs longer than any fixed deadline, so give up 30 s after the
+        // last file. A file only counts once it is complete, and at 400 kbit/s up to 20 s
+        // pass between two of them. The app's own fetches repeat, so they don't count.
+        // A connection that drops and returns is no failure. Only a page that was offline
+        // from the start does not wait.
+        const startedOffline = !navigator.onLine;
+        const stalled = () => {
+          const ends = performance
             .getEntriesByType('resource')
-            .filter((entry) => entry.initiatorType !== 'fetch').length;
-        const whenStalled = (ms, onStalled, onProgress) => {
-          let seen = filesLoaded();
-          const check = () => {
-            if (window.__ceraAppMounted) return;
-            const loaded = filesLoaded();
-            if (loaded <= seen) return onStalled();
-            seen = loaded;
-            onProgress?.();
-            setTimeout(check, ms);
-          };
-          setTimeout(check, ms);
+            .filter(entry => entry.initiatorType !== 'fetch')
+            .map(entry => entry.responseEnd);
+          return (
+            failed() ||
+            (startedOffline && !navigator.onLine) ||
+            performance.now() - Math.max(0, ...ends) >= 30000
+          );
+        };
+        const showWhen = (due, show) => {
+          if (window.__ceraAppMounted) return;
+          if (due()) return show();
+          // A browser tab is still blank here: say that it is loading.
+          if (!isPWA) preloader.style.display = 'flex';
+          setTimeout(() => showWhen(due, show), 1000);
         };
 
         // Offline launches already have a retry screen. Don't cover it on reconnect.
         if (!isPWA || navigator.onLine) {
-          whenStalled(
-            5000,
-            () => {
-              document.getElementById('js-failed').style.display = 'flex';
-            },
-            () => {
-              // A browser tab is still blank here: say that it is loading.
-              if (!isPWA) preloader.style.display = 'flex';
-            },
-          );
+          const showFailed = () => {
+            document.getElementById('js-failed').style.display = 'flex';
+          };
+          // An installed app that only stalls keeps its own retry screen.
+          setTimeout(() => showWhen(isPWA ? failed : stalled, showFailed), 5000);
         }
 
         if (isPWA) {
@@ -339,9 +351,9 @@
             true,
           );
 
-          // Keep the former online deadline (50 ms + 19 checks at 100 ms).
+          // Keep the former online delay (50 ms + 19 checks at 100 ms) before the first check.
           // main.ts clears both startup screens on mount, even after this deadline.
-          if (navigator.onLine) whenStalled(1950, showOfflineFallback);
+          if (navigator.onLine) setTimeout(() => showWhen(stalled, showOfflineFallback), 1950);
           else setTimeout(showOfflineFallback, 500);
         }
       })();

@@ -23,6 +23,8 @@ export function reloadOnceAfterFetchFailure(error: unknown): boolean {
 		throw storageError;
 	}
 
+	// The boot watchdog in index.html must not report the failure this reload answers.
+	window.__ceraReloadPending = true;
 	// Let brief interface churn settle, then start with a fresh module map.
 	setTimeout(() => location.reload(), 500);
 	return true;

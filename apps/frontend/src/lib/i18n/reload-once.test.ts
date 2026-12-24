@@ -16,11 +16,13 @@ describe("reload after a failed file fetch", () => {
 	});
 	afterEach(() => {
 		vi.useRealTimers();
+		window.__ceraReloadPending = undefined;
 		vi.unstubAllGlobals();
 	});
 
 	it("allows one reload across failed documents in the same tab", async () => {
 		expect(reloadOnceAfterFetchFailure(fetchFailure)).toBe(true);
+		expect(window.__ceraReloadPending).toBe(true);
 		await vi.runAllTimersAsync();
 		expect(reload).toHaveBeenCalledTimes(1);
 
@@ -34,6 +36,7 @@ describe("reload after a failed file fetch", () => {
 		new Error(fetchFailure.message),
 	])("does not reload for another exception: %s", async (error) => {
 		expect(reloadOnceAfterFetchFailure(error)).toBe(false);
+		expect(window.__ceraReloadPending).toBeUndefined();
 		await vi.runAllTimersAsync();
 		expect(reload).not.toHaveBeenCalled();
 	});
