@@ -2848,7 +2848,7 @@ async function maybeStartOsStage(
 			return;
 		}
 		if (getOrchestratorState().phase !== "os-staging") return;
-		settleOsStageFailure(error, manifest, attemptId);
+		settleOsStageFailure(error, manifest, attemptId, settings.systemAuto);
 	} finally {
 		try {
 			if (activeOsStage === token)
@@ -2884,6 +2884,7 @@ function settleOsStageFailure(
 	error: unknown,
 	manifest: OsChannelManifest,
 	attemptId: string,
+	automaticInstalls = true,
 ): void {
 	const now = deps.now();
 	const kernelRefusal =
@@ -2963,7 +2964,7 @@ function settleOsStageFailure(
 		reason: error.reason,
 		recovery: { attemptId, mode: error.mode },
 	});
-	replaceOsStageRecoveryNotice(state);
+	replaceOsStageRecoveryNotice(state, automaticInstalls);
 }
 
 // An OS offer waiting for recovery or cellular approval must not stop packages.
@@ -4574,7 +4575,12 @@ async function startOrchestratorRuntime(
 	started = true;
 	startupReadiness.setReady(true);
 	publishWireState();
-	hydrateOsStageRecoveryNotice(state);
+	// Settings that cannot be read stop the retries too, but never the start.
+	const automaticInstalls = await deps.loadSettings().then(
+		(settings) => settings.systemAuto,
+		() => false,
+	);
+	hydrateOsStageRecoveryNotice(state, automaticInstalls);
 	try {
 		if (state.recoveredNotice) notifyUpdate(state.recoveredNotice);
 	} catch (error: unknown) {

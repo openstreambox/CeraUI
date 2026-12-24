@@ -369,6 +369,33 @@ describe("OS staging recovery in the scheduler", () => {
 		]);
 	});
 
+	test("with automatic installs off a transport failure asks for Install now instead of promising a retry", async () => {
+		const h = harness([new OsStageError("os_transport_failed")], {
+			loadSettings: async () => ({
+				packagesAuto: false,
+				systemAuto: false,
+				schedule: { mode: "any-idle", start: "03:00", end: "05:00" },
+				channel: "stable",
+				allowPackagesOverCellular: false,
+				allowSystemOverCellular: false,
+			}),
+		});
+		await installUpdatesNow();
+		expect(h.calls.stages).toBe(1);
+		h.clock.now = T0 + 24 * 60 * MIN;
+		await runOrchestratorTick();
+		await runOrchestratorTick();
+		// No tick takes the round while automatic installs are off, so the
+		// notice may not announce one.
+		expect(h.calls.stages).toBe(1);
+		expect(osNotices()).toEqual([`update:os-stage-operator:${noticeId}`]);
+		expect(getOrchestratorState().phase).toBe("os-available");
+		expect(await installUpdatesNow()).toEqual({ started: true });
+		expect(h.calls.stages).toBe(2);
+		expect(getOrchestratorState().phase).toBe("os-staged");
+		expect(osNotices()).toEqual([]);
+	});
+
 	test("an operator pause never stages automatically; a manual install stages one round", async () => {
 		const h = harness([new OsStageError("rauc_install_failed")]);
 		await runOrchestratorTick();
