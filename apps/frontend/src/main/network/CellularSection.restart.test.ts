@@ -14,6 +14,7 @@ import type {
 	RestartModemOutput,
 } from "@ceraui/rpc/schemas";
 import { fireEvent, render, waitFor } from "@testing-library/svelte";
+import { tick } from "svelte";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { modemRefusalCopyKey } from "$lib/modem/refusal-taxonomy";
@@ -288,6 +289,13 @@ describe("Restart modem on the cellular rows", () => {
 			(b) => b.textContent?.trim() === "Restart anyway",
 		);
 		if (!anyway) throw new Error("no Restart anyway button");
+		// It lies where "Restart" was: the second tap of a double tap must not answer
+		// it. `click()` leaves a disabled button alone, as a finger does.
+		anyway.click();
+		await tick();
+		expect(restart).toHaveBeenCalledOnce();
+		expect(confirmBody()?.dataset.onlyLink).toBe("true");
+		await waitFor(() => expect(anyway).toHaveProperty("disabled", false));
 		await fireEvent.click(anyway);
 		expect(restart).toHaveBeenLastCalledWith({
 			device: "4",
