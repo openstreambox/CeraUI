@@ -52,6 +52,7 @@ import {
 } from "@ceraui/rpc/schemas";
 import { logger as defaultLogger } from "../../helpers/logger.ts";
 import { offeredAudioBackendCapability } from "./audio-backend.ts";
+import { clampBitrate } from "./encoder.ts";
 import {
 	closeEngineControl,
 	isEngineControlLoss,
@@ -566,14 +567,20 @@ async function resolveCapabilities(
 			);
 		// Speak kbps everywhere downstream: the engine may report the bitrate range
 		// in bps, so normalize it once here — the single unit-conversion seam.
+		const bitrateRange = normalizeBitrateRangeToKbps(
+			rawCaps.encoder.bitrate_range,
+		);
 		const caps: GetCapabilitiesResult = {
 			...rawCaps,
 			encoder: {
 				// Preserve the producer's optional default_codec while normalizing units.
 				...rawCaps.encoder,
-				bitrate_range: normalizeBitrateRangeToKbps(
-					rawCaps.encoder.bitrate_range,
-				),
+				// The encoder can do more than a save keeps (clampBitrate), so offer
+				// only what is kept.
+				bitrate_range: {
+					...bitrateRange,
+					max: clampBitrate(bitrateRange.max),
+				},
 			},
 			// Offer only the backends this release supports (audio-backend.ts).
 			...(rawCaps.audio_backends !== undefined
