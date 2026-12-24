@@ -68,6 +68,8 @@ export interface ModemReadyActivationDeps {
 	readonly readDevice: typeof readModemNmDeviceProp;
 	readonly readAutoconnect: (uuid: string) => Promise<string | undefined>;
 	readonly readProfileSimId: (uuid: string) => Promise<string | undefined>;
+	/** NetworkManager has had this profile up before, also before a reboot. */
+	readonly everConnected: (uuid: string) => Promise<boolean>;
 	readonly automaticReady: typeof automaticActivationReady;
 	readonly connect: typeof nmConnect;
 	/** The takeover's lease: it replaces an active bearer, so it is journaled. */
@@ -96,6 +98,12 @@ const defaultDeps: ModemReadyActivationDeps = {
 		(await nmConnGetFields(uuid, ["connection.autoconnect"] as const))?.[0],
 	readProfileSimId: async (uuid) =>
 		(await nmConnGetFields(uuid, ["gsm.sim-id"] as const))?.[0],
+	// NetworkManager stamps a profile when it comes up, and writes 0 for one
+	// that was tried and never did.
+	everConnected: async (uuid) =>
+		Number(
+			(await nmConnGetFields(uuid, ["connection.timestamp"] as const))?.[0],
+		) > 0,
 	automaticReady: automaticActivationReady,
 	connect: nmConnect,
 	journaled: withJournaledModemMutation,
@@ -199,9 +207,19 @@ function activationCooldown(
   that reactivated it) stayed down until the modem re-enumerated or the
   backend restarted.
 
-  Only profiles that preparation owns qualify: autoconnect is "no" AND the
-  preparation grant still matches this SIM, modem and USB generation. Manual
-  profiles keep NetworkManager's own autoconnect and retry handling.
+  A profile preparation owns qualifies: autoconnect is "no" AND the preparation
+  grant still matches this SIM, modem and USB generation.
+
+  So does one NetworkManager keeps up itself (autoconnect "yes": hand-entered
+  APNs, and modems, firmware or carriers without a prepared profile) once it
+  has left it at rest on a registered modem. It gives a profile two tries. A
+  drop spends one, the try that follows without coverage the other; so do two
+  quick refusals after power-on. It then rests 300 s and does not look again
+  when the modem registers. A try that meets a modem still hanging up has no
+  network to take an automatic APN from, and that ends its tries for good. An
+  activation somebody asks for runs all the same and lengthens neither. Only a
+  profile it has had up before is dialled: one that never worked is left to its
+  schedule, and one that somebody took down (reason 39) stays down.
 
   - The device must read NetworkManager state 30 (disconnected) with the modem
     registered on two polls at least REDIAL_DWELL_MS apart, so a transient
@@ -586,14 +604,22 @@ export function singleDeviceValue(
 	return fields?.length === 1 ? fields[0]?.trim() : undefined;
 }
 
-/** NetworkManager state code of the profile's device, or undefined. */
-async function readDeviceState(uuid: string): Promise<string | undefined> {
+/** NetworkManager's device state reason: a disconnect someone asked for. */
+export const NM_REASON_USER_REQUESTED = "39";
+
+/** NetworkManager's code for the state of the profile's device, or its reason. */
+async function readDeviceCode(
+	uuid: string,
+	property: "GENERAL.STATE" | "GENERAL.REASON",
+): Promise<string | undefined> {
 	const device = await deps.resolveDevice(uuid);
 	if (device === undefined) return undefined;
-	const fields = await deps.readDevice(device, "GENERAL.STATE");
-	const raw = singleDeviceValue(fields);
+	const raw = singleDeviceValue(await deps.readDevice(device, property));
 	return raw?.match(/^(\d+)(?: \([^()\r\n]+\))?$/)?.[1];
 }
+
+const readDeviceState = (uuid: string): Promise<string | undefined> =>
+	readDeviceCode(uuid, "GENERAL.STATE");
 
 /** Read only for a connected device: is it this profile that it is up on? */
 async function profileIsUp(uuid: string): Promise<boolean> {
@@ -615,21 +641,34 @@ function redialEligible(id: ModemId, uuid: string, key: string): boolean {
 	);
 }
 
+/** NetworkManager keeps this profile up, had it up, and let it go itself. */
+async function leftAtRest(uuid: string): Promise<boolean> {
+	const reason = await readDeviceCode(uuid, "GENERAL.REASON");
+	return (
+		reason !== undefined &&
+		reason !== NM_REASON_USER_REQUESTED &&
+		(await deps.everConnected(uuid))
+	);
+}
+
 /**
- * Why the redial may dial this profile: preparation owns it, or CeraUI took it
- * down itself. An automatic profile with autoconnect off and no live grant is
- * left to preparation in both cases.
+ * Why the redial may dial this profile: preparation owns it, CeraUI took it
+ * down itself, or NetworkManager has left it at rest. An automatic profile with
+ * autoconnect off and no live grant is left to preparation in every case.
  */
 async function redialReason(
 	id: ModemId,
 	key: string,
 	uuid: string,
-): Promise<"prepared" | "owed" | "owed-once" | undefined> {
+): Promise<"prepared" | "owed" | "owed-once" | "left at rest" | undefined> {
 	const autoconnect = (await deps.readAutoconnect(uuid))?.trim();
 	if (autoconnect === "no" && (await deps.automaticReady(uuid)))
 		return "prepared";
 	const owed = owedDials.get(key);
-	if (owed?.uuid !== uuid) return undefined;
+	if (owed?.uuid !== uuid)
+		return autoconnect === "yes" && (await leftAtRest(uuid))
+			? "left at rest"
+			: undefined;
 	if (autoconnect === "yes") return "owed-once";
 	return autoconnect === "no" &&
 		owed.wasUp &&
@@ -726,11 +765,10 @@ async function redialAutomaticProfile(
 	}
 	state.restingSince ??= now;
 	const reason = await redialReason(id, key, uuid);
-	if (reason === undefined) {
+	if (reason === undefined || reason === "left at rest")
 		await noteNotStarted(id, uuid, now - state.restingSince, configured);
-		return;
-	}
-	if (reason === "prepared") {
+	if (reason === undefined) return;
+	if (reason === "prepared" || reason === "left at rest") {
 		if (state.disconnectedSince === undefined) {
 			state.disconnectedSince = now;
 			return;
@@ -779,7 +817,12 @@ async function redialAutomaticProfile(
 		logger.info("automatic profile redial", {
 			id,
 			stableKey: key,
-			reason: still === "prepared" ? "prepared" : "owed",
+			reason:
+				still === "prepared"
+					? "prepared"
+					: still === "left at rest"
+						? "left at rest"
+						: "owed",
 			result,
 			attempt: state.dials,
 			nextSpacingS: redialDelay(state) / 1000,

@@ -116,10 +116,16 @@ const journalFs: MutationJournalFs = {
 	fsyncFile: async () => {},
 	fsyncDir: async () => {},
 };
+const NO_REASON = "0 (No reason given)";
+const ASKED_FOR = "39 (Device disconnected by user or client)";
 let dir: string;
 let now = 0;
 let roster: number[];
 let nmState: string;
+/** NetworkManager's reason for the device state; empty cannot be read. */
+let nmReason: string;
+/** When NetworkManager last had the profile up; 0 is never. */
+let profileStamp: string;
 let mmState: string;
 let autoconnect: string;
 let simReadable: boolean;
@@ -190,6 +196,8 @@ beforeEach(async () => {
 	now = 0;
 	roster = [2];
 	nmState = "30 (disconnected)";
+	nmReason = "";
+	profileStamp = "0";
 	mmState = "registered";
 	autoconnect = "yes";
 	simReadable = true;
@@ -250,6 +258,7 @@ beforeEach(async () => {
 		if (binary === "nmcli" && args.join(" ") === `conn down ${UUID}`) {
 			if (nmState !== "100 (connected)") throw new Error("not active");
 			nmState = "30 (disconnected)";
+			nmReason = ASKED_FOR;
 			return `Connection '${UUID}' successfully deactivated (D-Bus active path: /org/freedesktop/NetworkManager/ActiveConnection/1)`;
 		}
 		if (binary === "mmcli") {
@@ -318,7 +327,9 @@ modem.generic.ports.value[1] : wwan0 (net)`;
 				lateReading = undefined;
 				return reading;
 			}
+			if (args.includes("GENERAL.REASON")) return nmReason;
 			if (args.includes("connection.autoconnect")) return autoconnect;
+			if (args.includes("connection.timestamp")) return profileStamp;
 			if (args.includes("uuid,type,state")) {
 				if (profileReadFails) throw new Error("Profile lookup failed");
 				// Like nmcli, every record ends with LF, the last one included.
@@ -356,6 +367,7 @@ modem.generic.ports.value[1] : wwan0 (net)`;
 			if (args[0] === "conn" && args[1] === "down") {
 				expect(isModemMutationHeld(KEY)).toBe(true);
 				nmState = "30 (disconnected)";
+				nmReason = ASKED_FOR;
 				return `Connection '${args[2]}' successfully deactivated`;
 			}
 			if (args.includes("up")) {
@@ -2088,6 +2100,97 @@ test("a modem NetworkManager leaves at rest for a minute says its data connectio
 	mmState = "connected";
 	await runModemStatusPoll();
 	expect(getModem(2)?.data_connection_failed).toBe(false);
+});
+
+/** The profile NetworkManager keeps up itself, connected by the first dial. */
+async function connectKeptProfile(): Promise<void> {
+	await runModemStatusPoll();
+	expect(activations()).toHaveLength(1);
+	nmState = "100 (connected)";
+	nmReason = NO_REASON;
+	profileStamp = "1766534400";
+	await runModemStatusPoll();
+}
+
+for (const gap of ["a poll saw", "no poll saw"] as const) {
+	test(`a profile NetworkManager leaves at rest after a gap ${gap} is dialled`, async () => {
+		await connectKeptProfile();
+		nmState = "30 (disconnected)";
+		if (gap === "a poll saw") {
+			mmState = "searching";
+			await pollUntil(180_000);
+			expect(activations()).toHaveLength(1);
+			mmState = "registered";
+		}
+		const back = now;
+		let dialledAt = 0;
+		onConnect = async () => {
+			dialledAt = now;
+			nmState = "100 (connected)";
+			mmState = "connected";
+		};
+		await pollUntil(back + 600_000);
+		expect(activations()).toHaveLength(2);
+		expect(dialledAt - back).toBeLessThanOrEqual(60_000);
+	});
+}
+
+test("a profile that worked before is dialled again when its first dial fails", async () => {
+	nmReason = NO_REASON;
+	profileStamp = "1766534400";
+	activationFails = true;
+	const dialTimes: number[] = [];
+	onConnect = async () => {
+		dialTimes.push(now);
+	};
+	await runModemStatusPoll();
+	await pollUntil(1_800_000);
+	const gaps = dialTimes.slice(1).map((time, index) => time - dialTimes[index]);
+	expect(gaps).toEqual([45_000, 60_000, 120_000, 240_000, 300_000]);
+});
+
+for (const [left, change] of [
+	["somebody took down", () => (nmReason = ASKED_FOR)],
+	["whose state has no readable reason", () => (nmReason = "")],
+	["that never worked", () => (profileStamp = "0")],
+	["whose history cannot be read", () => (profileStamp = "")],
+] as const) {
+	test(`a profile ${left} stays NetworkManager's`, async () => {
+		await connectKeptProfile();
+		nmState = "30 (disconnected)";
+		change();
+		await pollUntil(3_600_000);
+		expect(activations()).toHaveLength(1);
+	});
+}
+
+test("a try of NetworkManager's own starts the wait for its profile again", async () => {
+	await connectKeptProfile();
+	nmState = "30 (disconnected)";
+	now = 60_000;
+	await runModemStatusPoll();
+	nmState = "40 (connecting (prepare))";
+	now = 75_000;
+	await runModemStatusPoll();
+	nmState = "30 (disconnected)";
+	now = 90_000;
+	await runModemStatusPoll();
+	expect(activations()).toHaveLength(1);
+	now = 110_000;
+	await runModemStatusPoll();
+	expect(activations()).toHaveLength(2);
+});
+
+test("a profile NetworkManager left at rest says so while its dial has to wait", async () => {
+	await connectKeptProfile();
+	const lease = holdLease();
+	nmState = "30 (disconnected)";
+	await pollUntil(90_000);
+	expect(activations()).toHaveLength(1);
+	expect(getModem(2)?.data_connection_failed).toBe(true);
+	lease.release();
+	await pollUntil(now + 15_000);
+	expect(activations()).toHaveLength(2);
 });
 
 for (const [what, autoconfig, after] of [

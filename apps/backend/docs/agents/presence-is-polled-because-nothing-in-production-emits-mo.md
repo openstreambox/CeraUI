@@ -8,7 +8,8 @@ RM530N-GL with a present SIM and a refused APN was retried by CeraUI every poll,
 bypassing NM's `connection.autoconnect-retries=2` and accumulating over 500
 throttled bearer attempts. The retired `GENERAL.STATE` check tested array length,
 which also admitted `activating` and `activated`. Profile creation still enables
-NM autoconnect with its bounded attempt batch; NM owns later retry scheduling.
+NM autoconnect with its bounded attempt batch; NM owns later retry scheduling,
+apart from the bounded dials below.
 Operator configuration and its reconnect scope are unchanged. No APN is guessed
 or silently repaired, and no SIM-less device is blamed for this registered-modem
 failure. Regression: `tests/modem-activation-ownership.test.ts`.
@@ -51,6 +52,20 @@ SIM without data must not refuse the stream over the other links for that long.
 It never begins while a Start is being admitted, and asks again right before the
 dial; the intent then stays pending. The takeover replaces an active bearer and
 keeps the journaled lease, which refuses a Start.
+
+**A profile NetworkManager has left at rest is redialled too [EXISTS;
+host-tested].** NM gives a profile it keeps up itself (autoconnect `yes`) two
+tries. A drop spends one and the try that follows without coverage the other, as
+do two quick refusals after power-on. It then rests 300 s and does not look
+again when the modem registers. With an automatic APN, a try that meets a modem
+still hanging up ("unable to determine the network id") ends them for good.
+Such a profile is redialled with the spacing of a prepared one, under the same
+background lease, once its modem is registered and its device reads state 30 on
+two polls at least 20 s apart, provided the device's reason can be read and is
+not 39 (somebody took it down) and NM has had the profile up before
+(`connection.timestamp` above 0). One that never came up stays on NM's schedule,
+which runs on beside these dials: they change no profile setting and no retry
+count.
 
 A SIM unreadable during registration leaves config absent. The retained poll
 resolves it once per readable SIM edge outside the update lock, using the same

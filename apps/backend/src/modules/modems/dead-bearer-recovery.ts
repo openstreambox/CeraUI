@@ -215,6 +215,7 @@ import {
 import {
 	lastModemDialAt,
 	modemDialClock,
+	NM_REASON_USER_REQUESTED,
 	noteModemDial,
 	oweModemDial,
 	singleDeviceValue,
@@ -885,9 +886,6 @@ async function readNmState(uuid: string): Promise<string | undefined> {
 	);
 	return raw?.match(/^(\d+)(?: \([^()\r\n]+\))?$/)?.[1];
 }
-
-/** NetworkManager's device state reason: a disconnect someone asked for. */
-const NM_REASON_USER_REQUESTED = "39";
 
 async function readNmStateReason(uuid: string): Promise<string | undefined> {
 	const device = await resolveModemNmDeviceForConnection(uuid);

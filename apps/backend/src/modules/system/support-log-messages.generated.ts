@@ -2669,6 +2669,7 @@ export const SUPPORT_REASON_TEMPLATES: readonly (readonly string[])[] = [
 	["kernel_identity_mismatch"],
 	["kernel_interrupted"],
 	["latency_clamped"],
+	["left at rest"],
 	["left"],
 	["lifecycle_busy"],
 	["link at ", " Mbit/s"],
