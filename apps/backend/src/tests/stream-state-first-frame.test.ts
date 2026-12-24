@@ -352,6 +352,7 @@ describe("the first frame after a sign-in", () => {
 			"sensors",
 			...(getDeviceStatsSnapshot() ? ["device-stats"] : []),
 			"cpu",
+			"bluetooth",
 			"revisions",
 			"acodecs",
 			"devices",
