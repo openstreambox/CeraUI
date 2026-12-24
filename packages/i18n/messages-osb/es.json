@@ -474,6 +474,8 @@
 	"hud.active": "Activo",
 	"hud.checking": "Comprobando",
 	"hud.linksDown": "Enlaces caídos: {down} de {total}",
+	"hud.encoderDown": "Codificador detenido",
+	"hud.receiverNotReached": "No llega al receptor",
 	"carrying.active": "Activo · tráfico de clientes a través de este equipo",
 	"carrying.unknown": "Comprobando · tráfico de clientes a través de este equipo",
 	"carrying.idle": "Sin tráfico de clientes a través de este equipo",

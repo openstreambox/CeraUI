@@ -474,6 +474,8 @@
 	"hud.active": "アクティブ",
 	"hud.checking": "確認中",
 	"hud.linksDown": "リンク {total} 本中 {down} 本がダウン",
+	"hud.encoderDown": "エンコーダー停止中",
+	"hud.receiverNotReached": "受信側に届いていません",
 	"carrying.active": "アクティブ · このボックス経由のクライアント通信",
 	"carrying.unknown": "確認中 · このボックス経由のクライアント通信",
 	"carrying.idle": "このボックス経由のクライアント通信はありません",

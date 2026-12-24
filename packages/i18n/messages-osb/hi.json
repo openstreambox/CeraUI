@@ -474,6 +474,8 @@
 	"hud.active": "सक्रिय",
 	"hud.checking": "जाँच हो रही है",
 	"hud.linksDown": "{total} में से {down} लिंक बंद",
+	"hud.encoderDown": "एन्कोडर बंद है",
+	"hud.receiverNotReached": "रिसीवर तक नहीं पहुँच रही",
 	"carrying.active": "सक्रिय · इस बॉक्स से क्लाइंट ट्रैफ़िक",
 	"carrying.unknown": "जाँच हो रही है · इस बॉक्स से क्लाइंट ट्रैफ़िक",
 	"carrying.idle": "इस बॉक्स से कोई क्लाइंट ट्रैफ़िक नहीं",

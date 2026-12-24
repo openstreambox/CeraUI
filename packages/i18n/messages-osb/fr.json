@@ -474,6 +474,8 @@
 	"hud.active": "Actif",
 	"hud.checking": "Vérification",
 	"hud.linksDown": "Liens coupés : {down} sur {total}",
+	"hud.encoderDown": "Encodeur arrêté",
+	"hud.receiverNotReached": "Récepteur non atteint",
 	"carrying.active": "Actif · trafic client via ce boîtier",
 	"carrying.unknown": "Vérification · trafic client via ce boîtier",
 	"carrying.idle": "Aucun trafic client via ce boîtier",
