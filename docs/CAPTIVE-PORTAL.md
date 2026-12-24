@@ -11,7 +11,7 @@ The venue's page opens the shortest way the device in hand allows:
 | Device | What happens |
 | --- | --- |
 | An app that can open a page through a proxy | The app shows the page itself through the [sign-in proxy](#the-sign-in-proxy). Nothing else on the device changes. |
-| A browser on the box's own Wi-Fi | The page opens in a new tab. Until the sign-in ends, the box sends this device's web traffic and DNS through the venue: the [forwarding window](#the-forwarding-window). |
+| A browser on the box's own Wi-Fi | The page opens in a new tab, or in place in an app's web view without tabs. Until the sign-in ends, the box sends this device's web traffic and DNS through the venue: the [forwarding window](#the-forwarding-window). |
 | A browser that reaches the box another way, such as over Ethernet | The row asks to join the box's own Wi-Fi and offers **Use a proxy**, with the values to set by hand. |
 
 No web page can set a proxy for another page, so the last way suits a computer
@@ -161,6 +161,9 @@ opens `page` in a web view with a data store of its own that uses this HTTP prox
 without a direct fallback, and closes it when the person is done or the time is up.
 The box notices the end by itself, so the app reports nothing back.
 
+An app without this handler needs no change on the box's own Wi-Fi: the page opens
+in place in its web view, and going back returns to the dashboard.
+
 ## After the sign-in
 
 While a sign-in runs, the backend asks for the test page through the selected
@@ -204,9 +207,10 @@ responda con una página de inicio de sesión, su fila en Enlaces lo dice y ofre
 **Iniciar sesión para el equipo**. Las demás filas no cambian y no hay ningún ajuste.
 Acepta las condiciones tú mismo en la página del hotel.
 
-- En el Wi-Fi del equipo, la página se abre en una pestaña nueva. Hasta que termine el
-  inicio de sesión, las páginas web y el chat de este dispositivo pasan por el Wi-Fi
-  del hotel y pueden detenerse un momento.
+- En el Wi-Fi del equipo, la página se abre en una pestaña nueva, o en la misma vista
+  dentro de una app sin pestañas. Hasta que termine el inicio de sesión, las páginas
+  web y el chat de este dispositivo pasan por el Wi-Fi del hotel y pueden detenerse un
+  momento.
 - Si llegas al equipo de otra forma, por ejemplo por Ethernet, la fila te pide
   conectarte al Wi-Fi del equipo y ofrece **Usar un proxy**, con los datos para
   configurarlo a mano en otro navegador. No lo configures en los ajustes de Wi-Fi de

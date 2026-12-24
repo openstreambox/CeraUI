@@ -9,8 +9,9 @@
   The page opens the shortest way this device allows (docs/CAPTIVE-PORTAL.md):
   - An app that can open a page through a proxy gets the proxy and shows the
     page itself.
-  - A browser on the box's own Wi-Fi opens it in a new tab; for that long the
-    box sends this device's web traffic through the venue.
+  - A browser on the box's own Wi-Fi opens it in a new tab, or in place where
+    another app shows the dashboard and has no tabs; for that long the box sends
+    this device's web traffic through the venue.
   - A browser that reaches the box another way is offered the proxy to set by
     hand, because no web page can set one.
 -->
@@ -158,6 +159,12 @@ function openTab(): Window | null {
 	return tab;
 }
 
+/** An app's web view may have no tabs. A link to a new one would do nothing there. */
+function show(tab: Window | null, url: string): void {
+	if (tab) tab.location.href = url;
+	else window.open(url, '_self');
+}
+
 function openInApp(status: PortalWindowStatus): void {
 	app?.postMessage(
 		JSON.stringify({
@@ -178,8 +185,8 @@ async function start(path: PortalWindowInput['path'] = app ? 'proxy' : undefined
 		...(path ? { path } : {}),
 	});
 	if (status?.phase !== 'signing_in') tab?.close();
-	else if (tab) tab.location.href = status.page ?? ANY_PAGE;
-	else openInApp(status);
+	else if (path) openInApp(status);
+	else show(tab, status.page ?? ANY_PAGE);
 }
 
 async function end(): Promise<void> {
@@ -280,24 +287,12 @@ $effect(() => {
 						)}
 					{/if}
 				{:else if view === 'signing_in'}
-					{#if app && mine.proxy}
+					{#if app || !mine.proxy}
 						{@render button(
 							m['network.portal.open'](),
-							() => openInApp(mine),
+							() => (mine.proxy ? openInApp(mine) : show(openTab(), page)),
 							'wifi-sign-in-open',
 						)}
-					{:else if !mine.proxy}
-						<Button
-							class="h-8 min-h-[var(--touch-target-min)] px-2.5"
-							data-testid="wifi-sign-in-open"
-							href={page}
-							rel="noopener noreferrer"
-							size="sm"
-							target="_blank"
-							variant="secondary"
-						>
-							{m['network.portal.open']()}
-						</Button>
 					{/if}
 					{@render button(m['network.portal.cancel'](), () => void end(), 'wifi-sign-in-cancel')}
 				{:else if view === 'closing'}

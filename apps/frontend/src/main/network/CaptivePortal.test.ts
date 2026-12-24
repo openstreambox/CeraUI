@@ -127,9 +127,10 @@ describe("a browser on the box's own Wi-Fi", () => {
 		expect(started()).toEqual([
 			{ action: "start", radio: 2, incarnation: "venue-2" },
 		]);
-		const link = view.getByTestId("wifi-sign-in-open");
-		expect(link.getAttribute("href")).toBe(PAGE);
-		expect(link.getAttribute("rel")).toBe("noopener noreferrer");
+		tab.location.href = "about:blank";
+		await view.press("Open the sign-in page");
+		expect(open).toHaveBeenCalledTimes(2);
+		expect(tab.location.href).toBe(PAGE);
 	});
 
 	it("falls back to a plain page when the hotel's own address is unknown", async () => {
@@ -142,15 +143,26 @@ describe("a browser on the box's own Wi-Fi", () => {
 		);
 	});
 
-	it("leaves a link when the browser blocks the new tab", async () => {
-		vi.spyOn(window, "open").mockReturnValue(null);
+	it("opens the page in place where an app has no tabs", async () => {
+		const open = vi.spyOn(window, "open").mockReturnValue(null);
+		const inPlace = () =>
+			open.mock.calls.filter(([, target]) => target === "_self");
 		box({ start: { ...WINDOW, page: PAGE } });
 		const view = mount();
 		await view.press("Sign the box in");
-		await waitFor(() =>
-			expect(view.getByTestId("wifi-sign-in-open").getAttribute("href")).toBe(
-				PAGE,
-			),
+		await waitFor(() => expect(inPlace()).toEqual([[PAGE, "_self"]]));
+		await view.press("Open the sign-in page");
+		expect(inPlace()).toHaveLength(2);
+	});
+
+	it("stays on the dashboard when the box cannot start", async () => {
+		const open = vi.spyOn(window, "open").mockReturnValue(null);
+		box({ start: new Error("busy_other_phone") });
+		const view = mount();
+		await view.press("Sign the box in");
+		await view.findByTestId("wifi-sign-in-error");
+		expect(open.mock.calls.every(([, target]) => target === "_blank")).toBe(
+			true,
 		);
 	});
 
