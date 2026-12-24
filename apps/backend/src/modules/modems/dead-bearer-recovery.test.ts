@@ -21,6 +21,7 @@ import {
 } from "../streaming/lifecycle-admission.ts";
 import type { LinkCarryingState } from "../streaming/link-progress.ts";
 import { resetRecoveryBarrier } from "../streaming/recovery-barrier.ts";
+import type { StreamReconnectStatus } from "../streaming/stream-reconnect.ts";
 import type { DisruptiveActionDecision } from "../system/disruptive-action-gate.ts";
 import {
 	isDisruptiveActionPending,
@@ -1168,6 +1169,10 @@ describe("runDeadBearerRecovery", () => {
 	/** The translator's record stops refreshing too. */
 	let tunFrozen: boolean;
 	let streaming: boolean;
+	/** The stream is being stopped; its live flag stays until it has. */
+	let stopping: boolean;
+	/** The window that tries to bring a lost stream back, if one opened. */
+	let reconnectWindow: StreamReconnectStatus | null;
 	let carrying: Record<string, LinkCarryingState>;
 	let autoconnect: string;
 	let grant: boolean;
@@ -1248,6 +1253,9 @@ describe("runDeadBearerRecovery", () => {
 			clatTun: (parent) =>
 				Object.keys(clatParents).find((tun) => clatParents[tun] === parent),
 			streaming: () => streaming,
+			lifecycle: () =>
+				!streaming ? "idle" : stopping ? "stopping" : "streaming",
+			reconnectWindow: () => reconnectWindow,
 			carrying: (iface) => carrying[iface] ?? "unknown",
 			readAutoconnect: async () => {
 				ownerReads++;
@@ -1367,6 +1375,8 @@ describe("runDeadBearerRecovery", () => {
 		healthFrozen = false;
 		tunFrozen = false;
 		streaming = false;
+		stopping = false;
+		reconnectWindow = null;
 		carrying = {};
 		autoconnect = "no";
 		grant = true;
@@ -3660,6 +3670,97 @@ describe("runDeadBearerRecovery", () => {
 			await pollUntil(now + 60_000);
 			carrying = { wwan0: "not_carrying" };
 			expect(await pollUntil(now + 120_000)).toHaveLength(1);
+		});
+
+		test("is reconnected once after the stream when it went silent under it", async () => {
+			await carriesFromTheStart();
+			carrying = { wwan0: "not_carrying" };
+			health = dead();
+			expect(await pollUntil(150_000)).toEqual([]);
+			streaming = false;
+			// Its new connection has carried nothing, and is left alone.
+			expect(await pollUntil(now + 3_600_000)).toEqual([195_000]);
+		});
+
+		test("is reconnected once when the stream was lost with it, also after a Stop", async () => {
+			await carriesFromTheStart();
+			others = [];
+			health = dead();
+			streaming = false;
+			reconnectWindow = {
+				state: "reconnecting",
+				remaining_ms: 120_000,
+				token: "synthetic",
+			};
+			expect(await pollUntil(150_000)).toEqual([]);
+			reconnectWindow = null;
+			expect(await pollUntil(now + 3_600_000)).toEqual([
+				150_000 + DEAD_BEARER_ALONE_HOLD_MS,
+			]);
+		});
+
+		test.each<[string, () => void]>([
+			[
+				"while the stream was being stopped",
+				() => {
+					stopping = true;
+				},
+			],
+			[
+				"as a spare whose probes went through",
+				() => {
+					health = record({ state: "up" }, wall);
+				},
+			],
+			[
+				"when no camera sent to the box",
+				() => {
+					streaming = false;
+					reconnectWindow = {
+						state: "reconnecting",
+						remaining_ms: 120_000,
+						input: "rtmp",
+						token: "synthetic",
+					};
+				},
+			],
+			[
+				"when a Start after the stream failed",
+				() => {
+					streaming = false;
+					reconnectWindow = {
+						state: "expired",
+						reason: "start_failed",
+						first_start: true,
+						token: "synthetic",
+					};
+				},
+			],
+		])(
+			"is left alone after the stream when it was silent only %s",
+			async (_name, silence) => {
+				await carriesFromTheStart();
+				carrying = { wwan0: "not_carrying" };
+				// The network answers no probe.
+				health = dead();
+				silence();
+				await pollUntil(150_000);
+				streaming = false;
+				reconnectWindow = null;
+				health = dead();
+				expect(await pollUntil(now + 3_600_000)).toEqual([]);
+			},
+		);
+
+		test("is left alone after the stream when it carried again before the end", async () => {
+			await carriesFromTheStart();
+			carrying = { wwan0: "not_carrying" };
+			health = dead();
+			await pollUntil(135_000);
+			carrying = { wwan0: "carrying" };
+			await pollUntil(150_000);
+			streaming = false;
+			expect(await pollUntil(now + 3_600_000)).toEqual([]);
 		});
 
 		test("is left alone after a new APN was saved, until that one has carried", async () => {

@@ -114,6 +114,13 @@ admitted during those reads launched onto a link that went down a moment later.
   hold before each step of the check that follows a network-type write or a
   module restart: its reconnect and its ModemManager restart. The row goes on
   saying that no data gets through.
+- **A hand-entered APN after the stream.** Its network may answer no probe, so
+  the data of a stream proves such a profile for that stream alone. A connection
+  that had carried in it and went silent while it ran, or was lost with it, may
+  still be reconnected afterwards, and only once: the reconnect makes a new
+  connection, which has to prove itself again. A link silenced by a Stop or by a
+  camera that sends nothing says nothing about its modem and does not count, nor
+  does a window that began with a Start, because no stream was lost.
 - **A waiting Start.** A Stream Start uses a bounded wait for this hold, and no
   new teardown begins while it waits. A release wakes Start to check the holds
   again. Operator Stop and a raised replay barrier also wake the waiter. The
@@ -150,6 +157,7 @@ live, ended, or admitted and ended during the owner reads, restoration during th
 device settles, the bond exclusion for an unsettled or unreadable device and after
 a restart, the free-device check before the `up`, the capped hold restarts, and
 a session left up while the modem searches for a network and for a whole hold
-after that, with and without such a check.
+after that, with and without such a check, and one reconnect after the stream for
+a hand-entered APN that went silent under it.
 `modules/network/link-teardown-pending.test.ts` pins the bond refusal.
 

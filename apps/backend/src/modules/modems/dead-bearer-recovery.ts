@@ -19,7 +19,8 @@
     backend started (`settingsSeen`): it passed a probe while no stream ran,
     or it carried data of the stream that is running. A box that streams from
     boot on never probes such a link by itself, so that second proof is the
-    only one it can give; it counts for that stream alone. NetworkManager
+    only one it can give; it counts for that stream alone, and after it for
+    a connection that went silent under it or was lost with it. NetworkManager
     redials a bearer the network drops, but one that stays connected and
     empty looks fine to it, so such a modem was lost until somebody stepped
     in. A hand-entered APN that has shown neither may lead into a network
@@ -198,6 +199,8 @@ import {
 } from "../streaming/lifecycle-admission.ts";
 import type { LinkCarryingState } from "../streaming/link-progress.ts";
 import { linkCarryingState } from "../streaming/link-telemetry.ts";
+import { getStreamLifecycleState } from "../streaming/stream-lifecycle-status.ts";
+import { getStreamReconnectStatus } from "../streaming/stream-reconnect-wiring.ts";
 import { getIsStreaming } from "../streaming/streaming.ts";
 import type { DisruptiveActionDecision } from "../system/disruptive-action-gate.ts";
 import type { RecoveryTrafficVeto } from "./automatic-recovery-codes.ts";
@@ -838,6 +841,8 @@ export interface DeadBearerDeps {
 	/** Why the hold was refused: stream activity, or another modem change. */
 	readonly teardownRefusal: typeof linkTeardownRefusal;
 	readonly streamCycle: typeof startedStreamCount;
+	readonly lifecycle: typeof getStreamLifecycleState;
+	readonly reconnectWindow: typeof getStreamReconnectStatus;
 	/** The NM device that carries a connection UUID; `null` absent, undefined unreadable. */
 	readonly resolveDevice: (uuid: string) => Promise<string | null | undefined>;
 	/** NM device state code and active connection; undefined when unreadable. */
@@ -1038,6 +1043,8 @@ const defaultDeps: DeadBearerDeps = {
 	holdTeardown: tryAcquireLinkTeardown,
 	teardownRefusal: linkTeardownRefusal,
 	streamCycle: startedStreamCount,
+	lifecycle: getStreamLifecycleState,
+	reconnectWindow: getStreamReconnectStatus,
 	resolveDevice: findModemNmDeviceForConnection,
 	deviceState: readDeviceState,
 	sleep: (ms) => Bun.sleep(ms),
@@ -1082,6 +1089,10 @@ interface SettingsSeen {
 	readonly answered: boolean;
 	/** The last stream (by its count) whose data went out on them. */
 	readonly carriedIn?: number;
+	/** The activation that data went out over. */
+	readonly carriedOn?: string;
+	/** That activation has gone silent since, and not because of a Stop. */
+	readonly silent?: boolean;
 }
 const settingsSeen = new Map<string, SettingsSeen>();
 /** The same for a modem that cannot be named: it never replaces a named one. */
@@ -1299,7 +1310,8 @@ function evidenceOf(owner: string | symbol): Map<string, SettingsSeen> {
 /**
  * Did a probe get through on the settings the profile has now, or data of the
  * stream that is running? Having carried a stream says nothing about probes:
- * once that stream is over, a network that answers none would read as dead.
+ * once that stream is over, a network that answers none would read as dead,
+ * so a connection counts then only if it had gone silent before.
  */
 function workedOnSettings(
 	id: ModemId,
@@ -1316,7 +1328,26 @@ function workedOnSettings(
 		seen.settings !== profileSettings(modem)
 	)
 		return false;
-	return seen.answered || (stream !== "idle" && seen.carriedIn === streamCycle);
+	return (
+		seen.answered ||
+		seen.silent === true ||
+		(stream !== "idle" && seen.carriedIn === streamCycle)
+	);
+}
+
+/**
+ * Does a link without data say something about its own session? While the
+ * stream is on, and once it was lost. A Stop silences every link, as does a
+ * camera that went away, and a window that began with a Start lost no stream.
+ */
+function silenceTells(): boolean {
+	if (deps.lifecycle() === "streaming") return true;
+	const window = deps.reconnectWindow();
+	return (
+		window !== null &&
+		window.input === undefined &&
+		window.first_start === undefined
+	);
 }
 
 /**
@@ -1373,11 +1404,19 @@ function noteWorked(
 		input.streamCycle === idleSince.cycle &&
 		input.now - idleSince.at >= DATA_CHECK_SETTLE_MS &&
 		pathAnswers(input);
+	const silent =
+		input.stream !== "carrying" &&
+		seen.carriedOn === activation &&
+		(seen.silent === true ||
+			(seen.carriedIn === input.streamCycle &&
+				dataPathLost(input) &&
+				silenceTells()));
 	evidence.set(key, {
 		...seen,
 		since,
 		activation,
-		...(carried ? { carriedIn: input.streamCycle } : {}),
+		...(carried ? { carriedIn: input.streamCycle, carriedOn: activation } : {}),
+		silent,
 		answered: seen.answered || answered,
 	});
 }
