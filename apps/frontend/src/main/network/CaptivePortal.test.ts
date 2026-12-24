@@ -82,11 +82,12 @@ afterEach(() => {
 });
 
 describe("the line that says why this Wi-Fi does not help", () => {
-	it("is absent, and asks the box nothing, while no sign-in page is there", async () => {
+	it("is absent, and asks the box only once, while no sign-in page is there", async () => {
+		vi.useFakeTimers();
 		const { container } = mount({ captive: false });
-		await Promise.resolve();
+		await vi.advanceTimersByTimeAsync(20_000);
 		expect(container.textContent).toBe("");
-		expect(portal).not.toHaveBeenCalled();
+		expect(portal.mock.calls).toEqual([[{ action: "status" }]]);
 	});
 
 	it("names the box as offline only when nothing else carries it", async () => {
@@ -98,16 +99,17 @@ describe("the line that says why this Wi-Fi does not help", () => {
 		);
 	});
 
-	it("asks for the state once, and again only while a sign-in runs", async () => {
+	it("keeps asking while there is a sign-in page or a sign-in", async () => {
 		vi.useFakeTimers();
 		const say = box({});
 		const view = mount();
-		await vi.advanceTimersByTimeAsync(20_000);
-		expect(portal).toHaveBeenCalledTimes(1);
-		say(WINDOW);
-		await view.rerender({ captive: false });
-		await view.rerender({ captive: true });
 		await vi.advanceTimersByTimeAsync(0);
+		expect(view.row()?.dataset["view"]).toBe("needed");
+		// Started in another tab of this device.
+		say(WINDOW);
+		await vi.advanceTimersByTimeAsync(3_000);
+		expect(view.row()?.dataset["view"]).toBe("signing_in");
+		await view.rerender({ captive: false });
 		expect(view.row()?.dataset["view"]).toBe("signing_in");
 		portal.mockClear();
 		await vi.advanceTimersByTimeAsync(9_000);
@@ -207,6 +209,8 @@ describe("a browser on the box's own Wi-Fi", () => {
 		["identity_unavailable", m["network.portal.identity_unavailable"]()],
 		["cleanup_required", m["network.portal.cleanup_required"]()],
 		["not_on_box_wifi", m["network.portal.not_on_box_wifi"]()],
+		// Only here can the box take the web page in another way.
+		["proxy_only", m["network.portal.not_on_box_wifi"]()],
 		["busy_other_phone", m["network.portal.busy_other_phone"]()],
 		["wifi_unavailable", m["network.portal.wifi_unavailable"]()],
 		["portal_probe_failed", m["network.portal.unavailable"]()],
@@ -221,8 +225,21 @@ describe("a browser on the box's own Wi-Fi", () => {
 		expect(tab.close).toHaveBeenCalledTimes(1);
 		expect(view.getByTestId("wifi-sign-in-start")).toBeTruthy();
 		expect(view.queryByTestId("wifi-sign-in-use-proxy") !== null).toBe(
-			code === "not_on_box_wifi",
+			code === "proxy_only",
 		);
+	});
+
+	it("offers Open and Cancel although the reply to the press got lost", async () => {
+		vi.useFakeTimers();
+		newTab();
+		const say = box({ start: new Error("Connection reset") });
+		const view = mount();
+		await view.press("Sign the box in");
+		say({ ...WINDOW, page: PAGE });
+		await vi.advanceTimersByTimeAsync(3_000);
+		expect(view.getByTestId("wifi-sign-in-open")).toBeTruthy();
+		expect(view.getByTestId("wifi-sign-in-cancel")).toBeTruthy();
+		expect(view.queryByTestId("wifi-sign-in-error")).toBeNull();
 	});
 
 	it("asks for another press when the connection to the box came back", async () => {
@@ -245,7 +262,7 @@ describe("a device that reaches the box another way", () => {
 		portal.mockImplementation(({ action, path }) => {
 			if (action === "start") {
 				if (path !== "proxy") {
-					return Promise.reject(new Error("not_on_box_wifi"));
+					return Promise.reject(new Error("proxy_only"));
 				}
 				state = { ...WINDOW, page: PAGE, proxy: PROXY };
 			}
@@ -335,6 +352,11 @@ describe("the end of a sign-in", () => {
 			m["network.portal.closed"](),
 		],
 		[
+			{ phase: "unconfirmed", conn: "hotel" },
+			"unavailable",
+			m["network.portal.unavailable"](),
+		],
+		[
 			{ phase: "web_available", conn: "hotel", relay: true },
 			"available",
 			m["network.portal.available"](),
@@ -359,6 +381,46 @@ describe("the end of a sign-in", () => {
 		const view = mount();
 		await waitFor(() => expect(view.row()?.dataset["view"]).toBe(shown));
 		expect(view.row()?.textContent).toContain(text);
+	});
+
+	it("tells it once when the next press fails the same way", async () => {
+		newTab();
+		portal.mockImplementation(({ action }) =>
+			action === "status"
+				? Promise.resolve({ phase: "unconfirmed", conn: "hotel" })
+				: Promise.reject(new Error("Timeout")),
+		);
+		vi.useFakeTimers();
+		const view = mount();
+		await vi.advanceTimersByTimeAsync(0);
+		await view.press("Sign the box in");
+		await vi.advanceTimersByTimeAsync(3_000);
+		expect(
+			view.row()?.textContent?.split(m["network.portal.unavailable"]()),
+		).toHaveLength(2);
+	});
+
+	it("still says it when the sign-in page stood in for the dashboard", async () => {
+		// An app without tabs loads the dashboard again on the way back.
+		portal.mockResolvedValue({
+			phase: "web_available",
+			conn: "hotel",
+			relay: false,
+		});
+		const view = mount({ captive: false });
+		await waitFor(() => expect(view.row()?.dataset["view"]).toBe("noRelay"));
+	});
+
+	it("offers the next sign-in as soon as the box says it is needed", async () => {
+		vi.useFakeTimers();
+		const say = box({});
+		say({ phase: "web_available", conn: "hotel", relay: true });
+		const view = mount();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(view.queryByTestId("wifi-sign-in-start")).toBeNull();
+		say({ phase: "idle" });
+		await vi.advanceTimersByTimeAsync(3_000);
+		expect(view.getByTestId("wifi-sign-in-start")).toBeTruthy();
 	});
 
 	it("disappears once the Wi-Fi is online", async () => {

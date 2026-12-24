@@ -7,8 +7,11 @@ const configs: Array<{ action: string; config: Record<string, unknown> }> = [];
 let failOpen = false;
 let unavailable = false;
 let webAvailable = false;
-// The check address is known, so a signed-out venue's answer can be read.
-let targetKnown = false;
+// What comes back through the venue's Wi-Fi while the web does not.
+let venueAnswer = "captive_portal";
+let tls = () => "204";
+// What the link's own health reads.
+let linkReason: string | undefined = "captive_portal";
 let page = "";
 let relayAnswers = false;
 let proxyRunning = false;
@@ -86,7 +89,7 @@ const realConnections = {
 mock.module("../../helpers/run.ts", () => ({
 	...realRun,
 	run: async (bin: string, args: string[]) => {
-		if (bin === "curl") return args.includes("%{redirect_url}") ? page : "204";
+		if (bin === "curl") return args.includes("%{redirect_url}") ? page : tls();
 		if (bin === "iw") return "Station 02:00:00:00:00:02 (on ap0)";
 		if (args.includes("neigh")) {
 			duringNeigh?.();
@@ -127,19 +130,22 @@ mock.module("../../mocks/mock-service.ts", () => ({
 }));
 mock.module("../../modules/network/device-bound-probe.ts", () => ({
 	...realProbe,
-	checkConnectivityViaDevice: async () => webAvailable,
+	probeConnectivityViaDevice: async () =>
+		webAvailable ? "reachable" : venueAnswer,
 }));
 mock.module(
 	"../../modules/network/uplink-health/connectivity-target.ts",
 	() => ({
 		...realTarget,
-		createConnectivityTargetResolver: () => async () =>
-			webAvailable || targetKnown ? "192.0.2.1" : undefined,
+		createConnectivityTargetResolver: () => async () => "192.0.2.1",
 	}),
 );
 mock.module("../../modules/network/uplink-health/state.ts", () => ({
 	...realHealth,
-	getUplinkHealthEngine: () => ({ get: () => ({ reason: "captive_portal" }) }),
+	getUplinkHealthEngine: () => ({
+		get: (ifname: string) =>
+			ifname === "venue0" ? { reason: linkReason } : undefined,
+	}),
 }));
 mock.module("../../modules/wifi/captive-portal-readers.ts", () => ({
 	...realReaders,
@@ -544,7 +550,6 @@ for (const [name, change] of Object.entries({
 	});
 
 test("the phone gets the venue's own page, and the window its port", async () => {
-	targetKnown = true;
 	page = "https://portal.example:8443/login?id=1";
 	configs.length = 0;
 	expect(await signInWindow.start("10.42.0.20", "2", VENUE)).toMatchObject({
@@ -571,7 +576,6 @@ test("the phone gets the venue's own page, and the window its port", async () =>
 		expect(opened()).not.toHaveProperty("page_port");
 		await signInWindow.finish("10.42.0.20");
 	}
-	targetKnown = false;
 });
 
 const laptop = "192.168.50.10";
@@ -587,7 +591,6 @@ const onCable = () => {
 
 test("a laptop on the box's cable gets a proxy that leaves through the venue's Wi-Fi", async () => {
 	onCable();
-	targetKnown = true;
 	page = "https://portal.example/login";
 	const open = await startProxy();
 	expect(proxies).toEqual([
@@ -626,7 +629,6 @@ test("a laptop on the box's cable gets a proxy that leaves through the venue's W
 	await startProxy("eth0");
 	expect(proxies[1]?.token).not.toBe(password);
 	await signInWindow.finish(laptop, "eth0");
-	targetKnown = false;
 });
 
 test("no proxy listens on the venue's network, on loopback or off the proven path", async () => {
@@ -654,6 +656,66 @@ test("no proxy listens on the venue's network, on loopback or off the proven pat
 	);
 });
 
+test("where no window can start, a device is told whether a proxy could", async () => {
+	onCable();
+	for (const [dev, via, refusal] of [
+		["eth0", undefined, "proxy_only"],
+		["eth0", "eth0", "proxy_only"],
+		["eth0", "eth1", "not_on_box_wifi"],
+		["venue0", undefined, "not_on_box_wifi"],
+		["lo", undefined, "not_on_box_wifi"],
+		["lo", "lo", "not_on_box_wifi"],
+	] as const) {
+		routeDev = dev;
+		await expect(
+			signInWindow.start(laptop, "2", VENUE, via, via && accepted()),
+		).rejects.toThrow(refusal);
+	}
+	expect(commands).toEqual([]);
+	expect(proxies).toEqual([]);
+});
+
+test("only an answer from the venue's page counts as still signed out", async () => {
+	onCable();
+	const outcome = async () => {
+		await startProxy();
+		return (await signInWindow.finish(laptop)).phase;
+	};
+	expect(await outcome()).toBe("needs_sign_in");
+	venueAnswer = "unreachable";
+	expect(await outcome()).toBe("unconfirmed");
+	venueAnswer = "captive_portal";
+	webAvailable = true;
+	expect(await outcome()).toBe("web_available");
+	for (const answer of [
+		() => "302",
+		() => {
+			throw Error("SSL certificate problem");
+		},
+	]) {
+		tls = answer;
+		expect(await outcome()).toBe("unconfirmed");
+	}
+	tls = () => "204";
+	webAvailable = false;
+});
+
+test("a success is forgotten once the same link asks for a sign-in again", async () => {
+	onCable();
+	let now = Math.ceil(performance.now());
+	const clock = spyOn(performance, "now").mockImplementation(() => now);
+	webAvailable = true;
+	await startProxy();
+	expect((await signInWindow.finish(laptop)).phase).toBe("web_available");
+	now += 15_000;
+	linkReason = undefined;
+	expect(signInWindow.status(laptop).phase).toBe("web_available");
+	linkReason = "captive_portal";
+	expect(signInWindow.status(laptop)).toEqual({ phase: "idle" });
+	webAvailable = false;
+	clock.mockRestore();
+});
+
 test("a proxy sign-in ends with its helper or with the venue's Wi-Fi", async () => {
 	onCable();
 	await startProxy();
@@ -661,7 +723,8 @@ test("a proxy sign-in ends with its helper or with the venue's Wi-Fi", async () 
 	expect((await signInWindow.refresh(laptop)).phase).toBe("needs_sign_in");
 	await startProxy();
 	venueToken = "venue-incarnation-2";
-	expect((await signInWindow.refresh(laptop)).phase).toBe("needs_sign_in");
+	// Nothing was asked through another Wi-Fi than the chosen one.
+	expect((await signInWindow.refresh(laptop)).phase).toBe("unconfirmed");
 	expect(proxyRunning).toBe(false);
 	venueToken = VENUE;
 });

@@ -695,7 +695,9 @@ export const portalWindowStatusSchema = z.object({
 		'signing_in',
 		'checking',
 		'web_available',
+		// Only when the venue's page answered; `unconfirmed` when nothing did.
 		'needs_sign_in',
+		'unconfirmed',
 		'cleanup_unknown',
 	]),
 	// Time left: a box that is not online yet may not know the time of day.

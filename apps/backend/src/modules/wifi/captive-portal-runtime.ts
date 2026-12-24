@@ -4,7 +4,7 @@ import { isLocalIp } from "../../helpers/ip-addresses.ts";
 import { run, runWithStdin } from "../../helpers/run.ts";
 import { shouldUseMocks } from "../../mocks/mock-service.ts";
 import { getConfig } from "../config.ts";
-import { checkConnectivityViaDevice } from "../network/device-bound-probe.ts";
+import { probeConnectivityViaDevice } from "../network/device-bound-probe.ts";
 import { dnsCacheResolve } from "../network/dns.ts";
 import { sameNmProfileActivation } from "../network/network-manager-profile-instance.ts";
 import { createConnectivityTargetResolver } from "../network/uplink-health/connectivity-target.ts";
@@ -213,14 +213,17 @@ const effect = async (action: "open" | "close" | "sweep") => {
 	);
 };
 
-/** The check address, when the empty 204 came back through exactly this interface. */
-async function reachesWeb(ifname: string): Promise<string | undefined> {
+/** Whether the link's own health reads a sign-in page there. */
+const readsCaptive = (ifname: string) =>
+	getUplinkHealthEngine().get(ifname)?.reason === "captive_portal";
+/** Asks the check page through exactly this interface, and says which address that was. */
+async function askWeb(ifname: string) {
 	const address = await target();
-	return address &&
-		isIPv4(address) &&
-		(await checkConnectivityViaDevice(address, ifname))
-		? address
-		: undefined;
+	if (!address || !isIPv4(address)) return undefined;
+	return {
+		address,
+		answer: await probeConnectivityViaDevice(address, ifname),
+	};
 }
 /** The page the venue redirects to, when its answer names one. Never logged. */
 async function venuePage(ifname: string): Promise<string | undefined> {
@@ -256,32 +259,38 @@ const signInPassword = () =>
 		(byte) => "abcdefghijkmnpqrstuvwxyz23456789"[byte & 31],
 	).join("");
 /**
- * The listener sits on the address where this device already reaches the box,
- * never on the venue's own network and never on loopback.
+ * Where a proxy for this device can listen: on the address where it already
+ * reaches the box, never on the venue's own network and never on loopback.
  */
+async function proxyListener(
+	peer: string,
+	wan: string,
+	via: string | undefined,
+): Promise<{ via: string; listen: string } | undefined> {
+	const { dev, prefsrc } = await routeTo(peer);
+	return typeof dev === "string" &&
+		typeof prefsrc === "string" &&
+		dev !== "lo" &&
+		dev !== wan &&
+		(via === undefined || dev === via)
+		? { via: dev, listen: prefsrc }
+		: undefined;
+}
 async function openProxy(
 	peer: string,
 	id: number,
 	incarnation: string,
 	via: string | undefined,
 ): Promise<SignInOffer> {
-	const { dev, prefsrc } = await routeTo(peer);
 	const venue = await captureVenue(id, incarnation);
 	const { ifname: wan, address, gateway, dnsServers } = venue.link;
-	if (
-		typeof dev !== "string" ||
-		typeof prefsrc !== "string" ||
-		dev === "lo" ||
-		dev === wan ||
-		(via !== undefined && dev !== via)
-	)
-		throw Error("not_on_box_wifi");
+	const listener = await proxyListener(peer, wan, via);
+	if (!listener) throw Error("not_on_box_wifi");
 	const page = await venuePage(wan);
 	const password = signInPassword();
 	binding = venue;
 	proxy = await startSignInProxy(helper, {
-		via: dev,
-		listen: prefsrc,
+		...listener,
 		peer,
 		wan,
 		address,
@@ -298,7 +307,12 @@ async function openProxy(
 	return {
 		conn: venue.radio.profileUuid,
 		page,
-		proxy: { host: prefsrc, port: proxy.port, username: "box", password },
+		proxy: {
+			host: listener.listen,
+			port: proxy.port,
+			username: "box",
+			password,
+		},
 	};
 }
 
@@ -318,20 +332,12 @@ export const signInWindow = createSignInWindow({
 		closedBinding = undefined;
 		if (shouldUseMocks()) throw Error("not_on_box_wifi");
 		if (!isIPv4(peer)) throw Error("ipv4_required");
-		// Behind the front door the phone's arrival interface is proven; for a
-		// window it must be the hotspot AP itself, not just any link where this
-		// address routes.
-		if (path !== "proxy" && via !== undefined && !hotspotRowFor(via))
-			throw Error("not_on_box_wifi");
 		const candidate = Object.values(getWifiInterfacesByMacAddress()).find(
 			(r) => r.id === Number(radio),
 		);
 		if (candidate?.activeMode !== "infrastructure")
 			throw Error("wifi_unavailable");
-		if (
-			getUplinkHealthEngine().get(candidate.ifname)?.reason !== "captive_portal"
-		)
-			throw Error("not_captive");
+		if (!readsCaptive(candidate.ifname)) throw Error("not_captive");
 		if (path === "proxy")
 			return openProxy(peer, candidate.id, incarnation, via);
 		// The arrival interface (proven by the front door, else the route back
@@ -339,21 +345,27 @@ export const signInWindow = createSignInWindow({
 		// cleanup or capture, and only that pin is used from here on. A proven
 		// interface is pinned before the first route read and must still be the
 		// lifetime the front door's evidence was accepted on.
-		let pin: ApPin | undefined;
-		if (via !== undefined) {
-			pin = await captureApPin(via);
-			if (
-				!pin ||
-				viaLifetime?.ifindex === undefined ||
-				viaLifetime.incarnation === undefined ||
-				pin.ifindex !== viaLifetime.ifindex ||
-				pin.fence.incarnation !== viaLifetime.incarnation ||
-				(await routeTo(peer)).dev !== via ||
-				!(await apPinHolds(pin))
-			)
-				throw Error("not_on_box_wifi");
-		} else pin = await captureApPin((await routeTo(peer)).dev);
-		if (!pin) throw Error("not_on_box_wifi");
+		const arrival = via ?? (await routeTo(peer)).dev;
+		// A window starts at the box's own hotspot, not at just any link where
+		// this address routes. On another one, such as the cable, a proxy can do.
+		if (!hotspotRowFor(arrival))
+			throw Error(
+				(await proxyListener(peer, candidate.ifname, via))
+					? "proxy_only"
+					: "not_on_box_wifi",
+			);
+		const pin = await captureApPin(arrival);
+		if (
+			!pin ||
+			(via !== undefined &&
+				(viaLifetime?.ifindex === undefined ||
+					viaLifetime.incarnation === undefined ||
+					pin.ifindex !== viaLifetime.ifindex ||
+					pin.fence.incarnation !== viaLifetime.incarnation ||
+					(await routeTo(peer)).dev !== via ||
+					!(await apPinHolds(pin))))
+		)
+			throw Error("not_on_box_wifi");
 		try {
 			await reconcilePortalWindow();
 			await effect("sweep");
@@ -439,7 +451,15 @@ export const signInWindow = createSignInWindow({
 		return (await changedEnd(pin)) === undefined && apPin === pin;
 	},
 	async letIn() {
-		return Boolean(binding && (await reachesWeb(binding.link.ifname)));
+		return (
+			binding !== undefined &&
+			(await askWeb(binding.link.ifname))?.answer === "reachable"
+		);
+	},
+	captive() {
+		return (
+			closedBinding !== undefined && readsCaptive(closedBinding.link.ifname)
+		);
 	},
 	async relay() {
 		const link = closedBinding?.link;
@@ -472,9 +492,10 @@ export const signInWindow = createSignInWindow({
 	},
 	async check() {
 		const binding = closedBinding;
-		if (!binding || !(await venueHolds(binding))) return false;
-		const address = await reachesWeb(binding.link.ifname);
-		if (!address) return false;
+		if (!binding || !(await venueHolds(binding))) return undefined;
+		const web = await askWeb(binding.link.ifname);
+		if (web?.answer !== "reachable")
+			return web?.answer === "captive_portal" ? false : undefined;
 		// TLS must validate normally; never follow redirects or accept a portal certificate.
 		const result = await run(
 			"curl",
@@ -488,14 +509,14 @@ export const signInWindow = createSignInWindow({
 				"--max-time",
 				"5",
 				"--resolve",
-				`www.gstatic.com:443:${address}`,
+				`www.gstatic.com:443:${web.address}`,
 				"--write-out",
 				"%{http_code}",
 				"https://www.gstatic.com/generate_204",
 			],
 			{ timeout: 6000, maxBuffer: 1024 },
 		);
-		return result === "204";
+		return result === "204" ? true : undefined;
 	},
 	arm(expire, peer, via) {
 		const timeout = setTimeout(expire, 600000);

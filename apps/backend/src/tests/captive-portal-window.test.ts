@@ -7,6 +7,7 @@ const quiet = {
 	open: async () => venue,
 	close: async () => undefined,
 	check: async () => false,
+	captive: () => false,
 	relay: async () => undefined,
 	unchanged: async () => true,
 	letIn: async () => false,
@@ -295,6 +296,52 @@ test("an outcome is not repeated once the link's own health says more", async ()
 		expect(window.status("phone")).toEqual({ phase: "idle" });
 	} finally {
 		clock.mockRestore();
+	}
+});
+
+test("a venue that asks again soon after letting the box in gets a new sign-in", async () => {
+	let now = 1_000_000;
+	const clock = spyOn(performance, "now").mockImplementation(() => now);
+	try {
+		for (const web of [true, false]) {
+			let captive = true;
+			const window = createSignInWindow({
+				...quiet,
+				check: async () => web,
+				captive: () => captive,
+			});
+			await window.start("phone", "2", "venue-incarnation");
+			const { phase } = await window.finish("phone");
+			// The link's health may not have looked again yet.
+			now += 14_999;
+			expect(window.status("phone").phase).toBe(phase);
+			now += 1;
+			captive = false;
+			expect(window.status("phone").phase).toBe(phase);
+			captive = true;
+			// Only a success is overtaken; the advice after a failure still holds.
+			expect(window.status("phone").phase).toBe(web ? "idle" : phase);
+		}
+	} finally {
+		clock.mockRestore();
+	}
+});
+
+test("a check that learned nothing is not the venue still asking", async () => {
+	for (const check of [
+		async () => undefined,
+		async () => {
+			throw Error("certificate");
+		},
+	]) {
+		const relay = mock(async () => true);
+		const window = createSignInWindow({ ...quiet, check, relay });
+		await window.start("phone", "2", "venue-incarnation");
+		expect(await window.finish("phone")).toEqual({
+			phase: "unconfirmed",
+			...venue,
+		});
+		expect(relay).not.toHaveBeenCalled();
 	}
 });
 

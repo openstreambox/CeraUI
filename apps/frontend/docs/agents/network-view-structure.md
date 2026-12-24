@@ -142,10 +142,12 @@ sits in the `reasons` slot of a station row and renders nothing until the uplink
 checks read `captive_portal` on that interface, so it has no switch, no card and no
 network picker. Every sign-in belongs to one Wi-Fi: the answer names the
 connection profile, and a row ignores an answer about another one. "The box isn't
-online" appears only when every uplink is down or captive. A row asks for the
-status once when it turns captive and keeps asking only while a sign-in or its
-outcome is there. The new tab opens inside the press, because a browser blocks one
-that opens after the answer. The box and what it does are described in
+online" appears only when every uplink is down or captive. Every joined Wi-Fi asks
+for the status once when its row appears, since a page that opened in place has
+taken the dashboard with it and the outcome would be lost. It asks again every three
+seconds only while the Wi-Fi reads captive or a sign-in or its outcome is there. A
+missed answer waits for the next question. The new tab opens inside the press,
+because a browser blocks one that opens after the answer. The box and what it does are described in
 [`docs/CAPTIVE-PORTAL.md`](../../../../docs/CAPTIVE-PORTAL.md). Coverage:
 `CaptivePortal.test.ts`, `WifiSection.sign-in.test.ts` and
 `tests/e2e/captive-portal.spec.ts`.

@@ -20626,6 +20626,6 @@
 		"packages/rpc/src/schemas/update-orchestrator.schema.ts": "cdb0cb54b9a5afb71289ca5cf60be12d23de8ca28527a1f6af7703366b710160",
 		"packages/rpc/src/schemas/usb-devices.schema.ts": "0d840933a0d31877d51fd2bf6b91469ec890e96103714c2ee9bf4aaa539cdb7c",
 		"packages/rpc/src/schemas/usb-helper.schema.ts": "08cbf5027f8a0b6ce74de10472ba28efacdd2dfb873846b7eaacf5aaa28713a0",
-		"packages/rpc/src/schemas/wifi.schema.ts": "1b334025956594ee1c14c4e96a950e98c10103ef4bbda28bf78b38017d2a1a70"
+		"packages/rpc/src/schemas/wifi.schema.ts": "20131b5ee0ebc68aeff98a6182e402c8a323ff77e0eda839349d11d58bc14c7f"
 	}
 }

@@ -103,7 +103,8 @@ describe('portal expiry status', () => {
 		expect(portalWindowStatusSchema.parse(status)).toEqual(status);
 	});
 	test('accepts old statuses without expiry and rejects invalid expiry', () => {
-		expect(portalWindowStatusSchema.parse({ phase: 'idle' })).toEqual({ phase: 'idle' });
+		for (const phase of ['idle', 'unconfirmed'])
+			expect(portalWindowStatusSchema.parse({ phase })).toEqual({ phase });
 		expect(
 			portalWindowStatusSchema.safeParse({ phase: 'signing_in', secondsLeft: -1 }).success,
 		).toBe(false);

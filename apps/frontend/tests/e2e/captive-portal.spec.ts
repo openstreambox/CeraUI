@@ -55,6 +55,7 @@ for (const width of [390, 1280]) {
   await row.getByRole('button', {name: 'Sign the box in'}).click();
   // Mock mode refuses host routing rather than pretending to sign a radio in.
   await expect(row.getByRole('status')).toContainText("Join the box's own Wi-Fi");
-  await expect(row.getByRole('button', {name: 'Use a proxy'})).toBeVisible();
+  // It is no device on another link of the box either, so no proxy is offered.
+  await expect(row.getByRole('button', {name: 'Use a proxy'})).toHaveCount(0);
  });
 }

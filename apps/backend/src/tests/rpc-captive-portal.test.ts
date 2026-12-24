@@ -53,7 +53,7 @@ test("anonymous and relayed callers never reach the forwarding owner", async () 
 			{ action: "start", radio: 2 },
 			{ context: remote },
 		),
-	).rejects.toThrow("Sign in from the box's Wi-Fi");
+	).rejects.toThrow("not_on_box_wifi");
 	expect(start).not.toHaveBeenCalled();
 });
 test("the transport peer wins over a caller's requested phone", async () => {
@@ -153,23 +153,41 @@ test("a front-door path that no longer holds drives nothing", async () => {
 	for (const input of [
 		{ action: "start" as const, radio: 2, incarnation: "venue-incarnation" },
 		{ action: "finish" as const },
-		{ action: "status" as const },
 	])
 		await expect(
 			call(captivePortalProcedure, input, { context: stale }),
 		).rejects.toThrow("not_on_box_wifi");
+	expect(
+		await call(
+			captivePortalProcedure,
+			{ action: "status" },
+			{ context: stale },
+		),
+	).toEqual({ phase: "idle" });
 	expect(checks).toBe(3);
 	expect(start).not.toHaveBeenCalled();
 	expect(finish).not.toHaveBeenCalled();
 	expect(refresh).not.toHaveBeenCalled();
 });
-test.each(["finish", "status"] as const)(
-	"relayed %s cannot reach the owner",
-	async (action) => {
-		const remote = context();
-		remote.setSenderId("remote-helper");
+test("a dashboard away from the box drives nothing and may ask without a refusal", async () => {
+	const remote = context();
+	remote.setSenderId("remote-helper");
+	for (const input of [
+		{ action: "start" as const, radio: 2, incarnation: "venue-incarnation" },
+		{ action: "finish" as const },
+	])
 		await expect(
-			call(captivePortalProcedure, { action }, { context: remote }),
-		).rejects.toThrow("Sign in from the box's Wi-Fi");
-	},
-);
+			call(captivePortalProcedure, input, { context: remote }),
+		).rejects.toThrow("not_on_box_wifi");
+	// Its rows ask every few seconds, and every refusal is an error in the log.
+	expect(
+		await call(
+			captivePortalProcedure,
+			{ action: "status" },
+			{ context: remote },
+		),
+	).toEqual({ phase: "idle" });
+	expect(start).not.toHaveBeenCalled();
+	expect(finish).not.toHaveBeenCalled();
+	expect(refresh).not.toHaveBeenCalled();
+});

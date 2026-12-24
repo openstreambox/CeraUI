@@ -12,7 +12,7 @@ The venue's page opens the shortest way the device in hand allows:
 | --- | --- |
 | An app that can open a page through a proxy | The app shows the page itself through the [sign-in proxy](#the-sign-in-proxy). Nothing else on the device changes. |
 | A browser on the box's own Wi-Fi | The page opens in a new tab, or in place in an app's web view without tabs. Until the sign-in ends, the box sends this device's web traffic and DNS through the venue: the [forwarding window](#the-forwarding-window). |
-| A browser that reaches the box another way, such as over Ethernet | The row asks to join the box's own Wi-Fi and offers **Use a proxy**, with the values to set by hand. |
+| A browser that reaches the box another way, such as over Ethernet | The row asks to join the box's own Wi-Fi. Where a proxy can listen for this device it also offers **Use a proxy**, with the values to set by hand. |
 
 No web page can set a proxy for another page, so the last way suits a computer
 with a second browser. A proxy set in a phone's Wi-Fi settings covers all its
@@ -20,9 +20,10 @@ apps and would cut off this dashboard; on a phone, join the box's own Wi-Fi.
 
 The sign-in ends by itself: a few seconds after the Wi-Fi reaches the internet,
 when the Wi-Fi changes, or after ten minutes. **Cancel sign-in** ends it at once.
-One sign-in runs at a time, and relayed remote sessions cannot open one. The
-status carries the seconds left instead of a time of day, because a box that is
-not online yet may not know what time it is.
+One sign-in runs at a time. A relayed remote session cannot open one; when it asks,
+it hears that nothing runs, and so does a page whose way to the box no longer
+holds. The status carries the seconds left instead of a time of day, because a box
+that is not online yet may not know what time it is.
 
 ## The forwarding window
 
@@ -85,7 +86,11 @@ window is open is not in that set: the phone's web traffic to it is selected
 (it still reaches the box), and such a flow can stall when the window expires
 until it is torn down. IPv6 traffic to the box is never selected. During the window, the selected phone’s alternative
 web/DNS protocols receive TCP resets or kernel-rate-limited ICMP errors for UDP,
-as detailed below.
+as detailed below. Two limits follow from this. If the venue's page loads a part
+from another port of a host that is not its gateway, that request goes out over the
+box's other links and usually fails; the proxy has no such limit. And a device that
+asks a resolver for `.local` names, instead of the network it is on, gets the
+venue's answer for the box's name too; the box's address always reaches the box.
 VPNs, Private Relay and strict Private DNS / secure DNS may still require a temporary pause
 on this phone if the page fails; restore them afterwards. The temporary path
 never changes a station MAC, automates acceptance, or copies another device's MAC.
@@ -117,9 +122,11 @@ are refused.
 ## The sign-in proxy
 
 An authenticated session that reaches the box over one of the box's own networks
-can ask for a proxy instead of the window. A device on the venue's network and the
-box's own screen cannot. The backend starts `captive-portal-window.py proxy` for
-this one sign-in:
+can ask for a proxy instead of the window. A device on the venue's network cannot,
+because the proxy would listen on the venue's side. The box's own screen and a
+session through a tunnel that ends on the box cannot either: they arrive from the
+box itself, so there is no device to keep the proxy to. The backend starts
+`captive-portal-window.py proxy` for this one sign-in:
 
 - It listens on a random port of the address the caller reached the box at,
   accepts only the caller's address, and wants a user name and a password that are
@@ -130,9 +137,11 @@ this one sign-in:
   open nothing there: the proxy answers only the caller's device.
 - Every connection to the venue is bound to the selected radio and its address, so
   nothing falls through to another link. Names are asked at the venue's resolver.
-- `CONNECT` to any TCP port and plain `http://` requests pass. The box's own
-  addresses are refused after the name is resolved, and the binding to the radio
-  keeps the box's other networks out of reach.
+- `CONNECT` to any TCP port and plain `http://` requests pass. The box's own names
+  are refused before the venue's resolver is asked: its answer would open under the
+  name where a browser keeps the dashboard's login. The box's own addresses are
+  refused after a name is resolved, and the binding to the radio keeps the box's
+  other networks out of reach.
 - It gives up root once its port is bound, and ends with the sign-in: when the
   backend closes it, when the time is up, or when the backend dies. Open
   connections are cut. It logs no addresses, contents or credentials.
@@ -159,10 +168,13 @@ string:
 The app accepts the message only from the box's own page in the main frame. It
 opens `page` in a web view with a data store of its own that uses this HTTP proxy
 without a direct fallback, and closes it when the person is done or the time is up.
-The box notices the end by itself, so the app reports nothing back.
+The app reports nothing back: closing its view ends nothing on the box, where the
+sign-in runs on until it succeeds, is cancelled in the dashboard or the time is up.
 
 An app without this handler needs no change on the box's own Wi-Fi: the page opens
-in place in its web view, and going back returns to the dashboard.
+in place in its web view, and going back page by page returns to the dashboard. An
+app that remembers the last page it showed may open the venue's page the next time;
+its person then has to enter the box's address again.
 
 ## After the sign-in
 
@@ -170,15 +182,22 @@ While a sign-in runs, the backend asks for the test page through the selected
 device every four seconds. After the first exact empty HTTP 204 it leaves the
 venue's last page on the screen for four seconds more, closes the sign-in and
 checks again, now with a validated HTTPS 204 as well. Cancel closes and checks the
-same way. A positive result says only that the Wi-Fi reaches the web.
+same way. A positive result says only that the Wi-Fi reaches the web. The row says
+that the sign-in is still open only when the venue's page answered that check. If
+nothing answered, it says that this did not work and offers the button again.
+
+A row can ask for the outcome for a minute, so a page that was away can still show
+it. A success is forgotten after 15 seconds if the same Wi-Fi reads captive again.
 
 A venue can open the web and still keep the stream's relay out, so the backend then
 asks the relay through the same device: a registration for a group the relay does
 not know, which it answers without setting anything up. Only an SRTLA relay with a
 public address is asked; about any other the row says nothing.
 
-Both results are for the reader. The normal uplink health gate still owns admission,
-and the sender uses the link only once the relay has accepted its registration.
+Both results are for the reader and let nothing in. The sender has every joined
+Wi-Fi with an address in its list, also while the venue wants a sign-in. It sends
+media over a link only once the relay has accepted its own registration there, and a
+venue that keeps the box out keeps that registration out as well.
 Opening requires a current captive-portal reading; only that interface's health
 probe is held captive until closure, including an in-flight result. Other uplinks
 probe normally. No bond weights, SRTLA or Moblink processes are changed. When a

@@ -124,19 +124,27 @@ describe("a joined Wi-Fi that answers with a sign-in page", () => {
 	});
 });
 
+describe("a joined Wi-Fi that wants no sign-in shows nothing", () => {
+	it.each<[string, UplinksMessage | undefined]>([
+		["it is online", [{ ...MODEM, iface: "wlan0", kind: "wifi" }]],
+		["another Wi-Fi wants the sign-in", [{ ...CAPTIVE, iface: "wlan1" }]],
+		["links not known yet", undefined],
+	])("%s", async (_, uplinks) => {
+		expect(rowOf({}, uplinks)).toBeNull();
+		await Promise.resolve();
+		// One question, in case a sign-in from here has just ended.
+		expect(portal.mock.calls).toEqual([
+			[expect.objectContaining({ action: "status" })],
+		]);
+	});
+});
+
 describe("every other row stays as it is, and asks the box nothing", () => {
 	it.each<[string, Record<string, unknown>, UplinksMessage | undefined]>([
-		[
-			"a Wi-Fi that is online",
-			{},
-			[{ ...MODEM, iface: "wlan0", kind: "wifi" }],
-		],
-		["another Wi-Fi wants the sign-in", {}, [{ ...CAPTIVE, iface: "wlan1" }]],
 		["a radio that joined nothing", { conn: undefined }, [CAPTIVE]],
 		["a radio that only hosts", { mode: "hotspot" }, [CAPTIVE]],
 		["a radio the box cannot confirm", { incarnation: undefined }, [CAPTIVE]],
 		["a degraded radio", { degraded_reason: "unavailable" }, [CAPTIVE]],
-		["links not known yet", {}, undefined],
 	])("%s", async (_, radio, uplinks) => {
 		expect(rowOf(radio, uplinks)).toBeNull();
 		await Promise.resolve();

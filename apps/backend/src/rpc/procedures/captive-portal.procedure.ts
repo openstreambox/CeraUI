@@ -18,13 +18,17 @@ export function createCaptivePortalProcedure(owner: () => Promise<Owner>) {
 		.use(authMiddleware)
 		.input(portalWindowInputSchema)
 		.handler(async ({ input, context }) => {
-			if (context.getSenderId()) throw Error("Sign in from the box's Wi-Fi.");
 			// Behind the front door, the private ingress proves the phone's
-			// address and arrival interface. Every action rechecks that path; a
-			// path that no longer holds acts as no phone at all.
+			// address and arrival interface. Every action rechecks that path.
 			const path = context.ws.data.ingressPath;
-			if (path && context.ws.data.ingressPathValid?.() !== true)
+			const pathLost = path && context.ws.data.ingressPathValid?.() !== true;
+			if (context.getSenderId() || pathLost) {
+				// Away from the box, or over a path that no longer holds, nothing
+				// here is the caller's own. Its rows may still ask every few seconds:
+				// each refusal would be an error in the log.
+				if (input.action === "status") return { phase: "idle" as const };
 				throw Error("not_on_box_wifi");
+			}
 			const peer =
 				path?.peer ?? context.ws.remoteAddress.replace(/^::ffff:/, "");
 			const via = path?.interface;

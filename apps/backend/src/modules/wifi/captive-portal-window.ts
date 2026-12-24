@@ -39,7 +39,10 @@ export interface WindowDeps {
 		path?: SignInPath,
 	): Promise<SignInOffer>;
 	close(): Promise<void>;
-	check(): Promise<boolean>;
+	/** False only when the venue's page answered; undefined when nothing was learned. */
+	check(): Promise<boolean | undefined>;
+	/** Whether the link's own health reads a sign-in page right now. */
+	captive(): boolean;
 	/** Asks the stream's relay through the link; undefined when that says nothing. */
 	relay(): Promise<boolean | undefined>;
 	unchanged(): Promise<boolean>;
@@ -53,6 +56,7 @@ type Phase =
 	| "checking"
 	| "web_available"
 	| "needs_sign_in"
+	| "unconfirmed"
 	| "cleanup_unknown";
 export interface SignInStatus extends Partial<SignInOffer> {
 	readonly phase: Phase;
@@ -67,6 +71,8 @@ const LAST_PAGE_MS = 4000;
 const SIGN_IN_MS = 600000;
 /** By then the link's own health has settled and says more than an old outcome. */
 const OUTCOME_MS = 60000;
+/** Right after the end that health can still hold a reading from before. */
+const STALE_READING_MS = 15000;
 
 /**
  * One owner; kernel expiry remains authoritative if this process disappears.
@@ -87,16 +93,25 @@ export function createSignInWindow(deps: WindowDeps) {
 	let offer: Partial<SignInOffer> = {};
 	let relay: boolean | undefined;
 	let letInSince: number | undefined;
-	let settledAt = 0;
+	let settledAt: number | undefined;
 	let disarm: () => void = () => undefined;
-	const settled = () => phase === "web_available" || phase === "needs_sign_in";
+	/** A venue can ask again soon after it let the box in. */
+	const outdated = () => {
+		if (settledAt === undefined) return false;
+		const age = performance.now() - settledAt;
+		return (
+			age >= OUTCOME_MS ||
+			(phase === "web_available" && age >= STALE_READING_MS && deps.captive())
+		);
+	};
 	const status = (peer: string, via?: string): SignInStatus => {
 		if (owner !== undefined && ownerKey(peer, via) !== owner)
 			return { phase: "idle" };
-		if (settled() && performance.now() - settledAt >= OUTCOME_MS) {
+		if (outdated()) {
 			phase = "idle";
 			offer = {};
 			relay = undefined;
+			settledAt = undefined;
 		}
 		const left =
 			deadline === undefined ? undefined : deadline - performance.now();
@@ -126,9 +141,10 @@ export function createSignInWindow(deps: WindowDeps) {
 		}
 		disarm();
 		deadline = undefined;
-		const web = await deps.check().catch(() => false);
+		const web = await deps.check().catch(() => undefined);
 		relay = web ? await deps.relay().catch(() => undefined) : undefined;
-		phase = web ? "web_available" : "needs_sign_in";
+		if (web) phase = "web_available";
+		else phase = web === false ? "needs_sign_in" : "unconfirmed";
 		settledAt = performance.now();
 		busy = false;
 		return status(peer, via);
@@ -152,6 +168,7 @@ export function createSignInWindow(deps: WindowDeps) {
 			offer = {};
 			relay = undefined;
 			letInSince = undefined;
+			settledAt = undefined;
 			const ticket = ++generation;
 			deadline = performance.now() + SIGN_IN_MS;
 			try {

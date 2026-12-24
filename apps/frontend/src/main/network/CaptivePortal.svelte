@@ -61,7 +61,7 @@ let turn = 0;
 const mine = $derived<PortalWindowStatus>(
 	last.conn === undefined || last.conn === conn ? last : { phase: 'idle' },
 );
-const running = $derived(mine.phase !== 'idle');
+const watching = $derived(captive || mine.phase !== 'idle');
 const page = $derived(mine.page ?? ANY_PAGE);
 const ends = $derived(
 	endsAt === 0
@@ -82,7 +82,10 @@ const view = $derived.by(() => {
 			return captive ? 'available' : undefined;
 		default:
 			if (!captive) return undefined;
-			return mine.phase === 'needs_sign_in' && !cancelled ? 'closed' : 'needed';
+			if (cancelled) return 'needed';
+			if (mine.phase === 'needs_sign_in') return 'closed';
+			// The reason for a refused press can be this same sentence.
+			return mine.phase === 'unconfirmed' && !error ? 'unavailable' : 'needed';
 	}
 });
 
@@ -101,11 +104,20 @@ function reasonFor(cause: unknown): string {
 	if (cause instanceof NotSentError && cause.reason === 'reconnected') {
 		return m['network.portal.reconnected']();
 	}
-	const code = REFUSALS.find((refusal) => cause instanceof Error && cause.message === refusal);
+	const message = cause instanceof Error ? cause.message : '';
+	const code =
+		message === 'proxy_only'
+			? 'not_on_box_wifi'
+			: REFUSALS.find((refusal) => refusal === message);
 	return code ? m[`network.portal.${code}`]() : m['network.portal.unavailable']();
 }
 
 function receive(status: PortalWindowStatus): void {
+	if (status.phase === 'signing_in' && mine.phase !== 'signing_in') {
+		// Its Start did work, only the reply got lost.
+		error = '';
+		offerProxy = false;
+	}
 	last = status;
 	const at = status.secondsLeft ? Date.now() + status.secondsLeft * 1000 : 0;
 	// Whole seconds must not make the shown minute flicker.
@@ -115,8 +127,12 @@ function receive(status: PortalWindowStatus): void {
 async function poll(): Promise<void> {
 	if (acting) return;
 	const asked = turn;
-	const status = await rpc.wifi.portal({ action: 'status' }).catch(() => undefined);
-	if (status && asked === turn) receive(status);
+	try {
+		const status = await rpc.wifi.portal({ action: 'status' });
+		if (asked === turn) receive(status);
+	} catch {
+		// The next question tells.
+	}
 }
 
 async function act(input: PortalWindowInput): Promise<PortalWindowStatus | undefined> {
@@ -130,11 +146,7 @@ async function act(input: PortalWindowInput): Promise<PortalWindowStatus | undef
 		return status;
 	} catch (cause) {
 		error = reasonFor(cause);
-		offerProxy =
-			input.action === 'start' &&
-			input.path === undefined &&
-			cause instanceof Error &&
-			cause.message === 'not_on_box_wifi';
+		offerProxy = cause instanceof Error && cause.message === 'proxy_only';
 		return undefined;
 	} finally {
 		acting = undefined;
@@ -177,6 +189,7 @@ function openInApp(status: PortalWindowStatus): void {
 
 async function start(path: PortalWindowInput['path'] = app ? 'proxy' : undefined): Promise<void> {
 	cancelled = false;
+	last = { phase: 'idle' };
 	const tab = path === undefined ? openTab() : null;
 	const status = await act({
 		action: 'start',
@@ -194,15 +207,16 @@ async function end(): Promise<void> {
 	await act({ action: 'finish' });
 }
 
-// Asks once for a Wi-Fi with a sign-in page, and again only while one is running.
+// Asks once in any case: the venue's page may have stood in for this one while
+// the sign-in ended. Then goes on while there is a sign-in page or an outcome,
+// also because the reply to a Start can get lost.
 $effect(() => {
-	if (!captive && !running) {
+	untrack(() => void poll());
+	if (!watching) {
 		error = '';
 		offerProxy = false;
 		return;
 	}
-	untrack(() => void poll());
-	if (!running) return;
 	const timer = setInterval(() => void poll(), 3000);
 	return () => clearInterval(timer);
 });
@@ -277,7 +291,7 @@ $effect(() => {
 			{/if}
 
 			<div class="flex flex-wrap gap-1.5 empty:hidden">
-				{#if view === 'needed' || view === 'closed'}
+				{#if view === 'needed' || view === 'closed' || view === 'unavailable'}
 					{@render button(m['network.portal.title'](), () => void start(), 'wifi-sign-in-start')}
 					{#if offerProxy}
 						{@render button(
