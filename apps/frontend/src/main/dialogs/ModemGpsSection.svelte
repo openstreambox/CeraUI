@@ -202,12 +202,11 @@ $effect(() => {
 		<Switch
 			id="modem-gps-toggle"
 			data-testid="modem-gps-toggle"
-			checked={view.kind === 'toggle' && view.enabled}
+			bind:checked={() => view.kind === 'toggle' && view.enabled, (next) => void toggle(next)}
 			disabled={ctx.disabled}
 			aria-label={ctx.reason}
 			aria-describedby={ctx.reasonId}
 			title={ctx.reason}
-			onCheckedChange={(next) => void toggle(next)}
 		/>
 	{/snippet}
 

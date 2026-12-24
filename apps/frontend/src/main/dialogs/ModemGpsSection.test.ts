@@ -429,4 +429,22 @@ describe("a claimed receiver that refuses to switch on", () => {
 		expect(band.textContent).not.toContain("network.modem.");
 		expect(band.textContent).not.toContain("not_enabled");
 	});
+
+	it("puts the switch back, so the next tap asks to switch it on again", async () => {
+		setGps.mockReset();
+		setGps.mockResolvedValue({ success: false, error: "not_enabled" });
+		mountSection("capable");
+
+		const toggle = await screen.findByTestId("modem-gps-toggle");
+		toggle.click();
+		await screen.findByTestId("modem-gps-outcome");
+		expect(toggle.getAttribute("aria-checked")).toBe("false");
+
+		toggle.click();
+		await waitFor(() => expect(setGps).toHaveBeenCalledTimes(2));
+		expect(setGps).toHaveBeenLastCalledWith({
+			device: "modem-1",
+			enabled: true,
+		});
+	});
 });

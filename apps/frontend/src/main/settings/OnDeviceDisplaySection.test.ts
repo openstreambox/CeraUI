@@ -12,6 +12,7 @@
 import { m } from "@ceraui/i18n/svelte";
 import { KIOSK_UNAVAILABLE_ERROR } from "@ceraui/rpc/schemas";
 import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
+import { flushSync } from "svelte";
 import {
 	afterEach,
 	beforeAll,
@@ -38,6 +39,8 @@ const rpcMocks = vi.hoisted(() => ({
 const toastError = vi.hoisted(() => vi.fn());
 
 vi.mock("$lib/rpc/client", () => ({
+	// osCommand asks for it when a call throws.
+	ConnectionResetError: class extends Error {},
 	rpc: {
 		system: {
 			kioskStart: rpcMocks.kioskStart,
@@ -59,6 +62,8 @@ vi.mock("svelte-sonner", () => ({
 }));
 
 const TOUCH_LABEL = m["settings.onDeviceDisplay.touch"]();
+const PROFILE_LABEL = m["settings.onDeviceDisplay.displayProfile"]();
+const EINK_LABEL = m["settings.onDeviceDisplay.profiles.eink"]();
 const SHOW_KB_LABEL = m["settings.onDeviceDisplay.showKeyboard"]();
 const HIDE_KB_LABEL = m["settings.onDeviceDisplay.hideKeyboard"]();
 
@@ -282,6 +287,54 @@ describe("OnDeviceDisplaySection — kiosk configure (kioskConfigure)", () => {
 
 		await screen.findByTestId("kiosk-unavailable");
 		expect(toastError).toHaveBeenCalledTimes(0);
+	});
+
+	it("puts the touch switch back when the save fails, so the next tap asks for the same change", async () => {
+		rpcMocks.kioskConfigure.mockRejectedValue(new Error("not connected"));
+		seedStatus({ touch: true });
+
+		render(OnDeviceDisplaySection, { props: { open: true } });
+		const touch = (await screen.findByRole("switch", {
+			name: TOUCH_LABEL,
+		})) as HTMLButtonElement;
+		await waitFor(() => expect(touch.disabled).toBe(false));
+
+		await fireEvent.click(touch);
+		await waitFor(() => expect(toastError).toHaveBeenCalledTimes(1));
+		await waitFor(() => expect(touch.disabled).toBe(false));
+		expect(touch.getAttribute("aria-checked")).toBe("true");
+
+		await fireEvent.click(touch);
+		await waitFor(() =>
+			expect(rpcMocks.kioskConfigure).toHaveBeenCalledTimes(2),
+		);
+		expect(rpcMocks.kioskConfigure).toHaveBeenLastCalledWith(
+			expect.objectContaining({ touch: false }),
+		);
+	});
+
+	it("lets the same display profile be picked again after its save failed", async () => {
+		rpcMocks.kioskConfigure.mockRejectedValue(new Error("not connected"));
+		seedStatus({ display: "lcd" });
+
+		render(OnDeviceDisplaySection, { props: { open: true } });
+		const profile = await screen.findByLabelText(PROFILE_LABEL);
+		for (const attempt of [1, 2]) {
+			await waitFor(() =>
+				expect(profile.hasAttribute("data-disabled")).toBe(false),
+			);
+			await fireEvent.keyDown(profile, { key: "ArrowDown" });
+			const eink = await screen.findByRole("option", { name: EINK_LABEL });
+			await fireEvent.pointerUp(eink);
+			await fireEvent.click(eink);
+			flushSync();
+			await waitFor(() =>
+				expect(rpcMocks.kioskConfigure).toHaveBeenCalledTimes(attempt),
+			);
+		}
+		expect(rpcMocks.kioskConfigure).toHaveBeenLastCalledWith(
+			expect.objectContaining({ display: "eink" }),
+		);
 	});
 });
 

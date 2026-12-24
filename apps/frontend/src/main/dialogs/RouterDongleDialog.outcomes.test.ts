@@ -221,6 +221,30 @@ describe("a refusal is stated, kept, and announced assertively", () => {
 		expect(refused.getAttribute("data-outcome")).toBe("refused");
 		expect(refused.textContent).toMatch(/didn't answer|did not answer/i);
 	});
+
+	it("puts the switch itself back, so the next tap asks for the same change again", async () => {
+		setRouterControl.mockResolvedValue({
+			success: false,
+			error: "not_applied",
+		});
+		mount(hilink());
+
+		toggleMobileData();
+		await screen.findByTestId("dongle-control-write-outcome");
+		expect(
+			document
+				.querySelector(
+					'[data-testid="dongle-control-mobile_data"] [role="switch"]',
+				)
+				?.getAttribute("aria-checked"),
+		).toBe("false");
+
+		toggleMobileData();
+		await vi.waitFor(() => expect(setRouterControl).toHaveBeenCalledTimes(2));
+		expect(setRouterControl).toHaveBeenLastCalledWith(
+			expect.objectContaining({ control: "mobile_data", value: true }),
+		);
+	});
 });
 
 describe("BOUNDED CONFIRMATION — the wait always ends somewhere the operator can read", () => {

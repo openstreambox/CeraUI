@@ -17,7 +17,7 @@ import * as Tooltip from '$lib/components/ui/tooltip';
 import { cn } from '$lib/utils';
 
 interface Props {
-	/** Controlled checked state. Bindable; mutated only via `onCheckedChange`. */
+	/** Where the switch stands. It follows this value alone, never the tap itself. */
 	checked: boolean;
 	/** Fired with the requested next state when the user toggles the switch. */
 	onCheckedChange?: (next: boolean) => void;
@@ -37,8 +37,8 @@ interface Props {
 	class?: string;
 }
 
-let {
-	checked = $bindable(false),
+const {
+	checked = false,
 	onCheckedChange,
 	disabled = false,
 	disabledReason,
@@ -63,9 +63,8 @@ const stateLabel = $derived(checked ? m["network.view.on"]() : m["network.view.o
 					<Switch
 						aria-describedby={describedBy}
 						aria-label={label}
-						bind:checked
+						bind:checked={() => checked, (next) => onCheckedChange?.(next)}
 						{disabled}
-						{onCheckedChange}
 						{size}
 					/>
 					<span

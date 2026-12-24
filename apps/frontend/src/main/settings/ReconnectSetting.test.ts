@@ -3,8 +3,9 @@
  * The box's reconnect settings: on by default with two minutes, saved through
  * `streaming.setReconnect`, and adopted from what the device persisted.
  */
-import { fireEvent, render, waitFor } from "@testing-library/svelte";
-import { beforeEach, expect, it, vi } from "vitest";
+import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
+import { flushSync } from "svelte";
+import { beforeAll, beforeEach, expect, it, vi } from "vitest";
 import ReconnectSetting from "./ReconnectSetting.svelte";
 
 const state = vi.hoisted(() => ({
@@ -12,11 +13,27 @@ const state = vi.hoisted(() => ({
 	setReconnect: vi.fn(),
 }));
 vi.mock("$lib/rpc/client", () => ({
+	// osCommand asks for it when a call throws.
+	ConnectionResetError: class extends Error {},
 	rpc: { streaming: { setReconnect: state.setReconnect } },
 }));
 vi.mock("$lib/rpc/subscriptions.svelte", () => ({
 	getConfig: () => state.config,
 }));
+beforeAll(() => {
+	// Opening a select needs these; jsdom has none of them.
+	window.matchMedia ??= vi.fn().mockImplementation((query: string) => ({
+		matches: true,
+		media: query,
+		addEventListener: vi.fn(),
+		removeEventListener: vi.fn(),
+	}));
+	const proto = window.Element.prototype as unknown as Record<string, unknown>;
+	proto.hasPointerCapture ??= vi.fn(() => false);
+	proto.setPointerCapture ??= vi.fn();
+	proto.releasePointerCapture ??= vi.fn();
+	proto.scrollIntoView ??= vi.fn();
+});
 beforeEach(() => {
 	state.config = {};
 	state.setReconnect.mockReset();
@@ -63,4 +80,25 @@ it("shows a stored time limit that is not one of the choices", () => {
 	expect(
 		view.getByTestId("settings-auto-reconnect-max").textContent?.trim(),
 	).toBe("1.5 min");
+});
+
+it("lets the same time limit be picked again after its save failed", async () => {
+	state.setReconnect.mockRejectedValue(new Error("not connected"));
+	const view = render(ReconnectSetting);
+	const limit = view.getByTestId("settings-auto-reconnect-max");
+	for (const attempt of [1, 2]) {
+		await waitFor(() =>
+			expect(limit.hasAttribute("data-disabled")).toBe(false),
+		);
+		await fireEvent.keyDown(limit, { key: "ArrowDown" });
+		const fiveMinutes = await screen.findByRole("option", { name: "5 min" });
+		await fireEvent.pointerUp(fiveMinutes);
+		await fireEvent.click(fiveMinutes);
+		flushSync();
+		await waitFor(() =>
+			expect(state.setReconnect).toHaveBeenCalledTimes(attempt),
+		);
+		expect(limit.textContent?.trim()).toBe("2 min");
+	}
+	expect(state.setReconnect).toHaveBeenLastCalledWith({ max_s: 300 });
 });
