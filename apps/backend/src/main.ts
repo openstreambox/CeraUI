@@ -101,7 +101,11 @@ import {
 	initGatewayRoutes,
 	stopGatewayRoutes,
 } from "./modules/network/gateway-route-lifecycle.ts";
-import { UPDATE_GW_INT, updateGwWrapper } from "./modules/network/gateways.ts";
+import {
+	electOnUplinkHealthChange,
+	UPDATE_GW_INT,
+	updateGwWrapper,
+} from "./modules/network/gateways.ts";
 import { rowAddressesBindable } from "./modules/network/kernel-addresses.ts";
 import {
 	createMonitorManager,
@@ -504,6 +508,7 @@ async function observeNetwork(): Promise<void> {
 	await guardNonCritical("host-route-preference", initGatewayRoutes);
 	void updateGwWrapper();
 	setInterval(updateGwWrapper, UPDATE_GW_INT);
+	electOnUplinkHealthChange();
 
 	initNetworkInterfaceMonitoring();
 	await guardNonCritical("portal-reconcile", async () => {

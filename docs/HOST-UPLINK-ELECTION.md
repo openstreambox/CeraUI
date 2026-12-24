@@ -488,6 +488,19 @@ callers join one in-flight promise, which releases on every outcome. Apt's expli
 request bypasses the queued scheduler's rate/no-work shortcuts, not its serialization;
 a sweep it joins runs through to the election or ends with the failback.
 
+**What queues the next election.** A successful election that leaves no owned
+preference disarms the queue, and the two-second timer then does nothing. An
+interface that appears, disappears or changes its address queues the next one.
+So does uplink health (`electOnUplinkHealthChange`) when the set of links with
+Internet changes and is not empty: a link can lose its Internet while its
+interface stays as it was, and the box's own traffic must not stay on it while
+another link works. A congested link stays in the set; one that shows a page or
+fails its checks leaves it. With no link left health queues nothing: an election
+that failed before is still repeated by the timer, each time with one request over
+the current default, and the first link that returns queues one. The current
+default is asked first, so an election that was not needed asks no other link and
+moves nothing.
+
 On an image without `transport-uidrange` (see "Who uses the pin" above),
 refresh, read-only discovery, and detached installation all await the same
 `prepareAptNetwork` precondition: await election/application, then take a **fresh
@@ -504,7 +517,7 @@ apt transaction remains a PID-1-owned transient service.
 ## Evidence and limits
 
 Regression suites: `repository-uplink-election`, `gateway-repository-policy`,
-`gateway-route-repair`, `gateways-migration`, `default-route-ownership`,
+`gateway-health-election`, `gateway-route-repair`, `gateways-migration`, `default-route-ownership`,
 `default-route-lifecycle`, `default-route-edge`, `default-route-oracle`,
 `default-route-kernel`, `default-route-board`, `default-route-parser`, `gateway-route-lifecycle`,
 `gateway-held-route-pace`, `apt-gateway-precondition`, and `repository-probe-socket`

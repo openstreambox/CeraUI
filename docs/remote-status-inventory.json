@@ -20594,7 +20594,7 @@
 	],
 	"dependencies": {
 		"apps/backend/src/helpers/config-schemas.ts": "4a09dc91864faf0d783cf7723b1f5582b5670d5f06ffc12443ab2f3964fc6b0d",
-		"apps/backend/src/main.ts": "e9e70f24d89c982f1fd242b2c49481d909841ec1adf8026079057a17ad1fe0dd",
+		"apps/backend/src/main.ts": "2b5936bf3c3502168e5193d131d43ef9745e3d46e54334875dac50b7400a05fb",
 		"apps/backend/src/mocks/mock-service.ts": "e9019b245e4740bd0def5b5298f5b9016390c555b5b6dd8c3cd8f90764f17e54",
 		"apps/backend/src/mocks/providers/streaming.ts": "5b2f13d9c2c108d53dcf93c9e6532c2ad8f04dcd61ff003b903c7f930723b3f9",
 		"apps/backend/src/mocks/scenario-control.ts": "3eb585b206dc2ed1a2db94313deb3deb0dda251addfc332e9327bcd147c31893",
@@ -20668,7 +20668,7 @@
 		"apps/backend/src/rpc/compat.ts": "72b36615b97ab0a66ff668280a088fcef088de4dbf9c4546bd8694bf0373969c",
 		"apps/backend/src/rpc/config-broadcast.ts": "9301d4256ee85dc5f0fe1a1d5af1f058ad39aa085bf4e9cccb007ecbf0f22e77",
 		"apps/backend/src/rpc/procedures/network.procedure.ts": "a44dfdcbe37ac32f9c65392671072332b072e50b841344e13dc467954d207640",
-		"apps/backend/src/rpc/procedures/streaming.procedure.ts": "b342e7e8482d6c2b4a75fccf60c18baf2a287fece0128f06ebace8659402438d",
+		"apps/backend/src/rpc/procedures/streaming.procedure.ts": "d9f8027acfe621db6ef6f435fa51eb113bf5daa51fe3695ddeafbd181309b187",
 		"bun.lock": "5f38d3b1d3c51d1a51235a9d266d58181c8f3f50b41181f702027b5f7e12d5b8",
 		"packages/cerastream/src/capture-status.ts": "be1e683a034dc8fa0af584351049e6fa442dd707fd305d99df385a291a660c6c",
 		"packages/cerastream/src/events.ts": "ccd71a640826a9a4d4f571afa6acbf63fab7829c68059fc11989ad8907760cc8",

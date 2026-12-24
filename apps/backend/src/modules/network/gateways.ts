@@ -59,7 +59,11 @@ import {
 import { CONNECTIVITY_CHECK_DOMAIN, checkConnectivity } from "./internet.ts";
 import { naturalUplinkRecovery } from "./natural-uplink-recovery.ts";
 import { getNetworkInterfaces } from "./network-interfaces.ts";
-import { isUplinkClientSteeringEligible } from "./uplink-health/state.ts";
+import type { UplinkHealthRecord } from "./uplink-health/model.ts";
+import {
+	isUplinkClientSteeringEligible,
+	onUplinkHealthChange,
+} from "./uplink-health/state.ts";
 
 export {
 	buildRouteAddArgv,
@@ -96,9 +100,37 @@ let updateGwShort = false;
 const heldFamily = ({ routeRunner }: GatewayElectionDeps) =>
 	routeRunner && naturalUplinkRecovery(routeRunner).heldFamily;
 
-export function queueUpdateGw() {
+export function queueUpdateGw(deps?: GatewayElectionDeps) {
 	updateGwQueue = true;
-	void updateGwWrapper();
+	void updateGwWrapper(false, deps);
+}
+
+/** A congested link still has Internet; one with a page or a failed check may not. */
+function hasInternet({ state, reason }: UplinkHealthRecord): boolean {
+	return (
+		state !== "down" &&
+		(reason === undefined || reason === "passive_congestion")
+	);
+}
+
+/**
+ * Queue an election when other links have Internet than before. A link can lose
+ * its Internet while its interface stays as it was, and then no topology edge
+ * queues one. When no link has any, there is nothing to elect.
+ */
+export function electOnUplinkHealthChange(
+	deps?: GatewayElectionDeps,
+): () => void {
+	let known = "";
+	return onUplinkHealthChange((records) => {
+		const working = records
+			.filter(hasInternet)
+			.map(({ iface }) => iface)
+			.join(" ");
+		if (working === known) return;
+		known = working;
+		if (working !== "") queueUpdateGw(deps);
+	});
 }
 
 export type GatewayElectionDeps = {

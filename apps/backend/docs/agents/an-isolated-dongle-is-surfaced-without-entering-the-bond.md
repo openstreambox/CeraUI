@@ -98,7 +98,9 @@ released dongle ghosts forever with its last IP.
   a default route lost later was never re-elected. The hook is INSTALLED BY
   `initNetworkInterfaceMonitoring` rather than statically imported: `gateways.ts`
   imports this module (a static edge back would cycle), and an unwired default
-  keeps a parser-only test from dialing real DNS through `updateGw`.
+  keeps a parser-only test from dialing real DNS through `updateGw`. A link that
+  loses its Internet without a topology edge is not seen here: uplink health
+  queues that election (`electOnUplinkHealthChange` in `gateways.ts`).
 
 **A dongle state change is invisible to the netif diff**, because a gated veth is
 not in the map that diff compares. `refreshDongleState` therefore broadcasts
