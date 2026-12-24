@@ -1322,6 +1322,9 @@ export class CerastreamBackend implements StreamingBackend {
 		// Settles with the dispatched legacy Start request, whatever its outcome.
 		let startRequest: Promise<StartRequestEnd> | undefined;
 		let startAnswerLost = false;
+		let startRefused = false;
+		// The engine answered the rollback's targeted cancel of this attempt.
+		let attemptCancelled = false;
 		let stoppedByBox = () => false;
 		let acquiredClient: CerastreamClient | undefined;
 		let acquiredSubscription: Subscription | undefined;
@@ -1431,7 +1434,7 @@ export class CerastreamBackend implements StreamingBackend {
 						if (
 							attempt !== undefined &&
 							!this.stopOwnsAttempt(attempt.attempt_id)
-						)
+						) {
 							await cancelScopedStart(
 								() =>
 									this.deps.connect({
@@ -1441,6 +1444,8 @@ export class CerastreamBackend implements StreamingBackend {
 									}),
 								attempt,
 							);
+							attemptCancelled = true;
+						}
 						return;
 					}
 					if (!dispatched) return;
@@ -1653,6 +1658,7 @@ export class CerastreamBackend implements StreamingBackend {
 							this.startInFlight = inFlight;
 							void startRequest.then((end) => {
 								startAnswerLost = end === "lost";
+								startRefused = end === "refused";
 								if (this.startInFlight === inFlight)
 									this.startInFlight = undefined;
 							});
@@ -1813,6 +1819,7 @@ export class CerastreamBackend implements StreamingBackend {
 					scoped ||
 					refusedBeforeAdmission ||
 					startAnswerLost,
+				startRefused && attemptCancelled,
 			);
 		} finally {
 			observeFrames?.();

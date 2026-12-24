@@ -406,8 +406,13 @@ export async function runStartWithRetry(
 				remainingLaunchTime(deps),
 			);
 
+			// An attempt the engine refused and released cannot run twice, whatever
+			// else the device may be doing.
+			const repeatable =
+				liveness === "idle" ||
+				(error instanceof StreamStartFailure && error.attemptReleased);
 			if (
-				liveness === "idle" &&
+				repeatable &&
 				shouldRetryStart(failure, { attempts, elapsedMs }, retryPolicy) &&
 				delayMs < remainingMs
 			) {

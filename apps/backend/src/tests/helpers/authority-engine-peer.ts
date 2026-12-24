@@ -84,6 +84,12 @@ type Request = {
 	readonly peer: number;
 	readonly params: Record<string, unknown> | undefined;
 };
+/** A Start the engine admits and then fails, as its answer reads. */
+export type StartRefusal = {
+	readonly code: RpcErrorCode;
+	readonly message: string;
+	readonly data?: Readonly<Record<string, unknown>>;
+};
 export type StopHandler = (
 	params: Record<string, unknown> | undefined,
 	reply: (outcome: TargetedStopOutcome) => void,
@@ -136,6 +142,7 @@ export async function authorityEnginePeer(
 	let holdStart: (() => void) | undefined;
 	let startMode: "reply" | "hold" | "unread" = "reply";
 	let enforceStartVacancy = false;
+	let refusedStarts: readonly StartRefusal[] = [];
 	let onStop: StopHandler | undefined;
 	/**
 	 * A legacy engine that deadlocked while it drained its pipeline: its
@@ -331,6 +338,19 @@ export async function authorityEnginePeer(
 							if (startMode === "unread") break;
 							if (enforceStartVacancy && !facts.vacant) {
 								refuse("cerastream.state.already_streaming");
+								break;
+							}
+							const [refusal, ...later] = refusedStarts;
+							if (refusal !== undefined) {
+								refusedStarts = later;
+								send({
+									id: request.id,
+									error: {
+										code: RPC_ERROR_NUMERIC[refusal.code],
+										message: refusal.message,
+										data: { code: refusal.code, ...refusal.data },
+									},
+								});
 								break;
 							}
 							const answer = () => {
@@ -600,6 +620,10 @@ export async function authorityEnginePeer(
 		},
 		holdStarts: (mode: "reply" | "hold" | "unread" = "hold") => {
 			startMode = mode;
+		},
+		/** Fail the next Starts after admission, one refusal each: nothing runs. */
+		refuseStarts: (...refusals: readonly StartRefusal[]) => {
+			refusedStarts = refusals;
 		},
 		nextStart: () =>
 			new Promise<void>((resolve) => {
