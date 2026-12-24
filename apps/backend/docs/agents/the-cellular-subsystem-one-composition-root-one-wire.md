@@ -469,7 +469,8 @@ decides: it is off for an entered APN and for one already applied, so neither is
 touched. The entry has no format: an interrupted write leaves an automatic
 profile, which the next poll finishes. The modem is then owed one dial, which
 ends NM's block after a failed lookup; a profile that is up stays up, and one
-that was taken down on request (NM device state reason 39) stays down.
+that was taken down on request (NM device state reason 39) stays down. The dial
+waits for as long as that reason cannot be read.
 
 The private `automatic-carrier-intent.ts` store keeps logical operator intent
 separate from NM's auto-config bit, which must be off for an explicit APN. Its

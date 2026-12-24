@@ -378,7 +378,7 @@ async function applyHomeApn(
 		});
 	}
 	// NetworkManager may have given this profile up. One that is up stays up.
-	await oweModemDialAfterChange(key, identity.uuid);
+	oweModemDialAfterChange(key, identity.uuid);
 	return true;
 }
 

@@ -293,6 +293,8 @@ const redials = new Map<string, RedialState>();
 interface OwedDial {
 	readonly uuid: string;
 	readonly wasUp: boolean;
+	/** Off when the connection turns out to be down on request. */
+	readonly unlessTakenDown?: true;
 }
 /** Profiles CeraUI took down and has not brought back, by stable key. */
 const owedDials = new Map<string, OwedDial>();
@@ -332,20 +334,13 @@ export function oweModemDial(key: string, uuid: string, wasUp = true): void {
 }
 /**
  * CeraUI changed what this profile connects with, so one that NetworkManager
- * gave up is worth another dial. One that was taken down on request (device
- * state reason 39) stays down. After CeraUI's own take-down the reason reads the
- * same, but that dial is owed already.
+ * gave up is worth another dial. One that was taken down on request stays down;
+ * the redial asks for that, and asks again while it gets no answer. After
+ * CeraUI's own take-down the answer is the same, but that dial is owed already.
  */
-export async function oweModemDialAfterChange(
-	key: string,
-	uuid: string,
-): Promise<void> {
-	const device = await deps.resolveDevice(uuid);
-	const reason =
-		device === undefined
-			? undefined
-			: singleDeviceValue(await deps.readDevice(device, "GENERAL.REASON"));
-	if (!/^39(?: |$)/.test(reason ?? "")) oweModemDial(key, uuid, false);
+export function oweModemDialAfterChange(key: string, uuid: string): void {
+	if (owedDials.get(key)?.uuid === uuid) return;
+	owedDials.set(key, { uuid, wasUp: false, unlessTakenDown: true });
 }
 /**
  * The dial `seen` stands for has been made, or the profile is up again. One
@@ -648,6 +643,15 @@ async function profileIsUp(uuid: string): Promise<boolean> {
 	);
 }
 
+/** Device state reason 39, or undefined while it cannot be read. */
+async function takenDownOnRequest(uuid: string): Promise<boolean | undefined> {
+	const device = await deps.resolveDevice(uuid);
+	if (device === undefined) return undefined;
+	const fields = await deps.readDevice(device, "GENERAL.REASON");
+	const code = singleDeviceValue(fields)?.match(/^(\d+)(?: |$)/)?.[1];
+	return code === undefined ? undefined : code === "39";
+}
+
 function redialEligible(id: ModemId, uuid: string, key: string): boolean {
 	const modem = getModem(id);
 	const intent = intents.get(id);
@@ -688,7 +692,12 @@ async function redialReason(
 		return autoconnect === "yes" && (await leftAtRest(uuid))
 			? "left at rest"
 			: undefined;
-	if (autoconnect === "yes") return "owed-once";
+	if (autoconnect === "yes") {
+		if (!owed.unlessTakenDown) return "owed-once";
+		const takenDown = await takenDownOnRequest(uuid);
+		if (takenDown === true) settleOwedDial(key, uuid, owed);
+		return takenDown === false ? "owed-once" : undefined;
+	}
 	return autoconnect === "no" &&
 		owed.wasUp &&
 		getModem(id)?.config?.autoconfig === false

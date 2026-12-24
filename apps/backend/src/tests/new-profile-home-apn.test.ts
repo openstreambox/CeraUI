@@ -1764,8 +1764,8 @@ describe("an existing profile on NetworkManager's lookup", () => {
 	const KEY = "platform-xhci-hcd.0.auto-usb-0:1.4.1";
 	/** NetworkManager has the SIM's profile up. */
 	let connected = false;
-	/** Its reason for the device's state. */
-	let reason = "";
+	/** Its reason for the device's state; undefined when the read fails. */
+	let reason: string | undefined;
 	let dialled: string[] = [];
 
 	beforeEach(() => {
@@ -1806,7 +1806,8 @@ describe("an existing profile on NetworkManager's lookup", () => {
 			readDevice: async (_device, prop) => {
 				if (prop === "GENERAL.STATE")
 					return [connected ? "100 (connected)" : "30 (disconnected)"];
-				if (prop === "GENERAL.REASON") return [reason];
+				if (prop === "GENERAL.REASON")
+					return reason === undefined ? undefined : [reason];
 				return [connected ? TEMPLATE_UUID : ""];
 			},
 			connect: async (uuid) => {
@@ -1997,6 +1998,32 @@ describe("an existing profile on NetworkManager's lookup", () => {
 		expect(saved[TEMPLATE_UUID]).toMatchObject(homeApn);
 		expect(dialled).toEqual([...dials]);
 	});
+
+	test.each([
+		["someone took it down", "39 (Device disconnected by user or client)", []],
+		["NetworkManager gave it up", "29 (Modem: APN failed)", [TEMPLATE_UUID]],
+	] as const)(
+		"a connection waits for the reason it is down: %s",
+		async (_name, readLater, dials) => {
+			const board = await atHome("23415");
+			reason = undefined;
+			board.serving = "26202";
+			expect(await poll()).toEqual([0]);
+			expect(await poll()).toEqual([]);
+			expect(saved[TEMPLATE_UUID]).toMatchObject(homeApn);
+			expect(dialled).toEqual([]);
+
+			reason = readLater;
+			for (let i = 0; i < 3; i++) await poll();
+			expect(dialled).toEqual([...dials]);
+
+			// Answered once: a reason that changes later brings no other dial.
+			connected = false;
+			reason = "0 (No reason given)";
+			for (let i = 0; i < 3; i++) await poll();
+			expect(dialled).toEqual([...dials]);
+		},
+	);
 
 	test("keeps a running connection, and a later disconnect stays", async () => {
 		const board = await atHome("23415");
