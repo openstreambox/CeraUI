@@ -403,6 +403,7 @@
 	"settings.srtEncryptionHelp": "Modifiez uniquement pour remplacer la phrase enregistrée. Le chiffrement prend effet au prochain démarrage.",
 	"settings.srtEncryptionInvalid": "Utilisez 10 à 79 octets UTF-8, ou vide pour effacer.",
 	"settings.srtEncryptionKeyLength": "Longueur de clé SRT",
+	"settings.errors.srtlaServerAddressFormat": "Seulement le nom ou l’adresse IP, sans srtla:// ni port.",
 	"settings.streamIdSecurity": "Peut être une clé de publication. Transmis en clair, même avec le chiffrement SRT.",
 	"settings.streamIdStored": "Un ID est enregistré. Laissez-le inchangé pour le conserver, saisissez un remplacement ou effacez-le explicitement.",
 	"settings.streamIdShow": "Afficher la saisie",

@@ -28,6 +28,20 @@ describe("write-only Stream ID field", () => {
 		await fireEvent.click(getByText(m["settings.streamIdClear"]()));
 		expect(onChange).toHaveBeenCalledWith("");
 	});
+	it("leaves a saved ID alone when the field is typed into and emptied again", async () => {
+		const onChange = vi.fn();
+		const { container, getByText } = render(StreamIdField, {
+			props: { id: "test-streamid", value: "", configured: true, onChange },
+		});
+		const input = container.querySelector("input");
+		if (!input) throw new Error("Stream ID input missing");
+		for (const emptied of ["", " "]) {
+			await fireEvent.input(input, { target: { value: "x" } });
+			await fireEvent.input(input, { target: { value: emptied } });
+			expect(onChange).toHaveBeenLastCalledWith(undefined);
+		}
+		expect(getByText(m["settings.streamIdStored"]())).toBeTruthy();
+	});
 	it("never fills an existing saved key into the DOM", () => {
 		const { container } = render(StreamIdField, {
 			props: {

@@ -12,7 +12,6 @@ export type ServerDraft = {
 	relay_server?: string;
 	relay_account?: string;
 	relay_streamid?: string;
-	passphrase?: string;
 	selected_slot?: string;
 };
 
@@ -39,14 +38,12 @@ export function buildRelayValidationInput(
 	addr: string,
 	port: number | undefined,
 	streamId: string,
-	passphrase: string,
 	protocol: RelayProtocol,
 ): RelayValidateInput {
 	return {
 		addr: addr.trim(),
 		port: port ?? 0,
 		...(streamId.trim() === "" ? {} : { streamid: streamId.trim() }),
-		...(passphrase.trim() === "" ? {} : { passphrase: passphrase.trim() }),
 		protocol,
 	};
 }
@@ -71,13 +68,21 @@ export function canSaveServer(input: ServerSaveGate): boolean {
 	return input.hasManagedSlots ? input.hasActiveSlot : input.relayServer !== "";
 }
 
+/** A host name or IP address alone: the port has its own field, a URL never resolves. */
+function isHostOnly(addr: string): boolean {
+	const host = addr.trim();
+	return !/[\s/?#@]/.test(host) && !/^[^:]*:\d*$/.test(host);
+}
+
 export function serverEndpointErrors(input: {
 	readonly destination: "managed" | "custom";
 	readonly portStr: string;
 	readonly port: number | undefined;
+	readonly addr: string;
 	readonly draftAddr: string | undefined;
 	readonly portRangeMessage: string;
 	readonly addressRequiredMessage: string;
+	readonly addressFormatMessage: string;
 }): { readonly port?: string; readonly address?: string } {
 	const port =
 		input.destination === "custom" &&
@@ -85,11 +90,10 @@ export function serverEndpointErrors(input: {
 		!isPortValid(input.port)
 			? input.portRangeMessage
 			: undefined;
-	const address =
-		input.destination === "custom" &&
-		input.draftAddr !== undefined &&
-		input.draftAddr.trim() === ""
-			? input.addressRequiredMessage
-			: undefined;
+	let address: string | undefined;
+	if (input.destination === "custom") {
+		if (input.draftAddr?.trim() === "") address = input.addressRequiredMessage;
+		else if (!isHostOnly(input.addr)) address = input.addressFormatMessage;
+	}
 	return { port, address };
 }

@@ -25,9 +25,12 @@ credentials have their existing authenticated contract; these write-only fields
 cover the manually configured ID and relay override.
 
 The field starts empty and masked. Show/hide reveals only newly typed text.
-Leaving an untouched field retains the saved value; Clear schedules an explicit
-clear on Save. Cancelling leaves the saved value intact. The same behavior applies
-to secret keys and non-secret IDs. Logs and debug traces scrub ID fields and
+Leaving an untouched field retains the saved value. A field emptied by hand looks
+the same and retains it too; only Clear schedules an explicit clear on Save. An own
+receiver without a saved ID is saved with an empty one: the device refuses to start
+towards it while the ID was never stated. Cancelling leaves the saved value intact.
+The same behavior applies to secret keys and non-secret IDs. Logs and debug traces
+scrub ID fields and
 retained whole tokens in text/errors (including URL-encoded and JSON-escaped forms); downloaded journals scrub whole lines
 containing labelled IDs, including older records. Already copied logs or backups
 cannot be recalled. Rotate any publish key that was previously disclosed.
@@ -49,7 +52,8 @@ secure transport when the Stream ID must remain confidential in transit.
 El ID de transmisión puede ser una clave de publicación. El campo queda vacío y
 oculto: Mostrar solo revela lo que acabas de escribir. Déjalo sin cambios para
 conservar el valor guardado, escribe un valor nuevo para reemplazarlo o usa
-Borrar y Guardar para eliminarlo. Cancelar conserva el valor anterior. Los
+Borrar y Guardar para eliminarlo. Vaciar el campo a mano también conserva el valor
+guardado. Cancelar conserva el valor anterior. Los
 valores guardados siguen funcionando sin migración, incluso los ID que no son
 secretos. La API local devuelve solo si hay un valor configurado, nunca el
 valor; el acceso remoto no recibe ni el valor ni esa indicación.

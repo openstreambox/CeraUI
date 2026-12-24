@@ -403,6 +403,7 @@
 	"settings.srtEncryptionHelp": "सहेजे गए पासफ़्रेज़ को बदलने के लिए ही संपादित करें। एन्क्रिप्शन अगली स्ट्रीम शुरू होने पर लागू होगा।",
 	"settings.srtEncryptionInvalid": "10–79 UTF-8 बाइट का उपयोग करें, या मिटाने के लिए खाली रखें।",
 	"settings.srtEncryptionKeyLength": "SRT एन्क्रिप्शन कुंजी की लंबाई",
+	"settings.errors.srtlaServerAddressFormat": "केवल नाम या IP पता, srtla:// और पोर्ट के बिना।",
 	"settings.streamIdSecurity": "यह प्रकाशन कुंजी हो सकती है। SRT एन्क्रिप्शन चालू होने पर भी यह नेटवर्क पर खुले रूप में भेजी जाती है।",
 	"settings.streamIdStored": "स्ट्रीम आईडी सहेजी गई है। बनाए रखने के लिए अपरिवर्तित छोड़ें, बदलने के लिए लिखें या स्पष्ट रूप से मिटाएँ।",
 	"settings.streamIdShow": "लिखा मान दिखाएँ",

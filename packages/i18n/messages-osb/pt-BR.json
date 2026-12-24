@@ -403,6 +403,7 @@
 	"settings.srtEncryptionHelp": "Altere apenas para substituir a frase salva. A criptografia vale a partir da próxima transmissão.",
 	"settings.srtEncryptionInvalid": "Use de 10 a 79 bytes UTF-8, ou vazio para apagar.",
 	"settings.srtEncryptionKeyLength": "Tamanho da chave SRT",
+	"settings.errors.srtlaServerAddressFormat": "Só o nome ou o endereço IP, sem srtla:// e sem porta.",
 	"settings.streamIdSecurity": "Pode ser uma chave de publicação. Enviado sem criptografia, mesmo com criptografia SRT.",
 	"settings.streamIdStored": "Há um ID salvo. Deixe sem alterações para manter, digite para substituir ou limpe explicitamente.",
 	"settings.streamIdShow": "Mostrar valor digitado",
