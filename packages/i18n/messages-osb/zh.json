@@ -96,7 +96,7 @@
 	"hud.healthExplainOwnStreamIdle": "设备自身的推流处于空闲状态。客户端的直播仍可能在继续。",
 	"live.glance.linkNoData": "有链路没有推流数据",
 	"live.glance.standbyReady": "正在发送，备用就绪",
-	"live.startFailure.class.receiver_unreachable": "中继服务器或接收端没有响应。请检查它是否运行以及地址是否正确。",
+	"live.startFailure.class.receiver_unreachable": "中继服务器或接收端没有接受推流。请检查它是否运行，以及地址和流 ID 是否正确。",
 	"live.startFailure.action.useNoAudio": "使用无音频",
 	"live.startFailure.hdmiAudioNotDetected": "未检测到 HDMI 音频。如果摄像机已连接并在发送音频，这是一个正在修复的已知启动问题。",
 	"live.summary.held": "直播设置",

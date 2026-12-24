@@ -89,9 +89,10 @@ export const START_FAILURE_CLASSES = [
 	// "D8 stream/update admission: what it does NOT cover".
 	'update_in_progress',
 	// The relay server or receiver did not answer the SRT handshake (SRT reject
-	// reason 16, a handshake timeout). The engine reports it as an internal
-	// error, but nothing in the engine failed: the far end is down, the address
-	// is wrong, or no link reaches it.
+	// reason 16, a handshake timeout) or refused it (a wrong or used stream ID,
+	// a wrong passphrase). The engine reports both as an internal error, but
+	// nothing in the engine failed: the far end is down, the address or the
+	// stream ID is wrong, or no link reaches it.
 	'receiver_unreachable',
 ] as const;
 export const startFailureClassSchema = z.enum(START_FAILURE_CLASSES);
@@ -335,7 +336,7 @@ export const START_FAILURE_RETRIABILITY: Record<
 	},
 	receiver_unreachable: {
 		retriablePhases: [],
-		why: 'The handshake already timed out; tell the operator to check the receiver.',
+		why: 'The handshake already timed out or was refused; tell the operator to check the receiver and the stream ID.',
 	},
 };
 

@@ -96,7 +96,7 @@
 	"hud.healthExplainOwnStreamIdle": "Der eigene Stream der Box ruht. Daten verbundener Geräte können weiterhin live übertragen werden.",
 	"live.glance.linkNoData": "Eine Verbindung hat keine Streamdaten",
 	"live.glance.standbyReady": "Sendet, Standby bereit",
-	"live.startFailure.class.receiver_unreachable": "Relay-Server oder Empfänger hat nicht geantwortet. Prüfe, ob er läuft und die Adresse stimmt.",
+	"live.startFailure.class.receiver_unreachable": "Relay-Server oder Empfänger hat den Stream nicht angenommen. Prüfe, ob er läuft und ob Adresse und Stream-ID stimmen.",
 	"live.startFailure.action.useNoAudio": "Kein Audio verwenden",
 	"live.startFailure.hdmiAudioNotDetected": "HDMI-Audio nicht erkannt. Wenn die Kamera angeschlossen ist und Audio sendet, ist das ein bekanntes Startproblem, das gerade behoben wird.",
 	"live.summary.held": "Stream-Einstellungen",
