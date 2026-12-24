@@ -13,6 +13,7 @@ interface Props {
 const { onRefresh, threshold = 80, distance = 150, children }: Props = $props();
 
 let refreshElement: HTMLElement;
+let page: HTMLElement;
 let isRefreshing = $state(false);
 let pullDistance = $state(0);
 let canRefresh = $state(false);
@@ -39,6 +40,10 @@ const handleTouchStart = (e: TouchEvent) => {
 		return;
 	}
 	if (isRefreshing || window.scrollY > 0) return;
+	// Sheets, dialogs, menus and toasts lie above the page, not in it, and leave its
+	// scroll position alone: there a downward drag closes or scrolls them.
+	const { target } = e;
+	if (target instanceof Element && !target.contains(page) && !page.contains(target)) return;
 	// Let marked regions own the entire gesture, even at their scroll boundaries.
 	if (e.composedPath().some(
 		(node) => node instanceof Element && node.hasAttribute('data-no-pull-to-refresh'),
@@ -169,6 +174,6 @@ onMount(() => {
 </button>
 
 <!-- Container for the main content -->
-<div>
+<div bind:this={page}>
 	{@render children()}
 </div>
