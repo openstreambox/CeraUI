@@ -431,16 +431,23 @@ let current: ReadonlyMap<string, ClatTranslation> = new Map();
 /** Per TUN: the generation last seen. */
 const lastGeneration = new Map<string, string>();
 let boottime: () => number | undefined = readBoottime;
+let rowLeftOut = false;
 
 export function resetClatTranslationStateForTest(): void {
 	lastGeneration.clear();
 	current = new Map();
 	boottime = readBoottime;
+	rowLeftOut = false;
+}
+
+/** The bond list was written without a translation that the cache still offers. */
+export function noteClatRowLeftOut(): void {
+	rowLeftOut = true;
 }
 
 /**
- * Refresh the cached view. Returns whether the set offered to the bond changed,
- * so the caller can republish.
+ * Refresh the cached view. Returns whether the set offered to the bond changed
+ * or a row of it was left out of the list, so the caller can republish.
  */
 export async function refreshClatTranslations(
 	deps: ClatReadDeps = defaultClatReadDeps,
@@ -463,7 +470,8 @@ export async function refreshClatTranslations(
 		if (!next.has(tun)) lastGeneration.delete(tun);
 	const key = (m: ReadonlyMap<string, ClatTranslation>) =>
 		JSON.stringify([...m].map(([t, v]) => [t, v.generation, v.ipv4]).sort());
-	const changed = key(admitted) !== key(current);
+	const changed = rowLeftOut || key(admitted) !== key(current);
+	rowLeftOut = false;
 	current = admitted;
 	boottime = deps.boottime;
 	return changed;
