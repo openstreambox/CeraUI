@@ -10,11 +10,12 @@ import {
 import { parseAuthorityJson } from "./strict-authority-json.ts";
 
 /**
- * The slots as they stood right before one OS attempt let RAUC touch the
- * target: the boot it ran on, the slot it booted from and the slot RAUC was
- * about to write. A settled `unsafe` record is only proven against this, so a
- * restart into the other slot in between (A booted, B written, now booted
- * from B with A as "other") can never pass for an untouched layout.
+ * The slots as they stood before one OS attempt let RAUC touch the target: the
+ * boot it ran on, the slot it booted from and the slot RAUC was about to write.
+ * Written when the attempt starts and again right before each launch. A settled
+ * `unsafe` record is only proven against this, so a restart into the other slot
+ * in between (A booted, B written, now booted from B with A as "other") can
+ * never pass for an untouched layout.
  *
  * It is a file of its own next to the orchestrator state rather than a key in
  * it, so an older build that rolls back ignores it instead of rejecting the

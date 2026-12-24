@@ -70,6 +70,7 @@ test.each([
 		let reads = 0;
 		let raucCalls = 0;
 		setOsStageEntryDepsForTest({
+			observe: async () => null,
 			settings: async () => ({
 				packagesAuto: false,
 				systemAuto: true,
@@ -182,6 +183,7 @@ test("real job refuses an expired replacement pointer after entry admission befo
 	});
 	await pin.sweep();
 	setOsStageEntryDepsForTest({
+		observe: async () => null,
 		settings: async () => ({
 			packagesAuto: false,
 			systemAuto: true,

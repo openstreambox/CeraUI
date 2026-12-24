@@ -2309,12 +2309,16 @@ that record, the check itself was refused as `busy` while the phase was
 `failed`, and the record also refused reboot, power-off and SSH start. So a
 box that met a dropped download had no way out from its page.
 
-**Where the attempt started.** Right before RAUC may touch the target, the
-stage run writes `os-attempt-origin.json` next to the orchestrator state
-(`os-attempt-origin.ts`): the attempt id, the boot id, the booted slot and the
-target slot. It is a file of its own, so a rolled-back build ignores it. A
-failed write is logged as `os-attempt-origin-unwritten` and the attempt goes
-on; its record then simply cannot be re-proven.
+**Where the attempt started.** The stage entry writes
+`os-attempt-origin.json` next to the orchestrator state
+(`os-attempt-origin.ts`) before it reads the signed channel again: the attempt
+id, the boot id, the booted slot and the target slot. The channel read and the
+link probes that follow take seconds, and power lost in them settles `unsafe`
+although RAUC touched nothing; without the origin that record never clears. The
+stage run writes it again right before each launch. It is a file of its own, so
+a rolled-back build ignores it. A failed write is logged as
+`os-attempt-origin-unwritten` and the attempt goes on; its record then simply
+cannot be re-proven.
 
 **When the device re-proves it without a person.** The same proof runs at
 startup, on every idle tick in `failed` and on a check press

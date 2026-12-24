@@ -23,6 +23,7 @@ test.each(["before publication", "during final helper wait"])(
 		let publishing = false;
 		let retired = false;
 		setOsStageEntryDepsForTest({
+			observe: async () => null,
 			settings: async () => ({
 				packagesAuto: false,
 				systemAuto: true,
