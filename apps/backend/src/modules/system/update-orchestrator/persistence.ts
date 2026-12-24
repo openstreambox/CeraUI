@@ -51,6 +51,38 @@ function inactiveSlotFailurePath(filePath: string): string {
 	return `${filePath}.inactive-slot`;
 }
 
+// Same reason: the idle hand-off of a package restart. A reader without that key
+// refuses agent.json, and with it every stream start and update check.
+const restartHandoffSchema = z
+	.object({
+		enteredAt: z.number(),
+		streamEndedAt: z.number().int().positive(),
+	})
+	.strict();
+
+function restartHandoffPath(filePath: string): string {
+	return `${filePath}.restart-handoff`;
+}
+
+async function withRestartHandoff(
+	state: OrchestratorState,
+	filePath: string,
+): Promise<OrchestratorState> {
+	// 2026.12 images stored the key in agent.json itself. That copy still counts.
+	if (state.phase !== "restarting-services" || state.restartStreamEndedAt)
+		return state;
+	try {
+		const bytes = await readStoredStateFile(restartHandoffPath(filePath));
+		if (bytes === null) return state;
+		const handoff = restartHandoffSchema.parse(JSON.parse(bytes));
+		if (handoff.enteredAt === state.enteredAt)
+			return { ...state, restartStreamEndedAt: handoff.streamEndedAt };
+	} catch {
+		// Without it the engine restart waits for the normal idle time.
+	}
+	return state;
+}
+
 async function loadInactiveSlotFailure(
 	filePath: string,
 ): Promise<OrchestratorState["inactiveSlotFailure"]> {
@@ -190,7 +222,7 @@ export async function loadOrchestratorState(
 			{ cause: parsed.error },
 		);
 	}
-	const state = fromPersisted(parsed.data);
+	const state = await withRestartHandoff(fromPersisted(parsed.data), filePath);
 	const failure = await loadInactiveSlotFailure(filePath);
 	return failure ? { ...state, inactiveSlotFailure: failure } : state;
 }
@@ -234,7 +266,22 @@ export function saveOrchestratorState(
 	} catch {
 		// Sidecar I/O is advisory. Always attempt the authoritative write.
 	}
-	writeFileAtomicSync(filePath, JSON.stringify(toPersisted(state)), {
+	const { restartStreamEndedAt, ...record } = toPersisted(state);
+	const handoffPath = restartHandoffPath(filePath);
+	try {
+		if (restartStreamEndedAt)
+			writeFileAtomicSync(
+				handoffPath,
+				JSON.stringify({
+					enteredAt: state.enteredAt,
+					streamEndedAt: restartStreamEndedAt,
+				}),
+			);
+		else unlinkSync(handoffPath);
+	} catch {
+		// Advisory as well.
+	}
+	writeFileAtomicSync(filePath, JSON.stringify(record), {
 		mode: 0o600,
 	});
 	syncParent(filePath);

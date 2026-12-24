@@ -840,7 +840,9 @@ only stale unit, the first backend to resume within 30 minutes of commit can
 exclude startup from the idle window. It needs confirmed idle and a readable
 `idle.json` matching the last stream end successfully saved by the committing
 backend. The full 30 minutes since that end still apply. Startup consumes this
-one-use timestamp in `agent.json` even when another guard defers the restart.
+one-use timestamp even when another guard defers the restart. It is stored in
+`agent.json.restart-handoff`, not in `agent.json`: after a fallback an older image
+refuses an `agent.json` with a key it does not know.
 Stream liveness, preview, remote and Start activity, the installer, the maintenance
 schedule, and the final disruptive-action gate still apply. Package installation
 and other stale-service restarts still count UI heartbeat activity.
