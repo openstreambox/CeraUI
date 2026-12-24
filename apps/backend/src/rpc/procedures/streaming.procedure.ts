@@ -1236,19 +1236,18 @@ export const setConfigProcedure = liveWriteProcedure
 		// half-save is still a full pairing against the hardware. And the source is
 		// the one being SAVED: checking the persisted one waves through exactly the
 		// ladder switch that makes the combo illegal.
-		if (
-			input.resolution !== undefined ||
-			input.framerate !== undefined ||
-			effectiveInputMode !== config.input_mode
-		) {
+		//
+		// Only a STATED size or rate is refused. A camera or format picked alone
+		// keeps the pick; the source list below lowers the size saved before it.
+		if (input.resolution !== undefined || input.framerate !== undefined) {
 			const verdict = verifySaveDeviceMode(
 				{
 					sourceId: input.source ?? config.source,
 					resolution: input.resolution ?? config.resolution,
 					framerate: input.framerate ?? config.framerate,
-					// A mode SWITCH re-validates the persisted axes against the ladder
-					// they will now be negotiated on: the very point of the per-media_type
-					// split is that 1080p60 on H.264 says nothing about MJPEG.
+					// The ladder they will be negotiated on: the very point of the
+					// per-media_type split is that 1080p60 on H.264 says nothing about
+					// MJPEG.
 					inputMode: effectiveInputMode,
 				},
 				{ sources: sourcesSnapshot, lastSeenDevices: config.last_seen_devices },
@@ -1657,6 +1656,10 @@ export const setConfigProcedure = liveWriteProcedure
 		if (input.composition !== undefined)
 			noteCompositionWrite(config, compositionGrant);
 		broadcastConfig(config);
+		// The list names the format in use and brings a saved size the picked camera
+		// or format cannot deliver into its reach, so it follows such a save at once.
+		if (sourceRouting !== undefined || config.input_mode !== before.input_mode)
+			broadcastSources();
 		reportActiveProfile();
 		if (input.audio_backend !== undefined) {
 			await refreshBluetoothAudioDevices();

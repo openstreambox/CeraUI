@@ -429,8 +429,10 @@ async function handleSelectMode(source: StreamSource, mode: InputMode): Promise<
 	if (isStreaming || selectedModeFor(source) === mode) return;
 	// The mode is SCOPED to the selected source, so picking a format on a row that
 	// is not selected has to select it too — otherwise the backend would apply the
-	// mode to whichever device `config.source` still names.
-	if (source.id !== config?.source) await handleSelectSource(source);
+	// mode to whichever device `config.source` still names. Both travel in ONE save:
+	// after a save of the camera alone the device lowers the saved size to what the
+	// camera's own first format delivers, although the picked one may deliver it.
+	if (source.id !== config?.source) return handleSelectSource(source, mode);
 	pendingInputMode = mode;
 	beginFieldSync(INPUT_MODE_FIELD, mode);
 	markFieldApplying(INPUT_MODE_FIELD);
@@ -578,10 +580,20 @@ function rowIcon(source: StreamSource) {
 // the engine pipeline / selected_video_input. The lock releases to the SERVER-
 // applied value (result.applied), never the optimistic id.
 const SOURCE_FIELD = 'source';
-async function handleSelectSource(source: StreamSource): Promise<void> {
+/** Selects `source`, with `mode` when the operator picked one of its formats. */
+async function handleSelectSource(source: StreamSource, mode?: InputMode): Promise<void> {
 	if (rowDisabled(source) || source.id === config?.source) return;
 	beginFieldSync(SOURCE_FIELD, source.id);
 	markFieldApplying(SOURCE_FIELD);
+	if (mode !== undefined) {
+		beginFieldSync(INPUT_MODE_FIELD, mode);
+		markFieldApplying(INPUT_MODE_FIELD);
+	}
+	const fail = () => {
+		markFieldFailed(SOURCE_FIELD, config?.source);
+		if (mode !== undefined) markFieldFailed(INPUT_MODE_FIELD, config?.input_mode);
+		toast.error(m["notifications.saveFailed"]());
+	};
 	// A source that brings its own audio has no device to pick, so the device pick
 	// travels WITH the source write rather than being left behind for a later start
 	// to resolve.
@@ -589,6 +601,7 @@ async function handleSelectSource(source: StreamSource): Promise<void> {
 	try {
 		const result = await rpc.streaming.setConfig({
 			source: source.id,
+			...(mode !== undefined ? { input_mode: mode } : {}),
 			...(audioPlan.asrc !== undefined ? { asrc: audioPlan.asrc } : {}),
 		});
 		// Release the lock to the SERVER-APPLIED value (`result.applied.source`),
@@ -598,13 +611,12 @@ async function handleSelectSource(source: StreamSource): Promise<void> {
 		// the prior config value and surface the same calm error the catch path does.
 		if (result.success && result.applied?.source !== undefined) {
 			markFieldApplied(SOURCE_FIELD, result.applied.source);
+			if (mode !== undefined) markFieldApplied(INPUT_MODE_FIELD, result.applied.input_mode);
 		} else {
-			markFieldFailed(SOURCE_FIELD, config?.source);
-			toast.error(m["notifications.saveFailed"]());
+			fail();
 		}
 	} catch {
-		markFieldFailed(SOURCE_FIELD, config?.source);
-		toast.error(m["notifications.saveFailed"]());
+		fail();
 	}
 }
 

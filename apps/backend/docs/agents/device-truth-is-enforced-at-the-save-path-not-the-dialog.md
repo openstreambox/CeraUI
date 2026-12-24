@@ -29,7 +29,13 @@ to the shared evaluator.
   hardware; and the source checked is the one being SAVED, since validating the
   persisted one waves through exactly the ladder switch that makes the combo
   illegal. It lives at the PROCEDURE, not the dialog, so a direct RPC call is
-  covered too.
+  covered too. Only a STATED size or rate is refused. A save that picks a camera or
+  a capture format alone keeps the pick: the size was chosen for the previous one,
+  so `setConfig` calls `broadcastSources` after the write and the clamp below
+  lowers it, with the format in use already in the same list. A format picked on
+  another camera's row comes in the same call as that camera: after a save of the
+  camera alone the clamp would measure the size against the camera's own first
+  format and lower a rate that only the picked format delivers.
 - **LOAD-TIME (`modules/streaming/persisted-mode-clamp.ts`)** — for the fleet that
   already has a bad pairing on disk. There is no "config load" moment at which this
   can run: `loadConfig()` is at boot, long before `list-devices` answers, and only
