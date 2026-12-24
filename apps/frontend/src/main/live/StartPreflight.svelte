@@ -215,7 +215,7 @@ function handleKeydown(event: KeyboardEvent) {
 		{/snippet}
 		<div class="flex min-h-11 min-w-0 items-center gap-2 sm:min-h-0 sm:flex-1">
 			<span aria-hidden="true" class="size-2 shrink-0 rounded-full {decision.state === 'blocked' ? 'bg-destructive' : ready && advice.length > 0 ? 'bg-status-warning' : ready ? 'bg-status-success' : 'bg-muted-foreground'}"></span>
-			<p id={statusId} tabindex="-1" bind:this={status} class="{ready ? 'line-clamp-2' : ''} min-w-0 flex-1 break-words text-sm leading-4 focus-visible:underline">
+			<p id={statusId} tabindex="-1" bind:this={status} class="{single ? 'line-clamp-2' : ''} min-w-0 flex-1 break-words text-sm leading-4 focus-visible:underline">
 				{summary}
 			</p>
 			<span role="status" class="sr-only">
