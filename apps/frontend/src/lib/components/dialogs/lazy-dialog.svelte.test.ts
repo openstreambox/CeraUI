@@ -1,10 +1,15 @@
+import { configure, fireEvent, render, screen } from "@testing-library/svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import LazyDialog from "./LazyDialog.svelte";
 import {
 	LAZY_DIALOG_FALLBACK_DELAY_MS,
 	type LazyDialogComponent,
 	lazyDialog,
 } from "./lazy-dialog.svelte";
+
+// The sheet shows only after its delay, and a busy machine adds to that.
+configure({ asyncUtilTimeout: 15_000 });
 
 const reloadApp = vi.hoisted(() => vi.fn());
 vi.mock("$main/settings/reload-app", () => ({ reloadApp }));
@@ -126,6 +131,58 @@ describe("lazyDialog", () => {
 		registration.retry();
 		await vi.waitFor(() => expect(reloadApp).toHaveBeenCalledOnce());
 		expect(load).toHaveBeenCalledTimes(2);
+
+		errorSpy.mockRestore();
+	});
+
+	// By then a reload would take away what the operator has begun meanwhile.
+	it.each([
+		["taps", () => fireEvent.click(document.body)],
+		["types", () => fireEvent.input(document.body)],
+		["goes back", () => fireEvent.popState(window)],
+	])(
+		"keeps the page when the operator %s before the device answers",
+		async (_, act) => {
+			const answer = Promise.withResolvers<Response>();
+			const probe = vi.fn(() => answer.promise);
+			vi.stubGlobal("fetch", probe);
+			const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+			const registration = lazyDialog(async () => {
+				throw new Error("not a script");
+			});
+
+			registration.request();
+			await vi.waitFor(() => expect(registration.failed).toBe(true));
+			registration.retry();
+			await vi.waitFor(() => expect(probe).toHaveBeenCalledOnce());
+			await act();
+			answer.resolve(new Response("<html></html>"));
+			await vi.waitFor(() => expect(registration.failed).toBe(true));
+			expect(reloadApp).not.toHaveBeenCalled();
+
+			errorSpy.mockRestore();
+		},
+	);
+
+	it("keeps the page when the loading sheet is closed before the file fails again", async () => {
+		const second = Promise.withResolvers<{ default: LazyDialogComponent }>();
+		const load = vi
+			.fn<() => Promise<{ default: LazyDialogComponent }>>()
+			.mockRejectedValueOnce(new Error("not a script"))
+			.mockReturnValueOnce(second.promise);
+		vi.stubGlobal("fetch", async () => new Response("<html></html>"));
+		const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+		const registration = lazyDialog(load);
+		render(LazyDialog, { dialog: registration, open: true });
+
+		await fireEvent.click(
+			await screen.findByRole("button", { name: "Try again" }),
+		);
+		await screen.findByRole("dialog", { name: "Loading..." });
+		await fireEvent.click(screen.getByTestId("app-dialog-close"));
+		second.reject(new Error("not a script"));
+		await vi.waitFor(() => expect(registration.failed).toBe(true));
+		expect(reloadApp).not.toHaveBeenCalled();
 
 		errorSpy.mockRestore();
 	});
