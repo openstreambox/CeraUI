@@ -4206,6 +4206,47 @@ test("a limit set before the Start request goes out is part of it", async () => 
 	});
 });
 
+test("a limit lowered while Start waits on a modem hold wins on disk, in broadcasts and in the engine", async () => {
+	const live = liveLimits();
+	const broadcasts: number[] = [];
+	spyOn(websocketServer, "broadcastMsg").mockImplementation((type, data) => {
+		if (
+			type === "config" &&
+			data &&
+			typeof data === "object" &&
+			"max_br" in data &&
+			typeof (data as { max_br?: unknown }).max_br === "number"
+		) {
+			broadcasts.push((data as { max_br: number }).max_br);
+		}
+	});
+	const mutation = tryAcquireModemMutation("registering-modem");
+	if (!mutation.admitted) throw new Error("expected the modem mutation lease");
+	const reachedAdmission = Promise.withResolvers<void>();
+	const blockingMutation = streamSessionProductionDeps.blockingMutation;
+	spyOn(streamSessionProductionDeps, "blockingMutation").mockImplementation(
+		(deferActiveMutation) => {
+			reachedAdmission.resolve();
+			return blockingMutation?.(deferActiveMutation);
+		},
+	);
+	const starting = start({ max_br: 8000 });
+	try {
+		await Promise.race([reachedAdmission.promise, starting]);
+		expect(await setLimit(4000)).toEqual(savedFor(4000));
+	} finally {
+		mutation.lease.release();
+	}
+	expect(await starting).toMatchObject({ success: true });
+	expect(await limitsAfter(live)).toEqual({
+		launched: [4000],
+		live: [],
+		saved: 4000,
+	});
+	expect(broadcasts.at(-1)).toBe(4000);
+	expect(broadcasts).not.toContain(8000);
+});
+
 test("a limit set during a launch that fails is part of the next one", async () => {
 	const live = liveLimits(hold);
 	engine.failNextConnect();

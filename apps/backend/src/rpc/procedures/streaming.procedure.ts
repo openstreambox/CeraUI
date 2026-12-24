@@ -153,6 +153,7 @@ import {
 } from "../../modules/streaming/device-mode-guard.ts";
 import { deviceRegistry } from "../../modules/streaming/devices.ts";
 import {
+	bitratePreferenceToken,
 	clampBitrate,
 	noteBitratePreferenceWrite,
 } from "../../modules/streaming/encoder.ts";
@@ -394,6 +395,11 @@ export const streamingStartProcedure = authedProcedure
 		// it failed. Asked once: a reconnect setting saved a moment later must
 		// not add a wait to a notice that went out, nor the reverse.
 		let mayWait: boolean | undefined;
+		// Snapshot the bitrate preference before `startSession` may wait on a
+		// modem hold: a limit lowered from the starting screen during that wait
+		// must not be overwritten by the stale `input.max_br` of the Start request.
+		const entryConfig = getConfig();
+		const entryBitratePreference = bitratePreferenceToken(entryConfig);
 		const starting = streamingProcedureDeps.startSession({
 			origin:
 				context.ws.remoteAddress === "control-channel"
@@ -406,15 +412,20 @@ export const streamingStartProcedure = authedProcedure
 				return true;
 			},
 			launch: async ({ attemptId, generation }) => {
+				const currentConfig = getConfig();
+				const bitrateSuperseded =
+					currentConfig !== entryConfig ||
+					bitratePreferenceToken(currentConfig) !== entryBitratePreference;
 				const applied: StreamingConfigInput = {
 					...input,
-					...(input.max_br !== undefined
+					...(input.max_br !== undefined && !bitrateSuperseded
 						? { max_br: clampBitrate(input.max_br) }
 						: {}),
 					...(input.srt_latency !== undefined
 						? { srt_latency: Math.max(input.srt_latency, SRTLA_MIN_LATENCY_MS) }
 						: {}),
 				};
+				if (bitrateSuperseded) delete applied.max_br;
 
 				for (const field of STAGED_INPUT_FIELDS) delete applied[field];
 				delete applied.video_passthrough;
