@@ -29425,7 +29425,7 @@
     "apps/backend/src/modules/streaming/audio.ts": "c87d13017c26822139f031d89506f6666a046dde80b92da5eadfa344eef7da04",
     "apps/backend/src/modules/streaming/auto-audio.ts": "2df481e49704f2998dae50fc328b9bcccfe79983352308df41d614c3309fda96",
     "apps/backend/src/modules/streaming/capabilities.ts": "097f56eb340d8693f64998538296ebfac7ac290b6ca8b53a04807741f37cd4e3",
-    "apps/backend/src/modules/streaming/cerastream-backend.ts": "69f9f87ad70523ab3a7a88919f720611fa19273a42126ca1369c304c39df2b2d",
+    "apps/backend/src/modules/streaming/cerastream-backend.ts": "4fd768697b6dd40afca33431708dc5c75fbb45de571024c086759f46cb8f3fd5",
     "apps/backend/src/modules/streaming/config-change-bridge.ts": "05c62da87680465bea13d55da45c9b663f8cb114ba76df1030c6cb707a91435d",
     "apps/backend/src/modules/streaming/connection-restarting.ts": "61efbdeb6bfa9a171a1225473cd0b0eaa43679033ffee7496fe8c47f4ca82c25",
     "apps/backend/src/modules/streaming/devices.ts": "d9c6e33a925af38315ca439c808146c05ce20fc0a6953ce609694f3fe834f722",

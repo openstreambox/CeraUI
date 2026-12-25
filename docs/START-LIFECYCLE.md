@@ -560,11 +560,13 @@ per-attempt launch deadline, AND a total-time budget
   confirmed stop may still hold the old session (`relay_session_busy`). Its waits are
   2/4/8 seconds, at most four attempts and 45 seconds in total.
 - srtla_rec hears nothing from an address for a minute once it refused it five times
-  within one. No automatic try is that fifth refusal: this loop and the reconnect
+  within one. Automatic tries stay below that: this loop and the reconnect
   window, a returning camera included, wait until the oldest of the last four is a
   minute old (`recent-relay-session.ts`). Each receiver, host and port, counts for
   itself, whatever the stream ID, so saving another one ends the wait. A Start or
   "Keep trying" by the operator and a link that was not there before go at once.
+  Not covered: a launch that ran into its 10-second deadline, or failed without a
+  typed reason before it dialled, carries no wait. Its retry can be the fifth refusal.
 - A launch that remains in flight for 10 seconds has its generation cancelled and
   bounded cleanup awaited before it becomes a retriable connect-phase
   `start_timeout`. The launch itself must then settle before backoff is armed. If
