@@ -170,7 +170,7 @@ export const uplinkHealthRecordSchema = z.object({
 	probes: z.object({
 		successes: z.number().int().nonnegative(),
 		failures: z.number().int().nonnegative(),
-		/** Rounds in a row answered with a web page instead of the expected answer. */
+		/** Page replies since another answer, address loss or three consecutive misses. */
 		pages: z.number().int().positive().optional(),
 	}),
 	signals: z.object({

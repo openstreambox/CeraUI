@@ -81,12 +81,17 @@ export type ConnectivityTargetResolver = (
 	family?: 4 | 6,
 ) => Promise<string | undefined>;
 
+type RotatingTarget = ConnectivityTargetResolver & {
+	/** Move once per intercepted target, even when several links report it. */
+	readonly page: (address: string, family?: 4 | 6) => void;
+};
+
 export function createConnectivityTargetResolver(
 	deps: ConnectivityTargetDeps = defaultConnectivityTargetDeps,
 	domain: string = CONNECTIVITY_CHECK_DOMAIN,
-): ConnectivityTargetResolver {
-	const resolvers = new Map<number | undefined, ConnectivityTargetResolver>();
-	return (family) => {
+): RotatingTarget {
+	const resolvers = new Map<number | undefined, RotatingTarget>();
+	const resolve: ConnectivityTargetResolver = (family) => {
 		let resolver = resolvers.get(family);
 		if (!resolver) {
 			resolver = createFamilyTargetResolver(deps, domain, family);
@@ -94,14 +99,19 @@ export function createConnectivityTargetResolver(
 		}
 		return resolver();
 	};
+	return Object.assign(resolve, {
+		page: (address: string, family?: 4 | 6) =>
+			resolvers.get(family)?.page(address),
+	});
 }
 
 function createFamilyTargetResolver(
 	deps: ConnectivityTargetDeps,
 	domain: string,
 	family?: 4 | 6,
-): ConnectivityTargetResolver {
+): RotatingTarget {
 	let cachedAddr: string | undefined;
+	let alternatives: string[] = [];
 	let cachedAt = 0;
 	let inflight: Promise<string | undefined> | undefined;
 
@@ -115,6 +125,12 @@ function createFamilyTargetResolver(
 					? addrs[0]
 					: addrs.find((ip) => ip.includes(":") === (family === 6));
 			if (addr === undefined) throw new Error(`no address for ${domain}`);
+			// Only rotate among addresses usable by the same IP family.
+			alternatives = [
+				...new Set(
+					addrs.filter((ip) => ip.includes(":") === addr.includes(":")),
+				),
+			];
 			cachedAddr = addr;
 			cachedAt = deps.now();
 			return addr;
@@ -135,7 +151,7 @@ function createFamilyTargetResolver(
 		}
 	};
 
-	return () => {
+	const resolve = () => {
 		if (
 			cachedAddr !== undefined &&
 			deps.now() - cachedAt < CONNECTIVITY_TARGET_TTL_MS
@@ -145,4 +161,11 @@ function createFamilyTargetResolver(
 		inflight ??= refresh();
 		return inflight;
 	};
+	return Object.assign(resolve, {
+		page(address: string) {
+			if (address !== cachedAddr || alternatives.length < 2) return;
+			cachedAddr =
+				alternatives[(alternatives.indexOf(address) + 1) % alternatives.length];
+		},
+	});
 }

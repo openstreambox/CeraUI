@@ -48,8 +48,9 @@ Findings are informational, never admission or recovery commands:
 
 A carrier that answers every request with its own web page (a used-up or blocked
 SIM) is no **Data path** finding: its probes are answered. The modem's row reads
-**No data** and names that reason once three probe rounds in a row (about 10 to
-15 seconds) got a page, and takes it back when the link reads up again (five
+**No data** and names that reason after three page replies (usually 10 to
+15 seconds). One or two missed checks preserve the count. Three consecutive
+misses clear it. The warning clears when the link reads up again (five
 good rounds in a row, at least 15 seconds). A reconnect or restart would not
 help, so none is started because of it.
 
@@ -123,9 +124,10 @@ de datos concedido, pueden indicar un problema de la ruta de datos. La actividad
 
 Un operador que responde a todo con su propia página web (una SIM sin saldo o
 bloqueada) no es un hallazgo de **ruta de datos**, porque las pruebas reciben
-respuesta. La fila del módem dice **Sin datos** y da ese motivo cuando tres
-rondas seguidas de pruebas (unos 10 a 15 segundos) reciben una página, y lo
-retira cuando el enlace vuelve a estar activo (cinco rondas buenas seguidas, al
+respuesta. La fila del módem dice **Sin datos** y da ese motivo tras tres
+respuestas con una página (normalmente en 10 a 15 segundos). Una o dos pruebas
+sin respuesta conservan el conteo. Tres seguidas sin respuesta lo borran.
+El aviso desaparece cuando el enlace vuelve a estar activo (cinco rondas buenas seguidas, al
 menos 15 segundos). Reconectar o reiniciar no ayudaría, así que no se inicia
 nada por este motivo.
 

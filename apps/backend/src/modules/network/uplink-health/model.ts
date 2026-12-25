@@ -46,7 +46,7 @@ export interface UplinkHealthRecord {
 	readonly probes: {
 		readonly successes: number;
 		readonly failures: number;
-		/** Rounds in a row answered with a web page instead of the expected answer. */
+		/** Page replies since another answer, address loss or three consecutive misses. */
 		readonly pages?: number;
 	};
 	readonly signals: {
@@ -240,8 +240,18 @@ export class UplinkHealthEngine {
 		switch (outcome) {
 			case "success":
 				return { successes: current.probes.successes + 1, failures: 0 };
-			case "failure":
-				return { successes: 0, failures: current.probes.failures + 1 };
+			case "failure": {
+				const failures = current.probes.failures + 1;
+				const { pages } = current.probes;
+				return {
+					successes: 0,
+					failures,
+					...(pages !== undefined &&
+					failures < UPLINK_HEALTH_CONFIG.failedRoundsDown
+						? { pages }
+						: {}),
+				};
+			}
 			case "captive_portal":
 				return {
 					successes: 0,

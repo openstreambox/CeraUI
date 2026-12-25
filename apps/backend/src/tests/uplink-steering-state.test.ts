@@ -697,6 +697,20 @@ describe("clients of links that are answered with a web page", () => {
 		).toEqual({ wlan0: 100, wwan0: 0 });
 	});
 
+	test("a missed check between pages keeps new clients on Wi-Fi", async () => {
+		const engine = new UplinkHealthEngine();
+		const check = (now: number, outcome: "captive_portal" | "failure") =>
+			engine.observe({ iface: "wwan0", kind: "cellular", now, outcome });
+		for (let n = 1; n <= 3; n++) check(n, "captive_portal");
+		for (const result of [check(4, "failure"), check(5, "captive_portal")]) {
+			expect(
+				await shares([good("wlan0"), result], {
+					priorities: { wired: 0, cellular: 0, wifi: 10 },
+				}),
+			).toEqual({ wwan0: 0, wlan0: 100 });
+		}
+	});
+
 	test("such a modem stays in use where nothing else can take clients", async () => {
 		expect(await shares([page("wwan0")])).toEqual({ wwan0: 25 });
 		expect(await shares([page("wwan0"), page("wwan1")])).toEqual({

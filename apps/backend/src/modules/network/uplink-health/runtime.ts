@@ -63,7 +63,9 @@ export type UplinkHealthRuntimeDeps = Omit<
   this module is still initializing reads a `const` the cycle has not defined
   yet. One shared instance, so the TTL cache is shared by every default runtime.
 */
-let sharedTarget: ConnectivityTargetResolver | undefined;
+let sharedTarget:
+	| ReturnType<typeof createConnectivityTargetResolver>
+	| undefined;
 const resolveTargetShared: ConnectivityTargetResolver = (family) => {
 	sharedTarget ??= createConnectivityTargetResolver();
 	return sharedTarget(family);
@@ -96,6 +98,7 @@ const defaultDeps: UplinkHealthRuntimeDeps = {
 			case "reachable":
 				return "success";
 			case "captive_portal":
+				sharedTarget?.page(remoteAddr);
 				return "captive_portal";
 			case "unreachable":
 				return "failure";

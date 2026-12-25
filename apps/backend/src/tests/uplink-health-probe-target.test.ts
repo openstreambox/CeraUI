@@ -321,6 +321,27 @@ describe("uplink-health runtime — the round reaches the resolved address", () 
 // ─── The resolver's own rules ────────────────────────────────────────────────
 
 describe("connectivity-target resolver", () => {
+	test("a page moves the next round to another address once, without another lookup", async () => {
+		const resolve = mock(async () => ({
+			addrs: ["192.0.2.1", "2001:db8::1", "192.0.2.2", "192.0.2.3"],
+			fromCache: false,
+		}));
+		const target = createConnectivityTargetResolver({ resolve, now: () => 0 });
+		expect(await target()).toBe("192.0.2.1");
+		target.page("192.0.2.1");
+		target.page("192.0.2.1");
+		expect(await target()).toBe("192.0.2.2");
+		target.page("192.0.2.2");
+		target.page("192.0.2.1"); // A slower link answered an older round.
+		expect(await target()).toBe("192.0.2.3");
+		target.page("192.0.2.3");
+		expect(await target()).toBe("192.0.2.1");
+		expect(resolve).toHaveBeenCalledTimes(1);
+		expect(await target(6)).toBe("2001:db8::1");
+		target.page("2001:db8::1", 6);
+		expect(await target(6)).toBe("2001:db8::1");
+	});
+
 	test("resolves the check domain and reuses the answer within its TTL", async () => {
 		// Given a resolver over a counting DNS double
 		const resolve = mock(async () =>
