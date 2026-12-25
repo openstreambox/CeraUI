@@ -34,6 +34,7 @@ import {
 import { logger } from "../../helpers/logger.ts";
 import { identityForLinkId } from "../streaming/link-registry.ts";
 import { buildLinkTelemetry } from "../streaming/link-telemetry.ts";
+import { senderLinkReport } from "../streaming/sender-link-report.ts";
 import {
 	isStreamSessionUnconfirmed,
 	streamLiveness,
@@ -157,11 +158,18 @@ function otherBondLinkLive(
 ): boolean | undefined {
 	const telemetry = buildLinkTelemetry();
 	if (telemetry === null) return undefined;
-	// The sender lists a link that just left the bond until its next report.
-	const links = telemetry.links.filter(
-		({ link_id }) =>
-			link_id === undefined || identityForLinkId(link_id) !== undefined,
-	);
+	// Until its next report the sender lists a link that just left the bond, and
+	// one with a new address still with the traffic of its old socket.
+	const sent = senderLinkReport()?.links;
+	const links = telemetry.links.filter(({ link_id }) => {
+		if (link_id === undefined) return true;
+		const bonded = identityForLinkId(link_id);
+		if (bonded === undefined) return false;
+		// Only a control push names addresses; the stats file has none to compare.
+		return !sent?.some(
+			({ linkId, ip }) => linkId === link_id && ip !== bonded.ip,
+		);
+	});
 	return otherBondLinkLiveIn(links, ifname, otherModemIfnames);
 }
 

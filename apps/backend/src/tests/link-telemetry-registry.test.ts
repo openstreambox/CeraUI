@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test";
 import { portLabelFromIdPath } from "@ceraui/rpc/schemas";
+import type { SenderStats } from "@ceraui/srtla-send/control";
 import type {
 	Telemetry,
 	TelemetryUpdate,
@@ -25,6 +26,7 @@ import {
 	startLinkTelemetry,
 	stopLinkTelemetry,
 } from "../modules/streaming/link-telemetry.ts";
+import { noteSenderLinkReport } from "../modules/streaming/sender-link-report.ts";
 import {
 	notificationExists,
 	notificationRemove,
@@ -296,6 +298,52 @@ describe("a link that just left the bond", () => {
 		registerSrtlaBond([TWIN_B]);
 		noteWriterBindMapReport("bind-map-passed", [TWIN_B]);
 		expect(otherLive()).toBe(false);
+	});
+
+	test("a link with a new address is no other live link until the sender reports that address", () => {
+		const wifi: BondEntry = {
+			ip: "192.0.2.2",
+			iface: "wlan0",
+			linkId: "lnk_cccccccccccccccc",
+		};
+		const modem: BondEntry = {
+			ip: "198.51.100.2",
+			iface: "wwan0",
+			linkId: "lnk_dddddddddddddddd",
+		};
+		const report = (wifiIp: string, wifiBps: number) => {
+			const rows = [
+				{ ...wifi, ip: wifiIp, bitrate_bps: wifiBps },
+				{ ...modem, bitrate_bps: 900_000 },
+			].map(({ linkId, ...row }) => ({
+				...row,
+				link_id: linkId,
+				weight_percent: 50,
+			}));
+			ingestTelemetryForTest(snapshot(rows));
+			noteSenderLinkReport({
+				links: rows.map((row) => ({ ...row, connected: true })),
+			} as unknown as SenderStats);
+		};
+		const otherLive = () =>
+			defaultModemRestartDeps.otherLinkLive(modem.iface, []);
+
+		startWithBond([wifi, modem]);
+		report(wifi.ip, 900_000);
+		expect(otherLive()).toBe(true);
+
+		const moved = { ...wifi, ip: "203.0.113.8" };
+		registerSrtlaBond([moved, modem]);
+		noteWriterBindMapReport("bind-map-passed", [moved, modem]);
+		expect(otherLive()).toBe(false);
+		// A report from before the sender took the new list changes nothing.
+		report(wifi.ip, 900_000);
+		expect(otherLive()).toBe(false);
+
+		report(moved.ip, 0);
+		expect(otherLive()).toBe(false);
+		report(moved.ip, 900_000);
+		expect(otherLive()).toBe(true);
 	});
 
 	test("does not take the identity of the link that came back on its interface", () => {
