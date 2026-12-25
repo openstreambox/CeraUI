@@ -29430,7 +29430,7 @@
     "apps/backend/src/modules/streaming/connection-restarting.ts": "7c4b4278fe07c17d4220c423511c2f03d05f7c4d325700cdb1ac1a8a150de738",
     "apps/backend/src/modules/streaming/devices.ts": "d9c6e33a925af38315ca439c808146c05ce20fc0a6953ce609694f3fe834f722",
     "apps/backend/src/modules/streaming/engine-reconnect.ts": "1e86b5a3fe89267f06ebd4448a1f0836aa159be0f97ff48ef9ad38c793f7a1cb",
-    "apps/backend/src/modules/streaming/link-telemetry-rows.ts": "813d80b408309301208c13c246e9cfbbaf594f5a72453e34580c243c3f9dd9a3",
+    "apps/backend/src/modules/streaming/link-telemetry-rows.ts": "6c2ac7355a1f9dea451c2746dcfe0fb2369a3f392e32f681766617df0f98c106",
     "apps/backend/src/modules/streaming/link-telemetry.ts": "522d859238a2cb2037f322a80eede9ffdc0bde35e898708fc129fe1196bc3468",
     "apps/backend/src/modules/streaming/pipeline-sources.ts": "505bc662c4f18ee63770d0e6e327f69018590056bb06ebdcd19fae838535b1e2",
     "apps/backend/src/modules/streaming/pipelines.ts": "df789d6756d63910815f29061494d219804380b1e53efd467089512e61fcabed",
