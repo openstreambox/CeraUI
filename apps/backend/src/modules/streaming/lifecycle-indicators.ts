@@ -313,12 +313,17 @@ const NETWORK_CAMERA_AWAY = "network-camera-away";
 
 /**
  * For a client that just signed in, after the replay of what is shown now. A
- * page that stayed open while the backend restarted still shows the notice of
- * the earlier process, which this one does not hold and so never removes.
+ * page that stayed open while the backend restarted still shows the notices of
+ * the earlier process, which this one does not hold and so never removes. None
+ * of them can be dismissed on the page, and one that still applies is raised
+ * again on this process's first look.
  */
-export function networkCameraNoticeAtSignIn(): readonly unknown[] {
-	if (notificationExists(NETWORK_CAMERA_AWAY)) return [];
-	return [{ remove: [{ id: NETWORK_CAMERA_AWAY, revision: nextRevision() }] }];
+export function streamNoticesAtSignIn(): readonly unknown[] {
+	const gone = [...Object.keys(INDICATOR_COPY), NETWORK_CAMERA_AWAY].filter(
+		(name) => !notificationExists(name),
+	);
+	if (gone.length === 0) return [];
+	return [{ remove: gone.map((id) => ({ id, revision: nextRevision() })) }];
 }
 
 /**

@@ -28,7 +28,7 @@ import {
 	getStreamHealth,
 	HEALTH_EVENT_TYPE,
 } from "../modules/streaming/health.ts";
-import { networkCameraNoticeAtSignIn } from "../modules/streaming/lifecycle-indicators.ts";
+import { streamNoticesAtSignIn } from "../modules/streaming/lifecycle-indicators.ts";
 import {
 	getStreamLifecycleState,
 	getStreamStopAuthority,
@@ -316,14 +316,14 @@ function sendInitialStatusToClient(ws: AppWebSocket): void {
 	// that. The legacy relay path has always replayed these.
 	sendToClient(ws, "notification", buildInitialNotifications());
 	// The replay only adds: a page that stayed open across a restart drops the
-	// Start at boot and the power notice an earlier process left, unless this one
-	// holds them.
+	// Start at boot, power and stream notices an earlier process left, unless
+	// this one holds them.
 	for (const frame of [
 		...autostartFailureNoticeAtSignIn(),
 		...powerNoticeAtSignIn(),
 	])
 		sendToClient(ws, "notification", frame);
-	for (const frame of networkCameraNoticeAtSignIn())
+	for (const frame of streamNoticesAtSignIn())
 		sendToClient(ws, "notification", frame);
 	// A page from another build learns to reload before it tries a Live write.
 	void syncOutOfDateNotice(ws);

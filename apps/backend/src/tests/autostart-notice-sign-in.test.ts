@@ -18,7 +18,10 @@ import {
 import type { Server } from "bun";
 
 import { setup } from "../modules/setup.ts";
-import { noticeNetworkCameraAway } from "../modules/streaming/lifecycle-indicators.ts";
+import {
+	evaluateIndicator,
+	noticeNetworkCameraAway,
+} from "../modules/streaming/lifecycle-indicators.ts";
 import { seedStreamLifecycleState } from "../modules/streaming/stream-lifecycle-status.ts";
 import { updateStatus } from "../modules/streaming/streaming.ts";
 import {
@@ -296,19 +299,38 @@ describe("the Start at boot notice at sign-in", () => {
 	});
 });
 
-describe("the notice that the network camera is away at sign-in", () => {
-	const NAME = "network-camera-away";
+describe("what stream notices of an earlier process a sign-in takes back", () => {
+	const raised: readonly (readonly [string, (up: boolean) => void])[] = [
+		["network-camera-away", noticeNetworkCameraAway],
+		...(
+			[
+				"active-source-lost",
+				"active-audio-lost",
+				"all-links-down",
+				"engine-crashed",
+			] as const
+		).map(
+			(name) =>
+				[name, (up: boolean) => void evaluateIndicator(name, up, up)] as const,
+		),
+	];
 
-	test("a process that does not hold it tells the page to drop it", async () => {
-		expect(aboutTheNotice(await signIn(), NAME)).toEqual(["removed"]);
-	});
+	test.each(raised)(
+		"%s: a process that does not hold it tells the page to drop it",
+		async (name) => {
+			expect(aboutTheNotice(await signIn(), name)).toEqual(["removed"]);
+		},
+	);
 
-	test("a process that holds it replays it and removes nothing", async () => {
-		noticeNetworkCameraAway(true);
-		try {
-			expect(aboutTheNotice(await signIn(), NAME)).toEqual(["replayed"]);
-		} finally {
-			noticeNetworkCameraAway(false);
-		}
-	});
+	test.each(raised)(
+		"%s: a process that holds it replays it and removes nothing",
+		async (name, set) => {
+			set(true);
+			try {
+				expect(aboutTheNotice(await signIn(), name)).toEqual(["replayed"]);
+			} finally {
+				set(false);
+			}
+		},
+	);
 });
