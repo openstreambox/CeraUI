@@ -300,7 +300,23 @@ describe("the operator is told that the camera is away", () => {
 		expect(f.calls).toEqual([]);
 	});
 
-	test.each([1, 5, 12, 19])(
+	test("a one-second absence while frames still advance clears after five seconds", async () => {
+		const f = fixture();
+		await f.healthy();
+		f.state.publisher = gone;
+		await f.run(1_000);
+		expect(f.away).toEqual([true]);
+		f.state.publisher = f.here();
+		await f.run(3_000);
+		expect(f.away).toEqual([true]);
+		await f.run(1_000);
+		expect(f.away).toEqual([true, false]);
+		await f.run(30_000);
+		expect(f.away).toEqual([true, false]);
+		expect(f.calls).toEqual([]);
+	});
+
+	test.each([3, 5, 12, 19])(
 		"one message for an absence of %d s, taken back when the picture is",
 		async (seconds) => {
 			const f = fixture();
