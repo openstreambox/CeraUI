@@ -329,7 +329,7 @@ export function noticeNetworkCameraAway(away: boolean): void {
 	indicatorDeps.notify(
 		NETWORK_CAMERA_AWAY,
 		"warning",
-		"No video is arriving from the camera. Check its power, its connection and its app. The picture should return by itself when the camera sends again.",
+		"No camera video. Check power, connection and app. Video should return automatically.",
 		0,
 		true,
 		false,

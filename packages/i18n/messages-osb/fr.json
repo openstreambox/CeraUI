@@ -1,6 +1,6 @@
 {
 	"live.source.cameraAwayTitle": "La caméra n'envoie plus rien",
-	"notifications.networkCameraAway": "Aucune vidéo n'arrive de la caméra. Vérifiez son alimentation, sa connexion et son application. L'image devrait revenir toute seule dès que la caméra envoie à nouveau.",
+	"notifications.networkCameraAway": "Pas d’image. Vérifiez l’alimentation, la connexion et l’appli de la caméra. L’image devrait revenir seule.",
 	"network.view.remotePrivacy": "Le statut réseau distant utilise des noms neutres. Gérez le réseau sur l’appareil.",
 	"network.esim.reportHelp": "État de la carte SIM signalé par le modem. Ouvrez les profils eSIM ci-dessous pour gérer un eUICC configuré.",
 	"network.esim.errors.device_decommissioned": "Ce modem a été mis hors service. Vérifiez son état de récupération.",
