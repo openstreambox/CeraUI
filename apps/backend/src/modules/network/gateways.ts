@@ -59,7 +59,11 @@ import {
 import { CONNECTIVITY_CHECK_DOMAIN, checkConnectivity } from "./internet.ts";
 import { naturalUplinkRecovery } from "./natural-uplink-recovery.ts";
 import { getNetworkInterfaces } from "./network-interfaces.ts";
-import { isUplinkClientSteeringEligible } from "./uplink-health/state.ts";
+import type { UplinkHealthRecord } from "./uplink-health/model.ts";
+import {
+	isUplinkClientSteeringEligible,
+	onUplinkHealthChange,
+} from "./uplink-health/state.ts";
 
 export {
 	buildRouteAddArgv,
@@ -96,9 +100,46 @@ let updateGwShort = false;
 const heldFamily = ({ routeRunner }: GatewayElectionDeps) =>
 	routeRunner && naturalUplinkRecovery(routeRunner).heldFamily;
 
-export function queueUpdateGw() {
+export function queueUpdateGw(deps?: GatewayElectionDeps) {
 	updateGwQueue = true;
-	void updateGwWrapper();
+	void updateGwWrapper(false, deps);
+}
+
+/**
+ * What health says for sure about a link's Internet. Congestion, a single miss
+ * and a single answer say nothing new, so then what was known stays.
+ */
+function internetVerdict(
+	{ state, reason }: UplinkHealthRecord,
+	known: "up" | "page" | "down" = "up",
+): "up" | "page" | "down" {
+	if (state !== "degraded") return state;
+	return reason === "captive_portal" ? "page" : known;
+}
+
+/**
+ * Queue an election when a link loses its Internet or has it back, as long as
+ * some link has it. That can happen while the interface stays as it was, and
+ * then no topology edge queues one. A page alone may still let the repository
+ * through, so the loss that follows it queues one too.
+ */
+export function electOnUplinkHealthChange(
+	deps?: GatewayElectionDeps,
+): () => void {
+	let known = new Map<string, "up" | "page" | "down">();
+	return onUplinkHealthChange((records) => {
+		const before = known;
+		known = new Map(
+			records.map((record) => [
+				record.iface,
+				internetVerdict(record, before.get(record.iface)),
+			]),
+		);
+		const changed =
+			known.size !== before.size ||
+			[...known].some(([iface, verdict]) => before.get(iface) !== verdict);
+		if (changed && [...known.values()].includes("up")) queueUpdateGw(deps);
+	});
 }
 
 export type GatewayElectionDeps = {
