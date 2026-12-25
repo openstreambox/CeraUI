@@ -415,6 +415,7 @@ describe("a usage policy save whose answer was lost, then checked again", () => 
 			({
 				...modem(),
 				config: { ...config },
+				data_usage: { session_bytes: 10, cycle_bytes: 20 },
 				data_usage_policy: {
 					supported: true,
 					cycle_day: cycleDay,
@@ -464,6 +465,7 @@ describe("a usage policy save whose answer was lost, then checked again", () => 
 			({
 				...modem(),
 				config: { ...config },
+				data_usage: { session_bytes: 10, cycle_bytes: 20 },
 				data_usage_policy: {
 					supported: true,
 					cycle_day: 1,
