@@ -32,9 +32,9 @@
 
 	/* Where the install banner rests: on the top edge of MainView's dock as
 	   measured (`--mobile-dock-offset`, safe area included), or of the Live bar
-	   where one is mounted (that bar sits on the `--mobile-dock-height` token, so
-	   its top is that plus its own height; with no Live bar the -100vh fallback
-	   drops the term out of the max), above the Live bar's open Start checklist
+	   where one is mounted (that bar sits on the dock, so its top is that plus its
+	   own height; with no Live bar the -100vh fallback drops the term out of the
+	   max), above the Live bar's open Start checklist
 	   (`--live-checklist-height`, as the toast stack does), or with no dock
 	   (sign-in, setup) on the screen edge. KEEP IN SYNC with DESKTOP_CHROME_QUERY ($lib/layout), as
 	   LiveBar does: under desktop chrome there is no dock and the Live bar sits on
@@ -43,7 +43,8 @@
 		--install-banner-bottom: max(
 			var(--mobile-dock-offset, 0px),
 			calc(
-				var(--mobile-dock-height) + env(safe-area-inset-bottom, 0px) + var(--live-bar-height, -100vh) +
+				var(--mobile-dock-offset, calc(var(--mobile-dock-height) + env(safe-area-inset-bottom, 0px))) +
+					var(--live-bar-height, -100vh) +
 					var(--live-checklist-height, 0px)
 			)
 		);

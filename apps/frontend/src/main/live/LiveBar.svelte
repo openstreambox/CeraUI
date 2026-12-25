@@ -56,9 +56,14 @@ $effect(() => (bar ? publishHeight(bar, HEIGHT_PROPERTY) : undefined));
 
 <style>
 	/* KEEP IN SYNC with DESKTOP_CHROME_QUERY ($lib/layout): below it MainView
-	   mounts the fixed mobile dock, whose height `--mobile-dock-height` carries. */
+	   mounts the fixed mobile dock and publishes its height as
+	   `--mobile-dock-offset`, safe area included. The bar sits on that: on the
+	   `--mobile-dock-height` budget the page would show through between the two. */
 	.live-bar {
-		--live-bar-offset: calc(var(--mobile-dock-height) + env(safe-area-inset-bottom, 0px));
+		--live-bar-offset: var(
+			--mobile-dock-offset,
+			calc(var(--mobile-dock-height) + env(safe-area-inset-bottom, 0px))
+		);
 		bottom: var(--live-bar-offset);
 	}
 
@@ -81,7 +86,8 @@ $effect(() => (bar ? publishHeight(bar, HEIGHT_PROPERTY) : undefined));
 	   padding covers everything fixed below the content. */
 	:global(html:has(.live-bar)) {
 		scroll-padding-bottom: calc(
-			var(--live-bar-height, 0px) + var(--mobile-dock-height) + env(safe-area-inset-bottom, 0px)
+			var(--live-bar-height, 0px) +
+				var(--mobile-dock-offset, calc(var(--mobile-dock-height) + env(safe-area-inset-bottom, 0px)))
 		);
 	}
 

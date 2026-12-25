@@ -255,7 +255,13 @@ test.describe('fixed dock edge cases (#737)', { tag: '@mobile-only' }, () => {
 			await expect(root).toHaveCSS('--mobile-dock-offset', `${dockRoom}px`);
 			const bar = destination === 'live' ? await measure(live) : 0;
 			const pageRoom = destination === 'live' ? liveRoom : dockRoom + gap;
-			const chromeRoom = destination === 'live' ? liveRoom + bar : dockRoom;
+			const chromeRoom = dockRoom + bar;
+			if (destination === 'live') {
+				// The page must not show through between the bar and the dock.
+				const barBottom = await live.evaluate((el) => el.getBoundingClientRect().bottom);
+				const dockTop = await dock.evaluate((el) => el.getBoundingClientRect().top);
+				expect(Math.abs(dockTop - barBottom)).toBeLessThan(1);
+			}
 			if (bannerShown) await expect(banner).toBeVisible();
 			else await expect(banner).toBeHidden();
 			const bannerRoom = bannerShown ? await measure(banner) : 0;
