@@ -133,7 +133,7 @@ describe("uplink health exceptional evidence", () => {
 		expect(engine.isClientSteeringEligible(IFACE)).toBe(true);
 	});
 
-	it("counts the rounds in a row that were answered with a web page, and only those", () => {
+	it("keeps page evidence through short gaps until three misses or a different answer", () => {
 		// Given
 		const engine = new UplinkHealthEngine();
 		let now = 0;
@@ -153,12 +153,15 @@ describe("uplink health exceptional evidence", () => {
 		// Then
 		expect(probesAfter("success", "captive_portal")).toEqual(pages(1));
 		expect(probesAfter("captive_portal", "captive_portal")).toEqual(pages(3));
-		// Any other outcome ends the count; the next page starts it again.
+		// A good answer clears the count immediately.
 		expect(probesAfter("success")).toEqual({ successes: 1, failures: 0 });
 		expect(probesAfter("captive_portal", "failure")).toEqual({
 			successes: 0,
 			failures: 1,
+			pages: 1,
 		});
+		expect(probesAfter("captive_portal")).toEqual(pages(2));
+		expect(probesAfter("passive_degraded")?.pages).toBeUndefined();
 		expect(probesAfter("captive_portal")).toEqual(pages(1));
 		expect(probesAfter("definitive_loss")).toEqual({
 			successes: 0,
@@ -167,6 +170,11 @@ describe("uplink health exceptional evidence", () => {
 		// A link that is down counts them as well: it answers again, with a page.
 		expect(probesAfter("captive_portal", "captive_portal")).toEqual(pages(2));
 		expect(engine.get(IFACE)?.state).toBe("down");
+		expect(probesAfter("failure", "failure")).toEqual({
+			...pages(2),
+			failures: 2,
+		});
+		expect(probesAfter("failure")).toEqual({ successes: 0, failures: 3 });
 	});
 
 	it("degrades on passive congestion but removes steering only on definitive loss", () => {

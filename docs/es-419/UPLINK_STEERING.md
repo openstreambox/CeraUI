@@ -60,11 +60,13 @@ la igualdad. Wi-Fi participa en automático. `wl*` identifica Wi-Fi,
 `ww*`/`ppp*`/`usb*` celular y `eth*`/`en*` cable, según las clases de interfaces
 ya admitidas.
 
-Un módem cuya red móvil responde a tres comprobaciones seguidas con su propia
+Un módem cuya red móvil responde a tres comprobaciones con su propia
 página web (una SIM sin saldo o bloqueada) no recibe conexiones nuevas de
 clientes mientras otro enlace permitido pueda recibirlas, aunque sea de un grupo
 de respaldo. Si no hay otro, sigue en uso: bloquearlo también bloquearía la
-página donde se recarga la SIM. Las conexiones abiertas se quedan donde están.
+página donde se recarga la SIM. Un módem que ya estaba caído antes de recibir
+las páginas sigue excluido como cualquier enlace caído. Una o dos pruebas sin
+respuesta entre páginas no restablecen su cuota. Las conexiones abiertas se quedan donde están.
 Una red Wi-Fi con página de inicio de sesión conserva su cuota reducida.
 
 En **Enlaces que pueden usar los clientes**, desactiva el interruptor de un
