@@ -24,6 +24,10 @@ import {
 } from "../modules/modems/automatic-carrier-intent.ts";
 import { runAutomaticCarrierProfiles } from "../modules/modems/automatic-carrier-profile.ts";
 import {
+	defaultCellularPreparationDeps,
+	preparationKey,
+} from "../modules/modems/cellular-preparation.ts";
+import {
 	recordGsmAutoconfigProbe,
 	resetGsmAutoconfigProbe,
 } from "../modules/modems/gsm-autoconfig.ts";
@@ -1273,13 +1277,31 @@ describe("turning Automatic APN on", () => {
 			expect(passwordAtHold).toBe("");
 		});
 
-		for (const [write, fields, reply] of [
-			["first", / gsm\.password-flags 4$/, "refused"],
-			["first", / gsm\.password-flags 4$/, "lost"],
-			["second", / gsm\.auto-config yes/, "refused"],
-			["second", / gsm\.auto-config yes/, "lost"],
+		for (const [write, fields, reply, takenOver] of [
+			["first", / gsm\.password-flags 4$/, "refused", false],
+			["first", / gsm\.password-flags 4$/, "lost", false],
+			["second", / gsm\.auto-config yes/, "refused", false],
+			["second", / gsm\.auto-config yes/, "lost", false],
+			["second", / gsm\.auto-config yes/, "lost", true],
 		] as const)
-			test(`puts the APN and its password back when the ${write} write is ${reply}`, async () => {
+			test(`puts the APN and its password back when the ${write} write is ${reply}${takenOver ? ", and lets NetworkManager dial it again" : ""}`, async () => {
+				// On an admitted modem CeraUI dials an automatic profile itself, so
+				// the write that failed also told NetworkManager not to.
+				if (takenOver)
+					await defaultCellularPreparationDeps.write({
+						version: 1,
+						kind: "profile",
+						key: preparationKey(
+							"profile",
+							identity.uuid,
+							identity.deviceId,
+							identity.simId,
+						),
+						original: "yes",
+						birth: false,
+						originalAuto: "no",
+						originalApn: "own.example",
+					});
 				const scripted = spyOn(runner, "run");
 				const inner = scripted.getMockImplementation();
 				scripted.mockImplementation(async (binary, args) => {
