@@ -1114,5 +1114,257 @@
 			"upstream": "O cálculo de armazenamento da atualização retornou um tamanho inválido. Veja Configurações → Registros do sistema.",
 			"text": "O cálculo de armazenamento da atualização retornou um tamanho inválido. Veja Configurações → Logs do sistema."
 		}
+	},
+	"network.block.failed": {
+		"en": {
+			"upstream": "The device couldn't confirm what the last change did. Until you resolve this, a stream can't start and this modem can't be changed. If you still have it, keep its current settings. If it isn't coming back, say it's gone.",
+			"text": "The device couldn't confirm what the last change did. Until you resolve this, streams start without this modem and it can't be changed. If you still have it, keep its current settings. If it isn't coming back, say it's gone."
+		},
+		"ar": {
+			"upstream": "تعذّر على الجهاز تأكيد ما فعله آخر تغيير. إلى أن تحسم ذلك، لا يمكن بدء بث ولا تغيير هذا المودم. إذا كان لا يزال لديك، فأبقِ إعداداته الحالية. وإذا لم يكن سيعود، فأكّد أنه لم يعد موجودًا.",
+			"text": "تعذّر على الجهاز تأكيد ما فعله آخر تغيير. إلى أن تحسم ذلك، يبدأ البث من دون هذا المودم ولا يمكن تغييره. إذا كان لا يزال لديك، فأبقِ إعداداته الحالية. وإذا لم يكن سيعود، فأكّد أنه لم يعد موجودًا."
+		},
+		"de": {
+			"upstream": "Das Gerät konnte nicht bestätigen, was die letzte Änderung bewirkt hat. Bis du das klärst, kann kein Stream starten und dieses Modem nicht geändert werden. Wenn du es noch hast, behalte seine aktuellen Einstellungen. Wenn es nicht zurückkommt, gib an, dass es weg ist.",
+			"text": "Das Gerät konnte nicht bestätigen, was die letzte Änderung bewirkt hat. Bis du das klärst, starten Streams ohne dieses Modem, und es kann nicht geändert werden. Wenn du es noch hast, behalte seine aktuellen Einstellungen. Wenn es nicht zurückkommt, gib an, dass es weg ist."
+		},
+		"es": {
+			"upstream": "El dispositivo no pudo confirmar qué hizo el último cambio. Hasta que lo resuelvas, no se puede iniciar una transmisión ni cambiar este módem. Si todavía lo tienes, conserva sus ajustes actuales. Si no va a volver, indica que ya no está.",
+			"text": "El dispositivo no pudo confirmar qué hizo el último cambio. Hasta que lo resuelvas, las transmisiones inician sin este módem y no se puede cambiar. Si todavía lo tienes, conserva sus ajustes actuales. Si no va a volver, indica que ya no está."
+		},
+		"fr": {
+			"upstream": "L'appareil n'a pas pu confirmer l'effet de la dernière modification. Tant que vous ne réglez pas cela, aucun flux ne peut démarrer et ce modem ne peut pas être modifié. Si vous l'avez encore, conservez ses réglages actuels. S'il ne revient pas, indiquez qu'il n'est plus là.",
+			"text": "L'appareil n'a pas pu confirmer l'effet de la dernière modification. Tant que vous ne réglez pas cela, les flux démarrent sans ce modem et il ne peut pas être modifié. Si vous l'avez encore, conservez ses réglages actuels. S'il ne revient pas, indiquez qu'il n'est plus là."
+		},
+		"hi": {
+			"upstream": "डिवाइस पुष्टि नहीं कर सका कि पिछले बदलाव ने क्या किया। इसे सुलझाने तक न स्ट्रीम शुरू हो सकती है, न यह मॉडेम बदला जा सकता है। अगर यह अब भी आपके पास है, तो इसकी मौजूदा सेटिंग्स रखें। अगर यह वापस नहीं आएगा, तो बताएँ कि यह अब नहीं है।",
+			"text": "डिवाइस पुष्टि नहीं कर सका कि पिछले बदलाव ने क्या किया। इसे सुलझाने तक स्ट्रीम इस मॉडेम के बिना शुरू होती है और यह मॉडेम बदला नहीं जा सकता। अगर यह अब भी आपके पास है, तो इसकी मौजूदा सेटिंग्स रखें। अगर यह वापस नहीं आएगा, तो बताएँ कि यह अब नहीं है।"
+		},
+		"ja": {
+			"upstream": "前回の変更の結果をデバイスが確認できませんでした。解決するまで、配信を開始できず、このモデムの設定も変更できません。まだ手元にある場合は、現在の設定を維持してください。戻らない場合は、なくなったことを指定してください。",
+			"text": "前回の変更の結果をデバイスが確認できませんでした。解決するまで、配信はこのモデムなしで開始され、このモデムの設定も変更できません。まだ手元にある場合は、現在の設定を維持してください。戻らない場合は、なくなったことを指定してください。"
+		},
+		"ko": {
+			"upstream": "기기가 마지막 변경의 결과를 확인하지 못했습니다. 해결할 때까지 스트림을 시작할 수 없고 이 모뎀을 변경할 수 없습니다. 아직 가지고 있다면 현재 설정을 유지하세요. 돌아오지 않을 것이라면 더 이상 없다고 지정하세요.",
+			"text": "기기가 마지막 변경의 결과를 확인하지 못했습니다. 해결할 때까지 스트림은 이 모뎀 없이 시작되며 이 모뎀을 변경할 수 없습니다. 아직 가지고 있다면 현재 설정을 유지하세요. 돌아오지 않을 것이라면 더 이상 없다고 지정하세요."
+		},
+		"pt-BR": {
+			"upstream": "O dispositivo não conseguiu confirmar o que a última alteração fez. Até você resolver isso, uma transmissão não pode iniciar e este modem não pode ser alterado. Se você ainda o tem, mantenha as configurações atuais. Se ele não vai voltar, informe que ele não existe mais.",
+			"text": "O dispositivo não conseguiu confirmar o que a última alteração fez. Até você resolver isso, as transmissões iniciam sem este modem e ele não pode ser alterado. Se você ainda o tem, mantenha as configurações atuais. Se ele não vai voltar, informe que ele não existe mais."
+		},
+		"zh": {
+			"upstream": "设备无法确认上次更改的结果。在你处理之前，无法开始推流，也无法更改此调制解调器。如果它还在，请保留它当前的设置。如果它不会再回来，请标明它已不在。",
+			"text": "设备无法确认上次更改的结果。在你处理之前，推流会在没有此调制解调器的情况下开始，也无法更改它。如果它还在，请保留它当前的设置。如果它不会再回来，请标明它已不在。"
+		}
+	},
+	"network.block.absent": {
+		"en": {
+			"upstream": "The device didn't find this modem in its port. Until you resolve this, a stream can't start. If you have it, plug it in and keep its current settings. If it isn't coming back, say it's gone.",
+			"text": "The device didn't find this modem in its port. Until you resolve this, streams start without it. If you have it, plug it in and keep its current settings. If it isn't coming back, say it's gone."
+		},
+		"ar": {
+			"upstream": "لم يجد الجهاز هذا المودم في منفذه. إلى أن تحسم ذلك، لا يمكن بدء بث. إذا كان لديك، فأوصله وأبقِ إعداداته الحالية. وإذا لم يكن سيعود، فأكّد أنه لم يعد موجودًا.",
+			"text": "لم يجد الجهاز هذا المودم في منفذه. إلى أن تحسم ذلك، يبدأ البث من دونه. إذا كان لديك، فأوصله وأبقِ إعداداته الحالية. وإذا لم يكن سيعود، فأكّد أنه لم يعد موجودًا."
+		},
+		"de": {
+			"upstream": "Das Gerät hat dieses Modem nicht an seinem Anschluss gefunden. Bis du das klärst, kann kein Stream starten. Wenn du es hast, schließe es an und behalte seine aktuellen Einstellungen. Wenn es nicht zurückkommt, gib an, dass es weg ist.",
+			"text": "Das Gerät hat dieses Modem nicht an seinem Anschluss gefunden. Bis du das klärst, starten Streams ohne es. Wenn du es hast, schließe es an und behalte seine aktuellen Einstellungen. Wenn es nicht zurückkommt, gib an, dass es weg ist."
+		},
+		"es": {
+			"upstream": "El dispositivo no encontró este módem en su puerto. Hasta que lo resuelvas, no se puede iniciar una transmisión. Si lo tienes, conéctalo y conserva sus ajustes actuales. Si no va a volver, indica que ya no está.",
+			"text": "El dispositivo no encontró este módem en su puerto. Hasta que lo resuelvas, las transmisiones inician sin él. Si lo tienes, conéctalo y conserva sus ajustes actuales. Si no va a volver, indica que ya no está."
+		},
+		"fr": {
+			"upstream": "L'appareil n'a pas trouvé ce modem sur son port. Tant que vous ne réglez pas cela, aucun flux ne peut démarrer. Si vous l'avez, branchez-le et conservez ses réglages actuels. S'il ne revient pas, indiquez qu'il n'est plus là.",
+			"text": "L'appareil n'a pas trouvé ce modem sur son port. Tant que vous ne réglez pas cela, les flux démarrent sans lui. Si vous l'avez, branchez-le et conservez ses réglages actuels. S'il ne revient pas, indiquez qu'il n'est plus là."
+		},
+		"hi": {
+			"upstream": "डिवाइस को यह मॉडेम इसके पोर्ट में नहीं मिला। इसे सुलझाने तक स्ट्रीम शुरू नहीं हो सकती। अगर यह आपके पास है, तो इसे लगाएँ और इसकी मौजूदा सेटिंग्स रखें। अगर यह वापस नहीं आएगा, तो बताएँ कि यह अब नहीं है।",
+			"text": "डिवाइस को यह मॉडेम इसके पोर्ट में नहीं मिला। इसे सुलझाने तक स्ट्रीम इसके बिना शुरू होती है। अगर यह आपके पास है, तो इसे लगाएँ और इसकी मौजूदा सेटिंग्स रखें। अगर यह वापस नहीं आएगा, तो बताएँ कि यह अब नहीं है।"
+		},
+		"ja": {
+			"upstream": "デバイスはこのモデムをポートで見つけられませんでした。解決するまで、配信を開始できません。手元にある場合は、接続して現在の設定を維持してください。戻らない場合は、なくなったことを指定してください。",
+			"text": "デバイスはこのモデムをポートで見つけられませんでした。解決するまで、配信はこのモデムなしで開始されます。手元にある場合は、接続して現在の設定を維持してください。戻らない場合は、なくなったことを指定してください。"
+		},
+		"ko": {
+			"upstream": "기기가 이 모뎀을 포트에서 찾지 못했습니다. 해결할 때까지 스트림을 시작할 수 없습니다. 가지고 있다면 연결하고 현재 설정을 유지하세요. 돌아오지 않을 것이라면 더 이상 없다고 지정하세요.",
+			"text": "기기가 이 모뎀을 포트에서 찾지 못했습니다. 해결할 때까지 스트림은 이 모뎀 없이 시작됩니다. 가지고 있다면 연결하고 현재 설정을 유지하세요. 돌아오지 않을 것이라면 더 이상 없다고 지정하세요."
+		},
+		"pt-BR": {
+			"upstream": "O dispositivo não encontrou este modem na porta dele. Até você resolver isso, uma transmissão não pode iniciar. Se você o tem, conecte-o e mantenha as configurações atuais dele. Se ele não vai voltar, informe que ele não existe mais.",
+			"text": "O dispositivo não encontrou este modem na porta dele. Até você resolver isso, as transmissões iniciam sem ele. Se você o tem, conecte-o e mantenha as configurações atuais dele. Se ele não vai voltar, informe que ele não existe mais."
+		},
+		"zh": {
+			"upstream": "设备在其端口上没有找到此调制解调器。在你处理之前，无法开始推流。如果它还在，请连接它并保留当前设置。如果它不会再回来，请标明它已不在。",
+			"text": "设备在其端口上没有找到此调制解调器。在你处理之前，推流会在没有它的情况下开始。如果它还在，请连接它并保留当前设置。如果它不会再回来，请标明它已不在。"
+		}
+	},
+	"network.block.goneConfirm": {
+		"en": {
+			"upstream": "Only do this if it's lost, broken or replaced. The device accepts this only if it didn't find it connected. After that, streams can start without it, and whatever is plugged into that port later stays locked until you restart the device and keep its settings.",
+			"text": "Only do this if it's lost, broken or replaced. The device accepts this only if it didn't find it connected. After that, streams still start without it, and whatever is plugged into that port later stays locked until you restart the device and keep its settings."
+		},
+		"ar": {
+			"upstream": "افعل ذلك فقط إذا فُقد أو تعطّل أو استُبدل. لا يقبل الجهاز ذلك إلا إذا لم يجده متصلًا. بعد ذلك يمكن بدء البث من دونه، وما يوصَل بهذا المنفذ لاحقًا يبقى مقفلًا حتى تعيد تشغيل الجهاز وتُبقي إعداداته.",
+			"text": "افعل ذلك فقط إذا فُقد أو تعطّل أو استُبدل. لا يقبل الجهاز ذلك إلا إذا لم يجده متصلًا. بعد ذلك يظل البث يبدأ من دونه، وما يوصَل بهذا المنفذ لاحقًا يبقى مقفلًا حتى تعيد تشغيل الجهاز وتُبقي إعداداته."
+		},
+		"de": {
+			"upstream": "Mach das nur, wenn es verloren, defekt oder ersetzt ist. Das Gerät akzeptiert das nur, wenn es nicht angeschlossen gefunden wurde. Danach können Streams ohne es starten, und was später an diesem Anschluss steckt, bleibt gesperrt, bis du das Gerät neu startest und seine Einstellungen behältst.",
+			"text": "Mach das nur, wenn es verloren, defekt oder ersetzt ist. Das Gerät akzeptiert das nur, wenn es nicht angeschlossen gefunden wurde. Danach starten Streams weiterhin ohne es, und was später an diesem Anschluss steckt, bleibt gesperrt, bis du das Gerät neu startest und seine Einstellungen behältst."
+		},
+		"es": {
+			"upstream": "Hazlo solo si se perdió, se dañó o lo reemplazaste. El dispositivo lo acepta solo si no lo encontró conectado. Después, las transmisiones pueden iniciar sin él, y lo que conectes más tarde en ese puerto queda bloqueado hasta que reinicies el dispositivo y conserves sus ajustes.",
+			"text": "Hazlo solo si se perdió, se dañó o lo reemplazaste. El dispositivo lo acepta solo si no lo encontró conectado. Después, las transmisiones siguen iniciando sin él, y lo que conectes más tarde en ese puerto queda bloqueado hasta que reinicies el dispositivo y conserves sus ajustes."
+		},
+		"fr": {
+			"upstream": "Ne le faites que s'il est perdu, cassé ou remplacé. L'appareil ne l'accepte que s'il ne l'a pas trouvé connecté. Ensuite, les flux peuvent démarrer sans lui, et ce que vous brancherez plus tard sur ce port restera bloqué jusqu'à ce que vous redémarriez l'appareil et conserviez ses réglages.",
+			"text": "Ne le faites que s'il est perdu, cassé ou remplacé. L'appareil ne l'accepte que s'il ne l'a pas trouvé connecté. Ensuite, les flux démarrent toujours sans lui, et ce que vous brancherez plus tard sur ce port restera bloqué jusqu'à ce que vous redémarriez l'appareil et conserviez ses réglages."
+		},
+		"hi": {
+			"upstream": "ऐसा तभी करें जब यह खो गया हो, खराब हो या बदल दिया गया हो। डिवाइस इसे तभी स्वीकार करता है जब उसने इसे जुड़ा हुआ न पाया हो। इसके बाद स्ट्रीम इसके बिना शुरू हो सकती है, और बाद में उस पोर्ट में जो भी लगेगा, वह तब तक लॉक रहेगा जब तक आप डिवाइस पुनः चालू करके उसकी सेटिंग्स नहीं रखते।",
+			"text": "ऐसा तभी करें जब यह खो गया हो, खराब हो या बदल दिया गया हो। डिवाइस इसे तभी स्वीकार करता है जब उसने इसे जुड़ा हुआ न पाया हो। इसके बाद भी स्ट्रीम इसके बिना शुरू होती है, और बाद में उस पोर्ट में जो भी लगेगा, वह तब तक लॉक रहेगा जब तक आप डिवाइस पुनः चालू करके उसकी सेटिंग्स नहीं रखते।"
+		},
+		"ja": {
+			"upstream": "紛失、故障、交換の場合にのみ行ってください。デバイスは、接続が見つからなかった場合にのみ受け付けます。その後は、そのモデムなしで配信を開始できます。後でそのポートに接続したものは、デバイスを再起動して設定を維持するまでロックされます。",
+			"text": "紛失、故障、交換の場合にのみ行ってください。デバイスは、接続が見つからなかった場合にのみ受け付けます。その後も、配信はそのモデムなしで開始されます。後でそのポートに接続したものは、デバイスを再起動して設定を維持するまでロックされます。"
+		},
+		"ko": {
+			"upstream": "분실, 고장 또는 교체한 경우에만 하세요. 기기는 연결된 것을 찾지 못한 경우에만 이를 받아들입니다. 그다음에는 이 모뎀 없이 스트림을 시작할 수 있고, 나중에 그 포트에 연결한 장치는 기기를 재시작하고 설정을 유지할 때까지 잠깁니다.",
+			"text": "분실, 고장 또는 교체한 경우에만 하세요. 기기는 연결된 것을 찾지 못한 경우에만 이를 받아들입니다. 그다음에도 스트림은 이 모뎀 없이 시작되고, 나중에 그 포트에 연결한 장치는 기기를 재시작하고 설정을 유지할 때까지 잠깁니다."
+		},
+		"pt-BR": {
+			"upstream": "Faça isso somente se ele foi perdido, quebrou ou foi substituído. O dispositivo só aceita isso se não o encontrou conectado. Depois disso, transmissões podem iniciar sem ele, e o que for conectado a essa porta mais tarde fica bloqueado até você reiniciar o dispositivo e manter as configurações.",
+			"text": "Faça isso somente se ele foi perdido, quebrou ou foi substituído. O dispositivo só aceita isso se não o encontrou conectado. Depois disso, as transmissões continuam iniciando sem ele, e o que for conectado a essa porta mais tarde fica bloqueado até você reiniciar o dispositivo e manter as configurações."
+		},
+		"zh": {
+			"upstream": "仅在它丢失、损坏或已更换时才这样做。只有在设备未发现它连接时才会接受。之后，没有它也可以开始推流；以后连接到该端口的任何设备都会保持锁定，直到你重启设备并保留其设置。",
+			"text": "仅在它丢失、损坏或已更换时才这样做。只有在设备未发现它连接时才会接受。之后，推流仍会在没有它的情况下开始；以后连接到该端口的任何设备都会保持锁定，直到你重启设备并保留其设置。"
+		}
+	},
+	"network.block.settled": {
+		"en": {
+			"upstream": "Resolved. This modem can be changed again and doesn't stop a stream from starting.",
+			"text": "Resolved. This modem can be changed and used in streams again."
+		},
+		"ar": {
+			"upstream": "حُسم الأمر. يمكن تغيير هذا المودم مجددًا ولا يمنع بدء البث.",
+			"text": "حُسم الأمر. يمكن تغيير هذا المودم واستخدامه في البث مجددًا."
+		},
+		"de": {
+			"upstream": "Geklärt. Dieses Modem kann wieder geändert werden und hält keinen Streamstart mehr auf.",
+			"text": "Geklärt. Dieses Modem kann wieder geändert und in Streams genutzt werden."
+		},
+		"es": {
+			"upstream": "Resuelto. Este módem se puede cambiar de nuevo y no impide iniciar una transmisión.",
+			"text": "Resuelto. Este módem se puede cambiar y usar en transmisiones de nuevo."
+		},
+		"fr": {
+			"upstream": "C'est réglé. Ce modem peut de nouveau être modifié et n'empêche pas le démarrage d'un flux.",
+			"text": "C'est réglé. Ce modem peut de nouveau être modifié et utilisé dans les flux."
+		},
+		"hi": {
+			"upstream": "सुलझ गया। यह मॉडेम फिर से बदला जा सकता है और स्ट्रीम शुरू होने से नहीं रोकता।",
+			"text": "सुलझ गया। यह मॉडेम फिर से बदला और स्ट्रीम में इस्तेमाल किया जा सकता है।"
+		},
+		"ja": {
+			"upstream": "解決しました。このモデムは再び変更でき、配信の開始を妨げません。",
+			"text": "解決しました。このモデムは再び変更でき、配信にも使えます。"
+		},
+		"ko": {
+			"upstream": "해결되었습니다. 이 모뎀을 다시 변경할 수 있고 스트림 시작을 막지 않습니다.",
+			"text": "해결되었습니다. 이 모뎀을 다시 변경하고 스트림에 사용할 수 있습니다."
+		},
+		"pt-BR": {
+			"upstream": "Resolvido. Este modem pode ser alterado de novo e não impede uma transmissão de iniciar.",
+			"text": "Resolvido. Este modem pode ser alterado e usado em transmissões de novo."
+		},
+		"zh": {
+			"upstream": "已处理。此调制解调器可以再次更改，也不会阻止开始推流。",
+			"text": "已处理。此调制解调器可以再次更改，并可再次用于推流。"
+		}
+	},
+	"network.block.gone": {
+		"en": {
+			"upstream": "Marked as gone. It doesn't stop a stream from starting any more.",
+			"text": "Marked as gone. Streams start without it."
+		},
+		"ar": {
+			"upstream": "حُدّد أنه لم يعد موجودًا. لم يعد يمنع بدء البث.",
+			"text": "حُدّد أنه لم يعد موجودًا. يبدأ البث من دونه."
+		},
+		"de": {
+			"upstream": "Als weg markiert. Es hält keinen Streamstart mehr auf.",
+			"text": "Als weg markiert. Streams starten ohne es."
+		},
+		"es": {
+			"upstream": "Quedó registrado que ya no está. No impide iniciar una transmisión.",
+			"text": "Quedó registrado que ya no está. Las transmisiones inician sin él."
+		},
+		"fr": {
+			"upstream": "Indiqué comme n'étant plus là. Il n'empêche plus le démarrage d'un flux.",
+			"text": "Indiqué comme n'étant plus là. Les flux démarrent sans lui."
+		},
+		"hi": {
+			"upstream": "चला गया दर्ज किया गया। यह अब स्ट्रीम शुरू होने से नहीं रोकता।",
+			"text": "चला गया दर्ज किया गया। स्ट्रीम इसके बिना शुरू होती है।"
+		},
+		"ja": {
+			"upstream": "なくなったものとして指定しました。配信の開始を妨げなくなりました。",
+			"text": "なくなったものとして指定しました。配信はこのモデムなしで開始されます。"
+		},
+		"ko": {
+			"upstream": "더 이상 없음으로 지정했습니다. 이제 스트림 시작을 막지 않습니다.",
+			"text": "더 이상 없음으로 지정했습니다. 스트림은 이 모뎀 없이 시작됩니다."
+		},
+		"pt-BR": {
+			"upstream": "Ficou registrado que ele não existe mais. Ele não impede uma transmissão de iniciar.",
+			"text": "Ficou registrado que ele não existe mais. As transmissões iniciam sem ele."
+		},
+		"zh": {
+			"upstream": "已标为不在。它不再阻止开始推流。",
+			"text": "已标为不在。推流会在没有它的情况下开始。"
+		}
+	},
+	"network.routerCellular.subnet.confirmBody": {
+		"en": {
+			"upstream": "The dongle rewrites its own LAN settings and this device follows it onto the new address. If it can't be reached there, the previous settings are put back automatically. That restore is proven against recorded replies, not yet against real hardware. If the change can't be confirmed, this dongle can't be changed and a stream can't start until you resolve it under Cellular.",
+			"text": "The dongle rewrites its own LAN settings and this device follows it onto the new address. If it can't be reached there, the previous settings are put back automatically. That restore is proven against recorded replies, not yet against real hardware. If the change can't be confirmed, this dongle can't be changed and streams start without it until you resolve it under Cellular."
+		},
+		"ar": {
+			"upstream": "يعيد المودم كتابة إعدادات شبكته المحلية، ويتبعه هذا الجهاز إلى العنوان الجديد. إذا تعذّر الوصول إليه هناك، تُستعاد الإعدادات السابقة تلقائيًا. أُثبتت هذه الاستعادة على ردود مسجّلة ولم تُختبر بعد على عتاد حقيقي. وإذا تعذّر تأكيد التغيير، فلن يمكن تغيير هذا المودم ولا بدء بث حتى تحسم ذلك ضمن خلوي.",
+			"text": "يعيد المودم كتابة إعدادات شبكته المحلية، ويتبعه هذا الجهاز إلى العنوان الجديد. إذا تعذّر الوصول إليه هناك، تُستعاد الإعدادات السابقة تلقائيًا. أُثبتت هذه الاستعادة على ردود مسجّلة ولم تُختبر بعد على عتاد حقيقي. وإذا تعذّر تأكيد التغيير، فلن يمكن تغيير هذا المودم وسيبدأ البث من دونه حتى تحسم ذلك ضمن خلوي."
+		},
+		"de": {
+			"upstream": "Der Surfstick schreibt seine eigenen LAN-Einstellungen um, und dieses Gerät folgt ihm auf die neue Adresse. Ist er dort nicht erreichbar, werden die vorherigen Einstellungen automatisch zurückgeschrieben. Diese Wiederherstellung ist bisher nur gegen aufgezeichnete Antworten belegt, noch nicht an echter Hardware. Lässt sich die Änderung nicht bestätigen, kann dieser Surfstick nicht geändert werden und kein Stream starten, bis du das unter Mobilfunk klärst.",
+			"text": "Der Surfstick schreibt seine eigenen LAN-Einstellungen um, und dieses Gerät folgt ihm auf die neue Adresse. Ist er dort nicht erreichbar, werden die vorherigen Einstellungen automatisch zurückgeschrieben. Diese Wiederherstellung ist bisher nur gegen aufgezeichnete Antworten belegt, noch nicht an echter Hardware. Lässt sich die Änderung nicht bestätigen, kann dieser Surfstick nicht geändert werden und Streams starten ohne ihn, bis du das unter Mobilfunk klärst."
+		},
+		"es": {
+			"upstream": "El módem USB reescribe su propia configuración LAN y este dispositivo lo sigue hasta la nueva dirección. Si no se le puede alcanzar allí, la configuración anterior se restaura automáticamente. Esa restauración está comprobada con respuestas grabadas, todavía no con hardware real. Si el cambio no se puede confirmar, no se podrá cambiar este módem USB ni iniciar una transmisión hasta que lo resuelvas en Celular.",
+			"text": "El módem USB reescribe su propia configuración LAN y este dispositivo lo sigue hasta la nueva dirección. Si no se le puede alcanzar allí, la configuración anterior se restaura automáticamente. Esa restauración está comprobada con respuestas grabadas, todavía no con hardware real. Si el cambio no se puede confirmar, no se podrá cambiar este módem USB y las transmisiones iniciarán sin él hasta que lo resuelvas en Celular."
+		},
+		"fr": {
+			"upstream": "La clé réécrit ses propres réglages LAN et cet appareil la suit vers la nouvelle adresse. Si elle n'y répond pas, les réglages précédents sont restaurés automatiquement. Cette restauration est validée sur des réponses enregistrées, pas encore sur du matériel réel. Si la modification ne peut pas être confirmée, cette clé ne pourra pas être modifiée et aucun flux ne pourra démarrer tant que vous ne réglez pas cela dans Cellulaire.",
+			"text": "La clé réécrit ses propres réglages LAN et cet appareil la suit vers la nouvelle adresse. Si elle n'y répond pas, les réglages précédents sont restaurés automatiquement. Cette restauration est validée sur des réponses enregistrées, pas encore sur du matériel réel. Si la modification ne peut pas être confirmée, cette clé ne pourra pas être modifiée et les flux démarreront sans elle tant que vous ne réglez pas cela dans Cellulaire."
+		},
+		"hi": {
+			"upstream": "डोंगल अपनी LAN सेटिंग्स स्वयं दोबारा लिखता है और यह डिवाइस उसके नए पते तक उसका अनुसरण करता है। यदि वह वहाँ न मिले, तो पिछली सेटिंग्स अपने आप वापस लिख दी जाती हैं। यह पुनर्स्थापन रिकॉर्ड किए गए उत्तरों पर प्रमाणित है, वास्तविक हार्डवेयर पर अभी नहीं। यदि बदलाव की पुष्टि न हो सके, तो जब तक आप इसे सेल्युलर में नहीं सुलझाते, यह डोंगल बदला नहीं जा सकता और स्ट्रीम शुरू नहीं हो सकती।",
+			"text": "डोंगल अपनी LAN सेटिंग्स स्वयं दोबारा लिखता है और यह डिवाइस उसके नए पते तक उसका अनुसरण करता है। यदि वह वहाँ न मिले, तो पिछली सेटिंग्स अपने आप वापस लिख दी जाती हैं। यह पुनर्स्थापन रिकॉर्ड किए गए उत्तरों पर प्रमाणित है, वास्तविक हार्डवेयर पर अभी नहीं। यदि बदलाव की पुष्टि न हो सके, तो जब तक आप इसे सेल्युलर में नहीं सुलझाते, यह डोंगल बदला नहीं जा सकता और स्ट्रीम इसके बिना शुरू होती है।"
+		},
+		"ja": {
+			"upstream": "ドングルは自身の LAN 設定を書き換え、このデバイスは新しいアドレスへ追従します。そこで応答しない場合は、以前の設定が自動的に書き戻されます。この復旧は記録済みの応答に対しては確認済みですが、実機ではまだ検証されていません。変更を確認できない場合、セルラーで解決するまで、このドングルの変更も配信の開始もできません。",
+			"text": "ドングルは自身の LAN 設定を書き換え、このデバイスは新しいアドレスへ追従します。そこで応答しない場合は、以前の設定が自動的に書き戻されます。この復旧は記録済みの応答に対しては確認済みですが、実機ではまだ検証されていません。変更を確認できない場合、セルラーで解決するまで、このドングルは変更できず、配信はこのドングルなしで開始されます。"
+		},
+		"ko": {
+			"upstream": "동글이 자체 LAN 설정을 다시 쓰고, 이 장치는 새 주소로 따라갑니다. 그곳에서 응답하지 않으면 이전 설정이 자동으로 복원됩니다. 이 복원은 기록된 응답으로는 검증되었지만 실제 하드웨어에서는 아직 검증되지 않았습니다. 변경을 확인하지 못하면, 셀룰러에서 해결할 때까지 이 동글을 변경할 수도 스트림을 시작할 수도 없습니다.",
+			"text": "동글이 자체 LAN 설정을 다시 쓰고, 이 장치는 새 주소로 따라갑니다. 그곳에서 응답하지 않으면 이전 설정이 자동으로 복원됩니다. 이 복원은 기록된 응답으로는 검증되었지만 실제 하드웨어에서는 아직 검증되지 않았습니다. 변경을 확인하지 못하면, 셀룰러에서 해결할 때까지 이 동글을 변경할 수 없고 스트림은 이 동글 없이 시작됩니다."
+		},
+		"pt-BR": {
+			"upstream": "O modem USB reescreve as próprias configurações de LAN e este dispositivo o acompanha até o novo endereço. Se ele não puder ser alcançado lá, as configurações anteriores são restauradas automaticamente. Essa restauração foi comprovada com respostas gravadas, ainda não com hardware real. Se a alteração não puder ser confirmada, este modem USB não poderá ser alterado e uma transmissão não poderá iniciar até você resolver isso em Celular.",
+			"text": "O modem USB reescreve as próprias configurações de LAN e este dispositivo o acompanha até o novo endereço. Se ele não puder ser alcançado lá, as configurações anteriores são restauradas automaticamente. Essa restauração foi comprovada com respostas gravadas, ainda não com hardware real. Se a alteração não puder ser confirmada, este modem USB não poderá ser alterado e as transmissões iniciarão sem ele até você resolver isso em Celular."
+		},
+		"zh": {
+			"upstream": "上网卡会重写自己的局域网设置，本设备随之切换到新地址。如果在新地址上联系不到它，之前的设置会自动写回。该恢复流程已用录制的响应验证过，但尚未在真实硬件上验证。如果更改无法确认，在你于蜂窝网络中处理之前，无法更改此上网卡，也无法开始推流。",
+			"text": "上网卡会重写自己的局域网设置，本设备随之切换到新地址。如果在新地址上联系不到它，之前的设置会自动写回。该恢复流程已用录制的响应验证过，但尚未在真实硬件上验证。如果更改无法确认，在你于蜂窝网络中处理之前，无法更改此上网卡，推流也会在没有它的情况下开始。"
+		}
 	}
 }

@@ -408,8 +408,10 @@ renewal and the final receipt. Same-boot absence, loss of proof or missing or
 invalid boot provenance marks the entry `failed` instead of dispatching an
 unproven rollback. Only a confirmed different boot uses the prior path. The live
 rewrite also retains a durable `failed` row if continuity is lost after possible
-dispatch. Both cases use the operator recovery paths below; the record persists
-across reboot and blocks global Start until resolved. A build that writes these
+dispatch. Both cases use the operator recovery paths below. The record persists
+across reboot. In `failed` or `device-absent-quarantine`, only the dongle stays
+out of the bond. A Start can use the other links. Only `armed` and `executing`
+refuse a Start with `mutation_in_progress`. A build that writes these
 rows must include the modem recovery card, which offers those operator actions.
 A lost replay fence or another thrown entry failure counts as incomplete in the
 existing `unreadable` summary, never as an entry verdict. Even if final block
@@ -598,9 +600,12 @@ typed `recovery_pending` refusal, which costs only a retry. Both internal sites
 ALSO await at their own trigger — restoration before it READS its marker (not
 merely before it launches), autostart as its first statement.
 
-A modem whose failed rollback holds streaming is refused at the same chokepoint
-with the `mutation_blocked` class. Both classes are non-retriable on every phase
-and carry keyed operator copy in all 10 locales.
+A modem change the journal still shows in flight, with nothing running it, refuses a
+start at the same chokepoint with the `mutation_blocked` class (a running one is
+waited for). A modem whose rollback failed refuses none: it is kept
+[out of the bond](a-stuck-modem-is-kept-out-of-the-bond.md) and the other links
+stream. Both classes are non-retriable on every phase and carry keyed operator copy
+in all 10 locales.
 
 ### ACKNOWLEDGEMENT SEMANTICS — acknowledging is NOT unblocking
 
@@ -645,8 +650,9 @@ and a named-but-unresolvable device is refused rather than silently widened.
 
 ### FAIL-CLOSED TERMINAL POLICY
 
-A rollback that cannot complete keeps stream autostart AND new mutations for that
-device BLOCKED until explicit operator acknowledgement — never a silent fail-open.
+A rollback that cannot complete keeps that device
+[out of the bond](a-stuck-modem-is-kept-out-of-the-bond.md) AND new mutations for it
+BLOCKED until explicit operator acknowledgement — never a silent fail-open.
 A kind with no registered rollback handler answers `unavailable`, which is
 visible; it is never inferred as success.
 

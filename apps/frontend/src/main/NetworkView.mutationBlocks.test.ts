@@ -2,13 +2,13 @@
 /**
  * NetworkView: a modem change the device could not confirm always has a way out.
  *
- * A `failed` journal entry refuses every stream start and every change to that
- * modem, and survives a reboot. Before this surface no screen could clear it.
+ * A `failed` journal entry keeps that modem out of every stream, refuses every
+ * change to it and survives a reboot. Before this surface no screen could clear it.
  * Frames go through the real subscription handler and every RPC is answered by a
  * journal with the backend's own transitions, so a sequence the device would
  * refuse is refused here too.
  */
-import { m } from "@ceraui/i18n/svelte";
+import { m, setLocale } from "@ceraui/i18n/svelte";
 import type {
 	Modem,
 	ModemMutationAckInput,
@@ -246,6 +246,7 @@ beforeEach(() => {
 
 afterEach(() => {
 	cleanup();
+	setLocale("en");
 	vi.useRealTimers();
 	vi.unstubAllGlobals();
 });
@@ -315,6 +316,26 @@ describe("the dead end", () => {
 			m["network.modem.usbMode.title"](),
 		);
 	});
+
+	it.each([
+		["en", "streams start without this modem", "streams start without it"],
+		[
+			"es",
+			"las transmisiones inician sin este módem",
+			"las transmisiones inician sin él",
+		],
+	] as const)(
+		"says that streams start without the modem (%s)",
+		async (locale, failed, absent) => {
+			setLocale(locale);
+			device.set(DONGLE_KEY);
+			device.set(MODEM_KEY, { state: "device-absent-quarantine" });
+			await open();
+
+			expect(notice(DONGLE_KEY)?.textContent).toContain(failed);
+			expect(notice(MODEM_KEY)?.textContent).toContain(absent);
+		},
+	);
 
 	it("a block on a modem that is not listed leads the Cellular card", async () => {
 		device.set(GONE_KEY);
