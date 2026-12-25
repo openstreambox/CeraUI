@@ -73,6 +73,13 @@ import type {
 	ServerSocketData,
 	SocketData,
 } from "./types.ts";
+import { admitUnsignedFrame } from "./unsigned-frames.ts";
+
+/**
+ * Largest frame the server collects before it refuses the socket. Bun's own
+ * limit is 16 MB for every socket, signed in or not; calls are a few KB.
+ */
+const MAX_FRAME_BYTES = 1024 * 1024;
 
 /**
  * ORPC message format
@@ -347,6 +354,9 @@ export function createWebSocketHandler(): WebSocketHandler<SocketData> {
 		},
 
 		message(ws: AppWebSocket, data: string | Buffer) {
+			if (!ws.data.isAuthenticated && !admitUnsignedFrame(ws, data.length))
+				return;
+
 			// Any inbound frame proves the link is alive. pruneStaleClients() drops
 			// sockets with no inbound activity for HEARTBEAT_STALE_THRESHOLD_MS, so
 			// the client's keepalive/pong (which parseMessage discards) MUST refresh
@@ -401,6 +411,7 @@ export function createServerWebSocketHandler(): WebSocketHandler<ServerSocketDat
 		ws as unknown as AppWebSocket;
 
 	return {
+		maxPayloadLength: MAX_FRAME_BYTES,
 		open(ws) {
 			if (isPreviewSocket(ws)) {
 				preview.open(ws);

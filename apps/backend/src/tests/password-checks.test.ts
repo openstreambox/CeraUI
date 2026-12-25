@@ -296,7 +296,7 @@ describe("over the real socket handler", () => {
 		);
 		try {
 			const guesser = page(GUESSER);
-			const guesses = Array.from({ length: 200 }, (_, id) =>
+			const guesses = Array.from({ length: 90 }, (_, id) =>
 				guesser.login(id, { password: `guess-${id}` }),
 			);
 			const owner = page(OWNER);
@@ -311,7 +311,7 @@ describe("over the real socket handler", () => {
 			// Too many at once is no verdict: the page must not read "wrong password".
 			expect(
 				guesser.answers.filter((answer) => "error" in answer).length,
-			).toBeGreaterThan(150);
+			).toBeGreaterThan(70);
 
 			// A remembered sign-in does not wait for any check.
 			const answer = owner.answers[0] as {

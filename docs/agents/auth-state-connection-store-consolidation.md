@@ -156,3 +156,8 @@ reload a healthy page. Do NOT give
 `offline-state` a second offline detector or a second grace constant — see
 [`apps/frontend/AGENTS.md`](../../apps/frontend/AGENTS.md) → "Reconnect-surface grace period".
 
+## Before the sign-in: what a socket may send (backend)
+
+- Every procedure except `auth.login`, `auth.logout`, `auth.revokeToken` and `auth.setPassword` refuses a socket that is not signed in. The three `devices.*` helper calls answer it with `refusal: "not_helper"`. `unsigned-socket.test.ts` walks the whole router, so a new open procedure fails it.
+- Such a socket may send 100 frames in ten seconds and 64 KB per frame (`rpc/unsigned-frames.ts`). The first one too many closes it (1008, or 1009 for the size). A page sends its sign-in and heartbeat answers only, about twenty a minute.
+- No socket may send a frame over 1 MB (`maxPayloadLength`). Calls are a few KB; a future upload needs its own HTTP route or its own limit.
