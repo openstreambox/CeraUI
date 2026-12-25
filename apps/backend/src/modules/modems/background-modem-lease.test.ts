@@ -1,4 +1,11 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
+import {
+	ETHERNET,
+	journalEntry,
+	MODEMS,
+	realisticBox,
+	stableKeyOf,
+} from "../../tests/fixtures/realistic-box.ts";
 import { setForwardActive } from "../streaming/forward-activity.ts";
 import {
 	resetLifecycleInterlock,
@@ -10,6 +17,7 @@ import {
 	beginRecoveryBarrier,
 	resetRecoveryBarrier,
 } from "../streaming/recovery-barrier.ts";
+import { genSrtlaBondEntries } from "../streaming/srtla.ts";
 import { withBackgroundModemLease } from "./mutation-lease.ts";
 
 const KEY = "platform-xhci-hcd.0.auto-usb-0:1.4";
@@ -93,4 +101,35 @@ test("a background lease never starts under replay, a block, a launch, forwardin
 		value: undefined,
 	});
 	expect(ran).toBe(1);
+});
+
+test("a held modem stays excluded from background writes after changing USB ports", async () => {
+	const box = await realisticBox();
+	const original = {
+		...MODEMS[0],
+		serial: "fixture-serial-moved",
+		qmi: true,
+		pid: "0801",
+	};
+	const moved = { ...original, idPath: MODEMS[1].idPath };
+	try {
+		await box.scan([ETHERNET, original]);
+		const unitLinkId = genSrtlaBondEntries().find(
+			(link) => link.iface === original.ifname,
+		)?.linkId;
+		if (!unitLinkId) throw new Error("Missing modem identity");
+		await box.journal([{ ...journalEntry(original, "failed"), unitLinkId }]);
+		await box.scan([ETHERNET]);
+		await box.scan([ETHERNET, moved]);
+		expect(box.bonded()).not.toContain(moved.ifname);
+		expect(
+			await withBackgroundModemLease(stableKeyOf(moved), async () => true),
+		).toMatchObject({ ok: false });
+		await box.journal([]);
+		expect(
+			await withBackgroundModemLease(stableKeyOf(moved), async () => true),
+		).toEqual({ ok: true, value: true });
+	} finally {
+		box.close();
+	}
 });

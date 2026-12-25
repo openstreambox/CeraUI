@@ -24,9 +24,14 @@ import {
 	setCellularInitialEps,
 	writeCellularRawIp,
 } from "./modems.ts";
-import { getModem, getModemIds } from "./modems-state.ts";
+import {
+	getModem,
+	getModemIds,
+	modemRegistrationToken,
+} from "./modems-state.ts";
 import { modemStableKeyForId } from "./mutation-identity.ts";
 import {
+	backgroundModemBlock,
 	withBackgroundModemLease,
 	withJournaledModemMutation,
 } from "./mutation-lease.ts";
@@ -138,6 +143,7 @@ const ready = new Map<
 	string,
 	{
 		target: CellularControlTarget;
+		registration: symbol | undefined;
 		identity: CarrierIntentIdentity;
 		policy: string;
 		/** The initial EPS settings could not be aligned: dialled as they are. */
@@ -277,23 +283,16 @@ export async function automaticProfileConnectionFlags(
 	};
 }
 
-/** The last read of a unit without an answer, and the wait before the next one. */
+/** The last read without an answer, and the wait before the next one. */
 const unanswered = new Map<
 	string,
 	{ readonly state: string; readonly at: number; readonly wait: number }
 >();
 /**
- * A read takes the modem off ModemManager, and the other modems are not looked
- * after while it waits for a silent port. The next poll reads again, then ever
- * later ones, every 15 minutes at most. A USB return or an IMSI that became
- * readable starts afresh.
+ * The next poll reads again, then ever later ones, every 15 minutes at most.
+ * Another `state` starts afresh.
  */
-function mayRead(
-	key: string,
-	target: CellularControlTarget,
-	now: number,
-): boolean {
-	const state = `${target.generation} ${target.subscriber}`;
+function mayRead(key: string, state: string, now: number): boolean {
 	const last = unanswered.get(key);
 	const again = last?.state === state;
 	if (again && now >= last.at && now - last.at < last.wait) return false;
@@ -337,7 +336,11 @@ async function* prepareUnit(
 			(deps.busy?.() || !lease.tryUpgrade()))
 	)
 		return "pending";
-	if (!mayRead(key, target, deps.now())) return "pending";
+	// A read takes the modem off ModemManager, and the other modems are not looked
+	// after while it waits for a silent port. A USB return or an IMSI that became
+	// readable starts afresh.
+	const unitState = `${target.generation} ${target.subscriber}`;
+	if (!mayRead(key, unitState, deps.now())) return "pending";
 	const control = await deps.acquire(target);
 	try {
 		if (deps.busy?.()) return "pending";
@@ -566,6 +569,8 @@ export async function prepareCellularActivation(
 		cached &&
 		// The number the grant is read back with; ModemManager may give a new one.
 		cached.target.id === target.id &&
+		cached.target.key === target.key &&
+		cached.registration === modemRegistrationToken(target.id) &&
 		cached.policy === (policy?.key ?? "unknown") &&
 		cached.target.subscriber === target.subscriber &&
 		JSON.stringify(cached.target.identity) ===
@@ -652,6 +657,7 @@ export async function prepareCellularActivation(
 	if (transport !== "ready" && transport !== "as-is") return transport;
 	ready.set(uuid, {
 		target,
+		registration: modemRegistrationToken(target.id),
 		identity: { uuid, deviceId: target.deviceId, simId: target.simId },
 		policy: policy?.key ?? "unknown",
 		epsAsIs: transport === "as-is",
@@ -702,14 +708,18 @@ async function preparedEarlier(
 		? { epsAsIs: true }
 		: undefined;
 }
+const isConnected = (id: number) =>
+	getModem(id)?.status?.connection === "connected";
 /**
  * Preparation while a stream runs, for a modem without a connection: it came
  * back over USB, or was found only after the Start. NetworkManager is disarmed
  * for its profile and the grant ended with the last USB generation, so without
- * a new one nobody dials it until the stream ends. The unit keeps its settings
- * across a USB return: one that completed preparation is dialled with them.
- * Nothing is sent to the module and nothing reset; anything still to be read
- * back or written waits for the end of the stream.
+ * a new one nobody dials it until the stream ends. The grant of a connected
+ * modem ended if our service restarted: without a new one nobody reconnects it
+ * when its session dies. The unit keeps its settings across a USB return: one
+ * that completed preparation is dialled with them. Nothing is sent to the
+ * module and nothing reset; anything still to be read back or written waits for
+ * the end of the stream.
  */
 async function grantEarlierPreparation(
 	uuid: string,
@@ -723,22 +733,51 @@ async function grantEarlierPreparation(
 	const earlier = await preparedEarlier(uuid, target, policy, deps);
 	if (!earlier) return;
 	if (quirk.rawIpBeforeCall && (await deps.raw(target)) !== "Y") {
+		// Setting it takes the link down.
+		if (isConnected(target.id)) return;
 		const written = await deps.background(target.key, () =>
 			prepareRawIp(target, deps),
 		);
 		if (!written.ok || !written.value) return;
 	}
-	if (!(await current()) || !(await deps.present(target))) return;
+	if (
+		!(await current()) ||
+		!(await deps.present(target)) ||
+		backgroundModemBlock(target.key)
+	)
+		return;
 	ready.set(uuid, {
 		target,
+		registration: modemRegistrationToken(target.id),
 		identity: { uuid, deviceId: target.deviceId, simId: target.simId },
 		policy: policy?.key ?? "unknown",
 		epsAsIs: earlier.epsAsIs,
 	});
 }
+/** Never reuse a grant across registrations, even at the same MM number. */
+function currentGrant(uuid: string, id: number, key: string) {
+	const grant = ready.get(uuid);
+	if (!grant) return undefined;
+	if (
+		grant.target.id === id &&
+		grant.target.key === key &&
+		grant.registration === modemRegistrationToken(id) &&
+		!backgroundModemBlock(key)
+	)
+		return grant;
+	ready.delete(uuid);
+	unanswered.delete(uuid);
+	return undefined;
+}
+
 export async function automaticActivationReady(uuid: string): Promise<boolean> {
 	const grant = ready.get(uuid);
-	if (!grant || !(await cellularTargetPresent(grant.target))) return false;
+	if (!grant || !currentGrant(uuid, grant.target.id, grant.target.key))
+		return false;
+	if (!(await cellularTargetPresent(grant.target))) {
+		if (ready.get(uuid) === grant) ready.delete(uuid);
+		return false;
+	}
 	const fresh = await readCellularControlTarget(
 		grant.target.id,
 		grant.target.key,
@@ -750,8 +789,10 @@ export async function automaticActivationReady(uuid: string): Promise<boolean> {
 		fresh.simId !== grant.target.simId ||
 		fresh.deviceId !== grant.target.deviceId ||
 		fresh.subscriber !== grant.target.subscriber
-	)
+	) {
+		if (fresh && ready.get(uuid) === grant) ready.delete(uuid);
 		return false;
+	}
 	if (
 		resolveTransportQuirk(fresh.identity)?.rawIpBeforeCall &&
 		(await readCellularRawIp(fresh)) !== "Y"
@@ -788,7 +829,11 @@ export async function automaticActivationReady(uuid: string): Promise<boolean> {
 		grant.target,
 		defaultCellularPreparationDeps,
 	);
-	return !!selected && selected.values[4] === "no";
+	return (
+		!!selected &&
+		selected.values[4] === "no" &&
+		currentGrant(uuid, fresh.id, fresh.key) === grant
+	);
 }
 function subscriptionForTarget(target: CellularControlTarget) {
 	return selectSubscription(subscriptionEvidenceFromModem(target.sim));
@@ -797,16 +842,34 @@ function subscriptionForTarget(target: CellularControlTarget) {
 export async function runCellularPreparation(
 	streaming: () => boolean = () => getStreamLifecycleState() !== "idle",
 	skip: readonly number[] = [],
+	phase: "before-dials" | "after-dials" | "all" = "all",
 ): Promise<void> {
 	for (const id of getModemIds()) {
 		if (skip.includes(id)) continue;
 		// Preparation can reset a module. A connected one may carry the stream, so
-		// it waits until no stream runs; a new stream is not delayed.
+		// it waits until no stream runs; a new stream is not delayed. Until then it
+		// is only looked at for a missing or incomplete grant, after the dials.
 		const live = streaming();
-		if (live && getModem(id)?.status?.connection === "connected") continue;
 		const config = getModem(id)?.config,
 			key = modemStableKeyForId(id);
 		if (!config?.conn || !config.autoconfig || !key) continue;
+		const connected = live && isConnected(id);
+		if (phase === "before-dials" && connected) continue;
+		if (phase === "after-dials" && !connected) continue;
+		const registration = modemRegistrationToken(id);
+		if (backgroundModemBlock(key)) {
+			ready.delete(config.conn);
+			continue;
+		}
+		if (connected) {
+			const grant = currentGrant(config.conn, id, key);
+			// A SIM can report its subscriber number later than its card ID.
+			if (grant?.target.subscriber) continue;
+			if (
+				!mayRead(config.conn, String(id), defaultCellularPreparationDeps.now())
+			)
+				continue;
+		}
 		try {
 			const target = await readCellularControlTarget(id, key);
 			if (!target) continue;
@@ -818,11 +881,17 @@ export async function runCellularPreparation(
 				? grantEarlierPreparation
 				: prepareCellularActivation;
 			await prepare(config.conn, target, policy, async () => {
-				if (getModem(id)?.config !== config || modemStableKeyForId(id) !== key)
+				if (
+					getModem(id)?.config !== config ||
+					modemStableKeyForId(id) !== key ||
+					modemRegistrationToken(id) !== registration
+				)
 					return false;
 				const fresh = await readCellularControlTarget(id, key);
 				return (
 					fresh?.generation === target.generation &&
+					fresh.ifindex === target.ifindex &&
+					modemRegistrationToken(id) === registration &&
 					fresh.simId === target.simId &&
 					fresh.deviceId === target.deviceId &&
 					fresh.subscriber === target.subscriber &&

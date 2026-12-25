@@ -48,6 +48,10 @@ import type {
 import { MODEM_MUTATION_JOURNAL_VERSION } from "@ceraui/rpc/schemas";
 
 import { logger } from "../../helpers/logger.ts";
+import {
+	getNetworkInterfaces,
+	isHeldOutByModemBlock,
+} from "../network/network-interfaces.ts";
 import { isForwardActive } from "../streaming/forward-activity.ts";
 import {
 	currentLifecycleHolder,
@@ -63,7 +67,9 @@ import {
 	isHelperRecoveryPending,
 	isRecoveryPending,
 } from "../streaming/recovery-barrier.ts";
+import { getModem, getModemIds } from "./modems-state.ts";
 import { refreshMutationBlocks } from "./mutation-blocks.ts";
+import { modemStableKeyForIfname } from "./mutation-identity.ts";
 import {
 	commitMutationEntry,
 	journalNow,
@@ -278,15 +284,38 @@ function upgradeBackgroundLease(
 			};
 }
 
+/** A held unit can return on a different port. Use the same physical
+ * evidence as bond admission, including a modem without an address. */
+export function backgroundModemBlock(
+	stableKey: string,
+): ModemMutationRefusal | undefined {
+	const blocks = getMutationBlocks();
+	if (!blocks.length) return undefined;
+	const direct = blocks.find((block) => block.stableKey === stableKey);
+	if (direct) return direct.refusal;
+	const interfaces = getNetworkInterfaces();
+	const names = new Set(Object.keys(interfaces));
+	for (const id of getModemIds()) {
+		const name = getModem(id)?.ifname;
+		if (name) names.add(name);
+	}
+	for (const name of names) {
+		if (modemStableKeyForIfname(name) !== stableKey) continue;
+		const block = blocks.find((candidate) =>
+			isHeldOutByModemBlock(name, interfaces[name], [candidate]),
+		);
+		if (block) return block.refusal;
+	}
+	return undefined;
+}
+
 /** Also checked at disruptive dispatch: a background key allows a concurrent Start. */
 export function backgroundModemRefusal(
 	stableKey: string,
 ): ModemMutationRefusal | undefined {
 	if (isRecoveryPending()) return "recovery_pending";
-	const block = getMutationBlocks().find(
-		(candidate) => candidate.stableKey === stableKey,
-	);
-	if (block) return block.refusal;
+	const block = backgroundModemBlock(stableKey);
+	if (block) return block;
 	if (isForwardActive() || isLifecycleHeld()) return "streaming_active";
 	return undefined;
 }
