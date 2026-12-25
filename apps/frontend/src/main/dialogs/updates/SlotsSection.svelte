@@ -40,6 +40,7 @@ interface Props {
 	installing?: boolean;
 	/** The running system is new and has not passed its check yet. */
 	verifying?: boolean;
+	checkFailed?: boolean;
 }
 
 let {
@@ -48,6 +49,7 @@ let {
 	standbyWriting = false,
 	installing = false,
 	verifying = false,
+	checkFailed = false,
 }: Props = $props();
 
 const locale = $derived(getLocale());
@@ -95,7 +97,9 @@ const canGoBack = $derived(
 							label={resolveMessageKey(slotStateKey(slot.state))}
 							variant={slot.state === 'booted' ? 'success' : 'neutral'}
 						/>
-						{#if beingChecked}
+						{#if beingChecked && checkFailed}
+							<Badge label={m['settings.updates.system.bootCheckFailed']()} variant="error" />
+						{:else if beingChecked}
 							<Badge label={m['settings.updates.slots.verifying']()} variant="info" />
 						{:else if healthKey}
 							<Badge
@@ -104,7 +108,7 @@ const canGoBack = $derived(
 							/>
 						{/if}
 					</div>
-					{#if canGoBack && (beingChecked || fallsBack)}
+					{#if canGoBack && ((beingChecked && !checkFailed) || fallsBack)}
 						<p class="text-xs" data-testid="update-slot-fallback-note">
 							{fallsBack
 								? m['settings.updates.slots.badNote']()

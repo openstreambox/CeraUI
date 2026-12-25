@@ -1,4 +1,5 @@
 {
+	"settings.updates.system.bootCheckFailed": "لم يجتز إصدار النظام الجديد فحص بدء التشغيل.",
 	"live.preview.audioChecking": "جارٍ التحقق من الصوت…",
 	"live.source.audioAutoCaptureUnavailable": "تعذّر على «تلقائي» فتح صوت هذا المدخل",
 	"live.source.audioAutoCaptureUnavailableHint": "لا يزال بإمكان المزج المحفوظ توفير الصوت. اختر مصدر صوت آخر.",

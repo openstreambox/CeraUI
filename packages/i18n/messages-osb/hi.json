@@ -1,4 +1,5 @@
 {
+	"settings.updates.system.bootCheckFailed": "सिस्टम का नया संस्करण स्टार्टअप जाँच में सफल नहीं हुआ।",
 	"live.preview.audioChecking": "ऑडियो की जाँच हो रही है…",
 	"live.source.audioAutoCaptureUnavailable": "“स्वतः” इस इनपुट का ऑडियो नहीं खोल पाया",
 	"live.source.audioAutoCaptureUnavailableHint": "सहेजा गया मिक्स अब भी ऑडियो दे सकता है। कोई दूसरा ऑडियो स्रोत चुनें।",

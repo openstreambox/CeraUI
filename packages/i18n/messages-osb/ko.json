@@ -1,4 +1,5 @@
 {
+	"settings.updates.system.bootCheckFailed": "새 시스템 버전이 시작 검사를 통과하지 못했습니다.",
 	"live.preview.audioChecking": "오디오 확인 중…",
 	"live.source.audioAutoCaptureUnavailable": "'자동'이 이 입력의 오디오를 열지 못했습니다",
 	"live.source.audioAutoCaptureUnavailableHint": "저장된 믹스는 계속 오디오를 제공할 수 있습니다. 다른 오디오 소스를 선택하세요.",

@@ -1,4 +1,5 @@
 {
+	"settings.updates.system.bootCheckFailed": "新しいシステムは起動時の確認に合格しませんでした。",
 	"live.preview.audioChecking": "オーディオを確認しています…",
 	"live.source.audioAutoCaptureUnavailable": "「自動」ではこの入力のオーディオを開けませんでした",
 	"live.source.audioAutoCaptureUnavailableHint": "保存済みのミックスからは引き続きオーディオを出せます。別のオーディオソースを選んでください。",

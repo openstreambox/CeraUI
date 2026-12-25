@@ -1751,7 +1751,10 @@ slot: a mirror may then have replaced the earlier system.
 While the phase is `os-verifying` and the device runs the version it installed
 (`os.staged.version` equals `os.bootedVersion`), the healthcheck of the running
 slot has not passed yet. The Slots section then shows "Being checked" on that
-slot instead of "Healthy". After a fallback boot the versions differ, so the old
+slot instead of "Healthy". If the health check or confirmation unit failed,
+System image and the running slot report the failed startup check. The page
+does not predict a restart. Missing unit evidence leaves verification pending.
+After a fallback boot the versions differ, so the old
 system is not shown as being checked. RAUC reports the running slot as bad once
 its boot attempts are used up. The next restart then starts the other slot.
 

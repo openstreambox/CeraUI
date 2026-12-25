@@ -120,6 +120,7 @@ export const updateDetailsSchema = z.object({
 	os: z.object({
 		/** The release-cut CalVer stamp; `null` on every image that lacks one. */
 		bootedVersion: z.string().nullable(),
+		bootCheckFailed: z.boolean().optional(),
 		/** Present only while a staged image is waiting to be activated/verified. */
 		staged: z.object({ version: z.string(), stagedAt: z.number() }).nullable(),
 		/** The verified manifest the last channel check found, not yet staged. */

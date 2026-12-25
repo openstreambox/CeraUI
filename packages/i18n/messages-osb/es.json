@@ -1,4 +1,5 @@
 {
+	"settings.updates.system.bootCheckFailed": "La nueva versión del sistema no pasó la comprobación de inicio.",
 	"live.preview.audioChecking": "Comprobando el audio…",
 	"live.source.audioAutoCaptureUnavailable": "«Automático» no pudo abrir el audio de esta entrada",
 	"live.source.audioAutoCaptureUnavailableHint": "Una mezcla guardada todavía puede aportar audio. Elige otra fuente de audio.",

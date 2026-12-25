@@ -64,6 +64,7 @@ vi.mock("$lib/rpc/client", () => {
 					os: {
 						bootedVersion: "2026.12.1",
 						staged: details.staged,
+						bootCheckFailed: details.failed,
 						candidate: null,
 					},
 					checks: { packages: clock, os: clock },
@@ -79,6 +80,7 @@ const orchestrator = vi.hoisted(() => ({
 	value: {} as Record<string, unknown>,
 }));
 const details = vi.hoisted(() => ({
+	failed: false,
 	staged: null as { version: string; stagedAt: number } | null,
 	otherVersion: "2026.12.1",
 }));
@@ -96,6 +98,7 @@ vi.mock("$lib/rpc/async-operation.svelte", () => ({
 afterEach(() => {
 	document.body.innerHTML = "";
 	details.staged = null;
+	details.failed = false;
 	details.otherVersion = "2026.12.1";
 	vi.clearAllMocks();
 });
@@ -136,6 +139,20 @@ describe("the running slot during the check of a new version", () => {
 			await fireEvent.click(toggle);
 		return screen.findByTestId("update-slot-A");
 	}
+
+	it("names a failed check without promising a restart", async () => {
+		details.staged = { version: "2026.12.1", stagedAt: 1_000 };
+		details.otherVersion = "2026.11.1";
+		details.failed = true;
+		const running = await openSlots();
+		const note = "The new system version did not pass its startup check.";
+		expect(screen.getByTestId("update-system-status").textContent).toContain(
+			note,
+		);
+		expect(running.textContent).toContain(note);
+		expect(running.textContent).not.toContain(slots.verifying);
+		expect(screen.queryByTestId("update-slot-fallback-note")).toBeNull();
+	});
 
 	it("is being checked when it runs the installed version", async () => {
 		details.staged = { version: "2026.12.1", stagedAt: 1_000 };

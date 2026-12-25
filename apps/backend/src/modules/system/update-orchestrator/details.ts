@@ -27,6 +27,7 @@
  */
 import type { UpdateCapabilities, UpdateDetails } from "@ceraui/rpc/schemas";
 import { logger } from "../../../helpers/logger.ts";
+import { spawnWithTimeout } from "../../../helpers/spawn-policy.ts";
 import { readBoardUpdates } from "../board-updates.ts";
 import { readUpdateCapabilities } from "../update-capabilities.ts";
 import {
@@ -63,6 +64,7 @@ const STAGED_PHASES: ReadonlySet<OrchestratorPhase> = new Set([
 
 export type UpdateDetailsDeps = {
 	readonly loadCapabilities: () => Promise<UpdateCapabilities>;
+	readonly bootCheckFailed?: () => Promise<boolean>;
 	readonly readSlots: () => Promise<readonly RootSlotStatus[]>;
 	readonly readBootedVersion: () => Promise<string | undefined>;
 	readonly readStagedReceipt: () => Promise<
@@ -82,6 +84,19 @@ export type UpdateDetailsDeps = {
 export const defaultUpdateDetailsDeps: UpdateDetailsDeps = {
 	loadCapabilities: readUpdateCapabilities,
 	readSlots: () => readBothSlotStatus(),
+	bootCheckFailed: async () => {
+		const result = await spawnWithTimeout(
+			[
+				"systemctl",
+				"is-failed",
+				"--quiet",
+				"ceralive-healthcheck.service",
+				"ceralive-mark-good.service",
+			],
+			{ timeoutMs: 3000 },
+		);
+		return result.exitCode === 0;
+	},
 	readBootedVersion: () => readBootedOsReleaseVersion(),
 	readStagedReceipt,
 	orchestratorState: getOrchestratorState,
@@ -158,6 +173,11 @@ export async function readUpdateDetails(
 		state.phase === "os-verifying" &&
 		receipt !== undefined &&
 		receipt.version === bootedVersion;
+	const bootCheckFailed =
+		newSystemVerifying &&
+		deps.bootCheckFailed &&
+		(await settle("boot-check", deps.bootCheckFailed)) &&
+		deps.orchestratorState().phase === "os-verifying";
 	const os = deps.osSummary();
 	const kernel =
 		capabilities?.features.includes("kernel-apt-stage") && deps.kernelSummary
@@ -192,6 +212,7 @@ export async function readUpdateDetails(
 			: null,
 		os: {
 			bootedVersion: bootedVersion ?? null,
+			...(bootCheckFailed ? { bootCheckFailed: true } : {}),
 			staged: receipt
 				? { version: receipt.version, stagedAt: receipt.stagedAt }
 				: null,

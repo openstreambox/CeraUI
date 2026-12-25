@@ -1,4 +1,5 @@
 {
+	"settings.updates.system.bootCheckFailed": "The new system version did not pass its startup check.",
 	"live.preview.audioChecking": "Checking audio…",
 	"live.source.audioAutoCaptureUnavailable": "Auto couldn’t open this input’s audio",
 	"live.source.audioAutoCaptureUnavailableHint": "A saved mix can still supply audio. Pick another audio source.",

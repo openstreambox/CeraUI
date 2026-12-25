@@ -79,6 +79,30 @@ function detailsDeps(
 }
 
 describe("readUpdateDetails", () => {
+	test.each([
+		["2026.10.0", true, true],
+		["2026.10.0", false, false],
+		["2026.10.0", null, false],
+		["2026.9.0", true, false],
+	] as const)(
+		"booted %s, failed unit %p reports a failed check only for the trial",
+		async (version, failed, report) => {
+			const { deps } = detailsDeps(
+				{
+					readBootedVersion: async () => version,
+					bootCheckFailed: async () => {
+						if (failed === null) throw new Error("no reply");
+						return failed;
+					},
+				},
+				{ phase: "os-verifying" },
+			);
+			expect((await readUpdateDetails(deps)).os.bootCheckFailed).toBe(
+				report ? true : undefined,
+			);
+		},
+	);
+
 	test("a legacy image reports no slots and never runs rauc status", async () => {
 		const { deps, calls } = detailsDeps();
 		const details = await readUpdateDetails(deps);

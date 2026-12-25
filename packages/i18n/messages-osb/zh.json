@@ -1,4 +1,5 @@
 {
+	"settings.updates.system.bootCheckFailed": "新系统版本未通过启动检查。",
 	"live.preview.audioChecking": "正在检查音频…",
 	"live.source.audioAutoCaptureUnavailable": "“自动”无法打开此输入的音频",
 	"live.source.audioAutoCaptureUnavailableHint": "已保存的混音仍可提供音频。请选择其他音频源。",

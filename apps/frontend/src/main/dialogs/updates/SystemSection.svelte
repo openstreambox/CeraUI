@@ -127,7 +127,9 @@ const installable = $derived(activation === 'os-available' && !os?.boardNotOffer
 				<dt class="text-muted-foreground shrink-0">{m['settings.updates.system.status']()}</dt>
 				<dd class="min-w-0 flex-1 space-y-2">
 					<span class="flex flex-wrap items-center justify-end gap-2">
-						<span>{resolveMessageKey(phaseLabelKey(activation))}</span>
+						<span>{activation === 'os-verifying' && os?.bootCheckFailed
+							? m['settings.updates.system.bootCheckFailed']()
+							: resolveMessageKey(phaseLabelKey(activation))}</span>
 						{#if appliesAfterRestart(activation)}
 							<Badge
 								data-testid="update-system-applies-after-restart"
