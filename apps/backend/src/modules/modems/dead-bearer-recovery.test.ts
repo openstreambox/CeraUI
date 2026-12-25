@@ -1172,6 +1172,10 @@ describe("runDeadBearerRecovery", () => {
 	/** The translator's record stops refreshing too. */
 	let tunFrozen: boolean;
 	let streaming: boolean;
+	/** The stream is being stopped; its live flag stays until it has. */
+	let stopping: boolean;
+	/** The window that tries to bring a lost stream back, if one opened. */
+	let streamLost: boolean;
 	let carrying: Record<string, LinkCarryingState>;
 	let autoconnect: string;
 	let grant: boolean;
@@ -1252,6 +1256,9 @@ describe("runDeadBearerRecovery", () => {
 			clatTun: (parent) =>
 				Object.keys(clatParents).find((tun) => clatParents[tun] === parent),
 			streaming: () => streaming,
+			lifecycle: () =>
+				!streaming ? "idle" : stopping ? "stopping" : "streaming",
+			streamLost: () => streamLost,
 			carrying: (iface) => carrying[iface] ?? "unknown",
 			readAutoconnect: async () => {
 				ownerReads++;
@@ -1371,6 +1378,8 @@ describe("runDeadBearerRecovery", () => {
 		healthFrozen = false;
 		tunFrozen = false;
 		streaming = false;
+		stopping = false;
+		streamLost = false;
 		carrying = {};
 		autoconnect = "no";
 		grant = true;
@@ -3841,6 +3850,149 @@ describe("runDeadBearerRecovery", () => {
 			await pollUntil(now + 60_000);
 			carrying = { wwan0: "not_carrying" };
 			expect(await pollUntil(now + 120_000)).toHaveLength(1);
+		});
+
+		async function silentBeforeStop() {
+			await carriesFromTheStart();
+			carrying = { wwan0: "not_carrying" };
+			health = dead();
+			await pollUntil(150_000);
+			streaming = false;
+		}
+
+		test("an unreadable activation defers the reconnect until the same one is seen", async () => {
+			await silentBeforeStop();
+			activation = undefined;
+			expect(await pollUntil(300_000)).toEqual([]);
+			activation = 1;
+			expect(await pollUntil(600_000)).toHaveLength(1);
+		});
+
+		test("checks the activation again under the lease before disconnecting", async () => {
+			setDeadBearerDepsForTest({
+				...deps(),
+				mutate: (key, run) => {
+					activation = 2;
+					return withBackgroundModemLease(key, run);
+				},
+			});
+			await silentBeforeStop();
+			expect(await pollUntil(600_000)).toEqual([]);
+			expect(activation).toBe(2);
+		});
+
+		test("a refused disconnect still spends the one reconnect after the stream", async () => {
+			await silentBeforeStop();
+			afterDown = { state: "100", connection: UUID };
+			expect(await pollUntil(900_000)).toHaveLength(1);
+			expect(calls).toEqual([`down ${UUID}`]);
+		});
+
+		test("a carrier page before Stop does not prove that the modem went silent", async () => {
+			await carriesFromTheStart();
+			carrying = { wwan0: "not_carrying" };
+			const probes = { failures: 0, successes: 0, pages: 3 };
+			health = record(
+				{ state: "degraded", reason: "captive_portal", probes },
+				wall,
+			);
+			await runDeadBearerRecovery();
+			streaming = false;
+			health = dead();
+			expect(await pollUntil(600_000)).toEqual([]);
+		});
+
+		test("a lost stream with another uplink up does not implicate the modem", async () => {
+			await carriesFromTheStart();
+			streaming = false;
+			health = dead();
+			streamLost = true;
+			expect(await pollUntil(600_000)).toEqual([]);
+		});
+
+		test("is reconnected once after the stream when it went silent under it", async () => {
+			await carriesFromTheStart();
+			carrying = { wwan0: "not_carrying" };
+			health = dead();
+			expect(await pollUntil(150_000)).toEqual([]);
+			streaming = false;
+			// Its new connection has carried nothing, and is left alone.
+			expect(await pollUntil(now + 3_600_000)).toEqual([195_000]);
+		});
+
+		test("is reconnected once when the stream was lost with it, also after a Stop", async () => {
+			await carriesFromTheStart();
+			others = [];
+			health = dead();
+			streaming = false;
+			streamLost = true;
+			expect(await pollUntil(150_000)).toEqual([]);
+			streamLost = false;
+			expect(await pollUntil(now + 3_600_000)).toEqual([
+				150_000 + DEAD_BEARER_ALONE_HOLD_MS,
+			]);
+		});
+
+		test.each<[string, () => void]>([
+			[
+				"while the stream was being stopped",
+				() => {
+					stopping = true;
+				},
+			],
+			[
+				"as a spare whose probes went through",
+				() => {
+					health = record({ state: "up" }, wall);
+				},
+			],
+			[
+				"when a restart failed on the box",
+				() => {
+					streaming = false;
+					others = [];
+					streamLost = false;
+				},
+			],
+			[
+				"when no camera sent to the box",
+				() => {
+					streaming = false;
+					streamLost = false;
+				},
+			],
+			[
+				"when a Start after the stream failed",
+				() => {
+					streaming = false;
+					streamLost = false;
+				},
+			],
+		])(
+			"is left alone after the stream when it was silent only %s",
+			async (_name, silence) => {
+				await carriesFromTheStart();
+				carrying = { wwan0: "not_carrying" };
+				// The network answers no probe.
+				health = dead();
+				silence();
+				await pollUntil(150_000);
+				streaming = false;
+				streamLost = false;
+				health = dead();
+				expect(await pollUntil(now + 3_600_000)).toEqual([]);
+			},
+		);
+
+		test("is left alone after the stream when it carried again before the end", async () => {
+			await carriesFromTheStart();
+			carrying = { wwan0: "not_carrying" };
+			health = dead();
+			await pollUntil(135_000);
+			carrying = { wwan0: "carrying" };
+			await pollUntil(150_000);
+			streaming = false;
+			expect(await pollUntil(now + 3_600_000)).toEqual([]);
 		});
 
 		test("is left alone after a new APN was saved, until that one has carried", async () => {

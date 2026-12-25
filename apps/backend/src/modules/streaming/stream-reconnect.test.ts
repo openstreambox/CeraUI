@@ -217,6 +217,38 @@ function fixture(
 }
 
 describe("the reconnect window after every link was lost", () => {
+	test.each([
+		{ links: ["192.0.2.1"], totalLoss: false, local: true, lost: false },
+		{ links: ["192.0.2.1"], totalLoss: false, local: false, lost: false },
+		{ links: [], totalLoss: false, local: true, lost: true },
+		{ links: ["192.0.2.1"], totalLoss: true, local: false, lost: true },
+	])("restart evidence %j", ({ links, totalLoss, local, lost }) => {
+		const f = fixture({ links: [...links] });
+		expect(f.reconnect.lostStream()).toBe(false);
+		f.reconnect.afterRestartStartFailed({ totalLoss, local });
+		expect(f.reconnect.lostStream()).toBe(lost);
+	});
+
+	test("a profile takeover keeps a loss, but a new profile window has none", () => {
+		const failure = { local: false, keepTrying: false };
+		const f = fixture();
+		f.reconnect.afterProfileStartFailed(failure);
+		expect(f.reconnect.lostStream()).toBe(false);
+		const g = fixture();
+		g.lose();
+		g.reconnect.afterProfileStartFailed(failure);
+		expect(g.reconnect.lostStream()).toBe(true);
+	});
+
+	test("waiting for a missing input hides loss until the publisher returns", () => {
+		const f = fixture({ links: ["192.0.2.1"] });
+		f.setMissingInput("rtmp");
+		f.lose();
+		expect(f.reconnect.lostStream()).toBe(false);
+		f.setAway(undefined);
+		expect(f.reconnect.lostStream()).toBe(true);
+	});
+
 	test("a link coming back mid-window starts the stream again, and it says so", async () => {
 		const f = fixture();
 		f.lose();
@@ -1023,6 +1055,7 @@ describe("the reconnect window after a failed stream restoration", () => {
 			{ result: "started" },
 		]);
 		expect(f.reconnect.afterRestorationFailed(r.episode, REMOTE)).toBe(true);
+		expect(f.reconnect.lostStream()).toBe(true);
 		expect(f.reconnect.status()).toEqual({
 			state: "reconnecting",
 			remaining_ms: 120_000,

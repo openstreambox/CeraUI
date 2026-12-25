@@ -352,6 +352,8 @@ type Episode = {
 	manual: boolean;
 	/** It began with a Start, and no stream ran before it. */
 	firstStart: boolean;
+	/** A running stream was lost, as opposed to a failed Start. */
+	lost: boolean;
 	/** The Start it retries is the box's own, at boot. */
 	atBoot: boolean;
 	/** An ending was told since a Start or Keep trying last took the window. */
@@ -891,6 +893,7 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 		const ep: Episode = {
 			token: deps.token(),
 			phase: "reconnecting",
+			lost: false,
 			manual: false,
 			firstStart: false,
 			atBoot: false,
@@ -936,6 +939,9 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 	};
 
 	return {
+		/** A missing publisher can silence every link without a network fault. */
+		lostStream: () => episode?.lost === true && status()?.input === undefined,
+
 		/**
 		 * A connection restart stopped the stream and its Start did not start it
 		 * again. With the window on, it opens, unless the cause is on the box
@@ -948,6 +954,7 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 			const ep = open();
 			ep.launchCurrent = failure.launchCurrent;
 			const noLink = deps.linkSources().length === 0;
+			ep.lost = failure.totalLoss || noLink;
 			const input =
 				failure.inputReturned === true || failure.inputLost === true;
 			const local =
@@ -1067,6 +1074,7 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 				current.atBoot = by === "boot" && current.firstStart;
 				current.endTold = false;
 				if (expired) {
+					current.lost = false;
 					current.failures = 0;
 					current.lastSources = new Set(current.linkSources());
 					current.input = undefined;
@@ -1133,6 +1141,7 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 				return false;
 			}
 			const ep = open(restoration);
+			ep.lost = true;
 			if (!deps.settings().enabled) {
 				deps.log("not reconnecting on its own", {
 					enabled: false,
