@@ -81,6 +81,18 @@ function labelReplayed(value: unknown, parentKey?: string): unknown {
 	return out;
 }
 
+/**
+ * sudo writes the whole command line it runs into the journal. A Wi-Fi password
+ * typed as `nmcli … password X` has no key a rule could find, so only the
+ * program is kept.
+ */
+function hideSudoArguments(text: string): string {
+	return text
+		.replace(/( ; ENV=).*?(?= ; COMMAND=)/s, `$1${REDACTED}`)
+		.replace(/( ; COMMAND=\S+)\s.*$/s, `$1 ${REDACTED}`)
+		.replace(/^(\s*\S+ : \(command continued\) ).*$/s, `$1${REDACTED}`);
+}
+
 export function parseRecord(input: unknown): RawJournalRecord | null {
 	const parsed = objectSchema.safeParse(input);
 	if (!parsed.success) return null;
@@ -159,6 +171,7 @@ export function parseRecord(input: unknown): RawJournalRecord | null {
 			if (!(error instanceof SyntaxError)) throw error;
 		}
 	}
+	if (identifier === "sudo") text = hideSudoArguments(text);
 	// Records written before a key joined the logger's rules stay in the
 	// persistent journal for its whole retention. The key rules run again on
 	// every record read, so the viewer, export and bundle don't replay a

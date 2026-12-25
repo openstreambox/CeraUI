@@ -36,6 +36,11 @@ The logger and support bundle mask Bearer credentials even when the value is a
 single word. Four fixed modem diagnostics are exempt from the Bearer matcher
 only. Bundle metadata and other redaction rules still apply.
 
+A `sudo` record keeps the program it ran, never its arguments or variables
+(`hideSudoArguments` in `parse.ts`): a password typed on a command line has no
+key the text rules could find. This holds for the viewer, the export and the
+support bundle.
+
 ## journalctl argv
 
 | Call site | argv | Source |
