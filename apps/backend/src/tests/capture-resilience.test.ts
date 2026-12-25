@@ -138,6 +138,38 @@ test("each lost camera has its own retractable id but only product names enter o
 	expect(h.removed).toContain("capture-input-lost:camera-a");
 });
 
+test("the notice names the camera on air, not the first one that still runs", () => {
+	const h = harness();
+	// A USB camera without a frame rate set carries no `active_source`.
+	const lost = fixture({
+		state: "degraded",
+		live_inputs: ["camera-b", "camera-c"],
+		degraded_inputs: [{ input_id: "camera-a" }],
+	});
+	noteCaptureStatus(lost, true, "camera-c");
+	expect(h.shown[0]?.params).toEqual({
+		name: "Osmo Pocket",
+		activeCamera: "BRIO",
+	});
+});
+
+test("an active input that is no running camera names the first running one", () => {
+	const h = harness();
+	noteCaptureStatus(
+		fixture({
+			state: "degraded",
+			live_inputs: ["camera-b", "camera-c"],
+			degraded_inputs: [{ input_id: "camera-a" }],
+		}),
+		true,
+		"composition",
+	);
+	expect(h.shown[0]?.params).toEqual({
+		name: "Osmo Pocket",
+		activeCamera: "HDMI Input",
+	});
+});
+
 test("unresolved device ids never leak into a notice", () => {
 	const h = harness();
 	noteCaptureStatus(

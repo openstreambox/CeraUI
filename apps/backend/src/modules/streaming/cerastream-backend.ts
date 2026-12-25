@@ -3454,10 +3454,12 @@ export class CerastreamBackend implements StreamingBackend {
 				};
 				if (!legacyUnproven) this.deps.onEngineStatus?.(event, current);
 				const capture = event.active_encode?.capture;
+				const activeInput = event.active_encode?.active_input;
 				if (engineAdvertises("capture-standby")) {
 					void import("./capture-resilience.ts").then(
 						({ noteCaptureStatus }) => {
-							if (current()) noteCaptureStatus(capture, event.state !== "idle");
+							if (current())
+								noteCaptureStatus(capture, event.state !== "idle", activeInput);
 						},
 					);
 				}

@@ -117,10 +117,15 @@ function longStandby(): void {
 	);
 }
 
-/** An absent capture block in a live partial frame is not recovery evidence. */
+/**
+ * An absent capture block in a live partial frame is not recovery evidence.
+ * `activeInput` is the engine's input on air; `active_source` is only there for
+ * a camera whose source mode is known.
+ */
 export function noteCaptureStatus(
 	capture: CaptureStatus | undefined,
 	streaming: boolean,
+	activeInput?: string,
 ): void {
 	if (!streaming) {
 		retractAll();
@@ -128,7 +133,10 @@ export function noteCaptureStatus(
 	}
 	if (capture === undefined) return;
 	const sources = deps.sources();
-	const activeId = capture.active_source?.input_id ?? capture.live_inputs[0];
+	const activeId =
+		capture.active_source?.input_id ??
+		capture.live_inputs.find((id) => id === activeInput) ??
+		capture.live_inputs[0];
 	const activeCamera =
 		activeId === undefined ? undefined : nameFor(activeId, sources);
 	for (const [id, name] of lostInputs) {
