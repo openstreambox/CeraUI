@@ -658,7 +658,7 @@ async function runModemPollFollowUps(): Promise<void> {
 	// carrier-dependent steps and does not wait for registration.
 	const reset = await runUsbSpeedPreparation();
 	const automatic = await runAutomaticCarrierProfiles(reset);
-	await runCellularPreparation(undefined, reset);
+	await runCellularPreparation(undefined, reset, "before-dials");
 	const ready = [
 		...new Set([...automatic, ...(await runModemReadyActivations(reset))]),
 	];
@@ -673,6 +673,9 @@ async function runModemPollFollowUps(): Promise<void> {
 		for (const id of configured) triggerGsmConnectionsReset(id);
 		broadcastModems(Object.fromEntries(configured.map((id) => [id, true])));
 	}
+	// Verifying a connected modem can wait for an unresponsive peer. Give
+	// disconnected modems and dead bearers their turn first.
+	await runCellularPreparation(undefined, reset, "after-dials");
 	// Diagnostic I/O must not hold the lock needed by hotplug and configuration,
 	// so it samples the committed roster, never mutable state mid-change.
 	try {

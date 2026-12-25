@@ -6,6 +6,7 @@ import {
 	isModemMutationHeld,
 	type LifecycleLease,
 	resetLifecycleInterlock,
+	setMutationBlocks,
 	tryAcquireLifecycle,
 	tryAcquireModemMutation,
 } from "../streaming/lifecycle-admission.ts";
@@ -997,6 +998,7 @@ function onThePoll(
 		spyOn(modemRoster, "getModemIds").mockImplementation(() => [number]),
 		spyOn(modemRoster, "getModem").mockReturnValue({
 			status,
+			ifname: target().ifname,
 			config: { conn: UUID, autoconfig: true },
 		} as never),
 		spyOn(modemKeys, "modemStableKeyForId").mockReturnValue(target().key),
@@ -1211,6 +1213,86 @@ test("a modem released with the EPS settings it has is dialled with them during 
 		expect(f.calls).not.toContain("eps-set");
 		expect(f.calls).not.toContain("armed");
 	} finally {
+		poll.restore();
+	}
+});
+
+for (const change of ["number", "subscriber", "registration"] as const) {
+	test(`a connected modem renews its grant when its ${change} changes during a stream`, async () => {
+		const f = fixture("000000000000088");
+		const poll = onThePoll(f);
+		let token = Symbol();
+		const registration = spyOn(
+			modemRoster,
+			"modemRegistrationToken",
+		).mockImplementation(() => token);
+		try {
+			f.setQmap(0);
+			await poll.prepare();
+			if (change === "subscriber") f.setSubscriber("");
+			await poll.restart(
+				change === "number" ? 88 : change === "subscriber" ? 92 : 93,
+			);
+			await runCellularPreparation(() => true);
+			expect(await automaticActivationReady(UUID)).toBe(true);
+			if (change === "number") poll.renumber(89);
+			if (change === "subscriber") f.setSubscriber("000000000000001");
+			if (change === "registration") token = Symbol();
+			f.age(30_000);
+			const before = poll.reads();
+			await runCellularPreparation(() => true);
+			expect(poll.reads()).toBeGreaterThan(before);
+			expect(await automaticActivationReady(UUID)).toBe(true);
+			expect(f.calls).toEqual([]);
+		} finally {
+			registration.mockRestore();
+			poll.restore();
+		}
+	});
+}
+
+test("connected renewal waits until pending dials have run", async () => {
+	const f = fixture("000000000000090");
+	const poll = onThePoll(f);
+	try {
+		f.setQmap(0);
+		await poll.prepare();
+		await poll.restart(90);
+		const before = poll.reads();
+		await runCellularPreparation(() => true, [], "before-dials");
+		expect(poll.reads()).toBe(before);
+		await runCellularPreparation(() => true, [], "after-dials");
+		expect(await automaticActivationReady(UUID)).toBe(true);
+		expect(f.calls).toEqual([]);
+	} finally {
+		poll.restore();
+	}
+});
+
+test("a blocked modem cannot renew or spend its dial grant", async () => {
+	const f = fixture("000000000000091");
+	const poll = onThePoll(f);
+	const block = () =>
+		setMutationBlocks([
+			{
+				stableKey: poll.key,
+				refusal: "mutation_blocked",
+				blocksStreaming: false,
+			},
+		]);
+	try {
+		f.setQmap(0);
+		await poll.prepare();
+		block();
+		expect(await automaticActivationReady(UUID)).toBe(false);
+		await poll.restart(91);
+		await runCellularPreparation(() => true);
+		setMutationBlocks([]);
+		expect(await automaticActivationReady(UUID)).toBe(false);
+		await runCellularPreparation(() => true);
+		expect(await automaticActivationReady(UUID)).toBe(true);
+	} finally {
+		setMutationBlocks([]);
 		poll.restore();
 	}
 });

@@ -73,6 +73,9 @@ CeraUI sends the module nothing for this and sets only raw-IP again, on the box'
 own interface. A setting that still has to be read back or written waits for the
 end of the stream. If CeraUI itself restarts while such a modem is connected, the
 modem is still reconnected when its data session dies later in the stream.
+This also works if ModemManager renumbers the modem or the SIM reports its
+subscriber number late. The box checks connected modems after pending dials.
+A modem held out for recovery stays held even after changing USB ports.
 
 Reading alone never holds the modem, and you can start a stream meanwhile. A modem
 that is still connected or just connecting is the exception: reading it ends its
