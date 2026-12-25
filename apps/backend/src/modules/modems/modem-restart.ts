@@ -159,15 +159,16 @@ function otherBondLinkLive(
 	const telemetry = buildLinkTelemetry();
 	if (telemetry === null) return undefined;
 	// Until its next report the sender lists a link that just left the bond, and
-	// one with a new address still with the traffic of its old socket.
-	const sent = senderLinkReport()?.links;
+	// one with a new address still with the traffic of its old socket. The stats
+	// file names no address, so without the sender's own report no bonded link is
+	// proof and the owner is asked.
+	const sent = senderLinkReport()?.links ?? [];
 	const links = telemetry.links.filter(({ link_id }) => {
 		if (link_id === undefined) return true;
-		const bonded = identityForLinkId(link_id);
-		if (bonded === undefined) return false;
-		// Only a control push names addresses; the stats file has none to compare.
-		return !sent?.some(
-			({ linkId, ip }) => linkId === link_id && ip !== bonded.ip,
+		const ip = identityForLinkId(link_id)?.ip;
+		return (
+			ip !== undefined &&
+			sent.some((link) => link.linkId === link_id && link.ip === ip)
 		);
 	});
 	return otherBondLinkLiveIn(links, ifname, otherModemIfnames);

@@ -291,6 +291,14 @@ describe("a link that just left the bond", () => {
 				{ link_id: TWIN_B.linkId, iface: TWIN_B.iface, ...live },
 			]),
 		);
+		noteSenderLinkReport({
+			links: [TWIN_A, TWIN_B].map(({ linkId, iface, ip }) => ({
+				link_id: linkId,
+				iface,
+				ip,
+				connected: true,
+			})),
+		} as unknown as SenderStats);
 		const otherLive = () =>
 			defaultModemRestartDeps.otherLinkLive(TWIN_B.iface, [TWIN_A.iface]);
 		expect(otherLive()).toBe(true);
@@ -338,6 +346,10 @@ describe("a link that just left the bond", () => {
 		expect(otherLive()).toBe(false);
 		// A report from before the sender took the new list changes nothing.
 		report(wifi.ip, 900_000);
+		expect(otherLive()).toBe(false);
+
+		// Losing the control socket leaves the stats file, which names no address.
+		noteSenderLinkReport(null);
 		expect(otherLive()).toBe(false);
 
 		report(moved.ip, 0);
