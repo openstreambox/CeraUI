@@ -994,5 +994,5 @@
 	"settings.validateNoAnswer": "Relay-Server oder Empfänger hat nicht geantwortet. Prüfe, ob er läuft und die Adresse stimmt.",
 	"settings.validateSaveAnyway": "Speichern geht trotzdem.",
 	"network.modem.apnManualHint": "Den APN nennt dein Mobilfunkanbieter, oft auf seiner Website.",
-	"settings.destinationReceiverHint": "Das Gerät sendet den Stream an einen Empfänger, nicht direkt an Twitch oder eine andere Plattform. Den Stream-Key von Twitch gibst du beim Empfänger ein, nicht hier."
+	"settings.destinationReceiverHint": "Das Gerät sendet den Stream an einen Empfänger, nicht direkt an Twitch oder eine andere Plattform. Den Stream-Key von Twitch gibst du in der App oder dem Dienst ein, der an Twitch sendet, zum Beispiel OBS, nicht hier."
 }

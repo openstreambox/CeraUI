@@ -994,5 +994,5 @@
 	"settings.validateNoAnswer": "Le serveur relais ou le récepteur n'a pas répondu. Vérifiez qu'il tourne et l'adresse.",
 	"settings.validateSaveAnyway": "Vous pouvez enregistrer quand même.",
 	"network.modem.apnManualHint": "Votre opérateur mobile vous indique l'APN, souvent sur son site web.",
-	"settings.destinationReceiverHint": "L'appareil envoie le stream à un récepteur, pas directement à Twitch ni à une autre plateforme. La clé de stream Twitch se saisit sur le récepteur, pas ici."
+	"settings.destinationReceiverHint": "L'appareil envoie le stream à un récepteur, pas directement à Twitch ni à une autre plateforme. La clé de stream Twitch se saisit dans l'application ou le service qui diffuse vers Twitch, comme OBS, pas ici."
 }

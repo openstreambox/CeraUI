@@ -128,6 +128,8 @@ describe("DestinationSection — three destination tiles", () => {
 			`#${group?.getAttribute("aria-describedby")}`,
 		);
 		expect(hint?.textContent).toMatch(/to a receiver, not directly to Twitch/);
-		expect(hint?.textContent).toMatch(/stream key goes in at the receiver/);
+		expect(hint?.textContent).toMatch(
+			/stream key in the app or service that sends to Twitch/,
+		);
 	});
 });

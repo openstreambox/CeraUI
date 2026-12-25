@@ -994,5 +994,5 @@
 	"settings.validateNoAnswer": "O servidor relay ou o receptor não respondeu. Verifique se está ativo e o endereço.",
 	"settings.validateSaveAnyway": "Você pode salvar mesmo assim.",
 	"network.modem.apnManualHint": "Sua operadora informa o APN, muitas vezes no site dela.",
-	"settings.destinationReceiverHint": "O dispositivo envia a transmissão para um receptor, não diretamente para a Twitch ou outra plataforma. A chave de transmissão da Twitch é informada no receptor, não aqui."
+	"settings.destinationReceiverHint": "O dispositivo envia a transmissão para um receptor, não diretamente para a Twitch ou outra plataforma. A chave de transmissão da Twitch é informada no aplicativo ou serviço que transmite para a Twitch, como o OBS, não aqui."
 }

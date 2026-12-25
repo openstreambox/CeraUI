@@ -994,5 +994,5 @@
 	"settings.validateNoAnswer": "لم يستجب خادم الترحيل أو جهاز الاستقبال. تحقّق من تشغيله ومن صحة العنوان.",
 	"settings.validateSaveAnyway": "يمكنك الحفظ على أي حال.",
 	"network.modem.apnManualHint": "يحدد مزود الخدمة اسم APN، وغالبًا ما تجده على موقعه الإلكتروني.",
-	"settings.destinationReceiverHint": "يرسل الجهاز البث إلى مستقبِل، وليس مباشرةً إلى Twitch أو أي منصة أخرى. يُدخَل مفتاح بث Twitch في المستقبِل، وليس هنا."
+	"settings.destinationReceiverHint": "يرسل الجهاز البث إلى مستقبِل، وليس مباشرةً إلى Twitch أو أي منصة أخرى. أدخِل مفتاح بث Twitch في التطبيق أو الخدمة التي ترسل البث إلى Twitch، مثل OBS، وليس هنا."
 }

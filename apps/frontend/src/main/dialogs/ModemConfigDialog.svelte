@@ -2200,9 +2200,10 @@ const powerReading = $derived(radioPowerReading(modem.radio_power));
 					</div>
 
 					<div class="space-y-1.5">
-						<Label class="text-muted-foreground text-xs">{m["network.modem.credentials"]()}</Label>
+						<Label class="text-muted-foreground text-xs" id="modem-credentials-hint">{m["network.modem.credentials"]()}</Label>
 						<div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
 							<Input
+								aria-describedby="modem-credentials-hint"
 								aria-label={m["network.modem.username"]()}
 								autocapitalize="none"
 								autocorrect="off"
@@ -2213,6 +2214,7 @@ const powerReading = $derived(radioPowerReading(modem.radio_power));
 								bind:value={formData.username}
 							/>
 							<Input
+								aria-describedby="modem-credentials-hint"
 								aria-label={m["network.modem.password"]()}
 								class="h-10"
 								disabled={noSim}

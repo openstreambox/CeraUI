@@ -232,9 +232,15 @@ describe("an APN the operator has to type", () => {
 		expect(
 			document.querySelector("#modem-apn")?.getAttribute("aria-describedby"),
 		).toBe(note.id);
-		expect(
-			screen.getByText(/Username and password, only if your provider/i),
-		).toBeTruthy();
+		const signIn = screen.getByText(
+			/Username and password, only if your provider/i,
+		);
+		// The condition is read with each field, not only seen above them.
+		for (const name of ["Username", "Password"])
+			expect(screen.getByLabelText(name).getAttribute("aria-describedby")).toBe(
+				signIn.id,
+			);
+		expect(signIn.id).not.toBe("");
 	});
 
 	it("leaves the hint out where the database already named an APN", async () => {

@@ -994,5 +994,5 @@
 	"settings.validateNoAnswer": "The relay server or receiver didn't answer. Check it's running and the address is right.",
 	"settings.validateSaveAnyway": "You can still save.",
 	"network.modem.apnManualHint": "Your mobile provider tells you the APN, often on its website.",
-	"settings.destinationReceiverHint": "The device sends the stream to a receiver, not directly to Twitch or another platform. A Twitch stream key goes in at the receiver, not here."
+	"settings.destinationReceiverHint": "The device sends the stream to a receiver, not directly to Twitch or another platform. Enter the Twitch stream key in the app or service that sends to Twitch, such as OBS, not here."
 }
