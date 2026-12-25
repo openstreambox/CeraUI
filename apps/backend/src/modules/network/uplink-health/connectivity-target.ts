@@ -83,7 +83,7 @@ export type ConnectivityTargetResolver = (
 
 type RotatingTarget = ConnectivityTargetResolver & {
 	/** Move once per intercepted target, even when several links report it. */
-	readonly page: (address: string, family?: 4 | 6) => void;
+	readonly page: (address: string) => void;
 };
 
 export function createConnectivityTargetResolver(
@@ -100,8 +100,9 @@ export function createConnectivityTargetResolver(
 		return resolver();
 	};
 	return Object.assign(resolve, {
-		page: (address: string, family?: 4 | 6) =>
-			resolvers.get(family)?.page(address),
+		page(address: string) {
+			for (const resolver of resolvers.values()) resolver.page(address);
+		},
 	});
 }
 

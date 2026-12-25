@@ -337,8 +337,12 @@ describe("connectivity-target resolver", () => {
 		target.page("192.0.2.3");
 		expect(await target()).toBe("192.0.2.1");
 		expect(resolve).toHaveBeenCalledTimes(1);
+		// The runtime reports the address alone, even for family-specific rounds.
+		expect(await target(4)).toBe("192.0.2.1");
+		target.page("192.0.2.1");
+		expect(await target(4)).toBe("192.0.2.2");
 		expect(await target(6)).toBe("2001:db8::1");
-		target.page("2001:db8::1", 6);
+		target.page("2001:db8::1");
 		expect(await target(6)).toBe("2001:db8::1");
 	});
 
