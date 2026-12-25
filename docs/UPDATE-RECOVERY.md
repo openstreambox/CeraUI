@@ -667,12 +667,12 @@ does **not** initialize standalone unit recovery or hourly legacy refresh in tha
 state. An untracked detached transaction, including its eventual terminal result,
 therefore remains unobserved by this bootstrap.
 
-Other callers remain independent: stream-stop (`process-runner.ts`) and a recovery
-coordinator retry succeeding can still call `periodicCheckForSoftwareUpdates()`
-and start/resume legacy discovery. `system.checkForUpdates` and `system.startUpdate`
-remain callable under their existing guards; they do not consult this adjudication.
-Install may acknowledge dispatch before its continuation refuses a retained unit.
-The degraded flag must not be interpreted as a process-wide legacy-admission fence.
+Once orchestrator startup begins, the Packages card's Check and Install RPCs
+return `check_unavailable` while recovery is unsettled or invalid. Periodic
+checks, including those requested by stream-stop or a coordinator retry, defer
+at the same gate. Otherwise they could run before a failed install's pending
+plan has restored its version pins. This admission check does not cancel
+work already dispatched or adjudicate an untracked unit.
 
 **Operator remedy:** avoid Check as well as repeated Install attempts; preserve `agent.json`, the
 pending plan, unit status and output. Have a local administrator diagnose and repair
@@ -680,10 +680,8 @@ the invalid metadata or unsafe ownership using positive unit/package evidence;
 never delete the retained unit or state merely to clear the warning. Restart CeraUI
 only after that maintenance establishes a safe baseline. The narrow packaged
 missing-commit recovery tool below is not a general invalid-metadata repair tool.
-This choice keeps destructive recovery closed while leaving legacy RPC/discovery
-entrypoints unchanged. Whether to add a product-wide legacy maintenance/admission
-gate or separately safe discovery scheduling is an **OWNER DECISION**, not silently
-implemented here. No new typed RPC refusal or unconditional cleanup is added.
+Extending this protection to all legacy maintenance paths remains an
+**OWNER DECISION**. No new typed RPC refusal or unconditional cleanup is added.
 An accepted legacy Check clears `lastUpdateSucceeded` before dispatch; only a
 refused Check restores it. Retained wire success is therefore not immutable
 evidence. This remains relevant to maintenance under terminal startup refusal,
@@ -896,7 +894,7 @@ stage/activation, mirror start/poll/cleanup and quarantine retirement. Dependenc
 entrypoints fence system effects and recheck awaited settings/capability/idle/
 discovery results. Stale-service reconciliation also rechecks immediately before
 each restart, after its idle await. Legacy periodic/stream-stop/coordinator discovery,
-Check, Install, deferred install and unit recovery are fenced only during this
+Check, Install, deferred install and unit recovery share a separate fence during this
 pending-success window, using their existing skip/refusal results. Terminal startup
 refusal alone does **not** activate that global legacy gate; the prior owner decision
 still applies. A legacy call admitted before observation also rechecks at the shared

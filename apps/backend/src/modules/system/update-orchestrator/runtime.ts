@@ -668,6 +668,7 @@ let resumedRestart:
 	| undefined;
 let tickTimer: ReturnType<typeof setTimeout> | undefined;
 let started = false;
+let startupRequested = false;
 const startupFlight = new OrchestratorStartupFlight();
 const startupCadence = new UpdateStartupCadence();
 const startupReadiness = new UpdateStartupReadiness(
@@ -887,6 +888,7 @@ export function resetOrchestratorRuntimeForTest(): void {
 	if (tickTimer) clearTimeout(tickTimer);
 	tickTimer = undefined;
 	started = false;
+	startupRequested = false;
 	startupReadiness.setReady(false);
 	startupFlight.resetForTest();
 	startupCadence.resetForTest();
@@ -2137,6 +2139,9 @@ async function admitAfterFailedInstall(): Promise<StreamStartUpdateAdmission> {
  * Resolves false when nothing may start now.
  */
 export async function settleBeforePackagesAction(): Promise<boolean> {
+	// Until recovery has read the pending plan, an empty quarantine proves
+	// nothing. Keep both callers out through retries and maintenance refusal.
+	if (startupRequested && !isDisruptiveUpdateAuthoritySettled()) return false;
 	// The pins first: the look below then waits for nothing while the install
 	// still runs, so its end cannot slip in before the caller acts.
 	if (!(await failedVersionsBlocked())) return false;
@@ -4579,6 +4584,7 @@ export function startUpdateOrchestrator(
 ): Promise<void> {
 	if (started) return Promise.resolve();
 	// First: the automatic check can run even if this start fails.
+	startupRequested = true;
 	setPackageCheckGate(settleBeforePackagesAction);
 	observeCredentialsSafely(runtimeDeps, true);
 	return startupFlight.run(async () => {

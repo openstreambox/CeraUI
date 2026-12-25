@@ -72,10 +72,11 @@ standalone software-update recovery, then periodic checks. A transient burst
 failure marks boot degraded but parks the latter two steps until later startup
 succeeds. Terminal safety refusal or invalid metadata skips these bootstrap steps,
 logs one error and flags `update-orchestrator-maintenance` on `/api/health`;
-untracked unit results remain unobserved there. Stream-stop and coordinator-success
-callers can still start legacy periodic discovery, and legacy Check/Install RPCs
-remain callable. This is not a global admission fence; preserve evidence and repair
-the unsafe/invalid baseline locally before restarting. The wider legacy-maintenance
+untracked unit results remain unobserved there. Once startup begins,
+stream-stop and coordinator-success periodic checks defer while recovery is
+unsettled or invalid. The Packages card's Check and Install RPCs return
+`check_unavailable` in that window. Preserve evidence and repair any
+unsafe or invalid baseline locally before restarting. The wider legacy-maintenance
 gate is an OWNER DECISION in `docs/UPDATE-RECOVERY.md`.
 Legacy boot cleanup must never be the first reader of an unadjudicated plan/unit.
 Startup failures retry six times

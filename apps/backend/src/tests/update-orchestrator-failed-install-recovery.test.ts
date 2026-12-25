@@ -22,6 +22,7 @@ import {
 	installUpdatesNow,
 	resetOrchestratorRuntimeForTest,
 	runOrchestratorTick,
+	settleBeforePackagesAction,
 	startUpdateOrchestrator,
 } from "../modules/system/update-orchestrator/runtime.ts";
 import { StoredStateReadError } from "../modules/system/update-orchestrator/stored-state-file.ts";
@@ -198,6 +199,55 @@ describe("a check whose start cannot be saved", () => {
 describe("a failure that is not recorded yet at a restart", () => {
 	const PLAN = [{ name: "modemmanager", version: "1.0" }];
 
+	it("holds manual and periodic package actions until startup recovers the plan", async () => {
+		const { fixture } = await failedInstall("install");
+		resetOrchestratorRuntimeForTest();
+		const record = join(dirname(fixture.file), "quarantine.json");
+		rmSync(record, { force: true });
+		const pins: string[] = [];
+		const quarantine = new UpdateQuarantine(record, async (text) => {
+			pins.push(text);
+		});
+		await quarantine.savePending(PLAN);
+		const reading = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const readPlan = quarantine.readPending.bind(quarantine);
+		quarantine.readPending = async () => {
+			reading.resolve();
+			await release.promise;
+			return readPlan();
+		};
+		const startup = startUpdateOrchestrator({ ...fixture.deps, quarantine });
+		const timers = spyOn(globalThis, "setTimeout");
+		let checks = 0;
+		setPeriodicUplinkGateForTest(async () => true);
+		setSoftwareUpdateCheckRunner(() => {
+			checks++;
+			return true;
+		});
+		try {
+			await Promise.race([reading.promise, startup]);
+			expect(getOrchestratorState().phase).toBe("quarantined");
+			const admitted = await settleBeforePackagesAction();
+			periodicCheckForSoftwareUpdates();
+			await Bun.sleep(20);
+			expect({ admitted, checks }).toEqual({ admitted: false, checks: 0 });
+			expect(timers).toHaveBeenCalledWith(
+				periodicCheckForSoftwareUpdates,
+				SKIP_RETRY_DELAY_MS,
+			);
+		} finally {
+			release.resolve();
+			await startup;
+			resetSoftwareUpdateCheckRunner();
+			setPeriodicUplinkGateForTest(null);
+			timers.mockRestore();
+		}
+		expect(await settleBeforePackagesAction()).toBe(true);
+		expect((await quarantine.read()).packages).toEqual(PLAN);
+		expect(pins[0]).toContain("Package: modemmanager\nPin: version 1.0\n");
+	});
+
 	it.each([
 		"the install was last seen running",
 		"the failure was seen but could not be recorded",
@@ -337,7 +387,9 @@ describe("the failed versions on a new system image", () => {
 	// A device without an apt source of its own checks outside the orchestrator.
 	it("hold the automatic check of such a device back as well", async () => {
 		const done = await newSystemImage({ writes: 2 });
-		const [seconds, nanoseconds] = process.hrtime();
+		// The startup test can leave a retry scheduled on this process clock.
+		const [now, nanoseconds] = process.hrtime();
+		const seconds = now + SKIP_RETRY_DELAY_MS / 1000;
 		const clock = spyOn(process, "hrtime").mockReturnValue([
 			seconds,
 			nanoseconds,
@@ -401,4 +453,5 @@ it("a saved state that cannot be trusted is not left by a due check", async () =
 	expect(getOrchestratorWireState().can_check_now).toBe(false);
 	expect(device.imageChecks).toBe(0);
 	expect(readFileSync(fixture.file, "utf8")).toBe(damaged);
+	expect(await settleBeforePackagesAction()).toBe(false);
 });

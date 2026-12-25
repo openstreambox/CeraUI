@@ -64,7 +64,9 @@ Install post-acceptance limits: D8 Known gaps (c). Check wire reference:
   skipped check no longer wipes the failed-install state the operator was reading
   and then broadcasts nothing in its place. A check that runs does clear it, and
   the orchestrator reads its install's end from there: `checkForUpdatesProcedure`
-  awaits `settleBeforePackagesAction()` before it.
+  awaits `settleBeforePackagesAction()` before it. Once orchestrator startup
+  begins, that gate holds back periodic checks and both Packages card actions
+  until recovery is valid and any failed versions have been blocked.
 
 Coverage: `tests/software-updates-check-visibility.test.ts`,
 `tests/update-transport-captive-recovery.test.ts` + the frontend half in
