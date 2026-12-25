@@ -925,6 +925,9 @@ export async function acceptedInstall(variant: Variant) {
 		}),
 	);
 	setOrchestratorStateForTest(initialOrchestratorState(0));
+	// As at a real start. Read during a check, this file would be a wait that
+	// no step of the sequencer stands for.
+	await quarantine.restorePins();
 
 	// The offer, found by a check before anything is asked for.
 	if (variant === "start RPC from the Packages card") {

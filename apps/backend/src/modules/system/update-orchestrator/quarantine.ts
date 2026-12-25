@@ -2,10 +2,12 @@ import { mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
 import { z } from "zod";
 import { writeFileAtomicSync } from "../../../helpers/config-loader.ts";
+import { logger } from "../../../helpers/logger.ts";
 import { spawnWithTimeout } from "../../../helpers/spawn-policy.ts";
 import {
 	readStoredStateFile,
 	STORED_STATE_LIMITS,
+	StoredStateReadError,
 } from "./stored-state-file.ts";
 import { parseAuthorityJson } from "./strict-authority-json.ts";
 
@@ -47,6 +49,14 @@ const EMPTY: QuarantineDocument = {
 	failedCommits: [],
 };
 
+/** An install that failed in dpkg and is not in the record yet. */
+interface FailedInstall {
+	/** "pending": the versions in the plan saved for it. */
+	readonly packages: readonly QuarantinedPackage[] | "pending";
+	readonly id: string;
+	readonly reason: string;
+}
+
 export async function writeQuarantinePins(text: string): Promise<void> {
 	// PID 1 owns the privileged install; the backend only writes a private source
 	// in /data. argv-only, fixed destination, no shell or caller-supplied path.
@@ -76,6 +86,13 @@ export async function writeQuarantinePins(text: string): Promise<void> {
 }
 
 export class UpdateQuarantine {
+	/** The pins written in this run are those of the record. */
+	private pinsCurrent = false;
+	/** The change of the record or the pins that is under way. */
+	private changing: Promise<void> | null = null;
+	/** Oldest first. Each stays here until it is on disk. */
+	private readonly unrecorded: FailedInstall[] = [];
+
 	constructor(
 		private readonly path = QUARANTINE_FILE,
 		private readonly writePins: (
@@ -113,6 +130,51 @@ export class UpdateQuarantine {
 		);
 	}
 
+	/**
+	 * Records the failures that are not on disk yet, then writes the pins from
+	 * the record, once per run and after every failure since. The record is on
+	 * /data; the pins are on the system slot, which a system update replaces.
+	 * One write at a time: they share a source file, and one begun before the
+	 * last failure does not count for it.
+	 */
+	async restorePins(): Promise<void> {
+		while (this.changing !== null || !this.pinsCurrent) {
+			this.changing ??= this.pinRecorded().finally(() => {
+				this.changing = null;
+			});
+			await this.changing;
+		}
+	}
+
+	/** One change at a time: each reads the record and writes all of it. */
+	private async alone(change: () => Promise<void>): Promise<void> {
+		while (this.changing !== null) await this.changing.catch(() => undefined);
+		this.changing = change().finally(() => {
+			this.changing = null;
+		});
+		await this.changing;
+	}
+
+	private async pinRecorded(): Promise<void> {
+		// Before the reads: a failure noted from here on clears it again.
+		this.pinsCurrent = true;
+		try {
+			for (
+				let failed = this.unrecorded[0];
+				failed !== undefined;
+				failed = this.unrecorded[0]
+			) {
+				await this.record(failed);
+				this.unrecorded.shift();
+			}
+			const { packages } = await this.read();
+			if (packages.length > 0) await this.pin(packages);
+		} catch (error) {
+			this.pinsCurrent = false;
+			throw error;
+		}
+	}
+
 	async savePending(packages: readonly PendingPackage[]): Promise<void> {
 		await mkdir(dirname(this.path), { recursive: true, mode: 0o700 });
 		writeFileAtomicSync(
@@ -128,7 +190,13 @@ export class UpdateQuarantine {
 		return value === null ? [] : pendingSchema.parse(parseAuthorityJson(value));
 	}
 
+	/** The plan of a failure not recorded yet stays: it names the versions. */
 	async clearPending(): Promise<void> {
+		if (this.unrecorded.some(({ packages }) => packages === "pending")) return;
+		await this.deletePending();
+	}
+
+	private async deletePending(): Promise<void> {
 		if (await Bun.file(this.pendingPath()).exists())
 			await Bun.file(this.pendingPath()).delete();
 	}
@@ -139,17 +207,69 @@ export class UpdateQuarantine {
 			: `${this.path}.pending`;
 	}
 
+	/** A failure is noted that is not on disk yet: `restorePins` goes on trying. */
+	get failureUnrecorded(): boolean {
+		return this.unrecorded.length > 0;
+	}
+
+	/**
+	 * Notes the failure at once, then records and blocks it. Never rejects: a
+	 * full disk fails the install and these writes alike. The record does not
+	 * wait for the pins, and until `restorePins` has done both nothing may look
+	 * for packages.
+	 */
 	async recordPackageFailure(
-		packages: readonly QuarantinedPackage[],
+		packages: FailedInstall["packages"],
 		id = "unknown-commit",
 		reason = "apt-exit-nonzero",
 	): Promise<void> {
+		this.unrecorded.push({
+			packages,
+			id,
+			reason: reason || "apt-exit-nonzero",
+		});
+		this.pinsCurrent = false;
+		try {
+			await this.restorePins();
+		} catch (error) {
+			logger.warn(
+				"update-orchestrator: a failed package version is not recorded and blocked yet; the package checks wait",
+				{ error },
+			);
+		}
+	}
+
+	/**
+	 * The versions in the saved plan. A disk that does not answer can do so the
+	 * next time. Content that is damaged stays so: it names no version, and
+	 * waiting for it would end the package checks.
+	 */
+	private async plannedVersions(): Promise<QuarantinedPackage[]> {
+		let plan: PendingPackage[] = [];
+		try {
+			plan = await this.readPending();
+		} catch (error) {
+			if (error instanceof StoredStateReadError) throw error;
+			logger.warn(
+				"update-orchestrator: the plan of a failed install is damaged; its package versions are not blocked",
+				{ error },
+			);
+		}
+		return plan.flatMap((item) =>
+			item.version ? [{ name: item.name, version: item.version }] : [],
+		);
+	}
+
+	/** Can run twice for one failure: a crash can leave the plan behind. */
+	private async record({ packages, id, reason }: FailedInstall): Promise<void> {
+		const failed =
+			packages === "pending" ? await this.plannedVersions() : packages;
 		const doc = await this.read();
-		const next = quarantineSchema.parse({
+		await this.persist({
 			...doc,
 			packages: [
 				...doc.packages,
-				...packages.filter(
+				...failed.filter(
 					(p) =>
 						!doc.packages.some(
 							(q) => q.name === p.name && q.version === p.version,
@@ -160,23 +280,24 @@ export class UpdateQuarantine {
 				? doc.failedCommits
 				: [...doc.failedCommits, { id, reason }],
 		});
-		await this.pin(next.packages); // fail closed before recording a version as protected
-		await this.persist(next);
+		if (packages === "pending") await this.deletePending();
 	}
 
 	async recordOsRollback(
 		expectedVersion: string,
 		bootedVersion: string,
 	): Promise<void> {
-		const doc = await this.read();
-		if (
-			expectedVersion === bootedVersion ||
-			doc.os.some((item) => item.version === expectedVersion)
-		)
-			return;
-		await this.persist({
-			...doc,
-			os: [...doc.os, { version: expectedVersion, bootedVersion }],
+		await this.alone(async () => {
+			const doc = await this.read();
+			if (
+				expectedVersion === bootedVersion ||
+				doc.os.some((item) => item.version === expectedVersion)
+			)
+				return;
+			await this.persist({
+				...doc,
+				os: [...doc.os, { version: expectedVersion, bootedVersion }],
+			});
 		});
 	}
 
@@ -202,15 +323,23 @@ export class UpdateQuarantine {
 			return result.exitCode === 0;
 		},
 	): Promise<void> {
-		const doc = await this.read();
-		const kept: QuarantinedPackage[] = [];
-		for (const bad of doc.packages) {
-			const candidate = candidates.find((item) => item.name === bad.name);
-			if (!candidate || !(await newer(candidate.version, bad.version)))
-				kept.push(bad);
-		}
-		if (kept.length === doc.packages.length) return;
-		await this.pin(kept);
-		await this.persist({ ...doc, packages: kept });
+		await this.alone(async () => {
+			const doc = await this.read();
+			const kept: QuarantinedPackage[] = [];
+			for (const bad of doc.packages) {
+				const candidate = candidates.find((item) => item.name === bad.name);
+				if (!candidate || !(await newer(candidate.version, bad.version)))
+					kept.push(bad);
+			}
+			if (kept.length === doc.packages.length) return;
+			try {
+				await this.pin(kept);
+				await this.persist({ ...doc, packages: kept });
+			} catch (error) {
+				// The pins can be cut short, or miss a version still on record.
+				this.pinsCurrent = false;
+				throw error;
+			}
+		});
 	}
 }

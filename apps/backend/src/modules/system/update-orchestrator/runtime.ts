@@ -62,18 +62,21 @@ import type {
 import {
 	admitStreamAtPackageLaunch,
 	aptUpdatesEnabled,
+	failedInstallCleaningUp,
 	getLastInstallUnitVerdict,
 	getUpdateState,
 	type InstallUnitVerdict,
 	imageSourceClockWaits,
 	isAptAllDiscovery,
 	type PackageLaunchTicket,
+	packageFailureReachedDpkg,
 	packageInstallAttempt,
 	packageInstallDraining,
 	proveInstallUnitFree,
 	recoverSoftwareUpdateIfRunning,
 	runSoftwareUpdateCheck,
 	type SoftwareUpdateError,
+	setPackageCheckGate,
 	startSoftwareUpdate,
 	takePackageAttemptEnd,
 	takePackageLaunchRefusal,
@@ -327,6 +330,7 @@ import {
 	type OrchestratorPhase,
 	type OrchestratorState,
 	PACKAGE_INSTALL_REFUSED,
+	packageInstallFailed,
 } from "./types.ts";
 import { armUpdateAdmissionDeadline } from "./update-admission-deadline.ts";
 
@@ -360,6 +364,8 @@ export interface OrchestratorRuntimeDeps {
 	 * unit was submitted (software-updates.ts takePackageLaunchRefusal).
 	 */
 	readonly takePackageLaunchRefusal?: (ticket: PackageLaunchTicket) => boolean;
+	/** Whether the install on the wire has failed, before the wire says so. */
+	readonly failedInstallCleaningUp?: () => boolean;
 	/**
 	 * Proves systemd holds no unit under the install unit's name right before a
 	 * launch. A refused launch then stays a retry instead of a recorded failure.
@@ -376,6 +382,10 @@ export interface OrchestratorRuntimeDeps {
 	 * path's ticket until taken. A later check or install can replace the wire.
 	 */
 	readonly takePackageAttemptEnd: (key: object) => UpdateState | null;
+	/** Whether the failed install had begun to change packages. */
+	readonly packageFailureReachedDpkg?: (
+		failureId: string | undefined,
+	) => boolean;
 	/** Image apt source: an install that ended still has a wait in flight. */
 	readonly packageInstallDraining: () => boolean;
 	/**
@@ -543,10 +553,12 @@ export const defaultOrchestratorRuntimeDeps: OrchestratorRuntimeDeps = {
 	startPackageInstall: (ticket) =>
 		startSoftwareUpdate(notePackageCommitSucceeded, ticket),
 	takePackageLaunchRefusal,
+	failedInstallCleaningUp,
 	installUnitFree: proveInstallUnitFree,
 	getPackageInstallWireState: getUpdateState,
 	packageInstallAttempt,
 	takePackageAttemptEnd,
+	packageFailureReachedDpkg,
 	packageInstallDraining,
 	admitStreamAtPackageLaunch,
 	stopPackageInstallUnit: stopPackageInstallUnitForStream,
@@ -696,6 +708,9 @@ let startedLaunch: PackageLaunchTicket | null = null;
 let launchRefusalSettling: Promise<boolean> | null = null;
 // A refused launch's pending list stayed on disk (its clearing failed).
 let refusedPlanStale = false;
+// One look at an install at a time: the tick, the Packages card and a stream
+// start share it.
+let packageInstallLook: Promise<void> | null = null;
 let packageHoldAttempt: DownloadInterruption | undefined;
 let updateAdmissionProbe: Promise<boolean> | undefined;
 // A failed observation withholds the offer, never permission to probe again.
@@ -866,7 +881,9 @@ export function resetOrchestratorRuntimeForTest(): void {
 	startedLaunch = null;
 	launchRefusalSettling = null;
 	refusedPlanStale = false;
+	packageInstallLook = null;
 	resetDisruptiveActionReservationForTest();
+	setPackageCheckGate(null);
 	if (tickTimer) clearTimeout(tickTimer);
 	tickTimer = undefined;
 	started = false;
@@ -1088,6 +1105,21 @@ function dispatch(event: OrchestratorEvent): OrchestratorState {
 	return state;
 }
 
+/**
+ * A check whose start cannot be saved has not started, and the next tick or
+ * press tries again. Nothing but the check itself would ever leave `checking`.
+ */
+function startCheck(type: "PACKAGE_CHECK_STARTED" | "OS_CHECK_STARTED"): void {
+	const before = state;
+	try {
+		dispatch({ type, now: deps.now() });
+	} catch (error) {
+		adoptState(before);
+		publishWireState();
+		throw error;
+	}
+}
+
 function notePackageCommitSucceeded(): void {
 	const now = deps.now();
 	if (state.phase === "downloading")
@@ -1259,12 +1291,12 @@ export async function checkUpdatesNow(): Promise<ManualCheckOutcome> {
 	manualCheckHold = undefined;
 	await runPackageCheckCycle(false, true);
 	// Found packages must not hide a system image either, and neither does an
-	// image-source install that never launched (the package check may not
-	// have run: clock gate shut, updates off).
+	// install that failed (the package check may not have run: clock gate
+	// shut, updates off).
 	if (
 		state.phase === "idle" ||
 		state.phase === "available" ||
-		refusedInstallPending()
+		failedInstallPending()
 	) {
 		const ticket = besideOfferTicket();
 		const capabilities = await deps.loadCapabilities();
@@ -1569,6 +1601,7 @@ export async function admitAndPrepareStreamStart(): Promise<StreamStartUpdateAdm
 		if (refusedFirst && (await refusedFirst)) return admitAfterRefusedLaunch();
 		const probedLaunch = startedLaunch;
 		const freshWire = deps.getPackageInstallWireState();
+		if (freshWire.kind === "failed") return admitAfterFailedInstall();
 		packageHoldAttempt ??= packageDownloadAttempt(freshWire);
 		const interruption = packageHoldAttempt;
 		if (freshWire.kind === "installing" || freshWire.kind === "success") {
@@ -1598,6 +1631,11 @@ export async function admitAndPrepareStreamStart(): Promise<StreamStartUpdateAdm
 		// A launch that replaced the probed one is not what the probe saw:
 		// decide on it afresh.
 		if (startedLaunch !== probedLaunch) return admitAndPrepareStreamStart();
+		if (deps.getPackageInstallWireState().kind === "failed")
+			return admitAfterFailedInstall();
+		// Failed, its unit and archives still being cleared away: there is nothing
+		// to stop, and the next look records the failure, not a paused download.
+		if (deps.failedInstallCleaningUp?.()) return admitStreamStart(state);
 		// No await from the refusal check to the stop: a refusal recorded now
 		// cannot slip in between.
 		await deps.stopPackageInstallUnit();
@@ -1654,6 +1692,40 @@ export async function admitAndPrepareStreamStart(): Promise<StreamStartUpdateAdm
 
 // ─── package check cycle ───────────────────────────────────────────────────
 
+/** Without its pins a version that failed before would be offered again. */
+async function failedVersionsBlocked(): Promise<boolean> {
+	try {
+		await deps.quarantine.restorePins();
+		return true;
+	} catch (error) {
+		logger.warn(
+			"update-orchestrator: the failed package versions cannot be blocked; the package check waits",
+			{ error },
+		);
+		return false;
+	}
+}
+
+/** A newer version on offer lifts the block of the failed one. */
+async function supersededVersionsReleased(): Promise<boolean> {
+	const wire = deps.getPackageInstallWireState();
+	if (wire.kind !== "available") return true;
+	try {
+		await deps.quarantine.reconcileCandidates(
+			wire.packages?.flatMap((item) =>
+				item.version ? [{ name: item.name, version: item.version }] : [],
+			) ?? [],
+		);
+		return true;
+	} catch (error) {
+		logger.warn(
+			"update-orchestrator: the block of a failed package version cannot be lifted; the package check is repeated",
+			{ error },
+		);
+		return false;
+	}
+}
+
 /**
  * `waitsOutStream`: the scheduled check on an image with its own apt source.
  * Resolves true when no check ran for it: nothing was dispatched (a stream is
@@ -1673,7 +1745,7 @@ async function runPackageCheckCycle(
 		!imageSourceClockWaits();
 	if (!admitted()) return waitsOutStream;
 	const before = packageCheckGeneration;
-	if (refusedInstallPending()) {
+	if (failedInstallPending()) {
 		try {
 			await deps.quarantine.clearPending();
 		} catch (error) {
@@ -1690,7 +1762,7 @@ async function runPackageCheckCycle(
 		// dispatch, no event and no backoff for a check that never ran.
 		if (
 			!admitted() ||
-			!refusedInstallPending() ||
+			!failedInstallPending() ||
 			before !== packageCheckGeneration
 		)
 			return waitsOutStream;
@@ -1724,15 +1796,17 @@ async function runPackageCheckCycle(
 	}
 	const generation = ++packageCheckGeneration;
 	packageCheckDeferral = null;
-	const now = deps.now();
-	dispatch({ type: "PACKAGE_CHECK_STARTED", now });
+	startCheck("PACKAGE_CHECK_STARTED");
 	// A capability read made before the look above reports its failure only
 	// now that the check really runs.
 	regime?.report();
-	const error =
-		(regime ? regime.capabilities : await readCapabilityRegime()) !== null
+	let error =
+		(regime ? regime.capabilities : await readCapabilityRegime()) !== null &&
+		(await failedVersionsBlocked())
 			? await deps.runPackageCheck(manual)
 			: "discovery_failed";
+	if (error === null && !(await supersededVersionsReleased()))
+		error = "discovery_failed";
 	const outcomeNow = deps.now();
 	if (error === null) {
 		const wire = deps.getPackageInstallWireState();
@@ -1745,22 +1819,15 @@ async function runPackageCheckCycle(
 						(item) => `${item.name}=${item.version ?? "unknown"}`,
 					)
 				: undefined;
-		if (wire.kind === "available") {
-			await deps.quarantine.reconcileCandidates(
-				wire.packages?.flatMap((item) =>
-					item.version ? [{ name: item.name, version: item.version }] : [],
-				) ?? [],
-			);
-			if (actionableCount > 0) {
-				const id = packageRows?.sort().join(",") ?? wire.identity.version;
-				notifyUpdate({
-					kind: "updates-available",
-					id:
-						capableDiscovery && packageRows
-							? scheduledPackageNoticeIdentity(id)
-							: id,
-				});
-			}
+		if (wire.kind === "available" && actionableCount > 0) {
+			const id = packageRows?.sort().join(",") ?? wire.identity.version;
+			notifyUpdate({
+				kind: "updates-available",
+				id:
+					capableDiscovery && packageRows
+						? scheduledPackageNoticeIdentity(id)
+						: id,
+			});
 		}
 		const nextAttemptAt =
 			outcomeNow +
@@ -1881,6 +1948,9 @@ async function maybeStartPackageInstall(opts: {
 	if (deps.isStreamLive()) return { started: false, reason: "streaming" };
 	if ((await readCapabilityRegime()) === null)
 		return { started: false, reason: "check_unavailable" };
+	// The offer can be older than the block: it is saved, the pins may be gone.
+	if (!(await failedVersionsBlocked()))
+		return { started: false, reason: "check_unavailable" };
 	if (opts.isCurrent && !opts.isCurrent())
 		return { started: false, reason: "check_unavailable" };
 	if (!opts.bypassIdle) {
@@ -1953,7 +2023,9 @@ async function maybeStartPackageInstall(opts: {
 		}
 		if (isDisruptiveActionPending())
 			return { started: false, reason: "already_updating" };
-		const ticket: PackageLaunchTicket = {};
+		const ticket: PackageLaunchTicket = {
+			savePlan: (packages) => deps.quarantine.savePending(packages),
+		};
 		const result = deps.startPackageInstall(ticket);
 		if (!result.started) {
 			await deps.quarantine.clearPending();
@@ -2041,6 +2113,53 @@ async function admitAfterRefusedLaunch(): Promise<StreamStartUpdateAdmission> {
 	return admitStreamStart(state);
 }
 
+/**
+ * Stream admission once the install failed by itself: its unit has ended, so
+ * nothing is stopped, and the failure is recorded instead of a download the
+ * stream paused. A version that failed in dpkg would be offered again.
+ */
+async function admitAfterFailedInstall(): Promise<StreamStartUpdateAdmission> {
+	try {
+		await lookAtPackageInstall();
+	} catch (error) {
+		logger.warn(
+			"update-orchestrator: a failed package install could not be recorded before the stream",
+			{ error },
+		);
+	}
+	return admitAfterRefusedLaunch();
+}
+
+/**
+ * Before a check or an install this orchestrator does not start itself, the
+ * Packages card's or the automatic check's: a check clears the wire this
+ * orchestrator reads its install's end from, so that end is recorded first.
+ * Resolves false when nothing may start now.
+ */
+export async function settleBeforePackagesAction(): Promise<boolean> {
+	// The pins first: the look below then waits for nothing while the install
+	// still runs, so its end cannot slip in before the caller acts.
+	if (!(await failedVersionsBlocked())) return false;
+	if (
+		recoveryPersistenceValid &&
+		(state.phase === "downloading" || state.phase === "committing")
+	) {
+		if (!startupReadiness.isReady() || osSettlementPersistence.pending)
+			return false;
+		try {
+			await lookAtPackageInstall();
+		} catch (error) {
+			logger.warn(
+				"update-orchestrator: a package install could not be settled; the Packages card waits",
+				{ error },
+			);
+			return false;
+		}
+	}
+	// Nothing to do, unless this look recorded a failure it could not block.
+	return failedVersionsBlocked();
+}
+
 /** A pre-launch failure leaves the next check due and has no dpkg outcome. */
 function settlePackageAttemptEnd(): boolean {
 	if (state.phase !== "downloading") return false;
@@ -2055,6 +2174,17 @@ function settlePackageAttemptEnd(): boolean {
 			: {}),
 	});
 	return true;
+}
+
+function lookAtPackageInstall(): Promise<void> {
+	packageInstallLook ??= (async () => {
+		await readjudicateDeferredDownload();
+		pendingPackageSuccess.assertEffectsAllowed();
+		await pollPackageInstallProgress();
+	})().finally(() => {
+		packageInstallLook = null;
+	});
+	return packageInstallLook;
 }
 
 async function pollPackageInstallProgress(): Promise<void> {
@@ -2096,25 +2226,38 @@ async function pollPackageInstallProgress(): Promise<void> {
 			reason: wire.reason,
 			...(wire.failure_id === undefined ? {} : { failureId: wire.failure_id }),
 		};
+		// The install can have begun and failed since the last look. The step in
+		// between is neither saved nor shown: it would refuse a stream.
+		if (
+			state.phase === "downloading" &&
+			deps.packageFailureReachedDpkg?.(wire.failure_id)
+		)
+			adoptState(
+				reduceOrchestrator(state, { type: "COMMIT_PHASE_ENTERED", now }),
+			);
 		if (state.phase === "downloading") {
 			dispatch({ type: "DOWNLOAD_FAILED", ...failure });
-		} else {
-			const pending = await deps.quarantine.readPending();
-			await deps.quarantine.recordPackageFailure(
-				pending.flatMap((item) =>
-					item.version ? [{ name: item.name, version: item.version }] : [],
-				),
-				String(state.enteredAt),
-				wire.reason,
-			);
-			await deps.quarantine.clearPending();
-			dispatch({ type: "COMMIT_FAILED", ...failure });
-			notifyUpdate({
-				kind: "refused",
-				id: `commit:${state.enteredAt}`,
-				reason: wire.reason,
-			});
+			return;
 		}
+		// Not waited for: the unit has ended, so a stream may start while the
+		// versions are recorded and blocked, or cannot be on a full disk.
+		void deps.quarantine.recordPackageFailure(
+			"pending",
+			String(state.enteredAt),
+			wire.reason,
+		);
+		try {
+			dispatch({ type: "COMMIT_FAILED", ...failure });
+		} catch (error) {
+			// Not saved, but over: the page offers a stream by what it was told last.
+			publishWireState();
+			throw error;
+		}
+		notifyUpdate({
+			kind: "refused",
+			id: `commit:${state.enteredAt}`,
+			reason: wire.reason,
+		});
 	}
 }
 
@@ -3788,8 +3931,9 @@ function resumeDeps(): OrchestratorResumeDeps {
 // normally comes through discovery, and a start from an `available` wire
 // rewrites `pending-packages.json` before its unit exists. Discovery does not
 // keep the wire `available` until launch (a reset, or a restart while
-// `awaiting-idle`): an accepted start from a non-`available` wire keeps the
-// record on disk, as at a6b8210c, and its readers then see the earlier plan.
+// `awaiting-idle`). A launch that installs all packages saves its own plan
+// (PackageLaunchTicket.savePlan); any other accepted from a non-`available` wire
+// keeps the record on disk, as at a6b8210c, and its readers see the earlier plan.
 function applyDownloadDecision(
 	decision: DownloadResumeDecision,
 	generation: number,
@@ -3967,6 +4111,7 @@ export async function runOrchestratorTick(): Promise<void> {
 		publishWireState();
 	}
 	await maybeSettleRecordedOsRollback();
+	if (deps.quarantine.failureUnrecorded) await failedVersionsBlocked();
 	if (state.phase === "available" || state.phase === "awaiting-idle")
 		await ensurePackageProvenance();
 
@@ -4010,9 +4155,9 @@ export async function runOrchestratorTick(): Promise<void> {
 		if (await maybeCheckOsWhilePackagesWait(await deps.loadSettings(), ticket))
 			await maybeStartPackageInstall({ bypassIdle: false });
 	} else if (state.phase === "downloading" || state.phase === "committing") {
-		await readjudicateDeferredDownload();
-		pendingPackageSuccess.assertEffectsAllowed();
-		await pollPackageInstallProgress();
+		await lookAtPackageInstall();
+		if (getOrchestratorState().phase === "quarantined")
+			await failedVersionsBlocked();
 	} else if (state.phase === "restarting-services") {
 		const settings = await deps.loadSettings();
 		const pending = await deps.quarantine.readPending();
@@ -4048,11 +4193,8 @@ export async function runOrchestratorTick(): Promise<void> {
 		await maybeCheckPackagesWhileOsWaits();
 	} else if (state.phase === "os-staging" && !osStageInProcess) {
 		await settleInterruptedOsStage();
-	} else if (
-		state.phase === "failed" &&
-		state.failureReason === PACKAGE_INSTALL_REFUSED
-	) {
-		// Never stranded: the due package check (immediately) and image check run.
+	} else if (failedInstallPending()) {
+		// Never stranded: the due package check and image check run.
 		await runScheduledChecks();
 	} else if (state.phase === "failed") {
 		if (!(await maybeRecoverFailedUpdate())) {
@@ -4080,20 +4222,19 @@ export async function runOrchestratorTick(): Promise<void> {
 }
 
 /**
- * Leaving an install that never launched: nothing reached dpkg,
- * so its pending vector goes (quarantine records only a failed commit). Only
- * then is there an await before the check's own dispatch.
+ * Leaving an install that failed: the pending vector goes, unless a failed
+ * commit's versions are still to be recorded from it. Only then is there an
+ * await before the check's own dispatch. A saved state that could not be read
+ * whole is never left this way.
  */
-function refusedInstallPending(): boolean {
-	return (
-		state.phase === "failed" && state.failureReason === PACKAGE_INSTALL_REFUSED
-	);
+function failedInstallPending(): boolean {
+	return recoveryPersistenceValid && packageInstallFailed(state);
 }
 
 /**
  * The due scheduled package check, then the due image check, as from `idle`.
- * Also run from an install that never launched (`failed` with
- * PACKAGE_INSTALL_REFUSED), which a check leaves as it would leave `idle`.
+ * Also run from a package install that failed, which a check leaves as it
+ * would leave `idle`.
  */
 async function runScheduledChecks(): Promise<void> {
 	// Taken before the reads below: a check started meanwhile (Check now)
@@ -4105,9 +4246,9 @@ async function runScheduledChecks(): Promise<void> {
 	const now = deps.now();
 	const osClock = osScheduleClock();
 	// The phase as it is now, after the waits above: a manual install may have
-	// started meanwhile. Only an install that never launched counts as idle.
+	// started meanwhile. Only a package install that failed counts as idle.
 	const phase = (): OrchestratorPhase =>
-		refusedInstallPending() ? "idle" : state.phase;
+		failedInstallPending() ? "idle" : state.phase;
 	let packageCheckRan = false;
 	if (
 		aptUpdatesEnabled() &&
@@ -4268,8 +4409,8 @@ async function runOsCheckAfterCellularGate(
 	// The phase this check was admitted from; the uplink read below can outlive it.
 	const startPhase = state.phase;
 	// Only a resting phase starts one; never beside a planned or running install.
-	// An image-source install that never launched rests too: a check leaves it.
-	if (!OS_CHECK_START_PHASES.includes(startPhase) && !refusedInstallPending())
+	// A package install that failed rests too: a check leaves it.
+	if (!OS_CHECK_START_PHASES.includes(startPhase) && !failedInstallPending())
 		return undefined;
 	if (ticket && !ticketCurrent(ticket)) return undefined;
 	const besidePackageOffer = PACKAGES_WAITING.includes(startPhase);
@@ -4308,13 +4449,13 @@ async function runOsCheckAfterCellularGate(
 		candidateId: "",
 	});
 	if (!gate.allowed) return attempt;
-	if (refusedInstallPending()) {
+	if (failedInstallPending()) {
 		try {
 			await deps.quarantine.clearPending();
 		} catch (error) {
 			// Not a condition of reading the manifest: the fault is logged and
 			// the image check goes on. That check moves the plan out of the
-			// refused state, so this cleanup is not tried again on its account.
+			// failed state, so this cleanup is not tried again on its account.
 			logger.warn(
 				"update-orchestrator: clearing a refused install's pending list failed; the image check goes on",
 				{ error },
@@ -4324,9 +4465,8 @@ async function runOsCheckAfterCellularGate(
 		if (getOrchestratorState().phase !== startPhase || superseded())
 			return attempt;
 	}
-	const now = deps.now();
 	osCheckFoundSetAside = false;
-	dispatch({ type: "OS_CHECK_STARTED", now });
+	startCheck("OS_CHECK_STARTED");
 	const result = await deps.checkOsManifest(settings.channel);
 	// A package install that started meanwhile owns the device: drop this
 	// result, so the image is checked again once the install has settled.
@@ -4438,6 +4578,8 @@ export function startUpdateOrchestrator(
 	runtimeDeps: OrchestratorRuntimeDeps = defaultOrchestratorRuntimeDeps,
 ): Promise<void> {
 	if (started) return Promise.resolve();
+	// First: the automatic check can run even if this start fails.
+	setPackageCheckGate(settleBeforePackagesAction);
 	observeCredentialsSafely(runtimeDeps, true);
 	return startupFlight.run(async () => {
 		await awaitUpdatePhysicalReconciliation();
@@ -4571,17 +4713,22 @@ async function startOrchestratorRuntime(
 	if (state.phase === "idle" && !recoveredFailure)
 		await maybeFindSlotSyncCandidate();
 	if (state.phase === "sync-eligible") await maybeStartSlotSync();
-	if (state.phase === "quarantined" && baseline.phase === "committing") {
-		const pending = await deps.quarantine.readPending();
-		await deps.quarantine.recordPackageFailure(
-			pending.flatMap((item) =>
-				item.version ? [{ name: item.name, version: item.version }] : [],
-			),
+	// A plan left behind by a failed commit: its versions were not recorded.
+	// One that cannot be read now counts too: the record reads it again.
+	if (
+		state.phase === "quarantined" &&
+		(baseline.phase === "committing" ||
+			(packageInstallFailed(state) &&
+				(await deps.quarantine.readPending().then(
+					(plan) => plan.length > 0,
+					() => true,
+				))))
+	)
+		void deps.quarantine.recordPackageFailure(
+			"pending",
 			String(baseline.enteredAt),
 			state.failureReason ?? "apt-exit-nonzero",
 		);
-		await deps.quarantine.clearPending();
-	}
 	await saveAuthoritativeStartupState(osRecoverySettlementPort(), persisted);
 	const { bootAt } = getIdleMemory();
 	if (
@@ -4610,6 +4757,8 @@ async function startOrchestratorRuntime(
 	}
 	await hydrateOsRollbackNotices(deps.quarantine);
 	await announceLateOsFallback();
+	// Before the package checks that start outside the orchestrator.
+	await failedVersionsBlocked();
 	scheduleNextTick();
 }
 

@@ -21,6 +21,7 @@ import {
 import {
 	initialOrchestratorState,
 	type OrchestratorState,
+	PACKAGE_DOWNLOAD_FAILED,
 } from "../modules/system/update-orchestrator/types.ts";
 import {
 	recordNotificationDismissal,
@@ -286,7 +287,7 @@ test("a non-terminal phase change never calls the emitter", async () => {
 	expect(calls).toEqual([]);
 });
 
-test("a rejected failure dispatch records only the existing refusal notice", async () => {
+test("a failed commit is reported once, and a state that follows it while its versions are recorded stays", async () => {
 	const quarantine = testQuarantine();
 	const record = quarantine.recordPackageFailure.bind(quarantine);
 	quarantine.recordPackageFailure = async (...args) => {
@@ -307,10 +308,15 @@ test("a rejected failure dispatch records only the existing refusal notice", asy
 		phase: "committing",
 	});
 	await runOrchestratorTick();
+	expect(getOrchestratorState().phase).toBe("idle");
 	expect(calls).toEqual([
 		{
+			code: "update_failed",
+			params: { stage: "commit", reason: "stale_commit" },
+		},
+		{
 			code: "update_refused",
-			params: { id: "commit:0", reason: "stale_commit" },
+			params: { id: "commit:1000000", reason: "stale_commit" },
 		},
 	]);
 });
@@ -441,7 +447,11 @@ test.each(faultStages)(
 		);
 		expect(failure).toBeUndefined();
 		const mirrorFailure = stage === "sync";
-		const failureReason = mirrorFailure ? null : reason;
+		const failureReason = mirrorFailure
+			? null
+			: stage === "download"
+				? PACKAGE_DOWNLOAD_FAILED
+				: reason;
 		expect(getOrchestratorState()).toMatchObject({
 			phase: terminal,
 			progress: null,
@@ -460,8 +470,8 @@ test.each(faultStages)(
 				progress: null,
 				failure_reason: failureReason,
 				cellular_override_id: null,
-				// A failed mirror leaves the device idle, so it may check again.
-				can_check_now: mirrorFailure,
+				// Only a failed system image keeps the device from checking again.
+				can_check_now: stage !== "os-staging",
 				...(mirrorFailure ? { inactiveSlotUnavailable: true } : {}),
 			},
 		]);

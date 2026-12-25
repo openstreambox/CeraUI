@@ -14,7 +14,9 @@ Post-acceptance limits: root AGENTS.md D8 Known gaps (c).
   `check_unavailable` — logged at `warn` and returned to the caller.
   `rpc/procedures/system.procedure.ts` `startUpdateProcedure` forwards it as
   `{success:false, error:<reason>}` and does NOT re-check the guards itself;
-  duplicating them is what let a refusal answer `{success:true}`.
+  duplicating them is what let a refusal answer `{success:true}`. It only waits
+  first for the orchestrator to record its own install's end and to block a
+  failed version (`settleBeforePackagesAction()`), else `check_unavailable`.
 - Latching a declined pre-check would wedge `isUpdating()`. For later latch gaps,
   see "D8 stream/update admission: what it does NOT cover" under Known gaps in
   the root [`AGENTS.md`](../../AGENTS.md).

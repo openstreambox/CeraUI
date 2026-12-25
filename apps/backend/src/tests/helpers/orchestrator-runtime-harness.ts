@@ -29,7 +29,9 @@ import { acquireTestOsStageControl } from "./os-stage-test-control.ts";
 
 export const quarantineDirs: string[] = [];
 
-export function testQuarantine(): UpdateQuarantine {
+export function testQuarantine(
+	writePins?: (text: string) => Promise<void>,
+): UpdateQuarantine {
 	let dir: string | undefined;
 	onTestFinished(() => {
 		if (dir === undefined) return;
@@ -40,7 +42,21 @@ export function testQuarantine(): UpdateQuarantine {
 	});
 	dir = mkdtempSync(resolve(tmpdir(), "ceraui-orchestrator-runtime-"));
 	quarantineDirs.push(dir);
-	return new UpdateQuarantine(join(dir, "quarantine.json"));
+	return new UpdateQuarantine(join(dir, "quarantine.json"), writePins);
+}
+
+/** The data disk is full: no record can be written until `full` is false. */
+export function fullDataDisk(quarantine: UpdateQuarantine): { full: boolean } {
+	const store = quarantine as unknown as {
+		persist(doc: unknown): Promise<void>;
+	};
+	const write = store.persist.bind(quarantine);
+	const disk = { full: true };
+	store.persist = async (doc) => {
+		if (disk.full) throw new Error("ENOSPC: no space left on device, write");
+		await write(doc);
+	};
+	return disk;
 }
 
 export function fakeDeps(

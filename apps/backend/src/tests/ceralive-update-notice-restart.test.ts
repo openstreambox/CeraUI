@@ -669,6 +669,9 @@ type Act = {
 	readonly restart?: true;
 	// First, another pair of tabs authenticates.
 	readonly join?: true;
+	// First, a capable backend restarts: after a check that refused the plan main's
+	// shows no offer until then. This branch's does, see the test below the sequences.
+	readonly afterRefusal?: true;
 };
 // What every tab shows after a step, and every notification frame it received during it.
 type Observed = { readonly names: string[][]; readonly frames: string[][] };
@@ -693,7 +696,7 @@ async function playScheduled(
 	const observed: Observed[] = [];
 	for (const act of acts) {
 		const before = new Map(opened.map((tab) => [tab, tab.frames.length]));
-		if (act.restart) {
+		if (act.restart || (capable && act.afterRefusal)) {
 			await backend.close();
 			await Promise.all(opened.map((tab) => tab.dropped()));
 			if (run === "upgrade") main = false;
@@ -767,7 +770,7 @@ const differential: readonly {
 		],
 	},
 	{
-		label: "held, kept-back, unfinished, foreign, NEW and boot-held neighbours",
+		label: "held, kept-back, unfinished, foreign and boot-held neighbours",
 		acts: [
 			{ apt: offerOnly },
 			{
@@ -777,7 +780,10 @@ const differential: readonly {
 					holds: ["cerastream"],
 				},
 			},
-			{ apt: { ...offerOnly, keptBack: [cerastream("1", "2")] } },
+			{
+				apt: { ...offerOnly, keptBack: [cerastream("1", "2")] },
+				afterRefusal: true,
+			},
 			{
 				apt: {
 					...offerOnly,
@@ -795,19 +801,28 @@ const differential: readonly {
 			},
 			{
 				apt: {
+					...offerOnly,
+					holds: [bootPackage.name],
+					installed: [bootPackage],
+				},
+			},
+		],
+	},
+	{
+		// Main's capable check announced a package that is not installed yet, too.
+		label: "a NEW neighbour",
+		legacyOnly: true,
+		acts: [
+			{ apt: offerOnly },
+			{
+				apt: {
 					upgradable: [
 						srtlaOffer,
 						cerastream("(none)", "2", { name: "modemmanager" }),
 					],
 				},
 			},
-			{
-				apt: {
-					...offerOnly,
-					holds: [bootPackage.name],
-					installed: [bootPackage],
-				},
-			},
+			{ apt: offerOnly },
 		],
 	},
 	{
@@ -820,6 +835,7 @@ const differential: readonly {
 					...offerOnly,
 					downgraded: [{ ...tzdata, installed: "2", candidate: "1" }],
 				},
+				afterRefusal: true,
 			},
 			{ apt: offerOnly },
 		],
@@ -1084,8 +1100,33 @@ for (const capable of [false, true])
 						main,
 					);
 				},
-				budget(2 * (1 + acts.filter((act) => act.restart).length)),
+				budget(
+					2 *
+						(1 + acts.filter((act) => act.restart || act.afterRefusal).length),
+				),
 			);
+
+test(
+	"an offer that follows a refused check is announced without a restart",
+	async () => {
+		const seen = await playScheduled(
+			true,
+			[
+				{ apt: offerOnly },
+				{ apt: { ...offerOnly, removed: [tzdata] } },
+				{ apt: { upgradable: [srtlaOffer, tzdata] } },
+			],
+			"head",
+		);
+		const first = `${noticePrefix}srtla=1:1.0+build2`;
+		expect(seen.map(({ names }) => names[0])).toEqual([
+			[first],
+			[first],
+			[first, `${first},tzdata=2`],
+		]);
+	},
+	budget(1),
+);
 
 class ModelMismatch extends Error {
 	constructor(

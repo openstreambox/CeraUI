@@ -598,12 +598,12 @@ gaps for overlap with the independent legacy launcher. Transition table from
 | `awaiting-idle` | `INSTALL_UNIT_STARTED` | `downloading` |
 | `downloading` | `DOWNLOAD_PROGRESS` | `downloading` |
 | `downloading` | `COMMIT_PHASE_ENTERED` | `committing` |
-| `downloading` | `DOWNLOAD_FAILED` | `failed` |
+| `downloading` | `DOWNLOAD_FAILED` | `failed`, saved as `package_download_failed`; the event keeps apt's reason |
 | `downloading` | `INSTALL_LAUNCH_REFUSED` | `awaiting-idle` (this orchestrator's launch ended before `systemd-run`, so the install transaction never ran; see UPDATE-RECOVERY.md) |
 | `downloading` | `DOWNLOAD_ABORTED_FOR_STREAM` | `available` |
 | `downloading` | `DOWNLOAD_RESUME_UNIT_ABSENT` | `idle` with the package check due now (resume only, when a probe proved the install unit gone) |
 | `downloading` | `DOWNLOAD_FAILED` with `package_install_refused` | `failed` with the package check due now (image apt source only: the install ended before its apt unit launched) |
-| `failed` (`package_install_refused` only) | `PACKAGE_CHECK_STARTED` / `OS_CHECK_STARTED` | `checking`, as from `idle` |
+| `failed` (`package_install_refused` and `package_download_failed` only) | `PACKAGE_CHECK_STARTED` / `OS_CHECK_STARTED` | `checking`, as from `idle` |
 | `committing` | `COMMIT_PROGRESS` | `committing` |
 | `committing` | `COMMIT_SUCCEEDED` | `restarting-services` |
 | `committing` | `COMMIT_FAILED` | `quarantined` |
@@ -634,6 +634,7 @@ gaps for overlap with the independent legacy launcher. Transition table from
 | `syncing` | `SYNC_FAILED` | `failed` |
 | `syncing` resumed at startup, unit clean without this run's receipt | `SYNC_REFUSED` | `idle`, mirror due after the refusal back-off, `consecutiveRefusals` + 1, no `update_failed` |
 | `synced` | `SYNC_SETTLED` | `idle` |
+| `quarantined`, any reason but `os_version_mismatch` | `PACKAGE_CHECK_STARTED` / `OS_CHECK_STARTED` | `checking`, as from `idle`; the failed versions stay pinned |
 | `quarantined` | `RESET` | `idle` |
 | `quarantined` with exact `os_version_mismatch` | `OS_ROLLBACK_RECORDED`, matching staged receipt version in `quarantine.json` `os[]` | `idle`, failure cleared; startup/tick migration only, protection retained |
 | `failed` | `RESET` | `idle` |
@@ -648,10 +649,9 @@ gaps for overlap with the independent legacy launcher. Transition table from
 Distinctions in that table carry weight:
 
 - `COMMIT_FAILED` moves tracked `committing` to `quarantined` on a wire failure;
-  it does not prove dpkg itself failed. Detached-service cleanup can fail after
-  transaction exit 0, and the legacy adoption race under root
-  [`AGENTS.md`](../AGENTS.md) D8 Known gaps (d) can misattribute another unit's
-  failure. `COMMIT_RESUME_UNRESOLVED` goes to `failed`
+  it does not prove dpkg itself failed: detached-service cleanup can fail after
+  transaction exit 0. The transition does not wait for the quarantine record.
+  `COMMIT_RESUME_UNRESOLVED` goes to `failed`
   because a restarted backend could not establish what dpkg did, and nothing is
   pinned on a guess.
 - Stream-abort semantics are in the D8 section below. Launch limits:
@@ -771,8 +771,9 @@ and stale-service policy: [UPDATE-RECOVERY.md](./UPDATE-RECOVERY.md).
 A persisted `downloading` resumes differently: only a probe that found the
 fixed unit name `LoadState=not-found` drops the attempt (to `idle`, check due
 now; the next install start normally comes through discovery, and a start
-from an `available` wire rewrites the pending plan, while a start after the
-wire stopped reading `available` keeps the earlier plan, an inherited
+from an `available` wire rewrites the pending plan, and so does every launch on
+an image that installs all packages; on any other image a start after the wire
+stopped reading `available` keeps the earlier plan, an inherited
 limitation); a skipped or failed
 probe keeps `downloading` and re-asks on each tick, fenced so a late answer
 never touches a newer attempt.
@@ -906,8 +907,12 @@ The scoped route reuses the Install action's busy state, phase settlement and
 localized refusal bands; a scoped refusal never retries through legacy. The
 known-phase legacy route includes `idle`, `os-available`, `failed`, `quarantined`
 and busy phases, exactly as on base; it is not a new admission guarantee.
-Package discovery still uses legacy `system.checkForUpdates`, which dispatches
-nothing to the orchestrator. Its Check → offer → Update flow therefore still
+Package discovery still uses legacy `system.checkForUpdates`, which itself
+dispatches nothing to the orchestrator. That check clears the failure the
+orchestrator reads the end of its own install from, and the orchestrator looks
+only every few seconds, at first up to a minute apart. So both legacy procedures
+first let it record that end (`settleBeforePackagesAction()`), and answer
+`check_unavailable` if it cannot. The card's Check → offer → Update flow still
 installs through the legacy route in `idle`, including with `packagesAuto=false`,
 instead of becoming a permanent `not_available` loop. Routing Packages Check
 through the orchestrator is a separate follow-up, not part of this repair.
@@ -1033,7 +1038,22 @@ list cannot be read refuses, and so does a probe that throws. A probe-only refus
 dispatches nothing and the phase stays `downloading`: a running second stage is
 not proof that dpkg ran, and a second stage that fails before dpkg must still
 end as `DOWNLOAD_FAILED` (`failed`, nothing quarantined), not a quarantining
-`COMMIT_FAILED`. The next start probes again.
+`COMMIT_FAILED`. The next start probes again. Whether a failed unit reached dpkg
+is read from its own output: an `Unpacking` or `Setting up` line, or dpkg's
+`error processing`, which a package's own script can cause before the first
+unpack. apt runs dpkg in a terminal of its own and passes its errors on to
+stdout, so both of the unit's output files are read for it. When apt itself ended
+with success and only its unit could not be cleared away, its versions are
+installed: that is `DOWNLOAD_FAILED` as well, and none of them is blocked.
+
+A stream that starts after the install failed by itself, but before the
+orchestrator has looked, stops nothing: the failure is noted first, with its
+versions, and the plan does not return to the offer as if the stream had paused a
+download. That holds from the end of its apt run on, also while the unit and the
+archives are still cleared away and the wire says `downloading`
+(`failedInstallCleaningUp()`), and for an install found again after a backend
+restart. The stream does not wait for the quarantine record or the pins: with a
+full data disk neither can be written, and there is no install left to protect.
 
 For an existing unit the orchestrator launched itself and is tracking in `downloading`,
 what the stop can still reach depends on the image. A capable image runs the
@@ -1848,10 +1868,24 @@ Lock, receipt and cleanup ordering:
 strict, atomic). Its arrays are exact failed package candidates, OS versions
 that failed to activate, and failed commit ids. A failed commit pins each exact
 candidate at priority -1 in `/etc/apt/preferences.d/ceralive-quarantine`,
-installed through `systemd-run`. A newer candidate lifts the pin. The OS agent
-refuses a manifest whose version `isOsVersionQuarantined()` reports. The planned
-package set survives a backend restart in `pending-packages.json`. Full schema:
-[UPDATE-RECOVERY.md](./UPDATE-RECOVERY.md).
+installed through `systemd-run`. A newer candidate lifts the pin. That file is on
+the root file system, the record is not: after a system image update the
+orchestrator writes the pins again before it looks for packages. The record is
+written first and does not wait for the pins, because a full root file system
+fails the install and the pin write alike. While the failed versions cannot be
+recorded or pinned, the orchestrator's package check fails without looking, the
+automatic check waits, no saved offer is installed, and the Packages card is
+refused (`check_unavailable`) instead of offering a failed version again; image
+checks and streams go on. Every tick tries the record again, the next check or
+install the pins. A pin that a newer version cannot lift fails that
+package check only. A failed install stays on the page until a later check of the
+orchestrator has something to offer.
+The OS agent refuses a manifest whose version `isOsVersionQuarantined()` reports.
+The planned package set survives a backend restart in `pending-packages.json`. It
+is saved from the offer and, on an image that installs all packages, again with
+the versions the install's own check admitted, right before the unit starts:
+the archive can have published a newer one since. Nothing launches while it
+cannot be saved. Full schema: [UPDATE-RECOVERY.md](./UPDATE-RECOVERY.md).
 
 The page names a version that was set aside. `os.setAside.version` is the most
 recently recorded quarantined version, and only while it is newer than the
@@ -2495,8 +2529,9 @@ Not proven, and not claimed:
   CeraUI proof: the 2026-09-26 post-enforcement matrix (todo 50) recorded 403
   without and 200 with the fleet certificate on `dists/*/InRelease`. It says
   nothing about this head's update agent;
-- No production caller dispatches `RESET`: package `quarantined` and most `failed`
-  states remain sticky. Recorded OS rollback instead returns to idle, including
+- No production caller dispatches `RESET`: most `failed` states remain sticky. A
+  package install that failed does not: the next package or image check, due or
+  asked for, leaves it. Recorded OS rollback instead returns to idle, including
   the narrowly evidenced historical-state migration above. An interrupted package
   commit with recorded boot/slot provenance, and a recorded slot-sync failure
   superseded by a later proven mirror, now return to idle by themselves under the

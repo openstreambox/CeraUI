@@ -15,7 +15,7 @@
 import {
 	type OrchestratorPhase,
 	type OrchestratorScheduleClock,
-	PACKAGE_INSTALL_REFUSED,
+	packageInstallFailed,
 } from "./types.ts";
 
 export const PACKAGE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
@@ -122,8 +122,7 @@ export function canStartManualCheck(
 		phase === "idle" ||
 		phase === "available" ||
 		phase === "os-available" ||
-		// An image-source install that never launched: a check leaves it.
-		(phase === "failed" && failureReason === PACKAGE_INSTALL_REFUSED)
+		packageInstallFailed({ phase, failureReason })
 	);
 }
 

@@ -212,7 +212,9 @@ Known gaps, recorded rather than smoothed over:
   failures return to `os-available` under a bounded retry budget, and an
   `unsafe` one (or an older build's exact `rauc_install_failed`) leaves
   `failed` only on positive OS evidence that the RAUC recovery adapter must
-  supply through the guarded job's positive quiescence proof. Every other sticky failure still has no product clearance path. The
+  supply through the guarded job's positive quiescence proof. A package install
+  that failed (`packageInstallFailed`) is left by the next check, and the
+  versions it pinned stay pinned. Every other sticky failure still has no product clearance path. The
   tool's root/systemd/APT end-to-end board proof is owed; see
   `docs/UPDATE-RECOVERY.md`.
 - **D8 stream/update admission: what it does NOT cover.** This is the one
@@ -243,8 +245,9 @@ Known gaps, recorded rather than smoothed over:
   the APT feature retains `system.startUpdate` exactly as on base. This is the
   documented D478 residual, not governed installation: those calls lack the
   orchestrator's admission/cellular gate and tracked completion/quarantine
-  ownership. `system.checkForUpdates` is unchanged and dispatches nothing to the
-  orchestrator. Its Check → offer → Update flow in `idle` still uses legacy,
+  ownership. `system.checkForUpdates` dispatches nothing to the orchestrator
+  itself; both procedures first let it record how its own install ended (see
+  (d)). The Check → offer → Update flow in `idle` still uses legacy,
   including with `packagesAuto=false`; it does not wait for orchestrator discovery
   or become a permanent scoped `not_available` refusal. Routing Packages Check
   through the orchestrator is an out-of-scope follow-up. A scoped refusal never
@@ -286,26 +289,22 @@ Known gaps, recorded rather than smoothed over:
   `prepareSoftwareUpdate()` runs, it clears `softUpdateStatus` and sends
   `updating: null` with `update_state`, as it does on a stream cancellation
   before unit launch. This releases the legacy latch without changing
-  orchestrator transitions. (d) Adoption race: `startSoftwareUpdate()` has no
-  orchestrator-phase guard, and the orchestrator learns that its own install
-  ended without success only at its next tick (only a successful
-  capable-image commit has a callback, `onCommitSucceeded`). That tick can be
-  up to `IDLE_TICK_MS` (60 s, `runtime.ts` l.257) after a
+  orchestrator transitions. (d) Adoption, closed for the Packages card: the
+  orchestrator reads from the wire that its own install ended without success
+  (only a successful capable-image commit has a callback, `onCommitSucceeded`).
+  Its next tick can be up to `IDLE_TICK_MS` (60 s) after a
   `system.installUpdatesNow` launch, because `installUpdatesNow()` does not
-  reschedule it. A legacy
-  launch landing in that window is adopted as the orchestrator's
-  `downloading` unit (`pollPackageInstallProgress`, `runtime.ts` l.660-711),
-  and a stream start can then stop it, guarded only by the forced-fresh read
-  and the probe, with the same exposure as above. The same race in
-  `committing` (the orchestrator's own install failed before its next tick
-  saw it): the legacy launch clears `lastUpdateFailure`
-  (`software-updates.ts` l.1270), so the tick keeps `committing` while the
-  wire reads `downloading` (or `checking`/`available` while the legacy launch
-  is still deferred; `runtime.ts` l.661-671), starts stay refused as
-  `update_in_progress`, and the tick then treats the legacy unit's outcome as
-  its own commit: `COMMIT_SUCCEEDED`, or `COMMIT_FAILED`, which records its
-  own pending plan as quarantined with the legacy reason (`runtime.ts`
-  l.684-708). (e) The stage count follows
+  reschedule it, and a legacy check or launch clears that failure from the wire.
+  `checkForUpdatesProcedure` and `startUpdateProcedure` therefore await
+  `settleBeforePackagesAction()` first: the end is recorded and the failed
+  version blocked, or the card gets `check_unavailable`. While an install still
+  runs nothing is waited for between that look and the legacy call, so a card
+  launch is no longer taken for the orchestrator's own; one made while the
+  orchestrator's launch waits for discovery joins that launch.
+  `startSoftwareUpdate()` itself still has no orchestrator-phase guard: a new
+  caller has to settle first as well. What remains is ownership: the card's own
+  install has no plan in the orchestrator, so a version that fails there is
+  neither recorded nor blocked. (e) The stage count follows
   the image, not the RPC: `doSoftwareUpdate()` runs `capable ?
   runDetachedAptAll : runDetachedAptUpgrade` (`software-updates.ts` l.1508,
   l.1620-1631) for every caller. (f) Launch into a starting stream: the explicit
@@ -591,6 +590,7 @@ until one serialized section either submits its unit or ends it:
 | Nothing installable any more | `failed`, its reason | `failed` / `package_install_refused` | nothing is installable |
 | Pinned recheck fails, or a standing refusal | `failed`, `discovery_failed` | `failed` / `package_install_refused` | pinned recheck refuses |
 | Pinned recheck would remove a package | `failed`, `removals_required` | `failed` / `package_install_refused` | the pinned recheck would remove a package |
+| The versions about to be launched cannot be saved (orchestrator launch, right before the unit) | `failed`, `not_started` | `failed` / `package_install_refused` | nothing launches while they cannot be saved |
 | Space preflight: archive cleanup, `apt-config`, probe, `stat`, `statfs`, space | `update_preflight_failed` | `failed` / `package_install_refused` | space preflight refuses |
 | Download under the pin fails | `failed`, apt's error (by host), with its failure id, published before the pin's rule and routes are taken down; no archive cleanup first | `failed` / `package_install_refused` | download under the pin fails |
 | Download under the pin failed, stream admitted while its routing is taken down | `failed`, apt's error and failure id, unchanged | `failed` / `package_install_refused`; the event carries the wire's id; nothing is stopped | `image-apt-source-ended-install.test.ts`: the download under the pin fails |
@@ -630,6 +630,11 @@ until one serialized section either submits its unit or ends it:
 | Delayed start (behind a running check) cannot start | `failed`, its reason (`streaming` or `discovery_failed` when that is what stops it) | `failed` / `package_install_refused` | a start delayed behind a running check |
 | Stream admission while `systemd-run` is in flight | the unit's progress: the admission waits for the result | the post-launch path below | `image-apt-source-interleavings.test.ts`, the last wait |
 | Stream admission after the unit launched | the unit is stopped, as today | `DOWNLOAD_ABORTED_FOR_STREAM` → `available` | once the unit launched, a stream takes today's path |
+| The launched unit has failed, and a stream is admitted before the orchestrator looked | the unit's `failed`; nothing is stopped | the failure is recorded, with its versions when dpkg was reached, never `available` | a stream start after the install failed stops nothing and blocks the version; so does one that finds the install failed once systemd has answered |
+| The launched unit has failed, and a stream is admitted while the unit or its archives are still cleared away | the unit's progress, then its `failed`; nothing is stopped | unchanged for the admission, then as at the next tick | a stream start while a failed install still clears its downloads stops nothing and blocks the version; so does one while an install found again after a restart, and failed since, clears its downloads; a stream start while a failed install's unit is being cleared away |
+| The failed versions cannot be recorded (full data disk) | the unit's `failed` | `quarantined` all the same, so a stream may start; the plan stays and every tick tries to record it again; until then a check looks for a system image only and the Packages card gets `check_unavailable` | a stream starts although the failure cannot be recorded, and the Packages card waits for the record |
+| apt ended with success, but its unit could not be cleared away or its last output not be read | `failed` | `failed`, and no version is blocked: they are installed. In `committing` already: `quarantined`, as for any failed commit | a version that apt did install is not blocked when its unit cannot be stopped, or leaves no readable output |
+| The launched unit has failed, and the Packages card checks or installs before the orchestrator looked | the card's action waits until the end is recorded, then goes on; `check_unavailable` if the end cannot be recorded or the failed version cannot be blocked | as at the next tick (`DOWNLOAD_FAILED`, `COMMIT_FAILED`) | Retry on the Packages card first blocks the version that failed; while the failed version cannot be blocked the Packages card neither checks nor installs |
 | Launched | the unit's result | follows the wire (`DOWNLOAD_FAILED`, `COMMIT_*`) | once the unit launched |
 
 The table lists paths; two test files test the class. Both step the real
@@ -713,7 +718,7 @@ background discovery brings an offer back behind the orchestrator ("the legacy
 periodic loop does not run on such a box"). A check that was already running
 when an install was refused may still finish and show the offer again; the
 orchestrator follows at its next check. The scheduled tick decides on the
-phase it finds after its own waits, with only `package_install_refused`
+phase it finds after its own waits, with only a failed package install
 counted as `idle`, so it never starts a check over an install that began
 meanwhile.
 
@@ -722,7 +727,8 @@ whenever the orchestrator is not holding the package offer (`installPackages`
 in `update-surface.svelte.ts`: any phase but `available` and `awaiting-idle`),
 which is the ordinary case after the card's own check
 (`system.checkForUpdates`), since that check does not go through the
-orchestrator. Such an install passes the same launch fence, and its end
+orchestrator. Both only have it record first how its own launched install
+ended. Such an install passes the same launch fence, and its end
 before launch shows on the wire like any other. The orchestrator did not
 start it and has no transition for it, so it keeps its phase. This is a
 deviation from "the orchestrator records every refused install", and it

@@ -198,15 +198,19 @@ is owed. See `docs/UPDATE-RECOVERY.md`.
 - Keep decision inputs injectable so reducer/admission tests do not need OS mocks.
 - The transition table lives in `docs/DEVICE-UPDATES.md`; legacy overlap is in
   the root D8 Known gaps.
-- **Package `quarantined` ≠ `failed`, and both are sticky by default.** OS rollback
+- **Package `quarantined` ≠ `failed`.** After a failed package install the next
+  package or image check leaves either one (`packageInstallFailed` in `types.ts`)
+  and the pins stay; its wire failure, like an earlier check's refusal, goes when
+  a check offers something (`offerReplacesFailure()`); every other `failed` is
+  sticky by default. OS rollback
   records its bad version and persistent notice before returning idle. Startup/tick
   may clear only exact historical `quarantined / os_version_mismatch` with a
   matching staged receipt version in OS quarantine; protection is never removed.
   `COMMIT_FAILED`
   moves tracked `committing` to `quarantined` on a wire failure; it does not
-  prove dpkg itself failed. Detached-service cleanup can fail after transaction
-  exit 0, and the legacy adoption race under root [`AGENTS.md`](../../../../AGENTS.md)
-  D8 Known gaps (d) can misattribute another unit's failure.
+  prove dpkg itself failed: detached-service cleanup can fail after transaction
+  exit 0. Never await the record before it: a full data disk would keep every
+  stream refused for an install that has ended.
   Unresolved outcomes are not evidence of a bad version to quarantine. Recovery
   for `failed` with exact `commit_unit_absent_on_resume` now has a narrow automatic
   consistency path for attempts with recorded boot/slot provenance; a later
@@ -406,8 +410,10 @@ is owed. See `docs/UPDATE-RECOVERY.md`.
   install start, which normally comes through discovery: a start from an
   `available` wire rewrites it before the unit exists. Discovery does not
   ensure the wire is still `available` at launch (a wire reset, or a restart
-  in `awaiting-idle` before rediscovery); such a start keeps the record as it
-  was (a6b8210c behaviour), so the commit-failure quarantine, the installed
+  in `awaiting-idle` before rediscovery). An `apt-all-packages` launch replaces
+  the record right before its unit starts (the ticket's `savePlan`); on any
+  other image such a start keeps the record as it was (a6b8210c behaviour), so
+  the commit-failure quarantine, the installed
   notice and the `committing` startup baseline then read the earlier plan.
   That is an inherited limitation on the owner-decision list, not a fix
   target here; clearing the record on that path lost the plan those readers
@@ -515,7 +521,12 @@ is owed. See `docs/UPDATE-RECOVERY.md`.
   for discovery.
   These legacy RPCs run
   `startSoftwareUpdate()` / `triggerManualUpdateCheck()` directly and dispatch
-  nothing to the orchestrator. A scoped refusal never retries via legacy.
+  nothing to the orchestrator themselves. Both first await
+  `settleBeforePackagesAction()`: the check clears the wire failure that the end
+  of the orchestrator's own install is read from, up to 60 s before its next look.
+  Tick, card and stream start share that look (`lookAtPackageInstall()`); no
+  await may come between it and the legacy call. A scoped refusal never retries
+  via legacy.
   An older backend already exposing the orchestrator ignores the unknown input
   and runs the call unscoped, equivalent to Install now; it does not select the
   legacy RPC. A stale newer cached tab against that backend is a mixed-version
@@ -854,7 +865,16 @@ rule in the maintenance probes.
 - **D12** (`decideCellularGate()`): keep cheap checks and large bundle stages
   distinct so a check toggle does not imply approval of cellular download costs.
 - **Quarantine** (`UpdateQuarantine`, `quarantine.json` schema 1): exact failed
-  candidates pinned at -1 through `systemd-run`, lifted by a newer candidate;
+  candidates pinned at -1 through `systemd-run`, lifted by a newer candidate,
+  written again at the start (`restorePins()`: a new root file system has none).
+  `recordPackageFailure()` notes a failure at once and never rejects; the record
+  goes before the pins, and `restorePins()` retries both. Package checks (the
+  automatic one through `setPackageCheckGate()`), launches and the Packages card
+  wait for them (`failedVersionsBlocked()`), a stream never does.
+  One change at a time: each reads the whole record, and pin writes share one
+  source file. `clearPending()` keeps the plan of a failure not recorded yet. The
+  versions are the ones launched: the ticket's `savePlan` runs again right before
+  the unit starts;
   `isOsVersionQuarantined()` feeds the OS agent. Schema:
   [`docs/UPDATE-RECOVERY.md`](../../../../docs/UPDATE-RECOVERY.md).
 - **Stale services** (`reconcileStaleUnits()`, `mayRestartUnit()`): preserve the

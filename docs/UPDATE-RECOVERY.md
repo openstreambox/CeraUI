@@ -196,8 +196,9 @@ Unreadable/invalid receipt or quarantine reads are logged and defer clearance,
 leaving `quarantined` and its evidence intact while allowing startup to finish.
 Subsequent ticks retry the strict readers; Check remains busy in that phase.
 Absent/unreadable/invalid or unrelated protection grants no clearance. No `RESET`
-is dispatched. Package `COMMIT_FAILED` quarantine and unresolved-commit maintenance
-policy are unchanged; never delete state or protection to bypass them.
+is dispatched. A package `COMMIT_FAILED` phase is left by the next check, never its
+pins; unresolved-commit maintenance policy is unchanged. Never delete state or
+protection to bypass them.
 
 An authenticated replay refusal for an exact OS-quarantined manifest version now
 clears `update:refused:os-check:serial_replayed` and logs at debug instead of
@@ -1895,12 +1896,15 @@ Still open:
 
 - The persisted phase still lags a short commit (B1); this change does not
   alter how often `committing` is persisted.
-- Existing limitation, unchanged since before the interrupted-download work:
-  an install start overwrites `pending-packages.json` only when the wire reads
+- Existing limitation, now only on an image that does not install all packages
+  (no `apt-all-packages`). On one that does, the launch saves the versions its
+  own check admitted right before the unit starts, and does not launch if it
+  cannot, so the record names what was installed. On any other image an install
+  start overwrites `pending-packages.json` only when the wire reads
   `available`. After a backend restart in `awaiting-idle` the wire is `idle` or
   `checking` until rediscovery, and a manual install or the scheduled idle gate
   started then keeps the record on disk as it was; the launcher rediscovers
-  the plan itself.   That record is the plan persisted before the restart, so it
+  the plan itself. That record is the plan persisted before the restart, so it
   names the packages actually installed only if discovery's plan did not change
   in between. The same holds after a dropped interrupted download (above) when
   the wire stops reading `available` between discovery and the launch: the
@@ -1974,12 +1978,13 @@ other than the offer can still keep that record, the limitation under "Still
 open"); taking the
 refusal withdraws it from the wire if the wire shows it, so the offer is back
 and the retry saves the record from it, as a first launch does. If the wire
-shows something else then (a later failure of a Packages card start), the
-retry saves nothing and a commit failure quarantines nothing rather than the
-refused plan. That record is the offer's vector; a capable launch rediscovers its own
-before it runs, so the existing limitation under "Still open" above (a commit
-failure can quarantine the earlier plan's versions) applies to the retry as it
-does to any launch. The next tick in the idle window, or Install now,
+shows something else then (a later failure of a Packages card start), there is
+no offer to save. That record is the offer's vector. On an image that installs
+all packages every launch, the retry included, replaces it with the versions its
+own check admitted right before the unit starts. On any other image a commit
+failure after a retry without an offer quarantines nothing rather than the
+refused plan, and the limitation under "Still open" above applies to the retry
+as it does to any launch. The next tick in the idle window, or Install now,
 launches again: the next idle tick, about 60 s after the refusal settles, plus
 the launch's own preparation, while the refusal persists; a retry while
 the name is still taken is refused the same way and never submits a unit over
@@ -2453,10 +2458,20 @@ guessed APT pin. The APT pin file is `/etc/apt/preferences.d/ceralive-quarantine
 one `Package: <name> / Pin: version <version> / Pin-Priority: -1` stanza per
 exact candidate. The backend writes a private source file and delegates its
 fixed-destination installation to `systemd-run`; no shell interpolation or
-general-purpose privileged writer is exposed. The failed plan survives backend
-restarts in the adjacent `pending-packages.json` file until success/failure is
-observed. On discovery of a **newer** candidate (Debian `dpkg --compare-versions
-candidate gt bad`), the exact old pin is removed and the store is rewritten.
+general-purpose privileged writer is exposed. The pin file belongs to the root
+file system: the orchestrator writes it from this record once per backend start
+and after every failure recorded since, one write at a time. The record does not
+wait for it. Until both are written, no package check looks for packages (the
+automatic one tries again a minute later), a saved offer is not installed, and the
+Packages card's own check and install are refused (`check_unavailable`). The
+plan survives backend restarts in the adjacent `pending-packages.json` file until
+success is observed or its failure is in the record. A failure that cannot be
+recorded (a full data disk) is noted in memory and tried again on every tick; the
+next start finds it in the plan left beside a failed commit. A plan the disk does
+not hand out at that start counts as one and is read again; a damaged one names
+no versions, so the failure is recorded without them. On discovery of a **newer**
+candidate (Debian `dpkg --compare-versions candidate gt bad`), the exact old pin
+is removed and the store is rewritten.
 
 The lagged mirror also runs this same comparison against the *installed*
 package versions after successful sync. Rollback evidence and failed commit

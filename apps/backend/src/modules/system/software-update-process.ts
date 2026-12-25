@@ -43,6 +43,11 @@ export type SoftwareUpdateOutputHandlers = {
 	 */
 	readonly submit?: <T>(launch: () => Promise<T>) => Promise<T>;
 	/**
+	 * The transaction ended with this exit code. Its last output is still to be
+	 * read and its unit to be cleared away, and either can fail.
+	 */
+	readonly onTransactionEnded?: (exitCode: number) => void;
+	/**
 	 * The unit has stopped but systemd keeps it loaded (an image's drain names
 	 * it in After=), so no install can start under its name until the next boot.
 	 */
@@ -276,6 +281,7 @@ async function observeDetachedAptUpgrade(
 		if (state.kind === "absent") throw new DetachedAptServiceVanishedError();
 	}
 	if (state.kind !== "finished") throw new DetachedAptServiceVanishedError();
+	handlers.onTransactionEnded?.(state.exitCode);
 
 	let finalDrainComplete = false;
 	let finalDrainFailures = 0;

@@ -281,24 +281,17 @@ test("a non-terminal phase change emits no failure", async () => {
 });
 
 test("a failure rejected after concurrent state replacement emits nothing", async () => {
-	const quarantine = testQuarantine();
-	const record = quarantine.recordPackageFailure.bind(quarantine);
-	quarantine.recordPackageFailure = async (...args) => {
-		await record(...args);
-		setOrchestratorStateForTest(initialOrchestratorState(0));
-	};
 	setOrchestratorRuntimeDepsForTest(
 		fakeDeps({
-			quarantine,
-			getPackageInstallWireState: () => ({
-				kind: "failed",
-				reason: "stale_commit",
-			}),
+			inspectSlotSync: async () => {
+				setOrchestratorStateForTest(initialOrchestratorState(0));
+				return { kind: "failed", exitCode: 2 };
+			},
 		}),
 	);
 	setOrchestratorStateForTest({
 		...initialOrchestratorState(0),
-		phase: "committing",
+		phase: "syncing",
 	});
 	await runOrchestratorTick();
 	expect(getOrchestratorState().phase).toBe("idle");

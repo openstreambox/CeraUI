@@ -62,7 +62,9 @@ Install post-acceptance limits: D8 Known gaps (c). Check wire reference:
 - **A refused check restores what it did not replace.** `triggerManualUpdateCheck`
   save/restores `lastUpdateFailure`/`lastUpdateSucceeded` around dispatch, so a
   skipped check no longer wipes the failed-install state the operator was reading
-  and then broadcasts nothing in its place.
+  and then broadcasts nothing in its place. A check that runs does clear it, and
+  the orchestrator reads its install's end from there: `checkForUpdatesProcedure`
+  awaits `settleBeforePackagesAction()` before it.
 
 Coverage: `tests/software-updates-check-visibility.test.ts`,
 `tests/update-transport-captive-recovery.test.ts` + the frontend half in

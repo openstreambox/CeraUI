@@ -50,6 +50,7 @@ import {
 	resetOrchestratorRuntimeForTest,
 	runOrchestratorTick,
 } from "../modules/system/update-orchestrator/runtime.ts";
+import { PACKAGE_DOWNLOAD_FAILED } from "../modules/system/update-orchestrator/types.ts";
 import { boot, dirs } from "./helpers/orchestrator-download-boot.ts";
 import {
 	DRILL_ENTERED_AT,
@@ -191,7 +192,7 @@ describe("resume of a persisted download with install-unit evidence keeps the ex
 		expect(getOrchestratorState().phase).toBe("downloading");
 		await runOrchestratorTick();
 		expect(getOrchestratorState().phase).toBe("failed");
-		expect(getOrchestratorState().failureReason).toBe("apt-exit-nonzero");
+		expect(getOrchestratorState().failureReason).toBe(PACKAGE_DOWNLOAD_FAILED);
 		expect((await b.quarantine.read()).packages).toEqual([]);
 		expect(b.installs.count).toBe(0);
 	});

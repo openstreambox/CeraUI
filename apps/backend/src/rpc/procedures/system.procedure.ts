@@ -113,6 +113,7 @@ import {
 	applySavedUpdateSettings,
 	checkUpdatesNow,
 	installUpdatesNow,
+	settleBeforePackagesAction,
 } from "../../modules/system/update-orchestrator/runtime.ts";
 import {
 	loadUpdateSettings,
@@ -285,12 +286,17 @@ export const rebootProcedure = authedProcedure
 	});
 
 /**
- * Start update procedure
+ * Start update procedure: the Packages card's own install. It waits until a
+ * failed install is recorded and its version blocked (`check_unavailable`).
  */
 // Post-acceptance limits: root AGENTS.md D8 Known gaps (c).
 export const startUpdateProcedure = authedProcedure
 	.output(successResponseSchema)
-	.handler(() => {
+	.handler(async () => {
+		if (aptUpdatesEnabled() && !(await settleBeforePackagesAction())) {
+			logger.info("System: software update refused (check_unavailable)");
+			return { success: false, error: "check_unavailable" };
+		}
 		const outcome = startSoftwareUpdate();
 		if (!outcome.started) {
 			logger.info(`System: software update refused (${outcome.reason})`);
@@ -366,11 +372,16 @@ export const getUpdateDetailsProcedure = authedProcedure
  * Manual "check for updates now". Runs the same discovery the periodic loop
  * uses; success:false when skipped (streaming/updating/apt busy). A refusal
  * caused only by the carrying hold after a backend restart says so
- * (`restart_hold`), since nothing is streaming or installing then.
+ * (`restart_hold`), since nothing is streaming or installing then. A failed
+ * install is recorded and its version blocked first: the check clears it.
  */
 export const checkForUpdatesProcedure = authedProcedure
 	.output(successResponseSchema)
-	.handler(() => {
+	.handler(async () => {
+		if (aptUpdatesEnabled() && !(await settleBeforePackagesAction())) {
+			logger.info("System: software update check refused (check_unavailable)");
+			return { success: false, error: "check_unavailable" };
+		}
 		const started = triggerManualUpdateCheck();
 		if (started) {
 			logger.info("System: manual software update check started");

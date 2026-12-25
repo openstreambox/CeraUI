@@ -7,8 +7,11 @@ import { EVENT_TEXT_LIMIT } from "@ceraui/rpc/events";
 import type { UpdateState } from "@ceraui/rpc/schemas";
 import { setAddressPartRedactionSource } from "../helpers/address-part-redaction.ts";
 import { resetEventEmitterForTest } from "../modules/events/emit.ts";
+import { defaultAptSpaceDeps } from "../modules/system/apt-space-admission.ts";
 import { setImageAptSourceReaderForTest } from "../modules/system/image-apt-source.ts";
 import { setImageOwnedPackagesReaderForTest } from "../modules/system/image-owned-packages.ts";
+import { softwareUpdateOutputPaths } from "../modules/system/software-update-output.ts";
+import * as transaction from "../modules/system/software-update-process.ts";
 import {
 	getUpdateState,
 	resetAptReachabilityProbeForTest,
@@ -17,12 +20,15 @@ import {
 	setAptCommandRunnerForTest,
 	setAptReachabilityProbeForTest,
 	startSoftwareUpdate,
+	takePackageAttemptEnd,
 } from "../modules/system/software-updates.ts";
+import { setStreamLivenessSourceForTest } from "../modules/system/stream-liveness-source.ts";
 import { setCeraliveSourcesFileForTest } from "../modules/system/update-apt-channel.ts";
 import { setUpdateCapabilityPathForTest } from "../modules/system/update-capabilities.ts";
 import { notifyUpdate } from "../modules/system/update-orchestrator/notifications.ts";
 import { UpdateQuarantine } from "../modules/system/update-orchestrator/quarantine.ts";
 import {
+	admitAndPrepareStreamStart,
 	checkUpdatesNow,
 	getOrchestratorState,
 	installUpdatesNow,
@@ -31,7 +37,10 @@ import {
 	setOrchestratorRuntimeDepsForTest,
 	setOrchestratorStateForTest,
 } from "../modules/system/update-orchestrator/runtime.ts";
-import { initialOrchestratorState } from "../modules/system/update-orchestrator/types.ts";
+import {
+	initialOrchestratorState,
+	PACKAGE_INSTALL_REFUSED,
+} from "../modules/system/update-orchestrator/types.ts";
 import * as compat from "../rpc/compat.ts";
 import { useSessionOwnerForFile } from "./helpers/bind-session-owner.ts";
 import {
@@ -51,6 +60,7 @@ afterEach(() => {
 	setImageOwnedPackagesReaderForTest(null);
 	setCeraliveSourcesFileForTest(null);
 	setUpdateCapabilityPathForTest(null);
+	setStreamLivenessSourceForTest(null);
 });
 
 const capabilities = {
@@ -83,7 +93,7 @@ async function defaultPathFixture() {
 	}));
 
 	const source = "https://apt.ceralive.tv/apt stable/main arm64 Packages";
-	return (failing: "simulation" | "holds") => {
+	return (failing: "simulation" | "holds" | "nothing") => {
 		const seen = { simulation: 0, holds: 0 };
 		const ok = (stdout = "") => ({ exitCode: 0, stdout, stderr: "" });
 		const failure = {
@@ -106,21 +116,99 @@ async function defaultPathFixture() {
 							`cerastream:\n  Installed: 1.0\n  Candidate: 2.0\n  Version table:\n     2.0 500\n        500 ${source}\n`,
 						);
 			}
+			const offer = ok(
+				"1 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.\nInst cerastream [1.0] (2.0 CeraLive:stable [arm64])\n",
+			);
 			if (argv.includes("-s") && argv.includes("upgrade")) {
 				seen.simulation++;
 				return failing === "simulation" && seen.simulation === 2
 					? failure
-					: ok(
-							"1 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.\nInst cerastream [1.0] (2.0 CeraLive:stable [arm64])\n",
-						);
+					: offer;
 			}
+			// The install asks for the versions of the offer once more.
+			if (argv.includes("-s") && argv.includes("install")) return offer;
 			throw new Error(`Unexpected APT command: ${argv.join(" ")}`);
 		});
 		return seen;
 	};
 }
 
-async function installEnd(start: () => void | Promise<void>) {
+function roomForDownloads() {
+	return [
+		spyOn(defaultAptSpaceDeps, "run").mockImplementation(async (argv) => ({
+			exitCode: 0,
+			stdout:
+				argv[0] === "/usr/bin/apt-config"
+					? "ARCHIVES='/cache/archives/';"
+					: "After this operation, 2 kB of additional disk space will be used.\n'https://apt.ceralive.tv/a.deb' a.deb 4000 SHA256:abc\n",
+			stderr: "",
+		})),
+		spyOn(defaultAptSpaceDeps, "stat").mockImplementation(async () => ({
+			dev: 1n,
+		})),
+		spyOn(defaultAptSpaceDeps, "statfs").mockImplementation(async () => ({
+			bavail: 10n ** 12n,
+			bsize: 1n,
+		})),
+	];
+}
+
+const launcher = transaction.runDetachedAptAll;
+
+/** The real launcher over a unit that ends at once, with this exit code. */
+function installUnit(unit: {
+	readonly exitCode: number;
+	readonly output: string;
+	readonly cleanup: () => Promise<void>;
+	/** Its output files break off after the first read. */
+	readonly breaksOff?: boolean;
+}) {
+	const outputPaths = softwareUpdateOutputPaths();
+	const output = new TextEncoder().encode(unit.output);
+	let started = false;
+	return spyOn(transaction, "runDetachedAptAll").mockImplementation(
+		(args, verdict, handlers) =>
+			launcher(args, verdict, handlers, {
+				outputPaths,
+				inspect: async () =>
+					started
+						? {
+								kind: "finished",
+								exitCode: unit.exitCode,
+								cleanup: unit.exitCode === 0 ? "stop" : "reset-failed",
+							}
+						: { kind: "absent" },
+				prepareOutput: async () => {},
+				start: async () => {
+					started = true;
+				},
+				readOutput: async (file, offset) => {
+					if (file !== outputPaths.stdout)
+						return { bytes: new Uint8Array(), nextOffset: 0 };
+					if (offset > 0 && unit.breaksOff)
+						throw new Error("EIO: i/o error, read");
+					return { bytes: output.slice(offset), nextOffset: output.length };
+				},
+				cleanup: unit.cleanup,
+				sleep: async () => {},
+			}),
+	);
+}
+
+/** Resolves once the page shows that the launched install failed. */
+async function installFailed() {
+	for (let look = 0; look < 400; look++) {
+		if (getUpdateState().kind === "failed") return;
+		await Bun.sleep(5);
+	}
+	throw new Error(`the install has not failed: ${getUpdateState().kind}`);
+}
+
+/** The page's state once the install has ended, or nothing once it `launched`. */
+async function installEnd(
+	start: () => void | Promise<void>,
+	launched?: Promise<undefined>,
+) {
 	const terminal = Promise.withResolvers<UpdateState | undefined>();
 	const broadcast = spyOn(compat, "broadcastMsg").mockImplementation(
 		(type, data) => {
@@ -131,7 +219,9 @@ async function installEnd(start: () => void | Promise<void>) {
 	);
 	try {
 		await start();
-		return await terminal.promise;
+		return await (launched
+			? Promise.race([terminal.promise, launched])
+			: terminal.promise);
 	} finally {
 		broadcast.mockRestore();
 	}
@@ -205,6 +295,172 @@ test("default-path install simulation and hold-query failures release the update
 		})),
 	);
 });
+
+test.each(["no stream", "a stream that came up"] as const)(
+	"a default-path install does not launch while its versions cannot be saved: %s",
+	async (meanwhile) => {
+		(await defaultPathFixture())("nothing");
+		const quarantine = testQuarantine();
+		const save = quarantine.savePending.bind(quarantine);
+		let saves = 0;
+		quarantine.savePending = async (packages) => {
+			// The offer is saved with the request; the disk fills up after that.
+			if (++saves !== 2) return save(packages);
+			if (meanwhile !== "no stream")
+				setStreamLivenessSourceForTest(() => "streaming");
+			throw new Error("ENOSPC: no space left on device, write");
+		};
+		const spies = roomForDownloads();
+		const launched = Promise.withResolvers<undefined>();
+		const launch = spyOn(transaction, "runDetachedAptAll").mockImplementation(
+			async () => {
+				launched.resolve(undefined);
+				return 100;
+			},
+		);
+		try {
+			setOrchestratorRuntimeDepsForTest(
+				fakeDeps({
+					quarantine,
+					loadCapabilities: async () => capabilities,
+					runPackageCheck: runSoftwareUpdateCheck,
+					startPackageInstall: (ticket) =>
+						startSoftwareUpdate(undefined, ticket),
+					getPackageInstallWireState: getUpdateState,
+					takePackageAttemptEnd,
+				}),
+			);
+			setOrchestratorStateForTest(initialOrchestratorState(0));
+			expect(await checkUpdatesNow()).toEqual({ started: true });
+			const wire = await installEnd(async () => {
+				expect(await installUpdatesNow({ scope: "packages" })).toEqual({
+					started: true,
+				});
+			}, launched.promise);
+			expect(launch).not.toHaveBeenCalled();
+			expect(saves).toBe(2);
+			if (meanwhile !== "no stream") {
+				expect(wire?.kind).toBe("available");
+				return;
+			}
+			expect(wire).toMatchObject({ kind: "failed", reason: "not_started" });
+			await runOrchestratorTick();
+			expect(getOrchestratorState()).toMatchObject({
+				phase: "failed",
+				failureReason: PACKAGE_INSTALL_REFUSED,
+			});
+			expect(await checkUpdatesNow()).toEqual({ started: true });
+			expect(getUpdateState().kind).toBe("available");
+			expect(getOrchestratorState().phase).toBe("available");
+		} finally {
+			for (const spy of [...spies, launch]) spy.mockRestore();
+		}
+	},
+);
+
+test("a stream start while a failed install's unit is being cleared away stops nothing and blocks the version", async () => {
+	(await defaultPathFixture())("nothing");
+	const pins: string[] = [];
+	const quarantine = testQuarantine(async (text) => {
+		pins.push(text);
+	});
+	const cleaning = Promise.withResolvers<void>();
+	const cleaned = Promise.withResolvers<void>();
+	let stops = 0;
+	const spies = [
+		...roomForDownloads(),
+		installUnit({
+			exitCode: 100,
+			output:
+				"dpkg: error processing archive cerastream.deb (--unpack):\r\n new cerastream package pre-installation script subprocess returned error exit status 1\r\n",
+			cleanup: () => {
+				cleaning.resolve();
+				return cleaned.promise;
+			},
+		}),
+	];
+	try {
+		setOrchestratorRuntimeDepsForTest(
+			fakeDeps({
+				quarantine,
+				loadCapabilities: async () => capabilities,
+				runPackageCheck: runSoftwareUpdateCheck,
+				startPackageInstall: (ticket) => startSoftwareUpdate(undefined, ticket),
+				getPackageInstallWireState: getUpdateState,
+				stopPackageInstallUnit: async () => {
+					stops++;
+				},
+			}),
+		);
+		setOrchestratorStateForTest(initialOrchestratorState(0));
+		expect(await checkUpdatesNow()).toEqual({ started: true });
+		expect(await installUpdatesNow({ scope: "packages" })).toEqual({
+			started: true,
+		});
+		await cleaning.promise;
+		expect(getUpdateState().kind).toBe("downloading");
+		expect(await admitAndPrepareStreamStart()).toEqual({ allowed: true });
+		expect(stops).toBe(0);
+		cleaned.resolve();
+		await installFailed();
+		await runOrchestratorTick();
+		expect(getOrchestratorState().phase).toBe("quarantined");
+		expect((await quarantine.read()).packages).toEqual([
+			{ name: "cerastream", version: "2.0" },
+		]);
+		expect(pins.join()).toContain("cerastream");
+	} finally {
+		cleaned.resolve();
+		for (const spy of spies) spy.mockRestore();
+	}
+});
+
+test.each(["cannot be stopped", "leaves no readable output"] as const)(
+	"a version that apt did install is not blocked when its unit %s",
+	async (unit) => {
+		(await defaultPathFixture())("nothing");
+		const pins: string[] = [];
+		const quarantine = testQuarantine(async (text) => {
+			pins.push(text);
+		});
+		const spies = [
+			...roomForDownloads(),
+			installUnit({
+				exitCode: 0,
+				output:
+					"Unpacking cerastream (2.0) over (1.0) ...\r\nSetting up cerastream (2.0) ...\r\n",
+				breaksOff: unit === "leaves no readable output",
+				cleanup: async () => {
+					throw new Error("systemctl stop: Connection timed out");
+				},
+			}),
+		];
+		try {
+			setOrchestratorRuntimeDepsForTest(
+				fakeDeps({
+					quarantine,
+					loadCapabilities: async () => capabilities,
+					runPackageCheck: runSoftwareUpdateCheck,
+					startPackageInstall: (ticket) =>
+						startSoftwareUpdate(undefined, ticket),
+					getPackageInstallWireState: getUpdateState,
+				}),
+			);
+			setOrchestratorStateForTest(initialOrchestratorState(0));
+			expect(await checkUpdatesNow()).toEqual({ started: true });
+			expect(await installUpdatesNow({ scope: "packages" })).toEqual({
+				started: true,
+			});
+			await installFailed();
+			await runOrchestratorTick();
+			expect(getOrchestratorState().phase).toBe("failed");
+			expect((await quarantine.read()).packages).toEqual([]);
+			expect(pins).toEqual([]);
+		} finally {
+			for (const spy of spies) spy.mockRestore();
+		}
+	},
+);
 
 test("standalone install discovery failure publishes a plain failure and the next check clears it", async () => {
 	const failDuringInstall = await defaultPathFixture();

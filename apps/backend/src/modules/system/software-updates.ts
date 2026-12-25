@@ -406,6 +406,8 @@ let availableIdentity: UpdateIdentity | null = null;
 let currentUpdateIdentity: UpdateIdentity | null = null;
 let lastUpdateFailure: UpdateFailure | null = null;
 let installDiscoveryFailure: UpdateFailure | undefined;
+/** The failure of an install that dpkg had already begun, or ended itself. */
+let dpkgFailureId: string | undefined;
 let lastUpdateSucceeded = false;
 let lastPreflightFailure: UpdatePreflightReason | null = null;
 let lastCleanupWarning: Extract<
@@ -481,11 +483,13 @@ export function resetSoftwareUpdateState(): void {
 	installUnitProofFailing = false;
 	launchTicket = null;
 	refusedLaunches = new WeakMap();
+	failedInstallCleanup = false;
 	aptDiscoveryRunning = false;
 	softUpdateStatus = null;
 	currentUpdateIdentity = null;
 	lastUpdateFailure = null;
 	installDiscoveryFailure = undefined;
+	dpkgFailureId = undefined;
 	lastUpdateSucceeded = false;
 	lastCheckFailure = null;
 	lastPreflightFailure = null;
@@ -1312,6 +1316,17 @@ export function packageFailedBeforeLaunch(): boolean {
 	);
 }
 
+/**
+ * Whether the install behind this failure had begun to change packages. An
+ * install can begin and fail between two looks at the wire, which then shows
+ * only the failure.
+ */
+export function packageFailureReachedDpkg(
+	failureId: string | undefined,
+): boolean {
+	return failureId !== undefined && failureId === dpkgFailureId;
+}
+
 function notifyUpdateFailed(): void {
 	notificationBroadcast(
 		"ceralive_update_failed",
@@ -1887,6 +1902,7 @@ export function runSoftwareUpdateCheck(
 	// check starts once that has returned, instead of answering busy.
 	if (launchFence.draining())
 		return launchFence.drained().then(() => runSoftwareUpdateCheck(manual));
+	const settledFailure = lastUpdateFailure;
 	return new Promise((resolve, reject) => {
 		const started = softwareUpdateCheckRunner(
 			(refresh, _, refreshed) => {
@@ -1897,16 +1913,33 @@ export function runSoftwareUpdateCheck(
 					resolve(failure);
 					return;
 				}
-				void runUpdateDiscoveryAndReport(refreshed).then(
-					(discovery) => resolve(failure ?? discovery),
-					reject,
-				);
+				void runUpdateDiscoveryAndReport(refreshed).then((discovery) => {
+					if (discovery === null) offerReplacesFailure(settledFailure);
+					resolve(discovery);
+				}, reject);
 			},
 			null,
 			manual,
 		);
 		if (!started) resolve("busy");
 	});
+}
+
+/**
+ * A failure stands before an offer on the wire, so the next install would stay
+ * out of reach: that of a finished install, or of an earlier check that refused
+ * its plan (a check after a failed install may well be refused, too). The
+ * orchestrator checks only once it has taken an install's failure: what its
+ * check finds to install replaces either. A check that finds nothing to install
+ * leaves the failure readable.
+ */
+function offerReplacesFailure(failure: UpdateFailure | null): void {
+	if (failure === null || lastUpdateFailure !== failure) return;
+	if (lastCheckFailure !== null) return;
+	const actionable = aptAllMode ? actionableAllPackages : actionableAppPackages;
+	if (actionable.length === 0) return;
+	lastUpdateFailure = null;
+	broadcastUpdateState();
 }
 
 // Publish after discovery's early returns so an empty result is observable.
@@ -2019,6 +2052,19 @@ export function setPeriodicUplinkGateForTest(
 	periodicCheckWaitingForUplink = false;
 }
 
+/**
+ * The orchestrator's word that the automatic check may look for packages: an
+ * install that failed is recorded and its versions are blocked. It sets this
+ * itself, because this module cannot import it.
+ */
+type PackageCheckGate = () => Promise<boolean>;
+const openPackageCheckGate: PackageCheckGate = async () => true;
+let packageCheckGate = openPackageCheckGate;
+
+export function setPackageCheckGate(gate: PackageCheckGate | null): void {
+	packageCheckGate = gate ?? openPackageCheckGate;
+}
+
 function scheduleNextSoftwareUpdateCheck(delay: number): void {
 	if (nextCheckForSoftwareUpdatesTimer)
 		clearTimeout(nextCheckForSoftwareUpdatesTimer);
@@ -2073,8 +2119,10 @@ export function periodicCheckForSoftwareUpdates() {
 			}
 			return false;
 		})
-		.then((allowed) => {
-			// Anything may have changed during the gate; decide afresh.
+		.then(async (allowed) => {
+			// Last, so that no install ends between its answer and the check.
+			const settled = allowed && (await packageCheckGate());
+			// Anything may have changed during the gates; decide afresh.
 			if (periodicCheckReadiness() !== "run") {
 				periodicCycleRunning = false;
 				return;
@@ -2091,6 +2139,11 @@ export function periodicCheckForSoftwareUpdates() {
 				return;
 			}
 			periodicCheckWaitingForUplink = false;
+			if (!settled) {
+				periodicCycleRunning = false;
+				scheduleNextSoftwareUpdateCheck(SKIP_RETRY_DELAY_MS);
+				return;
+			}
 			runPeriodicSoftwareUpdateCheck();
 		})
 		.catch((error: unknown) => {
@@ -2375,12 +2428,21 @@ async function simulateMockSoftwareUpdate(): Promise<void> {
  * that holds it takes that refusal (takePackageLaunchRefusal), whatever the
  * wire shows by then.
  */
-export type PackageLaunchTicket = object;
+export interface PackageLaunchTicket {
+	/**
+	 * Saves the versions about to be launched. The install's own check can find
+	 * newer ones than the offer had, and if the install fails, the saved ones
+	 * are blocked. Nothing launches when this rejects.
+	 */
+	readonly savePlan?: (packages: readonly PinnedAptPackage[]) => Promise<void>;
+}
 
 // The ticket of the install accepted last; null for a start of its own.
 let launchTicket: PackageLaunchTicket | null = null;
 // Refused launches by ticket, with the failure id the wire showed for each.
 let refusedLaunches = new WeakMap<PackageLaunchTicket, string>();
+// The install has failed; its unit and archives are still being cleared away.
+let failedInstallCleanup = false;
 
 /**
  * True once, if the install started with `ticket` was refused before its unit
@@ -2398,6 +2460,15 @@ export function takePackageLaunchRefusal(ticket: PackageLaunchTicket): boolean {
 		broadcastUpdateState();
 	}
 	return true;
+}
+
+/**
+ * True from the end of an install's failed transaction until the wire says
+ * `failed`, which it does only once the unit and the archives are cleared away.
+ * It needs no ticket: an install found again after a backend restart has none.
+ */
+export function failedInstallCleaningUp(): boolean {
+	return failedInstallCleanup;
 }
 
 export function startSoftwareUpdate(
@@ -2539,6 +2610,8 @@ type SoftwareUpdateProcessMonitor = {
 	) => Promise<void>;
 };
 
+const DPKG_PACKAGE_ERROR = /^dpkg: error processing /m;
+
 export function createSoftwareUpdateProcessMonitor(
 	prefetched = "",
 	launched: Pick<SoftUpdateStatus, "run" | "targets"> = {},
@@ -2609,8 +2682,15 @@ export function createSoftwareUpdateProcessMonitor(
 		broadcastMsg("status", { updating: next, update_state: getUpdateState() });
 	};
 
+	// The transaction's own result: what follows it can fail as well.
+	let transactionExitCode: number | undefined;
+
 	const handlers: SoftwareUpdateOutputHandlers = {
 		onUnitPinned: noteInstallUnitPinned,
+		onTransactionEnded: (exitCode) => {
+			transactionExitCode = exitCode;
+			failedInstallCleanup = exitCode !== 0;
+		},
 		onStdout: (data) => {
 			aptLog += take("stdout", data);
 			publishProgress(false);
@@ -2697,6 +2777,7 @@ export function createSoftwareUpdateProcessMonitor(
 			}
 			return code;
 		}
+		failedInstallCleanup = code !== 0 && !refused;
 		// Keep the in-flight latch until cleanup settles; its result cannot change code.
 		const cleaned = await cleanAptCache(defaultAptSpaceDeps.run);
 		lastCleanupWarning =
@@ -2724,6 +2805,18 @@ export function createSoftwareUpdateProcessMonitor(
 			lastUpdateSucceeded = code === 0;
 			if (code === 0 && owned) pendingPackageSuccess.observe();
 			lastUpdateFailure = failure;
+			// A package's own script can stop dpkg before the first "Unpacking"
+			// (the unit runs in the C locale). apt runs dpkg in a terminal of its
+			// own and passes on what dpkg writes there, errors included, on stdout.
+			// When apt itself succeeded, its versions are installed and none failed.
+			dpkgFailureId =
+				transactionExitCode !== 0 &&
+				(softUpdateStatus.unpacking > 0 ||
+					softUpdateStatus.setting_up > 0 ||
+					DPKG_PACKAGE_ERROR.test(aptLog.slice(prefetchedLog.length)) ||
+					DPKG_PACKAGE_ERROR.test(aptErr))
+					? failure?.failure_id
+					: undefined;
 			softUpdateStatus.result = code === 0 ? code : aptErr;
 			const settledStatus = softUpdateStatus;
 			softUpdateStatus = null;
@@ -2781,6 +2874,10 @@ export function createSoftwareUpdateProcessMonitor(
 		onCommitSucceeded?: CommitExitHook,
 	): Promise<void> => {
 		const settled = settle(completion, onCommitSucceeded !== undefined);
+		const cleanedUp = () => {
+			failedInstallCleanup = false;
+		};
+		void settled.then(cleanedUp, cleanedUp);
 		// Keep the deliberate restart detached so a caller's catch cannot swallow it.
 		void settled.then((code) => {
 			// Image apt source: an install that ended before its unit launched
@@ -3117,6 +3214,18 @@ async function prepareSoftwareUpdate(
 		}
 		prefetched = fetched.stdout;
 	}
+	let planSaved = true;
+	if (admitted && ticket?.savePlan) {
+		try {
+			await ticket.savePlan(admitted);
+		} catch (error) {
+			planSaved = false;
+			logger.warn(
+				"Software update not launched: the package versions could not be saved",
+				{ error },
+			);
+		}
+	}
 	// Stamp after preflight so a refusal does not suppress stream restoration.
 	assertDisruptiveActionFree();
 	if (network.aborted() || !isStreamConfirmedIdle()) {
@@ -3125,6 +3234,12 @@ async function prepareSoftwareUpdate(
 		// and a liveness-only abort alike end the install as a refusal.
 		if (refused("streaming")) return false;
 		return clearUnlaunchedUpdate();
+	}
+	if (!planSaved) {
+		const failure = { reason: "not_started", failure_id: randomUUID() };
+		if (!refused(failure.reason, { failure }))
+			publishAttemptEnd(failure.reason, { failure }, ticket);
+		return false;
 	}
 	pendingPackageSuccess.assertEffectsAllowed();
 	if (stopped()) return false;

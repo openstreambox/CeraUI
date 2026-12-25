@@ -13,6 +13,7 @@ import {
 	getPersistentNotifications,
 	notificationRemove,
 } from "../modules/ui/notifications.ts";
+import { fullDataDisk } from "./helpers/orchestrator-runtime-harness.ts";
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -214,6 +215,126 @@ describe("quarantine", () => {
 			async () => true,
 		);
 		expect(pins[pins.length - 1]).toBe("");
+	});
+
+	test("a failed version is recorded although it cannot be blocked yet, and blocked before the next check", async () => {
+		const root = await fixture();
+		const pins: string[] = [];
+		let full = true;
+		const store = new UpdateQuarantine(
+			join(root, "quarantine.json"),
+			async (text) => {
+				if (full) throw new Error("No space left on device");
+				pins.push(text);
+			},
+		);
+		const failed = [{ name: "cerastream", version: "2026.9.10" }];
+		await store.recordPackageFailure(failed);
+		expect((await store.read()).packages).toEqual(failed);
+		await expect(store.restorePins()).rejects.toThrow("No space left");
+
+		full = false;
+		await store.restorePins();
+		await store.restorePins();
+		expect(pins).toEqual([
+			"Package: cerastream\nPin: version 2026.9.10\nPin-Priority: -1\n\n",
+		]);
+	});
+
+	test("a failure that cannot be recorded yet is kept with its plan until it is", async () => {
+		const root = await fixture();
+		const pins: string[] = [];
+		const store = new UpdateQuarantine(
+			join(root, "quarantine.json"),
+			async (text) => {
+				pins.push(text);
+			},
+		);
+		const plan = [
+			{ name: "cerastream", version: "2026.9.10" },
+			{ name: "versionless" },
+		];
+		const disk = fullDataDisk(store);
+		await store.savePending(plan);
+		await store.recordPackageFailure("pending", "commit-1", "");
+		expect(store.failureUnrecorded).toBe(true);
+		await expect(store.restorePins()).rejects.toThrow("ENOSPC");
+		await store.clearPending();
+		expect(await store.readPending()).toEqual(plan);
+		expect(pins).toEqual([]);
+
+		disk.full = false;
+		await store.restorePins();
+		await store.restorePins();
+		expect(store.failureUnrecorded).toBe(false);
+		expect(await store.read()).toMatchObject({
+			packages: [{ name: "cerastream", version: "2026.9.10" }],
+			failedCommits: [{ id: "commit-1", reason: "apt-exit-nonzero" }],
+		});
+		expect(await store.readPending()).toEqual([]);
+		expect(pins).toEqual([
+			"Package: cerastream\nPin: version 2026.9.10\nPin-Priority: -1\n\n",
+		]);
+	});
+
+	test("changes to the record at the same time lose nothing", async () => {
+		const root = await fixture();
+		const store = new UpdateQuarantine(
+			join(root, "quarantine.json"),
+			async () => {},
+		);
+		await store.recordPackageFailure([{ name: "ceralive", version: "1.0" }]);
+		await Promise.all([
+			store.recordPackageFailure(
+				[{ name: "cerastream", version: "2026.9.10" }],
+				"second",
+			),
+			store.recordOsRollback("2026.10.0", "2026.9.1"),
+			store.reconcileCandidates(
+				[{ name: "ceralive", version: "1.1" }],
+				async () => true,
+			),
+			store.recordPackageFailure([{ name: "srtla", version: "3.0" }], "third"),
+		]);
+		expect(await store.read()).toMatchObject({
+			packages: [
+				{ name: "cerastream", version: "2026.9.10" },
+				{ name: "srtla", version: "3.0" },
+			],
+			os: [{ version: "2026.10.0", bootedVersion: "2026.9.1" }],
+			failedCommits: [
+				{ id: "unknown-commit" },
+				{ id: "second" },
+				{ id: "third" },
+			],
+		});
+	});
+
+	test("a version that fails while the earlier pins are written is blocked as well", async () => {
+		const root = await fixture();
+		const path = join(root, "quarantine.json");
+		await new UpdateQuarantine(path, async () => {}).recordPackageFailure([
+			{ name: "cerastream", version: "2026.9.10" },
+		]);
+		const writing = Promise.withResolvers<void>();
+		const written = Promise.withResolvers<void>();
+		const pins: string[] = [];
+		const store = new UpdateQuarantine(path, async (text) => {
+			writing.resolve();
+			await written.promise;
+			pins.push(text);
+		});
+		const restored = store.restorePins();
+		await writing.promise;
+		const recorded = store.recordPackageFailure(
+			[{ name: "ceralive", version: "2026.9.11" }],
+			"second",
+		);
+		await Bun.sleep(20);
+		written.resolve();
+		await Promise.all([restored, recorded]);
+		expect(pins).toHaveLength(2);
+		expect(pins[1]).toContain("Package: ceralive\nPin: version 2026.9.11\n");
 	});
 
 	test("an OS rollback records expected version, not the version actually booted", async () => {

@@ -13,6 +13,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { UpdateState } from "@ceraui/rpc/schemas";
+import { call } from "@orpc/server";
 import { logger } from "../helpers/logger.ts";
 import { SpawnTimeoutError } from "../helpers/spawn-policy.ts";
 import * as events from "../modules/events/emit.ts";
@@ -30,8 +31,11 @@ import { setImageOwnedPackagesReaderForTest } from "../modules/system/image-owne
 import { softwareUpdateOutputPaths } from "../modules/system/software-update-output.ts";
 import * as transaction from "../modules/system/software-update-process.ts";
 import {
+	failedInstallCleaningUp,
 	getUpdateState,
 	packageFailedBeforeLaunch,
+	packageFailureReachedDpkg,
+	recoverSoftwareUpdateIfRunning,
 	resetAptReachabilityProbeForTest,
 	resetSoftwareUpdateCheckRunner,
 	resetSoftwareUpdateState,
@@ -67,10 +71,16 @@ import {
 import { rankTransports } from "../modules/system/update-transport/core.ts";
 import { notificationRemove } from "../modules/ui/notifications.ts";
 import * as compat from "../rpc/compat.ts";
+import {
+	checkForUpdatesProcedure,
+	startUpdateProcedure,
+} from "../rpc/procedures/system.procedure.ts";
+import type { AppWebSocket, RPCContext } from "../rpc/types.ts";
 import { pinFixture, sample } from "./helpers/apt-transport-fixture.ts";
 import { useSessionOwnerForFile } from "./helpers/bind-session-owner.ts";
 import {
 	fakeDeps,
+	fullDataDisk,
 	quarantineDirs,
 	testQuarantine,
 } from "./helpers/orchestrator-runtime-harness.ts";
@@ -103,6 +113,7 @@ Pinned packages:
 `;
 const OLD = "1.24.2-2~ceralive.3+osb2";
 const FIX = "1.24.2-2~ceralive.3+osb3";
+const NEXT_FIX = "1.24.2-2~ceralive.3+osb4";
 const POLICY_MM = `modemmanager:
   Installed: ${OLD}
   Candidate: ${FIX}
@@ -168,12 +179,17 @@ type Path =
 	| "unit-refused"
 	| "throw"
 	| "launched"
-	| "launched-running";
+	| "launched-running"
+	| "launched-unpacking"
+	| "launched-preinst"
+	| "launched-preinst-no-pty"
+	| "launched-preinst-cleanup";
 
 const launcher = transaction.runDetachedAptAll;
 const scratch: string[] = [];
 let launchCount = 0;
 const launches = () => launchCount;
+let launchedArgs: readonly string[] = [];
 let unitRunning = Promise.withResolvers<number>();
 const stops = { count: 0 };
 let spies: ReturnType<typeof spyOn>[] = [];
@@ -189,6 +205,7 @@ afterEach(async () => {
 	await Bun.sleep(10);
 	unitRunning = Promise.withResolvers<number>();
 	launchCount = 0;
+	launchedArgs = [];
 	stops.count = 0;
 	for (const spy of spies.splice(0)) spy.mockRestore();
 	resetOrchestratorRuntimeForTest();
@@ -212,7 +229,8 @@ afterEach(async () => {
 });
 
 // A box with the record and an offer of one emergency fix. `failing` fails
-// once, during the install; every later check finds the offer again.
+// once, during the install; every later check finds the offer again, or what
+// the test put into `archive` since.
 async function box(failing: Path) {
 	const dir = await mkdtemp(path.join(tmpdir(), "image-apt-paths-"));
 	scratch.push(dir);
@@ -240,6 +258,7 @@ async function box(failing: Path) {
 	setImageOwnedPackagesReaderForTest(null, path.join(dir, "no-pin"));
 
 	const seen = { refresh: 0, simulation: 0, probes: 0, holds: 0 };
+	const archive = { plan: OFFER, policy: POLICY_MM };
 	// The first check: refresh (1), simulation (1). The install's own check:
 	// refresh (2), then preparation's discovery: simulation (2).
 	const installing = () => seen.simulation === 2 || seen.holds === 2;
@@ -273,7 +292,7 @@ async function box(failing: Path) {
 			if (name === undefined) return ok(INVENTORY);
 			if (failing === "policy" && installing())
 				return { exitCode: 100, stdout: "", stderr: "E: policy failed" };
-			return ok(name === "zstd" ? POLICY_ZSTD : POLICY_MM);
+			return ok(name === "zstd" ? POLICY_ZSTD : archive.policy);
 		}
 		if (argv.includes("-s") && argv.includes("install")) {
 			// A stream goes live just before the download; nothing admits it.
@@ -292,7 +311,7 @@ async function box(failing: Path) {
 				once.pinned = false;
 				return ok(`${OFFER}Remv libqmi-glib5 [1.36.0-1]\n`);
 			}
-			return ok(OFFER);
+			return ok(archive.plan);
 		}
 		if (argv.includes("-s")) {
 			seen.simulation++;
@@ -301,7 +320,7 @@ async function box(failing: Path) {
 			return ok(
 				failing === "nothing-actionable" && seen.simulation === 2
 					? NOTHING_ACTIONABLE
-					: OFFER,
+					: archive.plan,
 			);
 		}
 		if (argv.includes("-d") && failing === "download-admission") {
@@ -324,7 +343,11 @@ async function box(failing: Path) {
 	spies.push(
 		spyOn(defaultAptSpaceDeps, "run").mockImplementation(async (argv) => {
 			if (argv.includes("clean")) {
-				if (failing === "preflight-admission" && !cleaned) {
+				// The clean-up before the launch, or the one after the unit ended.
+				if (
+					(failing === "preflight-admission" && !cleaned) ||
+					(failing === "launched-preinst-cleanup" && launchCount === 1)
+				) {
 					cleaned = true;
 					downloading.resolve();
 					await downloadGate.promise;
@@ -387,12 +410,29 @@ async function box(failing: Path) {
 				// fence on these images); only then is the unit launched.
 				await (handlers.submit ?? ((launch) => launch()))(async () => {
 					launchCount++;
+					launchedArgs = args;
 					if (failing === "start-rejected")
 						throw new Error("systemd-run: unit refused");
 				});
 				handlers.onLaunched?.();
-				// The unit keeps running until the test ends.
-				if (failing === "launched-running") return unitRunning.promise;
+				if (failing === "launched-unpacking")
+					handlers.onStdout(
+						`Unpacking modemmanager (${FIX}) over (${OLD}) ...\n`,
+					);
+				// The unit keeps running until the test ends it, or ends.
+				if (failing === "launched-running" || failing === "launched-unpacking")
+					return unitRunning.promise;
+				// The new package's own script stops dpkg before it unpacks anything.
+				if (failing.startsWith("launched-preinst")) {
+					handlers.onStdout("Preparing to unpack .../modemmanager.deb ...\n");
+					await unitRunning.promise;
+					const error =
+						"dpkg: error processing archive modemmanager.deb (--unpack):\n new modemmanager package pre-installation script subprocess returned error exit status 1\n";
+					// apt gives dpkg a terminal of its own and prints what it reads
+					// there to stdout. Without one dpkg writes to stderr itself.
+					if (failing === "launched-preinst-no-pty") handlers.onStderr(error);
+					else handlers.onStdout(error.replaceAll("\n", "\r\n"));
+				}
 				handlers.onStderr(
 					"E: Sub-process /usr/bin/dpkg returned an error code (1)\n",
 				);
@@ -408,7 +448,7 @@ async function box(failing: Path) {
 			ownership,
 		});
 	}
-	return { flag, downloading, downloadGate, seen };
+	return { flag, downloading, downloadGate, seen, archive };
 }
 
 // The orchestrator over the real package code, counting image checks.
@@ -427,10 +467,22 @@ function orchestrator(
 		readonly isIdle?: () => Promise<boolean>;
 		/** Starts refused as busy before the real start runs. */
 		readonly busyStarts?: () => number;
+		/** Whether dpkg runs in the unit, asked before a stream stops it. */
+		readonly commitStageRunning?: () => Promise<boolean>;
+		/** Runs before the blocked versions are written (it may throw). */
+		readonly onPinWrite?: () => void | Promise<void>;
+		/** Runs when the orchestrator saves its state (it may throw). */
+		readonly onStateSave?: () => void;
+		/** Runs with every phase the page is told. */
+		readonly onPublish?: (phase: string) => void;
 	} = {},
 ) {
 	const counts = { osChecks: 0, pendingCleared: 0 };
-	const quarantine = testQuarantine();
+	const pins: string[] = [];
+	const quarantine = testQuarantine(async (text) => {
+		await options.onPinWrite?.();
+		pins.push(text);
+	});
 	const clear = quarantine.clearPending.bind(quarantine);
 	quarantine.clearPending = async () => {
 		counts.pendingCleared++;
@@ -465,12 +517,19 @@ function orchestrator(
 					: startSoftwareUpdate();
 			},
 			...(options.isIdle ? { isIdle: options.isIdle } : {}),
+			...(options.commitStageRunning
+				? { isCommitStageRunning: options.commitStageRunning }
+				: {}),
 			takePackageLaunchRefusal,
+			failedInstallCleaningUp,
 			...(options.installUnitFree
 				? { installUnitFree: options.installUnitFree }
 				: {}),
+			persist: () => options.onStateSave?.(),
+			publishWireState: (wire) => options.onPublish?.(wire.phase),
 			getPackageInstallWireState: getUpdateState,
 			takePackageAttemptEnd,
+			packageFailureReachedDpkg,
 			stopPackageInstallUnit: async () => {
 				stops.count++;
 				abortAptTransferForStream();
@@ -487,7 +546,7 @@ function orchestrator(
 		}),
 	);
 	setOrchestratorStateForTest(initialOrchestratorState(0));
-	return { counts, quarantine };
+	return { counts, quarantine, pins };
 }
 
 const settle = async (done: () => boolean) => {
@@ -1705,6 +1764,26 @@ describe("the refused install is never stranded", () => {
 	});
 });
 
+describe("the versions about to be launched", () => {
+	it("nothing launches while they cannot be saved, and the next check offers them again", async () => {
+		await using _marker = await armedMarkerFixture();
+		await box("launched-unpacking");
+		const { counts, quarantine } = orchestrator({ ticketed: true });
+		const save = quarantine.savePending.bind(quarantine);
+		let saves = 0;
+		quarantine.savePending = async (packages) => {
+			// The offer is saved with the request; the disk fills up after that.
+			if (++saves === 2)
+				throw new Error("ENOSPC: no space left on device, write");
+			return save(packages);
+		};
+		await attempt();
+		expect(saves).toBe(2);
+		expect(launches()).toBe(0);
+		await expectRefused(counts, { reason: "not_started" });
+	});
+});
+
 describe("once the unit launched", () => {
 	it("its own failure fails the update, as on every image", async () => {
 		await using _marker = await armedMarkerFixture();
@@ -1719,4 +1798,531 @@ describe("once the unit launched", () => {
 			PACKAGE_INSTALL_REFUSED,
 		);
 	});
+
+	const publishNextFix = (archive: { plan: string; policy: string }) => {
+		archive.plan = OFFER.replaceAll(FIX, NEXT_FIX);
+		archive.policy = POLICY_MM.replaceAll(FIX, NEXT_FIX);
+	};
+	const expectNextFixOffered = async () => {
+		expect(await checkUpdatesNow()).toEqual({ started: true });
+		expect(getUpdateState()).toMatchObject({
+			kind: "available",
+			packages: [{ name: "modemmanager", version: NEXT_FIX }],
+		});
+		expect(getOrchestratorState().phase).toBe("available");
+	};
+
+	it("the next check offers a newer version in place of the failure", async () => {
+		await using _marker = await armedMarkerFixture();
+		const { archive } = await box("launched");
+		orchestrator({ ticketed: true });
+		await attempt();
+		expect(getUpdateState().kind).toBe("failed");
+		expect(getOrchestratorState().phase).toBe("failed");
+
+		publishNextFix(archive);
+		await expectNextFixOffered();
+	});
+
+	it("a check that is refused after the failure does not hide the next offer either", async () => {
+		await using _marker = await armedMarkerFixture();
+		const { archive } = await box("launched");
+		orchestrator({ ticketed: true });
+		await attempt();
+
+		publishNextFix(archive);
+		const offer = archive.plan;
+		archive.plan = `${offer}Remv libqmi-glib5 [1.36.0-1]\n`;
+		expect(await checkUpdatesNow()).toEqual({ started: true });
+		expect(getUpdateState()).toMatchObject({
+			kind: "failed",
+			reason: "removals_required",
+		});
+
+		archive.plan = offer;
+		await expectNextFixOffered();
+	});
+
+	it("the failure stays readable while a check finds nothing to install", async () => {
+		await using _marker = await armedMarkerFixture();
+		const { archive } = await box("launched");
+		orchestrator({ ticketed: true });
+		await attempt();
+		const failure = getUpdateState();
+
+		archive.plan = NOTHING_ACTIONABLE;
+		expect(await checkUpdatesNow()).toEqual({ started: true });
+		expect(getUpdateState()).toEqual(failure);
+		expect(getOrchestratorState().phase).toBe("idle");
+	});
+
+	it.each([
+		"while the unit still ran",
+		"only after the unit had ended",
+	] as const)(
+		"a version that failed in dpkg is blocked, and a newer one offered: looked at %s",
+		async (looked) => {
+			await using _marker = await armedMarkerFixture();
+			const { archive } = await box("launched-unpacking");
+			const { quarantine, pins } = orchestrator({ ticketed: true });
+			await attempt(async () => {
+				await settle(() => getUpdateState().kind === "installing");
+				if (looked === "while the unit still ran") await runOrchestratorTick();
+				unitRunning.resolve(100);
+			});
+			expect(getUpdateState().kind).toBe("failed");
+			expect(getOrchestratorState().phase).toBe("quarantined");
+			expect((await quarantine.read()).packages).toEqual([
+				{ name: "modemmanager", version: FIX },
+			]);
+			expect(pins).toEqual([
+				`Package: modemmanager\nPin: version ${FIX}\nPin-Priority: -1\n\n`,
+			]);
+
+			publishNextFix(archive);
+			await expectNextFixOffered();
+		},
+	);
+
+	// The Packages card's buttons and a stream start can come before the
+	// orchestrator has looked at an install that just ended.
+	const FAILED = [{ name: "modemmanager", version: FIX }];
+	const BLOCKED = `Package: modemmanager\nPin: version ${FIX}\nPin-Priority: -1\n\n`;
+	const cardCheck = () =>
+		call(checkForUpdatesProcedure, undefined, { context: makeContext() });
+	const cardInstall = () =>
+		call(startUpdateProcedure, undefined, { context: makeContext() });
+	const cardOffers = async (version: string) => {
+		// While its check runs, the card still shows the offer from before.
+		await settle(() => {
+			const state = getUpdateState();
+			return (
+				state.kind === "available" && state.packages?.[0]?.version === version
+			);
+		});
+		expect(getUpdateState()).toMatchObject({
+			kind: "available",
+			packages: [{ name: "modemmanager", version }],
+		});
+	};
+	const failInDpkg = async (seenInstalling = false) => {
+		await attempt(async () => {
+			await settle(() => getUpdateState().kind === "installing");
+			if (seenInstalling) await runOrchestratorTick();
+			unitRunning.resolve(100);
+		}, false);
+		expect(getUpdateState().kind).toBe("failed");
+	};
+
+	it.each(["downloading", "committing"] as const)(
+		"Retry on the Packages card first blocks the version that failed, with the install last seen %s",
+		async (phase) => {
+			await using _marker = await armedMarkerFixture();
+			const { archive } = await box("launched-unpacking");
+			const { quarantine, pins } = orchestrator({ ticketed: true });
+			await failInDpkg(phase === "committing");
+			expect(getOrchestratorState().phase).toBe(phase);
+
+			publishNextFix(archive);
+			expect(await cardCheck()).toEqual({ success: true });
+			expect(getOrchestratorState().phase).toBe("quarantined");
+			expect((await quarantine.read()).packages).toEqual(FAILED);
+			expect(pins).toEqual([BLOCKED]);
+			await cardOffers(NEXT_FIX);
+			expect(await admitAndPrepareStreamStart()).toEqual({ allowed: true });
+		},
+	);
+
+	it("while the install runs the Packages card is refused as before", async () => {
+		await using _marker = await armedMarkerFixture();
+		await box("launched-running");
+		orchestrator({ ticketed: true });
+		expect(await checkUpdatesNow()).toEqual({ started: true });
+		expect(await installUpdatesNow({ scope: "packages" })).toEqual({
+			started: true,
+		});
+		await settle(() => launches() === 1);
+		expect(await cardCheck()).toEqual({
+			success: false,
+			error: "check_unavailable",
+		});
+		expect(await cardInstall()).toEqual({
+			success: false,
+			error: "already_updating",
+		});
+		expect(getOrchestratorState().phase).toBe("downloading");
+		expect(launches()).toBe(1);
+	});
+
+	it("a look already recording the failure is waited for, not repeated", async () => {
+		await using _marker = await armedMarkerFixture();
+		const { archive } = await box("launched-unpacking");
+		const writing = Promise.withResolvers<void>();
+		const written = Promise.withResolvers<void>();
+		const { quarantine, pins } = orchestrator({
+			ticketed: true,
+			onPinWrite: async () => {
+				writing.resolve();
+				await written.promise;
+			},
+		});
+		await failInDpkg();
+		publishNextFix(archive);
+		const tick = runOrchestratorTick();
+		await writing.promise;
+		const checked = cardCheck();
+		await Bun.sleep(20);
+		expect(getUpdateState().kind).toBe("failed");
+
+		written.resolve();
+		expect(await checked).toEqual({ success: true });
+		await tick;
+		expect((await quarantine.read()).failedCommits).toHaveLength(1);
+		expect(pins).toEqual([BLOCKED]);
+		await cardOffers(NEXT_FIX);
+	});
+
+	it("a stream start after the install failed stops nothing and blocks the version", async () => {
+		await using _marker = await armedMarkerFixture();
+		const { archive } = await box("launched-unpacking");
+		const { quarantine, pins } = orchestrator({ ticketed: true });
+		await failInDpkg();
+		expect(getOrchestratorState().phase).toBe("downloading");
+
+		expect(await admitAndPrepareStreamStart()).toEqual({ allowed: true });
+		expect(stops.count).toBe(0);
+		expect(getOrchestratorState().phase).toBe("quarantined");
+		await settle(() => pins.length === 1);
+		expect((await quarantine.read()).packages).toEqual(FAILED);
+		expect(pins).toEqual([BLOCKED]);
+		publishNextFix(archive);
+		await expectNextFixOffered();
+	});
+
+	it.each(["downloading", "committing"] as const)(
+		"a stream starts although the failure cannot be recorded, and the Packages card waits for the record: install last seen %s",
+		async (phase) => {
+			await using _marker = await armedMarkerFixture();
+			const { archive, seen } = await box("launched-unpacking");
+			const { quarantine, pins } = orchestrator({ ticketed: true });
+			const disk = fullDataDisk(quarantine);
+			await failInDpkg(phase === "committing");
+			// An install last seen in dpkg refuses the stream until the next look.
+			if (phase === "committing") await runOrchestratorTick();
+			expect(await admitAndPrepareStreamStart()).toEqual({ allowed: true });
+			expect(stops.count).toBe(0);
+			expect(getOrchestratorState().phase).toBe("quarantined");
+
+			const looked = seen.simulation;
+			const refused = { success: false, error: "check_unavailable" };
+			expect(await cardCheck()).toEqual(refused);
+			expect(await cardInstall()).toEqual(refused);
+			await runOrchestratorTick();
+			expect(await admitAndPrepareStreamStart()).toEqual({ allowed: true });
+			expect(seen.simulation).toBe(looked);
+			expect(launches()).toBe(1);
+			expect(pins).toEqual([]);
+
+			disk.full = false;
+			await runOrchestratorTick();
+			expect((await quarantine.read()).packages).toEqual(FAILED);
+			expect(await quarantine.readPending()).toEqual([]);
+			expect(pins).toEqual([BLOCKED]);
+			publishNextFix(archive);
+			expect(await cardCheck()).toEqual({ success: true });
+			await cardOffers(NEXT_FIX);
+		},
+	);
+
+	it("a check in the meantime looks for a system image only, and the failure is still recorded later", async () => {
+		await using _marker = await armedMarkerFixture();
+		const { seen } = await box("launched-unpacking");
+		const { counts, quarantine, pins } = orchestrator({ ticketed: true });
+		const disk = fullDataDisk(quarantine);
+		await failInDpkg();
+		await runOrchestratorTick();
+		const looked = { packages: seen.simulation, images: counts.osChecks };
+		expect(await checkUpdatesNow()).toEqual({ started: true });
+		expect(getOrchestratorState().phase).toBe("idle");
+		expect(seen.simulation).toBe(looked.packages);
+		expect(counts.osChecks).toBe(looked.images + 1);
+
+		disk.full = false;
+		await runOrchestratorTick();
+		expect((await quarantine.read()).packages).toEqual(FAILED);
+		expect(await quarantine.readPending()).toEqual([]);
+		expect(pins[0]).toBe(BLOCKED);
+	});
+
+	it.each(["the next look", "the stream start itself"] as const)(
+		"a stream does not wait until the failed version is blocked: found by %s",
+		async (finder) => {
+			await using _marker = await armedMarkerFixture();
+			await box("launched-unpacking");
+			const writing = Promise.withResolvers<void>();
+			const written = Promise.withResolvers<void>();
+			const { pins } = orchestrator({
+				ticketed: true,
+				onPinWrite: async () => {
+					writing.resolve();
+					await written.promise;
+				},
+			});
+			await failInDpkg();
+			const tick =
+				finder === "the next look" ? runOrchestratorTick() : undefined;
+			if (tick) await writing.promise;
+			expect(
+				await Promise.race([
+					admitAndPrepareStreamStart(),
+					Bun.sleep(1_000).then(() => "still waiting"),
+				]),
+			).toEqual({ allowed: true });
+			expect(stops.count).toBe(0);
+			expect(pins).toEqual([]);
+
+			written.resolve();
+			await tick;
+			await settle(() => pins.length > 0);
+			expect(pins).toEqual([BLOCKED]);
+		},
+	);
+
+	it("with the state not saved either a stream starts, and the page is told it may", async () => {
+		await using _marker = await armedMarkerFixture();
+		await box("launched-unpacking");
+		const published: string[] = [];
+		let full = false;
+		const { quarantine } = orchestrator({
+			ticketed: true,
+			onStateSave: () => {
+				if (full) throw new Error("ENOSPC: no space left on device, write");
+			},
+			onPublish: (phase) => published.push(phase),
+		});
+		fullDataDisk(quarantine);
+		await failInDpkg(true);
+		expect(published.at(-1)).toBe("committing");
+		full = true;
+		await expect(runOrchestratorTick()).rejects.toThrow("ENOSPC");
+		expect(published.at(-1)).toBe("quarantined");
+		expect(published.filter((phase) => phase === "quarantined")).toHaveLength(
+			1,
+		);
+		expect(await admitAndPrepareStreamStart()).toEqual({ allowed: true });
+		expect(stops.count).toBe(0);
+	});
+
+	it("so does one that finds the install failed once systemd has answered", async () => {
+		await using _marker = await armedMarkerFixture();
+		await box("launched-preinst");
+		const { quarantine, pins } = orchestrator({
+			ticketed: true,
+			commitStageRunning: async () => {
+				unitRunning.resolve(100);
+				await settle(() => getUpdateState().kind === "failed");
+				return false;
+			},
+		});
+		expect(await checkUpdatesNow()).toEqual({ started: true });
+		expect(await installUpdatesNow({ scope: "packages" })).toEqual({
+			started: true,
+		});
+		await settle(() => launches() === 1);
+		expect(getUpdateState().kind).toBe("downloading");
+
+		expect(await admitAndPrepareStreamStart()).toEqual({ allowed: true });
+		expect(stops.count).toBe(0);
+		expect(getOrchestratorState().phase).toBe("quarantined");
+		await settle(() => pins.length === 1);
+		expect((await quarantine.read()).packages).toEqual(FAILED);
+		expect(pins).toEqual([BLOCKED]);
+	});
+
+	it.each([
+		["launched-preinst", "stdout"],
+		["launched-preinst-no-pty", "stderr"],
+	] as const)(
+		"a version whose own script stops dpkg before it unpacks is blocked too: %s, dpkg's error on %s",
+		async (failing) => {
+			await using _marker = await armedMarkerFixture();
+			const { archive } = await box(failing);
+			const { quarantine, pins } = orchestrator({ ticketed: true });
+			await attempt(async () => {
+				await settle(() => launches() === 1);
+				unitRunning.resolve(100);
+			});
+			expect(getOrchestratorState().phase).toBe("quarantined");
+			expect((await quarantine.read()).packages).toEqual(FAILED);
+			expect(pins).toEqual([BLOCKED]);
+			publishNextFix(archive);
+			await expectNextFixOffered();
+		},
+	);
+
+	it("a stream start while a failed install still clears its downloads stops nothing and blocks the version", async () => {
+		await using _marker = await armedMarkerFixture();
+		const { archive, downloading, downloadGate } = await box(
+			"launched-preinst-cleanup",
+		);
+		let live = false;
+		const { quarantine, pins } = orchestrator({
+			ticketed: true,
+			streamLive: () => live,
+		});
+		await attempt(async () => {
+			await settle(() => launches() === 1);
+			unitRunning.resolve(100);
+			await downloading.promise;
+			expect(getUpdateState().kind).toBe("downloading");
+			expect(await admitAndPrepareStreamStart()).toEqual({ allowed: true });
+			live = true;
+			expect(stops.count).toBe(0);
+			expect(getOrchestratorState().phase).toBe("downloading");
+			downloadGate.resolve();
+		});
+		expect(getOrchestratorState().phase).toBe("quarantined");
+		expect((await quarantine.read()).packages).toEqual(FAILED);
+		expect(pins).toEqual([BLOCKED]);
+		live = false;
+		publishNextFix(archive);
+		await expectNextFixOffered();
+	});
+
+	it("so does one while an install found again after a restart, and failed since, clears its downloads", async () => {
+		const { downloading, downloadGate } = await box("launched-preinst-cleanup");
+		const { quarantine, pins } = orchestrator({ ticketed: true });
+		// Launched before the restart: only its saved plan and phase are left.
+		launchCount = 1;
+		await quarantine.savePending(FAILED);
+		setOrchestratorStateForTest({
+			...initialOrchestratorState(0),
+			phase: "downloading",
+		});
+		const recovered = await recoverSoftwareUpdateIfRunning({
+			recover: async (handlers) => {
+				handlers.onAttached();
+				return {
+					wasAlreadyFinished: false,
+					completion: unitRunning.promise.then((code) => {
+						handlers.onStdout(
+							"dpkg: error processing archive modemmanager.deb (--unpack):\r\n",
+						);
+						return code;
+					}),
+				};
+			},
+			scheduleRetry: () => undefined,
+			resumePeriodicChecks: () => undefined,
+		});
+		expect(recovered).toBe(true);
+		unitRunning.resolve(100);
+		await downloading.promise;
+		expect(getUpdateState().kind).toBe("downloading");
+		expect(await admitAndPrepareStreamStart()).toEqual({ allowed: true });
+		expect(stops.count).toBe(0);
+		downloadGate.resolve();
+		await settle(() => getUpdateState().kind === "failed");
+		await runOrchestratorTick();
+		expect(getOrchestratorState().phase).toBe("quarantined");
+		expect((await quarantine.read()).packages).toEqual(FAILED);
+		expect(pins).toEqual([BLOCKED]);
+	});
+
+	it("a version published after the offer is the one launched, recorded and blocked", async () => {
+		await using _marker = await armedMarkerFixture();
+		const { archive } = await box("launched-unpacking");
+		const { quarantine, pins } = orchestrator({ ticketed: true });
+		expect(await checkUpdatesNow()).toEqual({ started: true });
+		publishNextFix(archive);
+		expect(await installUpdatesNow({ scope: "packages" })).toEqual({
+			started: true,
+		});
+		await settle(() => getUpdateState().kind === "installing");
+		expect(launchedArgs).toContain(`modemmanager=${NEXT_FIX}`);
+		unitRunning.resolve(100);
+		await settle(() => getUpdateState().kind === "failed");
+		await runOrchestratorTick();
+		expect(getOrchestratorState().phase).toBe("quarantined");
+		expect((await quarantine.read()).packages).toEqual([
+			{ name: "modemmanager", version: NEXT_FIX },
+		]);
+		expect(pins).toEqual([BLOCKED.replaceAll(FIX, NEXT_FIX)]);
+	});
+
+	it("a block that cannot be lifted fails the package check only, and the next check offers the newer version", async () => {
+		await using _marker = await armedMarkerFixture();
+		const { archive } = await box("launched-unpacking");
+		let refusing = false;
+		const { counts, pins } = orchestrator({
+			ticketed: true,
+			onPinWrite: () => {
+				if (refusing) throw new Error("install: No space left on device");
+			},
+		});
+		await failInDpkg();
+		await runOrchestratorTick();
+		expect(getOrchestratorState().phase).toBe("quarantined");
+		expect(pins).toEqual([BLOCKED]);
+
+		publishNextFix(archive);
+		refusing = true;
+		const images = counts.osChecks;
+		expect(await checkUpdatesNow()).toEqual({ started: true });
+		expect(getOrchestratorState().phase).not.toBe("checking");
+		expect(counts.osChecks).toBe(images + 1);
+
+		refusing = false;
+		await expectNextFixOffered();
+	});
+
+	it("while the failed version cannot be blocked the Packages card neither checks nor installs, and a stream still starts", async () => {
+		await using _marker = await armedMarkerFixture();
+		const { archive, seen } = await box("launched-unpacking");
+		let full = true;
+		const { quarantine, pins } = orchestrator({
+			ticketed: true,
+			onPinWrite: () => {
+				if (full) throw new Error("install: No space left on device");
+			},
+		});
+		await failInDpkg();
+		await runOrchestratorTick();
+		expect(getOrchestratorState().phase).toBe("quarantined");
+		expect((await quarantine.read()).packages).toEqual(FAILED);
+		expect(await admitAndPrepareStreamStart()).toEqual({ allowed: true });
+
+		const looked = seen.simulation;
+		const refused = { success: false, error: "check_unavailable" };
+		expect(await cardCheck()).toEqual(refused);
+		expect(await cardInstall()).toEqual(refused);
+		await Bun.sleep(20);
+		expect(seen.simulation).toBe(looked);
+		expect(launches()).toBe(1);
+		expect(pins).toEqual([]);
+
+		full = false;
+		publishNextFix(archive);
+		expect(await cardCheck()).toEqual({ success: true });
+		expect(pins).toEqual([BLOCKED]);
+		await cardOffers(NEXT_FIX);
+	});
 });
+
+function makeContext(): RPCContext {
+	const ws = {
+		send: () => undefined,
+		data: { isAuthenticated: true, lastActive: Date.now() },
+	} as unknown as AppWebSocket;
+	return {
+		ws,
+		isAuthenticated: () => true,
+		authenticate: () => undefined,
+		deauthenticate: () => undefined,
+		markActive: () => undefined,
+		getLastActive: () => 0,
+		setSenderId: () => undefined,
+		getSenderId: () => undefined,
+		clearSenderId: () => undefined,
+	};
+}

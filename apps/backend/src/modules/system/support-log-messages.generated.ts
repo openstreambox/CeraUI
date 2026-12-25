@@ -495,6 +495,7 @@ export const SUPPORT_LOG_TEMPLATES: readonly (readonly string[])[] = [
 	[
 		"Software update did not start; nothing was installed and the install is retried",
 	],
+	["Software update not launched: the package versions could not be saved"],
 	["Software update observer retrying after a local read failure"],
 	["Software update preflight refused"],
 	["Software update reboot submission failed"],
@@ -525,9 +526,11 @@ export const SUPPORT_LOG_TEMPLATES: readonly (readonly string[])[] = [
 	["System: manual update install refused (", ")"],
 	["System: manual update install started (orchestrator)"],
 	["System: one-time cellular override granted (", ")"],
+	["System: software update check refused (check_unavailable)"],
 	["System: software update check refused (restart_hold)"],
 	["System: software update check refused (updates_disabled)"],
 	["System: software update refused (", ")"],
+	["System: software update refused (check_unavailable)"],
 	["System: software update started"],
 	["Tailscale join failed: ", ""],
 	[
@@ -1582,6 +1585,15 @@ export const SUPPORT_LOG_TEMPLATES: readonly (readonly string[])[] = [
 	["update-orchestrator: OS staging attempt settled"],
 	["update-orchestrator: OS writer quiescence unproven"],
 	["update-orchestrator: OS writer state unreadable"],
+	[
+		"update-orchestrator: a failed package install could not be recorded before the stream",
+	],
+	[
+		"update-orchestrator: a failed package version is not recorded and blocked yet; the package checks wait",
+	],
+	[
+		"update-orchestrator: a package install could not be settled; the Packages card waits",
+	],
 	["update-orchestrator: activation arming deferred"],
 	["update-orchestrator: activation state inconclusive"],
 	["update-orchestrator: activation state unreadable"],
@@ -1675,6 +1687,15 @@ export const SUPPORT_LOG_TEMPLATES: readonly (readonly string[])[] = [
 	],
 	[
 		"update-orchestrator: submitting rauc.service restart after an admitted-stream kill did not exit cleanly",
+	],
+	[
+		"update-orchestrator: the block of a failed package version cannot be lifted; the package check is repeated",
+	],
+	[
+		"update-orchestrator: the failed package versions cannot be blocked; the package check waits",
+	],
+	[
+		"update-orchestrator: the plan of a failed install is damaged; its package versions are not blocked",
 	],
 	["update-orchestrator: tick failed"],
 	["update-orchestrator: unsafe OS record evidence unreadable"],
@@ -2745,6 +2766,7 @@ export const SUPPORT_REASON_TEMPLATES: readonly (readonly string[])[] = [
 	["not_applied"],
 	["not_available"],
 	["not_offered"],
+	["not_started"],
 	["options_not_allowed"],
 	["os-install-pending"],
 	["os_recovery_unproven"],
