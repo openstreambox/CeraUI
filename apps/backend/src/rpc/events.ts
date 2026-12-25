@@ -261,7 +261,7 @@ export function broadcast(
 	// strictly ordered), but the OUTCOME of each send is awaited concurrently via
 	// Promise.allSettled. A client whose send throws or whose backpressured write
 	// settles late can no longer abort or stall the fan-out to the others.
-	const settlements: Array<Promise<PromiseSettledResult<void>>> = [];
+	const settlements: Promise<void>[] = [];
 	let recipients = 0;
 	for (const client of clients) {
 		if (only && client !== only) continue;
@@ -282,18 +282,26 @@ export function broadcast(
 		});
 	}
 
-	if (recipients > 0 && !UNLOGGED_BROADCAST_EVENTS.has(type)) {
+	if (
+		recipients > 0 &&
+		type !== "audio-level" &&
+		(process.env.NODE_ENV !== "production" || !PERIODIC_BROADCASTS.has(type))
+	) {
 		logger.debug("broadcast", { event: type, clients: recipients });
 	}
 }
 
-/**
- * Events whose per-push debug line is never written. The file transport logs
- * at debug on devices and sits on the SD card, so a line per push of a ~10 Hz
- * meter was most of debug.log's volume while saying nothing a reader uses.
- * Pushes that reached no client are skipped for the same reason.
- */
-const UNLOGGED_BROADCAST_EVENTS: ReadonlySet<string> = new Set(["audio-level"]);
+// A connected page can generate several of these pushes per second. Keep
+// their delivery traces out of the persistent journal. Send errors above
+// are reported separately.
+const PERIODIC_BROADCASTS: ReadonlySet<string> = new Set([
+	"status",
+	"sensors",
+	"netif",
+	"uplinks",
+	DEVICE_STATS_EVENT,
+	"ping",
+]);
 
 /**
  * Dispatch one message to one client, isolating its failure. `send` runs
@@ -301,19 +309,8 @@ const UNLOGGED_BROADCAST_EVENTS: ReadonlySet<string> = new Set(["audio-level"]);
  * rejects without touching siblings, and a thenable return (a backpressured
  * write) is awaited so Promise.allSettled can wait without blocking dispatch.
  */
-function sendToOne(
-	client: AppWebSocket,
-	message: string,
-): Promise<PromiseSettledResult<void>> {
-	try {
-		const result = client.send(message) as unknown;
-		return Promise.resolve(result).then(
-			() => ({ status: "fulfilled", value: undefined }),
-			(error: unknown) => ({ status: "rejected", reason: error }),
-		);
-	} catch (error) {
-		return Promise.resolve({ status: "rejected", reason: error });
-	}
+async function sendToOne(client: AppWebSocket, message: string): Promise<void> {
+	await client.send(message);
 }
 
 /**

@@ -159,6 +159,12 @@ The backend pushes typed events to all connected clients via `rpc/events.ts`. Ea
 | `log` | on-demand | `system.getLog` / `system.getSyslog` — diagnostic journal for download |
 | `ping` | 5 s | heartbeat emitter |
 
+Production skips the per-send `broadcast` debug line for `status`, `sensors`,
+`netif`, `uplinks`, `device-stats` and `ping`. This includes on-change pushes
+of those types. The audio meter skips it in every environment. Delivery and
+sequence numbers are unchanged. The backend counts thrown and rejected sends
+for each broadcast and logs the event type and failure count.
+
 ### Observable logs (`getLog` / `getSyslog`) [EXISTS]
 
 `system.getLog` (device/application log, defaults to the `ceralive.service` unit)
