@@ -260,16 +260,26 @@ export const setPasswordProcedure = baseProcedure
 	.output(successResponseSchema)
 	.handler(async ({ input, context }) => {
 		await tokenStore.settle();
+		// Lazy import to avoid circular dependency.
+		const { getConfig, saveConfig } = await import("../../modules/config.ts");
+		const { sendToClient } = await import("../events.ts");
+		// Nothing below may wait: of two pages that send a first password at the
+		// same moment, the second has to find the first one's.
 		const isAuthed = context.isAuthenticated();
 		const currentHash = getPasswordHash();
 
+		// Creating the first password makes its sender the owner. Any page open in
+		// the owner's browser can dial the device, so only the device's own may.
+		if (!isAuthed && !currentHash && context.ws.data.foreignPage) {
+			logger.warn("Auth: first password refused to a page of another site");
+			return { success: false };
+		}
+
 		// Allow setting password if authenticated or if no password is set yet
 		if (isAuthed || !currentHash) {
-			// Lazy import to avoid circular dependency. Read config FIRST: while it
-			// is unavailable this throws before the in-memory hash changes, so an
-			// unknown stored password can never be replaced by a first-run claim.
-			const { getConfig, saveConfig } = await import("../../modules/config.ts");
-			const { sendToClient } = await import("../events.ts");
+			// Read config FIRST: while it is unavailable this throws before the
+			// in-memory hash changes, so an unknown stored password can never be
+			// replaced by a first-run claim.
 			const config = getConfig();
 			const newHash = Bun.password.hashSync(input.password, {
 				algorithm: "bcrypt",

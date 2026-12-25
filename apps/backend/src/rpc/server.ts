@@ -23,6 +23,7 @@ import {
 import { initPreviewSocketData } from "../modules/ui/preview-proxy.ts";
 import { createServerWebSocketHandler, initSocketData } from "./adapter.ts";
 import { permitsE2eWorkerProxyRequest } from "./e2e-worker-admission.ts";
+import { openedByForeignPage } from "./foreign-page.ts";
 import { startLegacyOsRecoverySocket } from "./legacy-os-recovery-socket.ts";
 import { startLocalIngress } from "./local-ingress.ts";
 import { visitorAddress } from "./peer-address.ts";
@@ -178,6 +179,7 @@ export function upgradeTcpRequest(
 	const data = initSocketData(requestUrl);
 	const peer = visitorAddress(req.headers, server.requestIP(req)?.address);
 	if (peer !== undefined) data.peer = peer;
+	if (openedByForeignPage(req.headers)) data.foreignPage = true;
 	if (
 		process.env.NODE_ENV !== "production" &&
 		runtimeAllowsDevelopment() &&

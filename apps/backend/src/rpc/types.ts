@@ -24,6 +24,8 @@ export interface SocketData {
 	 * may call `dev.scenario.*` (rpc/scenario-driver-admission.ts).
 	 */
 	scenarioDriver?: boolean;
+	/** A page of another site opened this socket (`openedByForeignPage`). */
+	foreignPage?: boolean;
 	/** The visitor's address (`visitorAddress`); absent where nobody named one. */
 	peer?: string;
 	/**

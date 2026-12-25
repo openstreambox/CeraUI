@@ -33,6 +33,7 @@ import type { Server, WebSocketHandler } from "bun";
 import { getNetworkInterfaceIncarnation } from "../modules/network/network-interfaces.ts";
 import { createServerWebSocketHandler, initSocketData } from "./adapter.ts";
 import { permitsE2eWorkerProxyRequest } from "./e2e-worker-admission.ts";
+import { openedByForeignPage } from "./foreign-page.ts";
 import type {
 	IngressLifetime,
 	IngressPath,
@@ -224,6 +225,9 @@ export function serveLocalIngress(
 						ingressPath,
 						ingressLifetime,
 						ingressPathValid,
+						...(openedByForeignPage(request.headers)
+							? { foreignPage: true }
+							: {}),
 					},
 				})
 			)

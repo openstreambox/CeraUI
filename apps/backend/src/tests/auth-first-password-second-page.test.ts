@@ -13,6 +13,7 @@ import { loadConfig, setConfigFilePath } from "../modules/config.ts";
 import { createWebSocketHandler } from "../rpc/adapter.ts";
 import { createContext, removeClient } from "../rpc/context.ts";
 import {
+	getPasswordHash,
 	setPasswordHash,
 	setPasswordProcedure,
 } from "../rpc/procedures/auth.procedure.ts";
@@ -78,4 +79,24 @@ test("the page that came second is asked for the password as soon as the first o
 			{ context: createContext(second.ws) },
 		),
 	).toEqual({ success: false });
+});
+
+test("two first passwords sent at the same moment: one wins, the other is refused", async () => {
+	setPasswordHash(undefined);
+	const pages = [page(), page()];
+	const results = await Promise.all(
+		pages.map(({ ws }, index) =>
+			call(
+				setPasswordProcedure,
+				{ password: `password-of-phone-${index}` },
+				{ context: createContext(ws) },
+			),
+		),
+	);
+	expect(results).toEqual([{ success: true }, { success: false }]);
+	// The phone that won stays signed in, and its password is the one that counts.
+	expect(pages.map(({ ws }) => ws.data.isAuthenticated)).toEqual([true, false]);
+	const hash = getPasswordHash() ?? "";
+	expect(Bun.password.verifySync("password-of-phone-0", hash)).toBe(true);
+	expect(pages[1]?.offers).toEqual([true, false]);
 });
