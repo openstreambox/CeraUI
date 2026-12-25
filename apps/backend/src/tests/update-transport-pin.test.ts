@@ -186,6 +186,26 @@ describe("fresh update-step selection", () => {
 		expect(outcome).toMatchObject({ attemptedPairs: ["eth1/4", "eth0/4"] });
 	});
 
+	test("revocation during route setup prevents the command and releases the pin", async () => {
+		const { controller, calls } = harness();
+		await controller.sweep();
+		calls.length = 0;
+		const modem = rankTransports([
+			{
+				...samples[0],
+				candidate: { ifname: "eth0", kind: "cellular", metered: true },
+			} as TransportSample,
+		]);
+		let steps = 0;
+		await expect(
+			controller.run("apt", modem, async () => steps++, {
+				approveMetered: () => calls.length === 0,
+			}),
+		).rejects.toMatchObject({ reason: "no-transport" });
+		expect(steps).toBe(0);
+		expect(calls.some((line) => line.includes("rule del"))).toBe(true);
+	});
+
 	test("a metered link on hold still needs its approval", async () => {
 		// Given a modem approved for one transfer, which was cut.
 		const { controller } = harness();

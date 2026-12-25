@@ -156,12 +156,14 @@ export function createUpdatePinController(overrides: Partial<PinDeps> = {}) {
 					ranking = await control.refreshSelection();
 					control.checkCancelled?.();
 				}
+				const approved = (row: RankedTransport) =>
+					row.candidate.metered === false ||
+					!control.approveMetered ||
+					control.approveMetered(row);
 				const eligible = (row: RankedTransport) =>
 					row.healthy &&
 					!attempted.has(key(row.candidate.ifname, row.family)) &&
-					(row.candidate.metered === false ||
-						!control.approveMetered ||
-						control.approveMetered(row));
+					approved(row);
 				// A pair on hold is the last choice, not a refusal: it may be the
 				// only link, and the notice of a cut install asks for a new press.
 				const next = () =>
@@ -185,6 +187,9 @@ export function createUpdatePinController(overrides: Partial<PinDeps> = {}) {
 						transport: candidate,
 						step: (transport, flags) => {
 							control.checkCancelled?.();
+							// Routing setup awaited several commands after selection.
+							if (!approved(transport))
+								throw new UpdatePinError("no-transport");
 							return step(transport, flags, { last });
 						},
 						runner: aptLease?.runner ?? runner,

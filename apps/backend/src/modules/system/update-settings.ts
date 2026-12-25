@@ -34,6 +34,14 @@ export class UpdateSettingsValidationError extends Error {
 let updateSettingsFilePath = UPDATE_SETTINGS_FILE;
 let imageChannelFilePath: string | null = null;
 let systemCellularRevocations = 0;
+let packageCellularRevocations = 0;
+
+// Snapshot before reading preferences. Turning permission back on does not
+// revive an earlier transaction, even if its first read was still pending.
+export function packageConsentStillCurrent(): () => boolean {
+	const revision = packageCellularRevocations;
+	return () => revision === packageCellularRevocations;
+}
 
 // A successful revocation also invalidates a read already in flight.
 export function createSystemCellularConsentRead(
@@ -262,6 +270,8 @@ export function saveUpdateSettings(
 			channel: "stable",
 		}),
 	);
+	// The package setting is already durable if the sidecar write fails.
+	if (!parsed.data.allowPackagesOverCellular) packageCellularRevocations++;
 	writeFileAtomicSync(
 		imageChannelPath(filePath),
 		JSON.stringify({

@@ -5,6 +5,10 @@ import * as spawnPolicy from "../helpers/spawn-policy.ts";
 import { withDeviceType } from "../modules/system/device-detection.ts";
 import * as updates from "../modules/system/software-updates.ts";
 import { stopPackageInstallUnitForStream } from "../modules/system/update-orchestrator/stream-abort.ts";
+import {
+	loadUpdateSettings,
+	saveUpdateSettings,
+} from "../modules/system/update-settings.ts";
 import { rankTransports } from "../modules/system/update-transport/core.ts";
 import { UpdateTransferError } from "../modules/system/update-transport/pin.ts";
 import { aptEntryHarness } from "./helpers/apt-transport-entry-harness.ts";
@@ -168,6 +172,31 @@ describe("an install while packages may not use cellular", () => {
 			});
 		});
 	});
+
+	test.each([true, null])(
+		"a revoked download cannot fail over to a link with metered=%p",
+		async (metered) => {
+			await withDeviceType("real", async () => {
+				const prefs = await loadUpdateSettings();
+				saveUpdateSettings({ ...prefs, allowPackagesOverCellular: true });
+				const { h, pins, launches, run } = await install([
+					sample("wlan0", "wifi", 6),
+					sample("wwan0", "cellular", 4, "clear", metered),
+				]);
+				await using _h = h;
+				t.download = async () => {
+					saveUpdateSettings({ ...prefs, allowPackagesOverCellular: false });
+					return FETCH_FAILURE;
+				};
+				await run();
+				expect(fetches()).toHaveLength(1);
+				expect(pins.calls.some((line) => line.includes("dev wwan0"))).toBe(
+					false,
+				);
+				expect(launches).toEqual([]);
+			});
+		},
+	);
 
 	test("reads settings it cannot parse as no permission", async () => {
 		await withDeviceType("real", async () => {

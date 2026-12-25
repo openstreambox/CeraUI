@@ -161,12 +161,12 @@ export function legacyAptTransaction(
 
 /**
  * Probe every (uplink, family), then pin each apt run to the ranked winner.
- * Without `meteredAllowed` a link that is not known to be unmetered counts as
+ * Without approval a link that is not known to be unmetered counts as
  * absent, in the verdict as in every run and its failover.
  */
 export async function openPinnedAptTransaction(
 	admission: AptTransferAdmission = captureAptTransferAdmission(),
-	meteredAllowed = true,
+	approveMetered: () => boolean = () => true,
 ): Promise<AptTransaction> {
 	let probed: TransportSelection;
 	const owner = admission.owner;
@@ -185,6 +185,7 @@ export async function openPinnedAptTransaction(
 			detail: [],
 		});
 	}
+	const meteredAllowed = approveMetered();
 	const selection = meteredAllowed
 		? probed
 		: rankTransports(
@@ -237,6 +238,7 @@ export async function openPinnedAptTransaction(
 						}
 					},
 					{
+						approveMetered,
 						aptOwnership: overrides.ownership ?? aptRoutingOwnership,
 						...owned,
 					},
@@ -300,6 +302,7 @@ export async function openPinnedAptTransaction(
 					},
 					{
 						checkCancelled: cancelled,
+						approveMetered,
 						aptOwnership: overrides.ownership ?? aptRoutingOwnership,
 						...owned,
 					},

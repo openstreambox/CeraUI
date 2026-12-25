@@ -187,7 +187,10 @@ import {
 	pendingPackageSuccess,
 } from "./update-orchestrator/pending-success-fence.ts";
 import { getRecoveredUpdateExitHook } from "./update-orchestrator/recovery-exit-gate.ts";
-import { readPackageCellularConsent } from "./update-settings.ts";
+import {
+	packageConsentStillCurrent,
+	readPackageCellularConsent,
+} from "./update-settings.ts";
 import {
 	deriveUpdateIdentity,
 	deriveUpdateState,
@@ -336,14 +339,19 @@ async function openAptNetwork(
 	admission?: AptTransferAdmission,
 ): Promise<AptTransaction> {
 	if (!aptUpdatesEnabled()) throw new Error("updates_disabled");
-	return (await hasCapability("os-updates")) &&
+	if (
+		(await hasCapability("os-updates")) &&
 		capabilities.mode === "capable" &&
 		capabilities.features.includes("transport-uidrange")
-		? openPinnedAptTransaction(
-				admission,
-				mayCost || (await consentsToMeteredLinks(admission?.owner)),
-			)
-		: legacyAptTransaction(await prepareAptNetwork(options, admission?.owner));
+	) {
+		if (mayCost) return openPinnedAptTransaction(admission);
+		const current = packageConsentStillCurrent();
+		const allowed = await consentsToMeteredLinks(admission?.owner);
+		return openPinnedAptTransaction(admission, () => allowed && current());
+	}
+	return legacyAptTransaction(
+		await prepareAptNetwork(options, admission?.owner),
+	);
 }
 
 function aptReachabilityWire(
