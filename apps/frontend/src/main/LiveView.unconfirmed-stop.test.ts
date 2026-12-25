@@ -157,20 +157,44 @@ describe("LiveView — unconfirmed stream state offers Stop", () => {
 		expect(select(container, "idle-cockpit")).not.toBeNull();
 	});
 
-	it("shows Stop during the post-stream summary window, where the cockpit has none", () => {
+	it("a stream that turns unconfirmed offers Stop and is not summed up as ended", () => {
 		vi.useFakeTimers();
 		try {
 			fx.lifecycle = "streaming";
 			fx.streaming = true;
 			const { container } = render(LiveView);
 			expect(select(container, "unconfirmed-stream-band")).toBeNull();
-			// Engine loss: acknowledged stop to idle, then a silent reconcile.
 			fx.streaming = false;
 			fx.lifecycle = "reconciling";
+			flushSync();
+			expect(select(container, "live-cockpit")).toBeNull();
+			expect(select(container, "idle-cockpit")).not.toBeNull();
+			expect(select(container, "unconfirmed-stream-stop")).not.toBeNull();
+			// Settled as idle: the counters are gone, so no summary opens late.
+			fx.lifecycle = "idle";
+			flushSync();
+			expect(select(container, "live-cockpit")).toBeNull();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("a summary already open closes when the state turns unconfirmed", () => {
+		vi.useFakeTimers();
+		try {
+			fx.lifecycle = "streaming";
+			fx.streaming = true;
+			const { container } = render(LiveView);
+			// Engine loss: acknowledged stop to idle, then a silent reconcile.
+			fx.streaming = false;
+			fx.lifecycle = "idle";
 			flushSync();
 			expect(
 				select(container, "live-cockpit")?.getAttribute("data-summary-mode"),
 			).toBe("true");
+			fx.lifecycle = "reconciling";
+			flushSync();
+			expect(select(container, "live-cockpit")).toBeNull();
 			expect(select(container, "unconfirmed-stream-stop")).not.toBeNull();
 		} finally {
 			vi.useRealTimers();

@@ -123,6 +123,7 @@ import {
 import {
 	showUnconfirmedStreamStop,
 	startOptimismSuperseded,
+	streamStateUnconfirmed,
 } from '$lib/streaming/unconfirmed-stream';
 import { unconfirmedStreamBandShown } from '$lib/streaming/unconfirmed-stream-band.svelte';
 import {
@@ -330,7 +331,10 @@ const restartHolding = $derived(connectionHeld && !isStreaming);
 // the session rollup the summary reads.
 $effect.pre(() => {
 	const streamingNow = sessionHeld && !stopRestartRequired;
-	if (stopRestartRequired || stopRestartRecovered) {
+	// The summary says "Session ended". An unconfirmed stream may still run.
+	const unconfirmed =
+		!streamingNow && streamStateUnconfirmed({ lifecycle: streamLifecycle, isStreaming });
+	if (stopRestartRequired || stopRestartRecovered || unconfirmed) {
 		lastStreamingState = false;
 		clearTimeout(summaryTimer);
 		showingSummary = false;
