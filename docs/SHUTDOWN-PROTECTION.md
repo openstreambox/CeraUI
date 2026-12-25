@@ -8,7 +8,9 @@ would expire and allow a long session to be cut off.
 The owners are the stream, carrying, and a stream on its way back. The last one
 holds while `connection_restarting` is up, so through the whole reconnect window:
 between two attempts the engine is idle and the stream's own hold is gone, and the
-image's retry of an unconfirmed update restarts an idle box.
+image's retry of an unconfirmed update restarts an idle box. It also holds after a
+window that ran out for an empty network input, for as long as the camera's return
+starts the stream again (at most 30 minutes).
 
 The shared OTA marker owners also own the shutdown descriptor. Unknown startup,
 reconciliation and failed cleanup retain protection. Boot starts native

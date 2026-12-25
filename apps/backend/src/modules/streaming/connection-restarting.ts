@@ -13,13 +13,28 @@
   The box is idle between that Stop and the next Start, so the stream's own
   hold on a restart is gone. The system may be waiting for exactly that, to
   try an unconfirmed update again, and nothing starts the stream after it. So
-  the hold stays until the last restart has finished.
+  the hold stays until the last restart has finished. The wait for a camera
+  whose return starts the stream again takes the same hold (`keepBoxUp`).
 */
 
 import { setShutdownProtection } from "../system/shutdown-protection.ts";
 import { broadcastMsg } from "../ui/websocket-server.ts";
 
 let running = 0;
+let holds = 0;
+
+/** Keeps the box from restarting; the returned function lets go, once. */
+export function keepBoxUp(): () => void {
+	holds++;
+	if (holds === 1) setShutdownProtection("reconnecting", true);
+	let released = false;
+	return () => {
+		if (released) return;
+		released = true;
+		holds--;
+		if (holds === 0) setShutdownProtection("reconnecting", false);
+	};
+}
 
 export function isConnectionRestarting(): boolean {
 	return running > 0;
@@ -31,23 +46,21 @@ export function beginConnectionRestart(
 		broadcastMsg("status", { connection_restarting: restarting }),
 ): () => void {
 	running++;
-	if (running === 1) {
-		setShutdownProtection("reconnecting", true);
-		publish(true);
-	}
+	const letBoxGo = keepBoxUp();
+	if (running === 1) publish(true);
 	let ended = false;
 	return () => {
 		if (ended) return;
 		ended = true;
 		running--;
-		if (running > 0) return;
-		setShutdownProtection("reconnecting", false);
-		publish(false);
+		letBoxGo();
+		if (running === 0) publish(false);
 	};
 }
 
 /** Tests only. */
 export function resetConnectionRestartingForTest(): void {
 	running = 0;
+	holds = 0;
 	setShutdownProtection("reconnecting", false);
 }

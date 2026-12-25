@@ -117,7 +117,7 @@ async function build(): Promise<StreamReconnect> {
 		{ onNetworkInterfaceSourcesChange },
 		{ onUsbNetScanCommitted },
 		{ getIsStreaming },
-		{ beginConnectionRestart },
+		{ beginConnectionRestart, keepBoxUp },
 		{ restartStart, CONNECTION_RESTART_FAILED },
 		{ broadcastMsg },
 		{ notificationBroadcast, notificationRemove },
@@ -184,6 +184,7 @@ async function build(): Promise<StreamReconnect> {
 		onOperatorStop: onOperatorStopIntent,
 		isStreaming: getIsStreaming,
 		beginRestart: () => beginConnectionRestart(),
+		keepBoxUp,
 		// Without `local`: a window that is open rides through a cause on the box
 		// (a modem switching mode while the links are away) until its deadline.
 		start: async (stillWanted, launchWanted) => ({

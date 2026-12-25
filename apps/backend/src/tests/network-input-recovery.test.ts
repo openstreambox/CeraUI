@@ -989,6 +989,7 @@ describe("the watch, the recovery and the window together", () => {
 			onOperatorStop: () => noop,
 			isStreaming: () => false,
 			beginRestart: () => noop,
+			keepBoxUp: () => noop,
 			start: async () => {
 				launches.push(now);
 				return { result: "failed" };

@@ -49,6 +49,7 @@ function fixture(
 	const backWindows: unknown[] = [];
 	const endedWindows: unknown[] = [];
 	let restarting = 0;
+	let holding = 0;
 	let nextStart: (() => Promise<StartResult>) | undefined = options.start;
 	/** Restoration's marker, by name: the session's own until something arms another. */
 	const markers: { armed: string | undefined } = { armed: "session" };
@@ -85,6 +86,12 @@ function fixture(
 				ended = true;
 				restarting--;
 				calls.push("restarted");
+			};
+		},
+		keepBoxUp: () => {
+			holding++;
+			return () => {
+				holding--;
 			};
 		},
 		start: (stillWanted) => {
@@ -166,6 +173,9 @@ function fixture(
 		flush,
 		liveTimers: () => timers.filter((timer) => timer.live).length,
 		restarting: () => restarting,
+		/** The box may not restart: a window runs, or a camera's return resumes. */
+		boxHeld: () => restarting + holding > 0,
+		waitHolds: () => holding,
 		linkListeners: () => linkListeners.size,
 		setLinks: async (next: string[]) => {
 			links = next;
@@ -1696,6 +1706,59 @@ describe("a network input with nothing publishing to it", () => {
 		await f.flush();
 		expect(f.attempts()).toBe(attempts);
 		expect(f.liveTimers()).toBe(0);
+	});
+
+	test.each([
+		["the wait is over", (f) => f.advance(INPUT_WAIT_MAX_MS)],
+		["the streamer stops it", (f) => f.operatorStop()],
+		[
+			"automatic reconnect is switched off",
+			(f) => {
+				f.setEnabled(false);
+				f.reconnect.settingsChanged();
+			},
+		],
+		["a stream starts", (f) => f.reconnect.noteStreamStarted()],
+	] satisfies Array<[string, (f: ReturnType<typeof fixture>) => unknown]>)(
+		"the box stays up for a camera that may come back, until %s",
+		async (_, over) => {
+			const f = fixture({ links: ["10.0.0.2"], maxMs: 30_000 });
+			f.setMissingInput("rtmp");
+			restoration(f);
+			await f.advance(30_000);
+			expect(f.restarting()).toBe(0);
+			expect(f.boxHeld()).toBe(true);
+			await f.advance(INPUT_WAIT_MAX_MS - 1);
+			expect(f.boxHeld()).toBe(true);
+			await over(f);
+			expect(f.boxHeld()).toBe(false);
+		},
+	);
+
+	test("a camera that comes back hands the hold to the new window, and a second wait takes it once", async () => {
+		const f = fixture({ links: ["10.0.0.2"], maxMs: 30_000 });
+		f.setMissingInput("rtmp");
+		restoration(f);
+		await f.advance(30_000);
+		expect(f.waitHolds()).toBe(1);
+		f.setMissingInput(undefined);
+		expect(f.reconnect.inputReturned()).toBe("reopened");
+		expect(f.waitHolds()).toBe(0);
+		expect(f.boxHeld()).toBe(true);
+		f.setMissingInput("rtmp");
+		await f.advance(60_000);
+		expect(f.reconnect.status()).toMatchObject({ resumes: true });
+		expect(f.waitHolds()).toBe(1);
+		await f.operatorStop();
+		expect(f.boxHeld()).toBe(false);
+	});
+
+	test("an ended window that waits for nothing does not hold the box", async () => {
+		const f = fixture({ links: ["10.0.0.2"], maxMs: 30_000 });
+		restoration(f);
+		await f.advance(30_000);
+		expect(f.reconnect.status()).toMatchObject({ state: "expired" });
+		expect(f.boxHeld()).toBe(false);
 	});
 
 	test("with the automatic window off, the end state names the input and promises nothing, also after Keep trying", async () => {

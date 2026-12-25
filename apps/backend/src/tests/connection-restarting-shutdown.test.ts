@@ -8,6 +8,8 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 
 import {
 	beginConnectionRestart,
+	isConnectionRestarting,
+	keepBoxUp,
 	resetConnectionRestartingForTest,
 } from "../modules/streaming/connection-restarting.ts";
 import {
@@ -55,5 +57,19 @@ test("overlapping restarts hold the box until the last one ends", () => {
 	first();
 	expect(held).toBe(1);
 	second();
+	expect(held).toBe(0);
+});
+
+test("the wait for a camera holds the box without saying that a connection restarts", () => {
+	const end = beginConnectionRestart(quiet);
+	const letGo = keepBoxUp();
+	end();
+	expect(isConnectionRestarting()).toBe(false);
+	expect(held).toBe(1);
+	const next = beginConnectionRestart(quiet);
+	letGo();
+	letGo();
+	expect(held).toBe(1);
+	next();
 	expect(held).toBe(0);
 });

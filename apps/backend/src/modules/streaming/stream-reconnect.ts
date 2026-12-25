@@ -237,6 +237,8 @@ export type StreamReconnectDeps = {
 	readonly isStreaming: () => boolean;
 	/** Raises `connection_restarting`; the returned function lowers it, once. */
 	readonly beginRestart: () => () => void;
+	/** Keeps the box from restarting; the returned function lets go, once. */
+	readonly keepBoxUp: () => () => void;
 	/**
 	 * A full, supervised Start of the session that stopped. It checks
 	 * `stillWanted` after its last await, before the supervisor takes it, and
@@ -383,6 +385,8 @@ type Episode = {
 	/** After a `no_input` end: until when the publisher's return resumes. */
 	resumeUntil: number | undefined;
 	cancelResume: (() => void) | undefined;
+	/** Set while the publisher's return resumes: the box must not restart. */
+	letBoxGo: (() => void) | undefined;
 	deadline: number;
 	/** The deadline passed during an attempt: no new attempt starts. */
 	closing: boolean;
@@ -472,6 +476,10 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 		ep.endRestart?.();
 		ep.endRestart = undefined;
 	};
+	const letBoxGo = (ep: Episode) => {
+		ep.letBoxGo?.();
+		ep.letBoxGo = undefined;
+	};
 
 	/** Ends the episode, in either phase; no later edge or timer acts on it. */
 	const end = (ep: Episode, why: string) => {
@@ -479,6 +487,7 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 		episode = undefined;
 		stopTrying(ep);
 		endRestart(ep);
+		letBoxGo(ep);
 		ep.removeStopListener();
 		deps.log("ended", { why, attempts: ep.attempts });
 		publish();
@@ -560,11 +569,14 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 			ep.reason === "no_input" && deps.settings().enabled
 				? deps.now() + INPUT_WAIT_MAX_MS
 				: undefined;
-		if (ep.resumeUntil !== undefined)
+		if (ep.resumeUntil !== undefined) {
 			ep.cancelResume = deps.schedule(
 				() => endResume(ep, "waited long enough"),
 				INPUT_WAIT_MAX_MS,
 			);
+			// Taken before the restarting flag, and its hold, go.
+			ep.letBoxGo ??= deps.keepBoxUp();
+		}
 		deps.log("window ran out", {
 			attempts: ep.attempts,
 			reason: ep.reason,
@@ -594,6 +606,7 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 		ep.resumeUntil = undefined;
 		ep.cancelResume?.();
 		ep.cancelResume = undefined;
+		letBoxGo(ep);
 		deps.log("no longer waiting for the input", { why });
 		deps.announceExpired(ep.reason, ep.token, ep.input, false, {
 			firstStart: ep.firstStart,
@@ -848,6 +861,7 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 		// short, would say that a connection is restarting.
 		if (ep.firstStart && ep.endRestart === undefined) publish();
 		ep.endRestart ??= deps.beginRestart();
+		letBoxGo(ep);
 		ep.removeLinkListener ??= deps.onLinkChange(() => {
 			onEdge(ep);
 		});
@@ -911,6 +925,7 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 			input: undefined,
 			resumeUntil: undefined,
 			cancelResume: undefined,
+			letBoxGo: undefined,
 			deadline: deps.now(),
 			closing: false,
 			probeMs: NO_LINK_PROBE_MS,
@@ -1282,6 +1297,7 @@ export function createStreamReconnect(deps: StreamReconnectDeps) {
 			if (episode !== undefined) {
 				stopTrying(episode);
 				endRestart(episode);
+				letBoxGo(episode);
 				episode.removeStopListener();
 			}
 			episode = undefined;
