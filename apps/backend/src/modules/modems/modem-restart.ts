@@ -32,6 +32,7 @@ import {
 } from "@ceraui/rpc/schemas";
 
 import { logger } from "../../helpers/logger.ts";
+import { identityForLinkId } from "../streaming/link-registry.ts";
 import { buildLinkTelemetry } from "../streaming/link-telemetry.ts";
 import {
 	isStreamSessionUnconfirmed,
@@ -156,7 +157,12 @@ function otherBondLinkLive(
 ): boolean | undefined {
 	const telemetry = buildLinkTelemetry();
 	if (telemetry === null) return undefined;
-	return otherBondLinkLiveIn(telemetry.links, ifname, otherModemIfnames);
+	// The sender lists a link that just left the bond until its next report.
+	const links = telemetry.links.filter(
+		({ link_id }) =>
+			link_id === undefined || identityForLinkId(link_id) !== undefined,
+	);
+	return otherBondLinkLiveIn(links, ifname, otherModemIfnames);
 }
 
 export const defaultModemRestartDeps: ModemRestartDeps = {

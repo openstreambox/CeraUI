@@ -304,10 +304,16 @@ describe("ingestion + mapping + payload shape", () => {
 	test.each([
 		{ iface: "eth9", linkId: "old-port", attested: true },
 		{ iface: "eth10", linkId: "old-port", attested: false },
-		{ iface: "eth9", linkId: "new-port", attested: false },
+		// Another device took the interface: the row stays the link that sent it.
+		{
+			iface: "eth9",
+			linkId: "new-port",
+			shownId: "old-port",
+			attested: false,
+		},
 	])(
 		"keeps class authority on the exact sender identity: $iface $linkId",
-		({ iface, linkId, attested }) => {
+		({ iface, linkId, shownId = linkId, attested }) => {
 			registerSrtlaBond([{ ip: "192.0.2.9", iface, linkId }]);
 			const presentation = {
 				verified_kind: "ethernet",
@@ -321,7 +327,7 @@ describe("ingestion + mapping + payload shape", () => {
 			);
 			expect(row).toMatchObject({
 				iface,
-				link_id: linkId,
+				link_id: shownId,
 				verified_kind: "ethernet",
 			});
 			if (attested) expect(row).toHaveProperty("summary_kind", "ethernet");

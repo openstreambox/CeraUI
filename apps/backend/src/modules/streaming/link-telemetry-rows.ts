@@ -26,7 +26,9 @@
   of evidence, and collapsing them loses exactly the twin case:
 
     1. the sender's own `link_id` echo — it is telling us which published row it
-       actually bound, so nothing outranks it;
+       actually bound, so nothing outranks it. A link that has left the bond
+       keeps the id and interface the sender gave it: the rungs below would
+       name it after the link that took its interface or its line;
     2. the sender's own `iface` echo — the interface it is egressing through;
     3. the `conn_id` as a `BIND_IPS_FILE` LINE position, but ONLY while a mapping
        is in force. Without one the sender collapses duplicate source IPs, so its
@@ -378,10 +380,19 @@ function resolveIdentity(
 	connId: string,
 	conn: unknown,
 	mappingActive: boolean,
-): LinkIdentity | undefined {
+):
+	| (Pick<LinkIdentity, "linkId" | "iface" | "portLabel" | "serial"> &
+			Partial<Pick<LinkIdentity, "identityState">>)
+	| undefined {
+	const linkId = readOptionalString(conn, "link_id");
+	const iface = readOptionalString(conn, "iface");
+	const bonded = identityForLinkId(linkId);
+	if (bonded !== undefined) return bonded;
+	// A link the sender names but the bond no longer has just left it. It stays
+	// itself: its line, and even its interface, may belong to another link now.
+	if (linkId !== undefined && iface !== undefined) return { linkId, iface };
 	return (
-		identityForLinkId(readOptionalString(conn, "link_id")) ??
-		identityForIface(readOptionalString(conn, "iface")) ??
+		identityForIface(iface) ??
 		(mappingActive ? identityAtLine(Number(connId)) : undefined)
 	);
 }
@@ -431,9 +442,11 @@ export function buildLinkRows(
 		const identityState = identity?.identityState ?? unmappableByIface(iface);
 		const { wifi_incarnation, summary_kind, verified_kind } =
 			presentation(conn);
+		// A link that left the bond has no state: its interface may be another's.
 		const exact =
+			identity?.identityState !== undefined &&
 			iface === conn.iface &&
-			identity?.linkId !== undefined &&
+			identity.linkId !== undefined &&
 			identity.linkId === conn.link_id;
 		return {
 			conn_id: conn.conn_id,

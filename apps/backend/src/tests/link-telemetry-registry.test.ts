@@ -5,6 +5,7 @@ import type {
 	TelemetryUpdate,
 	watchTelemetry as WatchTelemetryFn,
 } from "@ceraui/srtla-send/telemetry";
+import { defaultModemRestartDeps } from "../modules/modems/modem-restart.ts";
 import type { BondEntry } from "../modules/streaming/bind-map.ts";
 import {
 	clearBindMapReport,
@@ -253,6 +254,68 @@ describe("row identity survives a reload that swaps file order", () => {
 			iface: "enx0c5b8f279a64",
 			rtt_ms: 38,
 		});
+	});
+});
+
+describe("a link that just left the bond", () => {
+	// The bond is republished before the sender reports its next snapshot, so
+	// for up to a second the last one still lists the link that went away.
+	test("does not take the identity of the link that moved up to its line", () => {
+		startWithBond([TWIN_A, TWIN_B]);
+		ingestTelemetryForTest(
+			snapshot([
+				{ link_id: TWIN_A.linkId, iface: TWIN_A.iface, rtt_ms: 41 },
+				{ link_id: TWIN_B.linkId, iface: TWIN_B.iface, rtt_ms: 87 },
+			]),
+		);
+
+		registerSrtlaBond([TWIN_B]);
+		noteWriterBindMapReport("bind-map-passed", [TWIN_B]);
+
+		const links = buildLinkTelemetry()?.links ?? [];
+		// Two rows with one id would stop the page: it keys its list by link_id.
+		expect(links.map((l) => [l.link_id, l.iface, l.rtt_ms])).toEqual([
+			[TWIN_A.linkId, TWIN_A.iface, 41],
+			[TWIN_B.linkId, TWIN_B.iface, 87],
+		]);
+	});
+
+	test("a link that left the bond is not another live link for a modem restart", () => {
+		startWithBond([TWIN_A, TWIN_B]);
+		const live = { weight_percent: 50, bitrate_bps: 900_000 };
+		ingestTelemetryForTest(
+			snapshot([
+				{ link_id: TWIN_A.linkId, iface: TWIN_A.iface, ...live },
+				{ link_id: TWIN_B.linkId, iface: TWIN_B.iface, ...live },
+			]),
+		);
+		const otherLive = () =>
+			defaultModemRestartDeps.otherLinkLive(TWIN_B.iface, [TWIN_A.iface]);
+		expect(otherLive()).toBe(true);
+
+		registerSrtlaBond([TWIN_B]);
+		noteWriterBindMapReport("bind-map-passed", [TWIN_B]);
+		expect(otherLive()).toBe(false);
+	});
+
+	test("does not take the identity of the link that came back on its interface", () => {
+		startWithBond([TWIN_A, TWIN_B]);
+		ingestTelemetryForTest(
+			snapshot([
+				{ link_id: TWIN_A.linkId, iface: TWIN_A.iface, rtt_ms: 41 },
+				{ link_id: TWIN_B.linkId, iface: TWIN_B.iface, rtt_ms: 87 },
+			]),
+		);
+
+		const moved = { ...TWIN_B, iface: TWIN_A.iface };
+		registerSrtlaBond([moved]);
+		noteWriterBindMapReport("bind-map-passed", [moved]);
+
+		const links = buildLinkTelemetry()?.links ?? [];
+		expect(links.map((l) => [l.link_id, l.rtt_ms])).toEqual([
+			[TWIN_A.linkId, 41],
+			[TWIN_B.linkId, 87],
+		]);
 	});
 });
 
