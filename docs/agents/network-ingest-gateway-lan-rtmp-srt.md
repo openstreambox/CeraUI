@@ -81,8 +81,9 @@ served from the path (`is reading from path`) shows a publisher the lines read d
 date, and a reader turned away (`closed: no stream is available on path`) shows there
 is none; until one of these was read the answer is unknown, and nothing acts on unknown.
 
-The answer has three values on purpose. The engine's reader retries an empty path many
-times a second, and journald drops lines past the unit's rate limit. After journald's
+The answer has three values on purpose. The engine's reader retries an empty path about
+five times a second (60 to 90 times without the engine's pause between dials), other
+readers as often as they like, and journald drops lines past the unit's rate limit. After journald's
 `Suppressed N messages from ceralive-rtmp-gateway.service` notice, after more lines
 in 30 s than the watch trusts, or after a journal read that failed, a publisher's arrival or departure may be among the lost
 lines, so the watch answers unknown ("unsure") until a later line settles it: a turned
@@ -92,14 +93,24 @@ a publisher. "Later" is by the order the records were read in, not by their cloc
 While it is unsure the watch also says what the last line it did read showed (`last`).
 That is enough to word an end state and never enough to act on.
 
-The recovery reads the journal only while the network input's stream is stalled, for a
-minute after, or while the reconnect window names an input. With automatic reconnect on:
+The recovery reads the journal only while a stream has the network input on air, for a
+minute after one that stalled, or while the reconnect window names an input. As soon as the
+log is sure that the camera left, the stream's health is `degraded` with the reason `camera`
+and the standing notice `network-camera-away` is up, which also goes to a remote. That only
+says it, and nothing is stopped: a stall is judged by a new read of the log's tail, not by
+what the watch knew from the healthy stream. Both go when the frames advance again, when
+the stream ends, or after 5 s (`AWAY_SETTLE_MS`) of frames that prove the log wrong. A
+camera that loses its power or network without closing the connection is in the log only
+when the gateway gives it up; until then the stalled frames say "no video". With automatic
+reconnect on:
 
-- frames stand still, the leg on air is the network input (the engine's
-  `active_encode`, not the saved pick) and the publisher is known gone for 1 s: one
-  supervised Stop into the reconnect window, once per stream session. This ends the
-  reader's retries, which would otherwise fill the journal until the engine's 90 s
-  service watchdog;
+- frames have stood still for 20 s (`GONE_CONFIRM_MS`), the leg on air is the network
+  input (the engine's `active_encode`, not the saved pick) and the publisher is known
+  gone: one supervised Stop into the reconnect window, once per stream session. Before
+  that the engine is left to wait: its reader finds a camera that is back at its next dial,
+  while a Stop and a new session cost the picture several seconds more, and the receiver
+  keeps its connection. After it the window waits, because the engine cannot: a stalled
+  pipeline stops answering its service watchdog, which ends it after 90 s;
 - the window, while the input is empty or unsure, starts the engine only when the
   publisher returns and otherwise once every 30 s (one such probe costs one failed start
   of about 5 s), and its status names the input when the log is sure. A link that comes
@@ -110,8 +121,13 @@ minute after, or while the reconnect window names an input. With automatic recon
   line read showed it empty (and then resumes on the publisher's return like any
   `no_input` end); when the last line showed a publisher it ends as a failed start;
 - a publisher that is back under a stream that still stands still (it returned before
-  the Stop) gets one supervised restart, at most once per session and not within 30 s of
-  the stream's start;
+  the Stop) gets one supervised restart, at most once per publisher session and at least
+  30 s after the previous supervised restart (`RESTART_FLOOR_MS`; the first one is not
+  held back from the stream's start). It comes once the stall is confirmed (3 s) and 10 s
+  after the return (`RETURN_GRACE_MS`): the engine reads RTMP and SRT cameras alike on the
+  gateway's SRT side, connects again by itself, may wait for the next keyframe, and reports
+  its frames every 2 s. Only an engine that reads RTMP with its RTMP reader (a gateway that
+  does not serve SRT) always needs this restart;
 - after a `no_input` end the publisher's return opens a new window, for up to 30 min;
 - a Start with nothing publishing fails in the engine once and then waits in the same
   window (`streaming.start` answers `waiting_for_input`). A window that is already

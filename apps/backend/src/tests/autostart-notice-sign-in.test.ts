@@ -18,6 +18,7 @@ import {
 import type { Server } from "bun";
 
 import { setup } from "../modules/setup.ts";
+import { noticeNetworkCameraAway } from "../modules/streaming/lifecycle-indicators.ts";
 import { seedStreamLifecycleState } from "../modules/streaming/stream-lifecycle-status.ts";
 import { updateStatus } from "../modules/streaming/streaming.ts";
 import {
@@ -128,17 +129,20 @@ const signIn = async (credentials?: Record<string, unknown>) =>
 	(await signInPage(credentials)).notifications;
 
 /** What the frames say about the Start at boot notice, in order. */
-const aboutTheNotice = (frames: NotificationFrame[]) =>
+const aboutTheNotice = (
+	frames: NotificationFrame[],
+	name = AUTOSTART_FAILED_NOTICE,
+) =>
 	frames.flatMap((frame) => [
 		...(frame.show ?? [])
-			.filter(({ name }) => name === AUTOSTART_FAILED_NOTICE)
+			.filter((shown) => shown.name === name)
 			.map(() => (frame.replay === true ? "replayed" : "shown")),
 		...(frame.remove ?? []).flatMap((entry) =>
-			entry === AUTOSTART_FAILED_NOTICE
+			entry === name
 				? ["removed for a page before typed removals"]
 				: typeof entry === "object" &&
 						entry !== null &&
-						(entry as { id?: unknown }).id === AUTOSTART_FAILED_NOTICE
+						(entry as { id?: unknown }).id === name
 					? ["removed"]
 					: [],
 		),
@@ -289,5 +293,22 @@ describe("the Start at boot notice at sign-in", () => {
 			"removed",
 			"removed for a page before typed removals",
 		]);
+	});
+});
+
+describe("the notice that the network camera is away at sign-in", () => {
+	const NAME = "network-camera-away";
+
+	test("a process that does not hold it tells the page to drop it", async () => {
+		expect(aboutTheNotice(await signIn(), NAME)).toEqual(["removed"]);
+	});
+
+	test("a process that holds it replays it and removes nothing", async () => {
+		noticeNetworkCameraAway(true);
+		try {
+			expect(aboutTheNotice(await signIn(), NAME)).toEqual(["replayed"]);
+		} finally {
+			noticeNetworkCameraAway(false);
+		}
 	});
 });

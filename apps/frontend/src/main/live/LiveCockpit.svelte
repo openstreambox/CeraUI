@@ -152,6 +152,8 @@ interface Props {
 	// `activeSourceLost` stays false and this is the only thing that reads it.
 	// LiveView derives it from the backend health rollup (isVideoSignalLost).
 	videoSignalLost?: boolean;
+	// The backend says why: a network camera stopped sending, so no cable to check.
+	cameraAway?: boolean;
 	// ── StreamControlButton (Stop mode) ────────────────────────────────────────
 	isStreaming: boolean;
 	optimismState: StreamingOptimismState;
@@ -217,6 +219,7 @@ const {
 	measuredBitrateKbps,
 	audioSourceLost = false,
 	videoSignalLost = false,
+	cameraAway = false,
 	isStreaming,
 	optimismState,
 	onStop,
@@ -448,9 +451,12 @@ const BAND_ICON_CLASS = 'text-status-warning mt-0.5 size-4 shrink-0';
 					<TriangleAlert aria-hidden={true} class="text-destructive mt-0.5 size-4 shrink-0" />
 					<div class="min-w-0 space-y-0.5">
 						<p class="text-destructive text-sm font-medium">
-							{m["live.source.signalLostStreamingTitle"]()}
+							{cameraAway ? m["live.source.cameraAwayTitle"]() : m["live.source.signalLostStreamingTitle"]()}
 						</p>
-						<p class="text-muted-foreground text-xs">{m["live.source.signalLostStreamingBody"]()}</p>
+						<!-- What to check is in the standing notice above every page. -->
+						{#if !cameraAway}
+							<p class="text-muted-foreground text-xs">{m["live.source.signalLostStreamingBody"]()}</p>
+						{/if}
 					</div>
 				</div>
 			{/if}

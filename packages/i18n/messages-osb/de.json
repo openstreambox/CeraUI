@@ -1,4 +1,6 @@
 {
+	"live.source.cameraAwayTitle": "Kamera sendet nicht mehr",
+	"notifications.networkCameraAway": "Von der Kamera kommt kein Video an. Prüfe ihre Stromversorgung, ihre Verbindung und ihre App. Das Bild sollte von selbst zurückkommen, sobald die Kamera wieder sendet.",
 	"network.view.remotePrivacy": "Der Netzwerkstatus verwendet neutrale Bezeichnungen. Netzwerkeinstellungen werden am Gerät verwaltet.",
 	"network.esim.reportHelp": "Vom Modem gemeldeter SIM-Status. Öffnen Sie unten die eSIM-Profile, um eine konfigurierte eUICC zu verwalten.",
 	"network.esim.errors.device_decommissioned": "Dieses Modem wurde außer Betrieb genommen. Überprüfen Sie den Wiederherstellungsstatus.",

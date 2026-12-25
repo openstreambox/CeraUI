@@ -654,6 +654,22 @@ describe("HudBar strip — the health reason is visible at EVERY width", () => {
 		expect(classes).not.toContain("sm:inline");
 	});
 
+	it("names a missing network camera with the short Live title", () => {
+		state.health = "degraded";
+		state.rollup = {
+			...degradedRollup(),
+			reason: {
+				component: "camera",
+				detail: "The camera stopped sending to the network input",
+			},
+		};
+		state.hud = makeHud({ isStreaming: true, bitrateKbps: 4100 });
+		render(HudBar);
+		expect(screen.getByTestId("stream-health-reason").textContent?.trim()).toBe(
+			"Camera stopped sending",
+		);
+	});
+
 	it("names a receiver cause in the operator's language, not the backend's English detail", () => {
 		state.health = "degraded";
 		state.rollup = {

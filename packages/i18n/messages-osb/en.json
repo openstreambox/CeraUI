@@ -1,4 +1,6 @@
 {
+	"live.source.cameraAwayTitle": "Camera stopped sending",
+	"notifications.networkCameraAway": "No video is arriving from the camera. Check its power, its connection and its app. The picture should return by itself when the camera sends again.",
 	"live.preview.audioChecking": "Checking audio…",
 	"live.source.audioAutoCaptureUnavailable": "Auto couldn’t open this input’s audio",
 	"live.source.audioAutoCaptureUnavailableHint": "A saved mix can still supply audio. Pick another audio source below.",

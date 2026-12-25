@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
 	evaluateIndicator,
 	type LifecycleIndicatorDeps,
+	noticeNetworkCameraAway,
 	reportActiveAudioSource,
 	reportActiveVideoSource,
 	reportAllLinksDown,
@@ -204,4 +205,27 @@ describe("lifecycle-indicators typed reporters (badness derivation)", () => {
 		expect(spy.notifies.at(-1)?.name).toBe("engine-crashed-recovered");
 		expect(spy.notifies.at(-1)?.type).toBe("success");
 	});
+});
+
+test("a network camera that is away stands as one notice until it is back", () => {
+	const { deps, notifies, removes } = makeSpyDeps();
+	setLifecycleIndicatorDepsForTest(deps);
+	try {
+		noticeNetworkCameraAway(true);
+		expect(notifies).toMatchObject([
+			{
+				name: "network-camera-away",
+				type: "warning",
+				// Only a standing notice is relayed to a remote.
+				isPersistent: true,
+				isDismissable: false,
+				key: "notifications.networkCameraAway",
+			},
+		]);
+		noticeNetworkCameraAway(false);
+		expect(removes).toEqual(["network-camera-away"]);
+		expect(notifies).toHaveLength(1);
+	} finally {
+		setLifecycleIndicatorDepsForTest(null);
+	}
 });

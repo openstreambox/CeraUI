@@ -1,4 +1,6 @@
 {
+	"live.source.cameraAwayTitle": "카메라 전송이 멈췄습니다",
+	"notifications.networkCameraAway": "카메라에서 영상이 들어오지 않습니다. 카메라의 전원, 연결, 앱을 확인하세요. 카메라가 다시 전송하면 화면이 자동으로 돌아올 것입니다.",
 	"network.view.remotePrivacy": "원격 네트워크 상태에는 익명 이름을 사용합니다. 네트워크 설정은 기기에서 관리하세요.",
 	"network.esim.reportHelp": "모뎀이 보고한 SIM 상태. 구성된 eUICC를 관리하려면 아래 eSIM 프로필을 여세요.",
 	"network.esim.errors.device_decommissioned": "이 모뎀은 폐기되었습니다. 복구 상태를 검토합니다.",

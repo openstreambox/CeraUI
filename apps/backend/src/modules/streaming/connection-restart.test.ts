@@ -8,6 +8,7 @@ import {
 import {
 	createNetworkInputRecovery,
 	GONE_CONFIRM_MS,
+	RETURN_GRACE_MS,
 	STALL_CONFIRM_MS,
 } from "./network-input-recovery.ts";
 import { createStaleLinkNotice } from "./stale-link-notice.ts";
@@ -1020,6 +1021,7 @@ describe("network input recovery across a reconcile", () => {
 				restart: request({ inputReturned: true }),
 				stop: request({ inputLost: true }),
 				inputReturned: () => "ignored",
+				cameraAway: () => {},
 				windowChanged: () => {},
 				log: () => {},
 			});
@@ -1031,7 +1033,10 @@ describe("network input recovery across a reconcile", () => {
 					? { present: false }
 					: { present: true, protocol: "rtmp", since: now };
 			await recovery.tick();
-			now += input === "empty" ? GONE_CONFIRM_MS : STALL_CONFIRM_MS;
+			now +=
+				input === "empty"
+					? GONE_CONFIRM_MS
+					: Math.max(STALL_CONFIRM_MS, RETURN_GRACE_MS);
 			await recovery.tick();
 			expect(results).toEqual(["held"]);
 			expect(f.calls).toEqual([]);
