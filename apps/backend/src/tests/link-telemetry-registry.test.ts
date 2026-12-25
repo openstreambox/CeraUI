@@ -358,6 +358,51 @@ describe("a link that just left the bond", () => {
 		expect(otherLive()).toBe(true);
 	});
 
+	test("without a bind map no row is another live link for a modem restart", () => {
+		const eth: BondEntry = {
+			ip: "192.0.2.1",
+			iface: "eth0",
+			linkId: "lnk_eeeeeeeeeeeeeeee",
+		};
+		const wifi: BondEntry = {
+			ip: "192.0.2.2",
+			iface: "wlan0",
+			linkId: "lnk_cccccccccccccccc",
+		};
+		const modem: BondEntry = {
+			ip: "198.51.100.2",
+			iface: "wwan0",
+			linkId: "lnk_dddddddddddddddd",
+		};
+		const bond = [eth, wifi, modem];
+		setIfaceResolverForTest(
+			(ip) => bond.find((entry) => entry.ip === ip)?.iface,
+		);
+		registerSrtlaBond(bond);
+		noteWriterBindMapReport("capability-unsupported", bond);
+		startLinkTelemetry(
+			"/tmp/unused-stats.json",
+			bond.map((entry) => entry.ip),
+			{ watch: captureWatch().watch },
+		);
+
+		// The cable is pulled and the sender numbers its rows from 0 again: the
+		// modem's traffic now stands under Wi-Fi's old number.
+		registerSrtlaBond([wifi, modem]);
+		noteWriterBindMapReport("capability-unsupported", [wifi, modem]);
+		ingestTelemetryForTest(
+			snapshot([
+				{ conn_id: "0", weight_percent: 0, bitrate_bps: 0 },
+				{ conn_id: "1", weight_percent: 100, bitrate_bps: 900_000 },
+			]),
+		);
+		expect(buildLinkTelemetry()?.links[1]).toMatchObject({
+			iface: wifi.iface,
+			bitrate_bps: 900_000,
+		});
+		expect(defaultModemRestartDeps.otherLinkLive(modem.iface, [])).toBe(false);
+	});
+
 	test("does not take the identity of the link that came back on its interface", () => {
 		startWithBond([TWIN_A, TWIN_B]);
 		ingestTelemetryForTest(

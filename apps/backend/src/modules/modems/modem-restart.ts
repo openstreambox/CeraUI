@@ -164,7 +164,9 @@ function otherBondLinkLive(
 	// proof and the owner is asked.
 	const sent = senderLinkReport()?.links ?? [];
 	const links = telemetry.links.filter(({ link_id }) => {
-		if (link_id === undefined) return true;
+		// A session without a bind map has no ids, and its rows can be named after
+		// the wrong interface once a link has left.
+		if (link_id === undefined) return false;
 		const ip = identityForLinkId(link_id)?.ip;
 		return (
 			ip !== undefined &&
