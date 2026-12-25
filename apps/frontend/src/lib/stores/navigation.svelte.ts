@@ -81,6 +81,13 @@ export function getPreviousNavigation(): NavElements | null {
 	return navigationState.previous;
 }
 
+// The document scrolls, not the destination, so its position would carry over.
+// Synchronous: a destination that scrolls to one of its rows does so later.
+function openAtTop(): void {
+	const page = document.scrollingElement;
+	if (page) page.scrollTop = 0;
+}
+
 // Actions
 export function navigateTo(navigation: NavElements): void {
 	const currentKey = Object.keys(navigationState.current)[0];
@@ -108,6 +115,7 @@ export function navigateTo(navigation: NavElements): void {
 		history: [...navigationState.history.slice(-9), navigation],
 		error: null,
 	};
+	openAtTop();
 	notifyAllSubscribers();
 }
 
@@ -134,6 +142,7 @@ export function goBack(): void {
 			transitionDirection: "backward",
 			error: null,
 		};
+		openAtTop();
 		notifyAllSubscribers();
 	}
 }

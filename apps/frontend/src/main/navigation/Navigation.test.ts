@@ -53,4 +53,21 @@ describe.each([
 			expect(tab.getAttribute("aria-current")).toBe("page");
 		}
 	});
+
+	it("opens the destination at its top, and leaves the page alone on its own tab", async () => {
+		const page = { scrollTop: 900 };
+		Object.defineProperty(document, "scrollingElement", {
+			configurable: true,
+			value: page,
+		});
+		try {
+			render(Navigation);
+			await fireEvent.click(screen.getByRole("button", { name: "Live" }));
+			expect(page.scrollTop).toBe(900);
+			await fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+			expect(page.scrollTop).toBe(0);
+		} finally {
+			Reflect.deleteProperty(document, "scrollingElement");
+		}
+	});
 });
