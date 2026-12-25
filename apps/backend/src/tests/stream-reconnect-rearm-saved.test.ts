@@ -375,6 +375,7 @@ test.each(["unchanged", "saved before playing", "saved after playing"])(
 					return "restarting";
 				},
 				inputReturned: wiring.noteInputReturnedForReconnect,
+				cameraAway: () => {},
 				windowChanged: () => {},
 				log: () => {},
 			});

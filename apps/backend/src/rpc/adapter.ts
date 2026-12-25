@@ -23,6 +23,7 @@ import {
 	getStreamHealth,
 	HEALTH_EVENT_TYPE,
 } from "../modules/streaming/health.ts";
+import { networkCameraNoticeAtSignIn } from "../modules/streaming/lifecycle-indicators.ts";
 import {
 	getStreamLifecycleState,
 	getStreamStopAuthority,
@@ -301,6 +302,8 @@ function sendInitialStatusToClient(ws: AppWebSocket): void {
 	// The replay only adds: a page that stayed open across a restart drops the
 	// Start at boot notice an earlier process left, unless this one holds it.
 	for (const frame of autostartFailureNoticeAtSignIn())
+		sendToClient(ws, "notification", frame);
+	for (const frame of networkCameraNoticeAtSignIn())
 		sendToClient(ws, "notification", frame);
 	// A page from another build learns to reload before it tries a Live write.
 	void syncOutOfDateNotice(ws);

@@ -1,4 +1,6 @@
 {
+	"live.source.cameraAwayTitle": "A câmera parou de enviar",
+	"notifications.networkCameraAway": "Sem vídeo da câmera. Confira a energia, a conexão e o app. A imagem deve voltar sozinha.",
 	"network.view.remotePrivacy": "O status remoto da rede usa nomes neutros. Gerencie a rede no dispositivo.",
 	"network.esim.reportHelp": "Status do SIM relatado pelo modem. Abra os perfis eSIM abaixo para gerenciar um eUICC configurado.",
 	"network.esim.errors.device_decommissioned": "Este modem foi desativado. Revise seu estado de recuperação.",

@@ -1,4 +1,6 @@
 {
+	"live.source.cameraAwayTitle": "カメラの送信が止まりました",
+	"notifications.networkCameraAway": "カメラ映像が届きません。電源、接続、アプリを確認してください。映像は自動で戻るはずです。",
 	"network.view.remotePrivacy": "リモートのネットワーク状態には匿名の名前を使用します。ネットワーク設定は端末で管理してください。",
 	"network.esim.reportHelp": "モデムから報告された SIM ステータス。構成された eUICC を管理するには、以下の eSIM プロファイルを開いてください。",
 	"network.esim.errors.device_decommissioned": "このモデムは廃止されました。回復状態を確認します。",

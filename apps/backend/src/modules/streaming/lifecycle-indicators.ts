@@ -38,7 +38,9 @@
 
 import { emitEvent } from "../events/emit.ts";
 import {
+	nextRevision,
 	notificationBroadcast,
+	notificationExists,
 	notificationRemove,
 } from "../ui/notifications.ts";
 
@@ -300,4 +302,38 @@ export function reportEngineRecovery(streaming: boolean): void {
 	} catch {
 		// Event history must not alter stream control.
 	}
+}
+
+const NETWORK_CAMERA_AWAY = "network-camera-away";
+
+/**
+ * For a client that just signed in, after the replay of what is shown now. A
+ * page that stayed open while the backend restarted still shows the notice of
+ * the earlier process, which this one does not hold and so never removes.
+ */
+export function networkCameraNoticeAtSignIn(): readonly unknown[] {
+	if (notificationExists(NETWORK_CAMERA_AWAY)) return [];
+	return [{ remove: [{ id: NETWORK_CAMERA_AWAY, revision: nextRevision() }] }];
+}
+
+/**
+ * The camera of a running network-input stream stopped sending, or is read
+ * again. Called on each change only. No toast of its own for the return: the
+ * health rollup already says it recovered.
+ */
+export function noticeNetworkCameraAway(away: boolean): void {
+	if (!away) {
+		indicatorDeps.removeNotification(NETWORK_CAMERA_AWAY);
+		return;
+	}
+	indicatorDeps.notify(
+		NETWORK_CAMERA_AWAY,
+		"warning",
+		"No camera video. Check power, connection and app. Video should return automatically.",
+		0,
+		true,
+		false,
+		true,
+		"notifications.networkCameraAway",
+	);
 }

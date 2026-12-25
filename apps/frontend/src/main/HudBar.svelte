@@ -212,9 +212,11 @@ const rollupLabel = $derived(
 // failing subsystem and a short detail (e.g. "1 of 3 links down"). Surfaced as a
 // secondary label so an operator sees WHY at a glance, not just the dot.
 const healthReason = $derived(rollup && rollup.state !== 'healthy' ? rollup.reason : undefined);
-// The backend's detail is English; the receiver cause has a localized line.
+// The backend's detail is English; the camera and receiver causes have localized lines.
 const healthReasonText = $derived(
-	healthReason?.component === 'receiver' ? m["notifications.streamHealthReceiverUnreachable"]() : healthReason?.detail,
+	healthReason?.component === 'camera'
+		? m["live.source.cameraAwayTitle"]()
+		: healthReason?.component === 'receiver' ? m["notifications.streamHealthReceiverUnreachable"]() : healthReason?.detail,
 );
 
 // SoC telemetry — temp / voltage / current, already parsed by the store

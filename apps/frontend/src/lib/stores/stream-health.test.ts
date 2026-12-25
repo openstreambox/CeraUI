@@ -171,6 +171,15 @@ describe("notificationForTransition — names the cause behind `degraded`", () =
 		expect(n?.key).not.toBe("notifications.streamHealthDegraded");
 	});
 
+	it("leaves a camera that is away to the device's own standing notice", () => {
+		expect(
+			notificationForTransition("healthy", "degraded", {
+				component: "camera",
+				detail: "The camera stopped sending to the network input",
+			}),
+		).toBeNull();
+	});
+
 	it("distinguishes a bonded-link degradation from a video one", () => {
 		const n = notificationForTransition("healthy", "degraded", {
 			component: "links",

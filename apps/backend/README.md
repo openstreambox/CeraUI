@@ -651,10 +651,10 @@ the persistent `connection_restart_failed` notice offers "Keep trying"
 (`streaming.keepReconnecting`, another full window that runs even with the setting off
 and rearms restoration) and stream restoration is disarmed. When the stream reads the
 network input (pipeline `rtmp` or `srt`) and its camera or encoder goes away,
-`network-input-recovery.ts` stops the engine into this window as soon as the stream's
-frames stand still, the leg on air is the network input and the gateway's log shows
-the publisher gone (the engine never reads a returning publisher on its own, and
-retrying against an empty input floods the gateway's journal). The window then names
+`network-input-recovery.ts` first leaves it to the engine, whose reader connects again by
+itself once the camera is back. When the stream's frames have stood still for 20 s, the
+leg on air is the network input and the gateway's log shows the publisher gone, it stops
+the engine into this window (its service watchdog would end a stalled engine). The window then names
 the input (`stream_reconnect.input`), tries again when the publisher returns and
 otherwise once every 30 s, and ends as `no_input` with that input, not the links. After
 that end it starts again by itself when the publisher returns (`resumes`, for up to
@@ -671,7 +671,7 @@ place of `connection_restart_failed`. With
 `auto_reconnect` off none of this runs: no automatic stop, no promise in the text, and
 the end state says that nothing is retrying. The publisher signal is the gateway's
 journal (`network/ingest-publisher.ts`, one bounded `journalctl` per second, only
-while such a stream is stalled, for a minute after, or while a window names an input);
+while such a stream is on air, for a minute after a stall, or while a window names an input);
 a journal that may have lost lines answers "unknown", which falls back to the 30 s
 probe and never stops or restarts anything. It never touches a stream on another
 input or one whose frames advance. Each attempt's Start checks

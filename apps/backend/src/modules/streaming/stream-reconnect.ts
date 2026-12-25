@@ -181,10 +181,10 @@ export const BACKOFF_MAX_MS = 30_000;
 export const NO_LINK_PROBE_MS = 30_000;
 /**
  * The least time between two attempts while the network input is empty or
- * the gateway's log cannot say. An attempt on an empty input makes the
- * engine's reader ask the gateway many times a second, and two of them within
- * one journald rate-limit interval (30 s) could cost the log the very line
- * that says the publisher is back. Not shortened for a short window.
+ * the gateway's log cannot say. An attempt on an empty input fails after some
+ * five seconds, in which the engine's reader asks the gateway again and again,
+ * and every refusal goes to the log that has to show the publisher's return
+ * (which starts an attempt at once). Not shortened for a short window.
  */
 export const INPUT_PROBE_MS = 30_000;
 /** How long after a `no_input` end the publisher's return still resumes. */

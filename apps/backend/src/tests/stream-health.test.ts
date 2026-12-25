@@ -16,6 +16,7 @@ import {
 	HEALTH_EVENT_TYPE,
 	INCOMING_VIDEO_GRACE_MS,
 	type LivenessSources,
+	reportNetworkCameraAway,
 	resetHealthBroadcastState,
 	setHealthClockForTest,
 	setHealthMonotonicClockForTest,
@@ -475,6 +476,26 @@ describe("a camera feed that arrives as sound alone", () => {
 			});
 		});
 
+		test("a camera that is away is said at once, while the frames still count as advancing", () => {
+			withLiveStream(() => {
+				runUntil(START + 5_000, "h265");
+				expect(collectLivenessSources().framesAdvancing).toBe(true);
+				reportNetworkCameraAway(true);
+				try {
+					const health = deriveStreamHealth(collectLivenessSources());
+					expect(health).toMatchObject({
+						state: "degraded",
+						frames: { advancing: false },
+						reason: { component: "camera" },
+					});
+				} finally {
+					reportNetworkCameraAway(false);
+				}
+				expect(collectLivenessSources().cameraAway).toBeUndefined();
+				expect(collectLivenessSources().framesAdvancing).toBe(true);
+			});
+		});
+
 		test("a feed with video stays healthy", () => {
 			withLiveStream(() => {
 				runUntil(START + 2 * GRACE, "h265");
@@ -669,6 +690,30 @@ describe("deriveStreamHealth — reason (Task 16)", () => {
 			component: "links",
 			detail: "All 1 link down \u2014 no data can be sent",
 		});
+	});
+});
+
+describe("deriveStreamHealth when a network camera is away", () => {
+	test("is named before the stalled frames it causes", () => {
+		const health = deriveStreamHealth({ ...FRAME_STALL, cameraAway: true });
+		expect(health.state).toBe("degraded");
+		expect(health.reason?.component).toBe("camera");
+	});
+
+	test("is not named before a dead engine or its standby, nor while idle", () => {
+		const dead = deriveStreamHealth({ ...DEAD, cameraAway: true });
+		expect(dead.state).toBe("dead");
+		expect(dead.reason?.component).toBe("process");
+		expect(
+			deriveStreamHealth({
+				...HEALTHY,
+				cameraAway: true,
+				captureState: "standby",
+			}).reason?.component,
+		).toBe("capture");
+		expect(deriveStreamHealth({ ...IDLE, cameraAway: true }).state).toBe(
+			"idle",
+		);
 	});
 });
 

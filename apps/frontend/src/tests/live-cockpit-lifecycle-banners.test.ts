@@ -264,6 +264,17 @@ describe("LiveCockpit — video-signal-lost banner", () => {
 		);
 	});
 
+	it("says that a network camera is away instead of asking for a cable", async () => {
+		const { getByTestId } = render(
+			LiveCockpit,
+			baseProps({ ...stillPresent, videoSignalLost: true, cameraAway: true }),
+		);
+		await tick();
+		const banner = getByTestId("video-signal-lost-banner").textContent;
+		expect(banner).toContain(en.live.source.cameraAwayTitle);
+		expect(banner).not.toContain(en.live.source.signalLostStreamingBody);
+	});
+
 	it("is the ONLY banner that fires for that state — the regression itself", async () => {
 		const { queryByTestId } = render(
 			LiveCockpit,
