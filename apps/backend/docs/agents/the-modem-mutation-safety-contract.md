@@ -403,8 +403,10 @@ renewal and the final receipt. Same-boot absence, loss of proof or missing or
 invalid boot provenance marks the entry `failed` instead of dispatching an
 unproven rollback. Only a confirmed different boot uses the prior path. The live
 rewrite also retains a durable `failed` row if continuity is lost after possible
-dispatch. Both cases use the operator recovery paths below; the record persists
-across reboot and blocks global Start until resolved. A build that writes these
+dispatch. Both cases use the operator recovery paths below. The record persists
+across reboot. In `failed` or `device-absent-quarantine`, only the dongle stays
+out of the bond. A Start can use the other links. Only `armed` and `executing`
+refuse a Start with `mutation_in_progress`. A build that writes these
 rows must include the modem recovery card, which offers those operator actions.
 A lost replay fence or another thrown entry failure counts as incomplete in the
 existing `unreadable` summary, never as an entry verdict. Even if final block
