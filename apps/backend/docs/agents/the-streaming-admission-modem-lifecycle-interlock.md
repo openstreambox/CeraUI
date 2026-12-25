@@ -117,10 +117,12 @@ admitted during those reads launched onto a link that went down a moment later.
 - **A hand-entered APN after the stream.** Its network may answer no probe, so
   the data of a stream proves such a profile for that stream alone. A connection
   that had carried in it and went silent while it ran, or was lost with it, may
-  still be reconnected afterwards, and only once: the reconnect makes a new
-  connection, which has to prove itself again. A link silenced by a Stop or by a
-  camera that sends nothing says nothing about its modem and does not count, nor
-  does a window that began with a Start, because no stream was lost.
+  still be reconnected afterwards. The same activation must be readable again
+  under the lease. Sending the disconnect spends the attempt even if it fails.
+  A carrier page, a Stop, a missing camera and a local restart failure do not
+  establish silence. After a loss, another working uplink rules out this inference.
+  On a sole modem whose network answers no probes, a receiver outage can still
+  lead to one reconnect after the stream ends.
 - **A waiting Start.** A Stream Start uses a bounded wait for this hold, and no
   new teardown begins while it waits. A release wakes Start to check the holds
   again. Operator Stop and a raised replay barrier also wake the waiter. The
@@ -158,6 +160,7 @@ device settles, the bond exclusion for an unsettled or unreadable device and aft
 a restart, the free-device check before the `up`, the capped hold restarts, and
 a session left up while the modem searches for a network and for a whole hold
 after that, with and without such a check, and one reconnect after the stream for
-a hand-entered APN that went silent under it.
+a hand-entered APN that went silent under it, including a refused disconnect
+and a missing or replaced activation.
 `modules/network/link-teardown-pending.test.ts` pins the bond refusal.
 

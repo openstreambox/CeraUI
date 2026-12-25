@@ -21,7 +21,6 @@ import {
 } from "../streaming/lifecycle-admission.ts";
 import type { LinkCarryingState } from "../streaming/link-progress.ts";
 import { resetRecoveryBarrier } from "../streaming/recovery-barrier.ts";
-import type { StreamReconnectStatus } from "../streaming/stream-reconnect.ts";
 import type { DisruptiveActionDecision } from "../system/disruptive-action-gate.ts";
 import {
 	isDisruptiveActionPending,
@@ -1172,7 +1171,7 @@ describe("runDeadBearerRecovery", () => {
 	/** The stream is being stopped; its live flag stays until it has. */
 	let stopping: boolean;
 	/** The window that tries to bring a lost stream back, if one opened. */
-	let reconnectWindow: StreamReconnectStatus | null;
+	let streamLost: boolean;
 	let carrying: Record<string, LinkCarryingState>;
 	let autoconnect: string;
 	let grant: boolean;
@@ -1255,7 +1254,7 @@ describe("runDeadBearerRecovery", () => {
 			streaming: () => streaming,
 			lifecycle: () =>
 				!streaming ? "idle" : stopping ? "stopping" : "streaming",
-			reconnectWindow: () => reconnectWindow,
+			streamLost: () => streamLost,
 			carrying: (iface) => carrying[iface] ?? "unknown",
 			readAutoconnect: async () => {
 				ownerReads++;
@@ -1376,7 +1375,7 @@ describe("runDeadBearerRecovery", () => {
 		tunFrozen = false;
 		streaming = false;
 		stopping = false;
-		reconnectWindow = null;
+		streamLost = false;
 		carrying = {};
 		autoconnect = "no";
 		grant = true;
@@ -3672,6 +3671,64 @@ describe("runDeadBearerRecovery", () => {
 			expect(await pollUntil(now + 120_000)).toHaveLength(1);
 		});
 
+		async function silentBeforeStop() {
+			await carriesFromTheStart();
+			carrying = { wwan0: "not_carrying" };
+			health = dead();
+			await pollUntil(150_000);
+			streaming = false;
+		}
+
+		test("an unreadable activation defers the reconnect until the same one is seen", async () => {
+			await silentBeforeStop();
+			activation = undefined;
+			expect(await pollUntil(300_000)).toEqual([]);
+			activation = 1;
+			expect(await pollUntil(600_000)).toHaveLength(1);
+		});
+
+		test("checks the activation again under the lease before disconnecting", async () => {
+			setDeadBearerDepsForTest({
+				...deps(),
+				mutate: (key, run) => {
+					activation = 2;
+					return withBackgroundModemLease(key, run);
+				},
+			});
+			await silentBeforeStop();
+			expect(await pollUntil(600_000)).toEqual([]);
+			expect(activation).toBe(2);
+		});
+
+		test("a refused disconnect still spends the one reconnect after the stream", async () => {
+			await silentBeforeStop();
+			afterDown = { state: "100", connection: UUID };
+			expect(await pollUntil(900_000)).toHaveLength(1);
+			expect(calls).toEqual([`down ${UUID}`]);
+		});
+
+		test("a carrier page before Stop does not prove that the modem went silent", async () => {
+			await carriesFromTheStart();
+			carrying = { wwan0: "not_carrying" };
+			const probes = { failures: 0, successes: 0, pages: 3 };
+			health = record(
+				{ state: "degraded", reason: "captive_portal", probes },
+				wall,
+			);
+			await runDeadBearerRecovery();
+			streaming = false;
+			health = dead();
+			expect(await pollUntil(600_000)).toEqual([]);
+		});
+
+		test("a lost stream with another uplink up does not implicate the modem", async () => {
+			await carriesFromTheStart();
+			streaming = false;
+			health = dead();
+			streamLost = true;
+			expect(await pollUntil(600_000)).toEqual([]);
+		});
+
 		test("is reconnected once after the stream when it went silent under it", async () => {
 			await carriesFromTheStart();
 			carrying = { wwan0: "not_carrying" };
@@ -3687,13 +3744,9 @@ describe("runDeadBearerRecovery", () => {
 			others = [];
 			health = dead();
 			streaming = false;
-			reconnectWindow = {
-				state: "reconnecting",
-				remaining_ms: 120_000,
-				token: "synthetic",
-			};
+			streamLost = true;
 			expect(await pollUntil(150_000)).toEqual([]);
-			reconnectWindow = null;
+			streamLost = false;
 			expect(await pollUntil(now + 3_600_000)).toEqual([
 				150_000 + DEAD_BEARER_ALONE_HOLD_MS,
 			]);
@@ -3713,27 +3766,25 @@ describe("runDeadBearerRecovery", () => {
 				},
 			],
 			[
+				"when a restart failed on the box",
+				() => {
+					streaming = false;
+					others = [];
+					streamLost = false;
+				},
+			],
+			[
 				"when no camera sent to the box",
 				() => {
 					streaming = false;
-					reconnectWindow = {
-						state: "reconnecting",
-						remaining_ms: 120_000,
-						input: "rtmp",
-						token: "synthetic",
-					};
+					streamLost = false;
 				},
 			],
 			[
 				"when a Start after the stream failed",
 				() => {
 					streaming = false;
-					reconnectWindow = {
-						state: "expired",
-						reason: "start_failed",
-						first_start: true,
-						token: "synthetic",
-					};
+					streamLost = false;
 				},
 			],
 		])(
@@ -3746,7 +3797,7 @@ describe("runDeadBearerRecovery", () => {
 				silence();
 				await pollUntil(150_000);
 				streaming = false;
-				reconnectWindow = null;
+				streamLost = false;
 				health = dead();
 				expect(await pollUntil(now + 3_600_000)).toEqual([]);
 			},

@@ -41,6 +41,11 @@ export function getStreamReconnectStatus(): StreamReconnectStatus | null {
 	return instance?.status() ?? null;
 }
 
+/** Internal recovery evidence, independent of the status sent to clients. */
+export function lostStream(): boolean {
+	return instance?.lostStream() ?? false;
+}
+
 const EXPIRED_MESSAGES: Record<
 	StreamReconnectExpiry,
 	{ readonly key: string; readonly msg: string }

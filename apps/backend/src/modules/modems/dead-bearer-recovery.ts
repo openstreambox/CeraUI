@@ -20,7 +20,9 @@
     or it carried data of the stream that is running. A box that streams from
     boot on never probes such a link by itself, so that second proof is the
     only one it can give; it counts for that stream alone, and after it for
-    a connection that went silent under it or was lost with it. NetworkManager
+    one attempt on the same activation if it went silent under the stream
+    or was lost with it and no other link is up. A carrier page is an
+    answer and cannot establish silence. NetworkManager
     redials a bearer the network drops, but one that stays connected and
     empty looks fine to it, so such a modem was lost until somebody stepped
     in. A hand-entered APN that has shown neither may lead into a network
@@ -200,7 +202,7 @@ import {
 import type { LinkCarryingState } from "../streaming/link-progress.ts";
 import { linkCarryingState } from "../streaming/link-telemetry.ts";
 import { getStreamLifecycleState } from "../streaming/stream-lifecycle-status.ts";
-import { getStreamReconnectStatus } from "../streaming/stream-reconnect-wiring.ts";
+import { lostStream } from "../streaming/stream-reconnect-wiring.ts";
 import { getIsStreaming } from "../streaming/streaming.ts";
 import type { DisruptiveActionDecision } from "../system/disruptive-action-gate.ts";
 import type { RecoveryTrafficVeto } from "./automatic-recovery-codes.ts";
@@ -842,7 +844,7 @@ export interface DeadBearerDeps {
 	readonly teardownRefusal: typeof linkTeardownRefusal;
 	readonly streamCycle: typeof startedStreamCount;
 	readonly lifecycle: typeof getStreamLifecycleState;
-	readonly reconnectWindow: typeof getStreamReconnectStatus;
+	readonly streamLost: typeof lostStream;
 	/** The NM device that carries a connection UUID; `null` absent, undefined unreadable. */
 	readonly resolveDevice: (uuid: string) => Promise<string | null | undefined>;
 	/** NM device state code and active connection; undefined when unreadable. */
@@ -1044,7 +1046,7 @@ const defaultDeps: DeadBearerDeps = {
 	teardownRefusal: linkTeardownRefusal,
 	streamCycle: startedStreamCount,
 	lifecycle: getStreamLifecycleState,
-	reconnectWindow: getStreamReconnectStatus,
+	streamLost: lostStream,
 	resolveDevice: findModemNmDeviceForConnection,
 	deviceState: readDeviceState,
 	sleep: (ms) => Bun.sleep(ms),
@@ -1179,6 +1181,7 @@ async function readInput(
 	key: string,
 	memory: DeadBearerMemory,
 	check: DataPathCheck | undefined,
+	activation?: string,
 ): Promise<
 	{ input: DeadBearerInput; uuid: string; iface: string } | undefined
 > {
@@ -1236,7 +1239,14 @@ async function readInput(
 			recoverable:
 				autoconnect === "yes" &&
 				(modem.config?.autoconfig === true ||
-					workedOnSettings(id, key, modem, base.stream, base.streamCycle)),
+					workedOnSettings(
+						id,
+						key,
+						modem,
+						base.stream,
+						base.streamCycle,
+						activation,
+					)),
 			keptUp: owned || autoconnect === "yes",
 			...(reason !== undefined
 				? { downOnRequest: reason === NM_REASON_USER_REQUESTED }
@@ -1319,6 +1329,7 @@ function workedOnSettings(
 	modem: Modem,
 	stream: DeadBearerInput["stream"],
 	streamCycle: number,
+	activation: string | undefined,
 ): boolean {
 	const owner = evidenceOwner(id);
 	const seen = owner === undefined ? owner : evidenceOf(owner).get(key);
@@ -1330,7 +1341,9 @@ function workedOnSettings(
 		return false;
 	return (
 		seen.answered ||
-		seen.silent === true ||
+		(seen.silent === true &&
+			activation !== undefined &&
+			seen.carriedOn === activation) ||
 		(stream !== "idle" && seen.carriedIn === streamCycle)
 	);
 }
@@ -1340,14 +1353,22 @@ function workedOnSettings(
  * stream is on, and once it was lost. A Stop silences every link, as does a
  * camera that went away, and a window that began with a Start lost no stream.
  */
-function silenceTells(): boolean {
-	if (deps.lifecycle() === "streaming") return true;
-	const window = deps.reconnectWindow();
+function silenceTells(input: DeadBearerInput): boolean {
 	return (
-		window !== null &&
-		window.input === undefined &&
-		window.first_start === undefined
+		deps.lifecycle() === "streaming" ||
+		(deps.streamLost() && !input.otherUplinkUp)
 	);
+}
+
+/** Spend the post-stream attempt even if the disconnect does not take. */
+function spendSilence(id: ModemId, key: string): void {
+	const owner = evidenceOwner(id);
+	if (owner === undefined) return;
+	const evidence = evidenceOf(owner);
+	const seen = evidence.get(key);
+	if (seen?.owner !== owner) return;
+	const { silent: _, carriedOn: _activation, ...rest } = seen;
+	evidence.set(key, rest);
 }
 
 /**
@@ -1409,8 +1430,9 @@ function noteWorked(
 		seen.carriedOn === activation &&
 		(seen.silent === true ||
 			(seen.carriedIn === input.streamCycle &&
+				(downOnProbes(input.record) || downWithoutAddress(input.record)) &&
 				dataPathLost(input) &&
-				silenceTells()));
+				silenceTells(input)));
 	evidence.set(key, {
 		...seen,
 		since,
@@ -2012,7 +2034,7 @@ export async function runDeadBearerRecovery(
 				modem?.config?.conn && modem.ifname
 					? await deps.activation(modem.config.conn, modem.ifname)
 					: undefined;
-			const first = await readInput(id, key, before, check);
+			const first = await readInput(id, key, before, check, activation);
 			if (!first) {
 				if (dropDataPathLostWithoutProfile(id, key)) lostChanged.push(id);
 				continue;
@@ -2052,6 +2074,7 @@ export async function runDeadBearerRecovery(
 					key,
 					memories.get(key) ?? before,
 					checks.get(key),
+					await deps.activation(first.uuid, first.iface),
 				);
 				if (!fresh || fresh.uuid !== first.uuid || fresh.iface !== first.iface)
 					return;
@@ -2156,6 +2179,7 @@ export async function runDeadBearerRecovery(
 				let outcome: TeardownOutcome = "unsettled";
 				try {
 					memories.set(key, again.memory);
+					spendSilence(id, key);
 					const armed = checks.get(key);
 					if (armed !== undefined)
 						checks.set(key, {
