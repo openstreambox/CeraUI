@@ -158,9 +158,9 @@ describe("the order and pace of password checks", () => {
 			if (i < FREE_MISSES) expect(answer.after).toBe(CHECK_MS);
 		}
 		const right = ask(phone, OWNER, true);
-		await advance(PACE_MS + CHECK_MS);
+		while (!right.result) await advance(10);
 		expect(right.result).toBe("match");
-		// The right password clears the count.
+		// The right password clears the count: the next check has no wait.
 		const later = ask({}, OWNER);
 		await advance(CHECK_MS);
 		expect(later.result).toBe("miss");

@@ -7,6 +7,7 @@ import { Procedure } from "@orpc/server";
 import {
 	createServerWebSocketHandler,
 	createWebSocketHandler,
+	MAX_FRAME_BYTES,
 } from "../rpc/adapter.ts";
 import { removeClient } from "../rpc/context.ts";
 import { setPasswordHash } from "../rpc/procedures/auth.procedure.ts";
@@ -135,23 +136,31 @@ test("the server collects no frame larger than any call", async () => {
 		port: 0,
 		hostname: "127.0.0.1",
 		fetch: (request, self) => upgradeTcpRequest(request, self),
-		websocket: createServerWebSocketHandler(),
+		// Whoever sends it: the smaller limit before the sign-in is not asked.
+		websocket: {
+			...createServerWebSocketHandler(),
+			message: (ws, frame) => void ws.send(JSON.stringify(frame.length)),
+		},
 	});
 	try {
 		const ws = new WebSocket(`ws://127.0.0.1:${server.port}/ws`);
 		await new Promise((resolve) => {
 			ws.onopen = resolve;
 		});
-		const ended = new Promise<string>((resolve) => {
-			ws.onclose = () => resolve("closed");
+		const answers: number[] = [];
+		const ended = new Promise((resolve) => {
+			ws.onclose = resolve;
 			ws.onmessage = ({ data }) => {
-				if ("id" in JSON.parse(String(data))) resolve("answered");
+				const answer: unknown = JSON.parse(String(data));
+				if (typeof answer !== "number") return;
+				answers.push(answer);
+				if (answer > MAX_FRAME_BYTES) resolve(undefined);
+				else ws.send("x".repeat(MAX_FRAME_BYTES + 1));
 			};
 		});
-		ws.send(
-			JSON.stringify({ id: 1, path: ["none"], input: "x".repeat(2_000_000) }),
-		);
-		expect(await ended).toBe("closed");
+		ws.send("x".repeat(MAX_FRAME_BYTES));
+		await ended;
+		expect(answers).toEqual([MAX_FRAME_BYTES]);
 	} finally {
 		await server.stop(true);
 	}

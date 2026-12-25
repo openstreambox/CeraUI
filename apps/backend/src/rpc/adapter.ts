@@ -79,7 +79,7 @@ import { admitUnsignedFrame } from "./unsigned-frames.ts";
  * Largest frame the server collects before it refuses the socket. Bun's own
  * limit is 16 MB for every socket, signed in or not; calls are a few KB.
  */
-const MAX_FRAME_BYTES = 1024 * 1024;
+export const MAX_FRAME_BYTES = 1024 * 1024;
 
 /**
  * ORPC message format
