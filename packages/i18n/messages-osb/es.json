@@ -993,5 +993,6 @@
 	"settings.validateHostNotFound": "El dispositivo no encuentra esta dirección. Revisa que esté bien escrita y la conexión a internet del dispositivo.",
 	"settings.validateNoAnswer": "El servidor de retransmisión o el receptor no respondió. Comprueba que funcione y la dirección.",
 	"settings.validateSaveAnyway": "Puedes guardar de todos modos.",
-	"network.modem.apnManualHint": "Tu operador móvil te indica el APN, a menudo en su sitio web."
+	"network.modem.apnManualHint": "Tu operador móvil te indica el APN, a menudo en su sitio web.",
+	"settings.destinationReceiverHint": "El dispositivo envía la transmisión a un receptor, no directamente a Twitch ni a otra plataforma. La clave de transmisión de Twitch se ingresa en el receptor, no aquí."
 }

@@ -73,7 +73,11 @@ const idleChoice = 'border-border text-muted-foreground hover:text-foreground';
 
 <div class="space-y-2">
 	<Label class="text-sm font-medium" id="destination-label">{m["settings.destination"]()}</Label>
+	<p class="text-muted-foreground text-xs leading-snug" id="destination-receiver-hint">
+		{m["settings.destinationReceiverHint"]()}
+	</p>
 	<div
+		aria-describedby="destination-receiver-hint"
 		aria-label={m["settings.destination"]()}
 		class="grid gap-2"
 		data-testid="destination"

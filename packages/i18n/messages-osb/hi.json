@@ -993,5 +993,6 @@
 	"settings.validateHostNotFound": "डिवाइस को यह पता नहीं मिला। वर्तनी और डिवाइस का इंटरनेट कनेक्शन जाँचें।",
 	"settings.validateNoAnswer": "रिले सर्वर या रिसीवर ने जवाब नहीं दिया। जाँचें कि वह चल रहा है और पता सही है।",
 	"settings.validateSaveAnyway": "आप फिर भी सहेज सकते हैं।",
-	"network.modem.apnManualHint": "APN आपका मोबाइल प्रदाता बताता है, अक्सर अपनी वेबसाइट पर।"
+	"network.modem.apnManualHint": "APN आपका मोबाइल प्रदाता बताता है, अक्सर अपनी वेबसाइट पर।",
+	"settings.destinationReceiverHint": "डिवाइस स्ट्रीम को रिसीवर पर भेजता है, सीधे Twitch या किसी दूसरे प्लेटफ़ॉर्म पर नहीं। Twitch की स्ट्रीम की रिसीवर में डाली जाती है, यहाँ नहीं।"
 }

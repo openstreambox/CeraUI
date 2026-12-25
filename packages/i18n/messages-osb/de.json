@@ -993,5 +993,6 @@
 	"settings.validateHostNotFound": "Das Gerät findet diese Adresse nicht. Prüfe die Schreibweise und die Internetverbindung des Geräts.",
 	"settings.validateNoAnswer": "Relay-Server oder Empfänger hat nicht geantwortet. Prüfe, ob er läuft und die Adresse stimmt.",
 	"settings.validateSaveAnyway": "Speichern geht trotzdem.",
-	"network.modem.apnManualHint": "Den APN nennt dein Mobilfunkanbieter, oft auf seiner Website."
+	"network.modem.apnManualHint": "Den APN nennt dein Mobilfunkanbieter, oft auf seiner Website.",
+	"settings.destinationReceiverHint": "Das Gerät sendet den Stream an einen Empfänger, nicht direkt an Twitch oder eine andere Plattform. Den Stream-Key von Twitch gibst du beim Empfänger ein, nicht hier."
 }

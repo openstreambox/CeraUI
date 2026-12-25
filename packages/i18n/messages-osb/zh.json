@@ -993,5 +993,6 @@
 	"settings.validateHostNotFound": "设备找不到此地址。请检查拼写和设备的互联网连接。",
 	"settings.validateNoAnswer": "中继服务器或接收端没有响应。请检查它是否运行以及地址是否正确。",
 	"settings.validateSaveAnyway": "你仍然可以保存。",
-	"network.modem.apnManualHint": "APN 由移动运营商提供，通常可在其网站上查到。"
+	"network.modem.apnManualHint": "APN 由移动运营商提供，通常可在其网站上查到。",
+	"settings.destinationReceiverHint": "设备将直播流发送到接收器，而不是直接发送到 Twitch 或其他平台。Twitch 推流密钥应在接收器上填写，而不是在这里。"
 }

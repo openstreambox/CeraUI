@@ -113,4 +113,21 @@ describe("DestinationSection — three destination tiles", () => {
 		expect(ceralive.disabled).toBe(true);
 		expect(ceralive.textContent).toContain(m["notifications.relayWaiting"]());
 	});
+
+	it("says that a receiver comes before the platform, and describes the choice with it", () => {
+		const { container } = render(DestinationSection, {
+			props: {
+				selected: "custom",
+				isStreaming: false,
+				relays: undefined,
+				onSelect: () => {},
+			},
+		});
+		const group = container.querySelector('[data-testid="destination"]');
+		const hint = container.querySelector(
+			`#${group?.getAttribute("aria-describedby")}`,
+		);
+		expect(hint?.textContent).toMatch(/to a receiver, not directly to Twitch/);
+		expect(hint?.textContent).toMatch(/stream key goes in at the receiver/);
+	});
 });

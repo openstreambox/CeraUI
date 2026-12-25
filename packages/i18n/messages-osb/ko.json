@@ -993,5 +993,6 @@
 	"settings.validateHostNotFound": "기기가 이 주소를 찾을 수 없습니다. 철자와 기기의 인터넷 연결을 확인하세요.",
 	"settings.validateNoAnswer": "릴레이 서버 또는 수신기가 응답하지 않았습니다. 실행 중인지와 주소를 확인하세요.",
 	"settings.validateSaveAnyway": "그래도 저장할 수 있습니다.",
-	"network.modem.apnManualHint": "APN은 이동통신사가 안내하며, 보통 통신사 웹사이트에 있습니다."
+	"network.modem.apnManualHint": "APN은 이동통신사가 안내하며, 보통 통신사 웹사이트에 있습니다.",
+	"settings.destinationReceiverHint": "기기는 스트림을 수신기로 보내며, Twitch 같은 플랫폼으로 직접 보내지 않습니다. Twitch 스트림 키는 여기가 아니라 수신기에 입력합니다."
 }
