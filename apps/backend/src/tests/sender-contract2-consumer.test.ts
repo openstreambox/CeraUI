@@ -78,6 +78,8 @@ describe("sender contract discovery", () => {
 			"/tmp/ips",
 			"--conn-timeout-ms",
 			"15000",
+			"--listen-addr",
+			"127.0.0.1",
 			"--stats-file",
 			"/tmp/stats",
 			"--control-socket",

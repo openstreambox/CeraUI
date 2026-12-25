@@ -40,6 +40,8 @@ describe("buildSrtlaSendArgs", () => {
 			"/tmp/srtla_ips",
 			"--conn-timeout-ms",
 			"15000",
+			"--listen-addr",
+			"127.0.0.1",
 			"--verbose",
 			"--stats-file",
 			"/tmp/srtla-send-stats-6000.json",
@@ -82,6 +84,8 @@ describe("buildSrtlaSendArgs", () => {
 			"ips",
 			"--conn-timeout-ms",
 			"15000",
+			"--listen-addr",
+			"127.0.0.1",
 			"--verbose",
 			"--stats-file",
 			"/p",
@@ -104,6 +108,8 @@ describe("buildSrtlaSendArgs", () => {
 			"ips",
 			"--conn-timeout-ms",
 			"15000",
+			"--listen-addr",
+			"127.0.0.1",
 		]);
 	});
 
@@ -116,6 +122,8 @@ describe("buildSrtlaSendArgs", () => {
 			"/tmp/srtla_ips",
 			"--conn-timeout-ms",
 			"15000",
+			"--listen-addr",
+			"127.0.0.1",
 		]);
 	});
 
@@ -142,6 +150,13 @@ describe("buildSrtlaSendArgs", () => {
 		}
 	});
 
+	// The encoder runs on this device. On `::` any host on a joined network can
+	// send the first packet, become the sender's client and keep the encoder out.
+	test("buildSrtlaSendArgs_listens_on_loopback_only", () => {
+		const args = buildSrtlaSendArgs({ srtlaHost: "host" });
+		expect(args[args.indexOf("--listen-addr") + 1]).toBe("127.0.0.1");
+	});
+
 	test("buildSrtlaSendArgs_verbose_only", () => {
 		const args = buildSrtlaSendArgs({ srtlaHost: "host", verbose: true });
 		expect(args).toEqual([
@@ -151,6 +166,8 @@ describe("buildSrtlaSendArgs", () => {
 			"/tmp/srtla_ips",
 			"--conn-timeout-ms",
 			"15000",
+			"--listen-addr",
+			"127.0.0.1",
 			"--verbose",
 		]);
 	});

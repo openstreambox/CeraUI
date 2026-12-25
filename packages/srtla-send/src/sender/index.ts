@@ -116,8 +116,8 @@ export type SrtlaSendOptions = z.output<typeof srtlaSendOptionsSchema>;
 
 // Positional order is the load-bearing parity contract: the four positionals
 // MUST emit as <listen_port> <srtla_host> <srtla_port> <ips_file>, then flags.
-// `--conn-timeout-ms` leads the flags because it is unconditional; every other
-// flag is opt-in and appends after it.
+// `--conn-timeout-ms` and `--listen-addr` lead the flags because they are
+// unconditional; every other flag is opt-in and appends after them.
 export function buildSrtlaSendArgs(
 	input: SrtlaSendOptionsInput,
 ): Array<string> {
@@ -129,6 +129,10 @@ export function buildSrtlaSendArgs(
 		options.ipsFile,
 		"--conn-timeout-ms",
 		String(CONN_TIMEOUT_MS),
+		// The encoder runs on this device. The sender's default `::` adopts the
+		// first packet from any host on any link and then drops the encoder.
+		"--listen-addr",
+		"127.0.0.1",
 	];
 	if (options.verbose) {
 		args.push("--verbose");

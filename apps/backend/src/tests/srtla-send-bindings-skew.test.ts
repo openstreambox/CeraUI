@@ -86,7 +86,8 @@ describe("srtla-send bindings version-skew guard", () => {
 
 	test("buildSrtlaSendArgs honors the positional CLI contract streamloop relies on", () => {
 		// Shape: <listen_port> <srtla_host> <srtla_port> <ips_file>
-		//        --conn-timeout-ms 15000 [--verbose] [--control-socket <path>].
+		//        --conn-timeout-ms 15000 --listen-addr 127.0.0.1 [--verbose]
+		//        [--control-socket <path>].
 		// The argv array is returned directly.
 		const args = buildSrtlaSendArgs({
 			listenPort: 9000,
@@ -111,6 +112,8 @@ describe("srtla-send bindings version-skew guard", () => {
 			"/tmp/srtla_ips",
 			"--conn-timeout-ms",
 			"15000",
+			"--listen-addr",
+			"127.0.0.1",
 			"--verbose",
 			"--control-socket",
 			"/tmp/srtla-send-control-9000.sock",
