@@ -1492,5 +1492,47 @@
 			"upstream": "会话已过期。请重新进行身份验证。",
 			"text": "您已退出登录。请重新登录。"
 		}
+	},
+	"settings.updates.automation.systemHint": {
+		"en": {
+			"upstream": "A downloaded image is applied at the next restart. The device never restarts on its own.",
+			"text": "A downloaded image is applied at the next restart. The device restarts on its own only if a new version fails its startup check."
+		},
+		"ar": {
+			"upstream": "تُطبَّق الصورة المنزَّلة عند إعادة التشغيل التالية. لا يُعيد الجهاز التشغيل من تلقاء نفسه أبدًا.",
+			"text": "تُطبَّق الصورة المنزَّلة عند إعادة التشغيل التالية. لا يُعيد الجهاز التشغيل من تلقاء نفسه إلا إذا لم يجتز إصدار جديد فحص بدء التشغيل."
+		},
+		"de": {
+			"upstream": "Ein heruntergeladenes Abbild wird beim nächsten Neustart aktiv. Das Gerät startet nie von selbst neu.",
+			"text": "Ein heruntergeladenes Abbild wird beim nächsten Neustart aktiv. Das Gerät startet nur dann von selbst neu, wenn eine neue Version die Startprüfung nicht besteht."
+		},
+		"es": {
+			"upstream": "Una imagen descargada se aplica en el siguiente reinicio. El dispositivo nunca se reinicia por sí solo.",
+			"text": "Una imagen descargada se aplica en el siguiente reinicio. El dispositivo solo se reinicia por su cuenta si una versión nueva no pasa la comprobación de inicio."
+		},
+		"fr": {
+			"upstream": "Une image téléchargée s'applique au prochain redémarrage. L'appareil ne redémarre jamais de lui-même.",
+			"text": "Une image téléchargée s'applique au prochain redémarrage. L'appareil ne redémarre de lui-même que si une nouvelle version ne passe pas la vérification au démarrage."
+		},
+		"hi": {
+			"upstream": "डाउनलोड की गई इमेज अगले रीस्टार्ट पर लागू होती है। डिवाइस कभी अपने आप रीस्टार्ट नहीं होता।",
+			"text": "डाउनलोड की गई इमेज अगले रीस्टार्ट पर लागू होती है। डिवाइस अपने आप तभी रीस्टार्ट होता है जब कोई नया संस्करण स्टार्टअप जाँच में सफल नहीं होता।"
+		},
+		"ja": {
+			"upstream": "ダウンロードしたイメージは次回の再起動時に適用されます。デバイスが勝手に再起動することはありません。",
+			"text": "ダウンロードしたイメージは次回の再起動時に適用されます。デバイスが自動で再起動するのは、新しいバージョンが起動時の確認に合格しなかった場合だけです。"
+		},
+		"ko": {
+			"upstream": "다운로드한 이미지는 다음 재시작 때 적용됩니다. 기기는 절대 스스로 재시작하지 않습니다.",
+			"text": "다운로드한 이미지는 다음 재시작 때 적용됩니다. 기기는 새 버전이 시작 검사를 통과하지 못한 경우에만 스스로 재시작합니다."
+		},
+		"pt-BR": {
+			"upstream": "Uma imagem baixada é aplicada na próxima reinicialização. O dispositivo nunca reinicia sozinho.",
+			"text": "Uma imagem baixada é aplicada na próxima reinicialização. O dispositivo só reinicia sozinho se uma nova versão não passar na verificação de inicialização."
+		},
+		"zh": {
+			"upstream": "下载的镜像会在下次重启时生效。设备绝不会自行重启。",
+			"text": "下载的镜像会在下次重启时生效。只有新版本未通过启动检查时，设备才会自行重启。"
+		}
 	}
 }

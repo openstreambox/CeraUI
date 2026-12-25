@@ -25,3 +25,17 @@ describe("sign-in copy speaks of the device and its password", () => {
 			);
 	});
 });
+
+describe("the system image hint admits the restart after a failed version", () => {
+	const key = "settings.updates.automation.systemHint";
+	for (const locale of ALL_LOCALES) {
+		it(`${locale} no longer says that the device never restarts by itself`, async () => {
+			expect(readCatalog(locale)[key]).not.toBe((await upstream(locale))[key]);
+		});
+	}
+	it("English names the one case", () => {
+		const text = String(readCatalog("en")[key]);
+		expect(text).not.toMatch(/never/i);
+		expect(text).toMatch(/only if a new version fails its startup check/);
+	});
+});
