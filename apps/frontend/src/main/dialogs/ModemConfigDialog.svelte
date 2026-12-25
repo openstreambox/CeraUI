@@ -2165,7 +2165,9 @@ const powerReading = $derived(radioPowerReading(modem.radio_power));
 						</Label>
 						<Input
 							id="modem-apn"
-							aria-describedby={apnFromProviderDatabase ? 'modem-apn-from-provider-database' : undefined}
+							aria-describedby={apnFromProviderDatabase
+								? 'modem-apn-from-provider-database'
+								: 'modem-apn-manual-hint'}
 							aria-invalid={apnError}
 							autocapitalize="none"
 							autocorrect="off"
@@ -2185,6 +2187,14 @@ const powerReading = $derived(radioPowerReading(modem.radio_power));
 								data-testid="modem-apn-from-provider-database"
 							>
 								{m["network.modem.apnFromProviderDatabase"]()}
+							</p>
+						{:else}
+							<p
+								id="modem-apn-manual-hint"
+								class="text-muted-foreground text-xs"
+								data-testid="modem-apn-manual-hint"
+							>
+								{m["network.modem.apnManualHint"]()}
 							</p>
 						{/if}
 					</div>

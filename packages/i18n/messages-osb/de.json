@@ -992,5 +992,6 @@
 	"settings.dialogs.sshStartAnyway": "SSH trotzdem starten",
 	"settings.validateHostNotFound": "Das Gerät findet diese Adresse nicht. Prüfe die Schreibweise und die Internetverbindung des Geräts.",
 	"settings.validateNoAnswer": "Relay-Server oder Empfänger hat nicht geantwortet. Prüfe, ob er läuft und die Adresse stimmt.",
-	"settings.validateSaveAnyway": "Speichern geht trotzdem."
+	"settings.validateSaveAnyway": "Speichern geht trotzdem.",
+	"network.modem.apnManualHint": "Den APN nennt dein Mobilfunkanbieter, oft auf seiner Website."
 }

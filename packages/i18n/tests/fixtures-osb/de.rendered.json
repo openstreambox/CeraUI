@@ -14,5 +14,6 @@
 	"wifiSelector.error.connectionFailedDescription": "Verbindung zum WLAN-Netzwerk nicht möglich. Versuchen Sie es erneut oder wählen Sie ein anderes Netzwerk.",
 	"auth.help.createPasswordDescription": "Dieses Passwort schützt das Gerät. Sie brauchen es bei jeder Anmeldung, also schreiben Sie es auf.",
 	"auth.usePassword": "Geben Sie das Passwort ein, das Sie für das Gerät festgelegt haben",
-	"connection.sessionExpired": "Sie wurden abgemeldet. Bitte melden Sie sich erneut an."
+	"connection.sessionExpired": "Sie wurden abgemeldet. Bitte melden Sie sich erneut an.",
+	"network.modem.credentials": "Benutzername und Passwort, nur wenn dein Anbieter sie vorgibt"
 }

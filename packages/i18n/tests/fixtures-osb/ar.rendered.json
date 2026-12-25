@@ -13,5 +13,6 @@
 	"wifiSelector.error.connectionFailedDescription": "تعذّر الاتصال بشبكة Wi-Fi. حاول مرة أخرى أو اختر شبكة أخرى.",
 	"auth.help.createPasswordDescription": "تحمي كلمة المرور هذه الجهاز. ستحتاج إليها في كل مرة تسجّل فيها الدخول، لذا دوّنها.",
 	"auth.usePassword": "أدخل كلمة المرور التي عيّنتها للجهاز",
-	"connection.sessionExpired": "تم تسجيل خروجك. يرجى تسجيل الدخول مرة أخرى."
+	"connection.sessionExpired": "تم تسجيل خروجك. يرجى تسجيل الدخول مرة أخرى.",
+	"network.modem.credentials": "اسم المستخدم وكلمة المرور، فقط إذا زوّدك بهما مزود الخدمة"
 }

@@ -1534,5 +1534,47 @@
 			"upstream": "下载的镜像会在下次重启时生效。设备绝不会自行重启。",
 			"text": "下载的镜像会在下次重启时生效。只有新版本未通过启动检查时，设备才会自行重启。"
 		}
+	},
+	"network.modem.credentials": {
+		"en": {
+			"upstream": "Credentials",
+			"text": "Username and password, only if your provider gives them"
+		},
+		"ar": {
+			"upstream": "بيانات الاعتماد",
+			"text": "اسم المستخدم وكلمة المرور، فقط إذا زوّدك بهما مزود الخدمة"
+		},
+		"de": {
+			"upstream": "Anmeldedaten",
+			"text": "Benutzername und Passwort, nur wenn dein Anbieter sie vorgibt"
+		},
+		"es": {
+			"upstream": "Credenciales",
+			"text": "Nombre de usuario y contraseña, solo si tu operador te los da"
+		},
+		"fr": {
+			"upstream": "Identifiants",
+			"text": "Nom d'utilisateur et mot de passe, seulement si votre opérateur les fournit"
+		},
+		"hi": {
+			"upstream": "क्रेडेंशियल",
+			"text": "उपयोगकर्ता नाम और पासवर्ड, सिर्फ़ अगर आपका प्रदाता देता है"
+		},
+		"ja": {
+			"upstream": "認証情報",
+			"text": "ユーザー名とパスワード（事業者から指定された場合のみ）"
+		},
+		"ko": {
+			"upstream": "자격 증명",
+			"text": "사용자 이름과 비밀번호(통신사가 알려 준 경우에만)"
+		},
+		"pt-BR": {
+			"upstream": "Credenciais",
+			"text": "Nome de usuário e senha, só se a sua operadora fornecer"
+		},
+		"zh": {
+			"upstream": "凭据",
+			"text": "用户名和密码（仅当运营商提供时填写）"
+		}
 	}
 }

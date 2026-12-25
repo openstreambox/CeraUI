@@ -222,3 +222,30 @@ describe("a SIM the provider database does not list", () => {
 		expect(screen.queryByTestId("modem-apn-not-listed")).toBeNull();
 	});
 });
+
+describe("an APN the operator has to type", () => {
+	it("says who gives the APN, and that the sign-in is often not needed", async () => {
+		mount(modemWithConfig({ apn: "" }));
+
+		const note = await screen.findByTestId("modem-apn-manual-hint");
+		expect(note.textContent).toMatch(/provider tells you the APN/i);
+		expect(
+			document.querySelector("#modem-apn")?.getAttribute("aria-describedby"),
+		).toBe(note.id);
+		expect(
+			screen.getByText(/Username and password, only if your provider/i),
+		).toBeTruthy();
+	});
+
+	it("leaves the hint out where the database already named an APN", async () => {
+		mount(
+			modemWithConfig({
+				apn: "vzwinternet",
+				apn_source: "provider-database",
+			}),
+		);
+
+		await screen.findByTestId("modem-apn-from-provider-database");
+		expect(screen.queryByTestId("modem-apn-manual-hint")).toBeNull();
+	});
+});

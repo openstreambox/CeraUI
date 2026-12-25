@@ -992,5 +992,6 @@
 	"settings.dialogs.sshStartAnyway": "تشغيل SSH على أي حال",
 	"settings.validateHostNotFound": "لا يستطيع الجهاز العثور على هذا العنوان. تحقّق من كتابته ومن اتصال الجهاز بالإنترنت.",
 	"settings.validateNoAnswer": "لم يستجب خادم الترحيل أو جهاز الاستقبال. تحقّق من تشغيله ومن صحة العنوان.",
-	"settings.validateSaveAnyway": "يمكنك الحفظ على أي حال."
+	"settings.validateSaveAnyway": "يمكنك الحفظ على أي حال.",
+	"network.modem.apnManualHint": "يحدد مزود الخدمة اسم APN، وغالبًا ما تجده على موقعه الإلكتروني."
 }

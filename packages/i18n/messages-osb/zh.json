@@ -992,5 +992,6 @@
 	"settings.dialogs.sshStartAnyway": "仍然启动 SSH",
 	"settings.validateHostNotFound": "设备找不到此地址。请检查拼写和设备的互联网连接。",
 	"settings.validateNoAnswer": "中继服务器或接收端没有响应。请检查它是否运行以及地址是否正确。",
-	"settings.validateSaveAnyway": "你仍然可以保存。"
+	"settings.validateSaveAnyway": "你仍然可以保存。",
+	"network.modem.apnManualHint": "APN 由移动运营商提供，通常可在其网站上查到。"
 }

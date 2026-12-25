@@ -992,5 +992,6 @@
 	"settings.dialogs.sshStartAnyway": "Démarrer SSH quand même",
 	"settings.validateHostNotFound": "L'appareil ne trouve pas cette adresse. Vérifiez l'orthographe et la connexion internet de l'appareil.",
 	"settings.validateNoAnswer": "Le serveur relais ou le récepteur n'a pas répondu. Vérifiez qu'il tourne et l'adresse.",
-	"settings.validateSaveAnyway": "Vous pouvez enregistrer quand même."
+	"settings.validateSaveAnyway": "Vous pouvez enregistrer quand même.",
+	"network.modem.apnManualHint": "Votre opérateur mobile vous indique l'APN, souvent sur son site web."
 }

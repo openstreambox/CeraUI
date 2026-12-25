@@ -10,5 +10,6 @@
 	"wifiSelector.error.connectionFailedDescription": "No se pudo conectar a la red Wi-Fi. Inténtalo de nuevo o elige otra red.",
 	"auth.help.createPasswordDescription": "Esta contraseña protege el dispositivo. La necesitas cada vez que inicies sesión, así que anótala.",
 	"auth.usePassword": "Ingresa la contraseña que definiste para el dispositivo",
-	"connection.sessionExpired": "Se cerró tu sesión. Inicia sesión de nuevo."
+	"connection.sessionExpired": "Se cerró tu sesión. Inicia sesión de nuevo.",
+	"network.modem.credentials": "Nombre de usuario y contraseña, solo si tu operador te los da"
 }

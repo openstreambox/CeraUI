@@ -14,5 +14,6 @@
 	"wifiSelector.error.connectionFailedDescription": "Wi-Fiネットワークに接続できません。もう一度試すか、別のネットワークを選んでください。",
 	"auth.help.createPasswordDescription": "このパスワードはデバイスを保護します。サインインのたびに必要なので、書き留めておいてください。",
 	"auth.usePassword": "デバイスに設定したパスワードを入力してください",
-	"connection.sessionExpired": "サインアウトされました。もう一度サインインしてください。"
+	"connection.sessionExpired": "サインアウトされました。もう一度サインインしてください。",
+	"network.modem.credentials": "ユーザー名とパスワード（事業者から指定された場合のみ）"
 }

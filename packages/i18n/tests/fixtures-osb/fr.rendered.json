@@ -11,5 +11,6 @@
 	"wifiSelector.error.connectionFailedDescription": "Impossible de se connecter au réseau Wi-Fi. Réessayez ou choisissez un autre réseau.",
 	"auth.help.createPasswordDescription": "Ce mot de passe protège l’appareil. Il vous sera demandé à chaque connexion : notez-le.",
 	"auth.usePassword": "Saisissez le mot de passe que vous avez défini pour l’appareil",
-	"connection.sessionExpired": "Vous avez été déconnecté. Veuillez saisir à nouveau le mot de passe."
+	"connection.sessionExpired": "Vous avez été déconnecté. Veuillez saisir à nouveau le mot de passe.",
+	"network.modem.credentials": "Nom d'utilisateur et mot de passe, seulement si votre opérateur les fournit"
 }

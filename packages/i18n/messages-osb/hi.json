@@ -992,5 +992,6 @@
 	"settings.dialogs.sshStartAnyway": "फिर भी SSH शुरू करें",
 	"settings.validateHostNotFound": "डिवाइस को यह पता नहीं मिला। वर्तनी और डिवाइस का इंटरनेट कनेक्शन जाँचें।",
 	"settings.validateNoAnswer": "रिले सर्वर या रिसीवर ने जवाब नहीं दिया। जाँचें कि वह चल रहा है और पता सही है।",
-	"settings.validateSaveAnyway": "आप फिर भी सहेज सकते हैं।"
+	"settings.validateSaveAnyway": "आप फिर भी सहेज सकते हैं।",
+	"network.modem.apnManualHint": "APN आपका मोबाइल प्रदाता बताता है, अक्सर अपनी वेबसाइट पर।"
 }

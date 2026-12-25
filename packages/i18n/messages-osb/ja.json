@@ -992,5 +992,6 @@
 	"settings.dialogs.sshStartAnyway": "それでも SSH を起動",
 	"settings.validateHostNotFound": "デバイスがこのアドレスを見つけられません。入力内容とデバイスのインターネット接続を確認してください。",
 	"settings.validateNoAnswer": "リレーサーバーまたは受信側が応答しませんでした。稼働状況とアドレスを確認してください。",
-	"settings.validateSaveAnyway": "それでも保存できます。"
+	"settings.validateSaveAnyway": "それでも保存できます。",
+	"network.modem.apnManualHint": "APNはモバイル事業者が案内しています。多くの場合、事業者のウェブサイトに記載されています。"
 }

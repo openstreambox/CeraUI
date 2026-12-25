@@ -992,5 +992,6 @@
 	"settings.dialogs.sshStartAnyway": "Iniciar SSH mesmo assim",
 	"settings.validateHostNotFound": "O dispositivo não encontra este endereço. Verifique se está escrito corretamente e a conexão de internet do dispositivo.",
 	"settings.validateNoAnswer": "O servidor relay ou o receptor não respondeu. Verifique se está ativo e o endereço.",
-	"settings.validateSaveAnyway": "Você pode salvar mesmo assim."
+	"settings.validateSaveAnyway": "Você pode salvar mesmo assim.",
+	"network.modem.apnManualHint": "Sua operadora informa o APN, muitas vezes no site dela."
 }

@@ -25,5 +25,6 @@
 	"wifiSelector.error.connectionFailedDescription": "Não foi possível conectar à rede Wi-Fi. Tente novamente ou escolha outra rede.",
 	"auth.help.createPasswordDescription": "Esta senha protege o dispositivo. Você precisa dela sempre que entrar, então anote-a.",
 	"auth.usePassword": "Digite a senha que você definiu para o dispositivo",
-	"connection.sessionExpired": "Sua sessão foi encerrada. Entre novamente."
+	"connection.sessionExpired": "Sua sessão foi encerrada. Entre novamente.",
+	"network.modem.credentials": "Nome de usuário e senha, só se a sua operadora fornecer"
 }
