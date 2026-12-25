@@ -7,7 +7,7 @@
  *   - a device-stats tick emits a debug collected-signal summary,
  *   - a collector that degrades to null on a real error emits a WARN naming the
  *     signal (silent /sys / /proc read failures become visible),
- *   - at the default production level (warn) the per-tick debug lines are gone.
+ *   - at warn level the per-tick debug lines are gone.
  *
  * Capture is done with a temporary in-memory Winston transport added to the
  * shared logger singleton; its own `level` is the gate under test (debug vs
@@ -374,7 +374,65 @@ describe("loop visibility — heartbeat + broadcast", () => {
 		}
 	});
 
-	test("at default prod level (warn) a broadcast logs no per-tick line", async () => {
+	test("production delivers periodic pushes without logging each one and still reports failed sends", async () => {
+		const previous = process.env.NODE_ENV;
+		const received: string[] = [];
+		const client = {
+			data: { isAuthenticated: true, lastActive: Date.now() },
+			send: (message: string) => {
+				const frame = JSON.parse(message);
+				if (frame.sensors?.fail) return Promise.reject(new Error("offline"));
+				if (frame.status?.fail) throw new Error("send failed");
+				received.push(message);
+			},
+		} as unknown as AppWebSocket;
+		process.env.NODE_ENV = "production";
+		addClient(client);
+		try {
+			await withCapture("debug", async (records) => {
+				const types = [
+					"status",
+					"sensors",
+					"netif",
+					"uplinks",
+					"device-stats",
+					"ping",
+				];
+				for (const type of types) broadcast(type, { sample: 1 });
+				broadcast("status", { fail: true });
+				broadcast("sensors", { fail: true });
+				broadcast("notification", { sample: 2 });
+				await flush();
+
+				expect(received).toHaveLength(types.length + 1);
+				expect(
+					records.filter((r) => r.message === "broadcast").map((r) => r.event),
+				).toEqual(["notification"]);
+				expect(
+					records.filter((r) => r.message === "Broadcast send error"),
+				).toEqual(
+					expect.arrayContaining([
+						expect.objectContaining({
+							level: "error",
+							event: "status",
+							failed: 1,
+						}),
+						expect.objectContaining({
+							level: "error",
+							event: "sensors",
+							failed: 1,
+						}),
+					]),
+				);
+			});
+		} finally {
+			removeClient(client);
+			if (previous === undefined) delete process.env.NODE_ENV;
+			else process.env.NODE_ENV = previous;
+		}
+	});
+
+	test("at warn level a broadcast logs no per-tick line", async () => {
 		await withCapture("warn", async (records) => {
 			broadcast("loop-visibility-probe-2", { n: 2 });
 			await flush();
