@@ -131,7 +131,7 @@ kiosk.service                    CeraUI backend
 
 3. **First request**: Chromium opens the URL. The backend receives the GET request.
 
-4. **Loopback check**: the backend inspects the remote IP. If it is not `127.0.0.1`, it returns `401 Unauthorized` immediately without reading the token file.
+4. **Loopback check**: the backend inspects the remote IP. If it is not `127.0.0.1`, it returns `401 Unauthorized` immediately without reading the token file. Behind the image's front door every request arrives from `127.0.0.1`; the backend then goes by the visitor address the front door names in `X-Ceralive-Peer` (see `apps/backend/src/rpc/peer-address.ts`).
 
 5. **Token validation**: the backend reads `/run/ceralive/kiosk-token`, performs a constant-time comparison against the `kiosk_token` query parameter.
 

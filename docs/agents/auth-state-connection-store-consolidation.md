@@ -51,6 +51,25 @@ failures follow that same visible error path. The Auth setup caller separately
 clears setup fields on refusal and never proceeds to login without true.
 Explicit session clearing also best-effort revokes the token on the device.
 
+### Order and pace of password checks (backend) [EXISTS]
+
+`apps/backend/src/rpc/state/password-checks.ts` runs every password sign-in. One
+bcrypt check runs at a time, because each costs a core for a tenth of a second or
+more and shares the thread pool with file reads. Waiting checks take turns by the
+visitor's address, then by socket. An address may miss a few times at full speed,
+then starts one check a second, and no check waits longer than five seconds for
+that pace. A closed socket's waiting checks are dropped.
+
+It delays, it never refuses: the right password works from any device at any
+time, a remembered token never waits, and the counters are in memory only. The
+one exception is a socket with too many checks waiting, which gets an RPC error,
+never `{ success: false }`, because the page reads that as a wrong password.
+
+`rpc/peer-address.ts` names the visitor. Behind the image's front door every TCP
+peer is 127.0.0.1, so the front door sends the accepted peer in `X-Ceralive-Peer`
+and removes any copy a client sent; only a loopback connection is believed.
+Without a usable address each socket counts for itself.
+
 ### Sign-in interaction lifetime [EXISTS]
 
 Layout keeps one Auth instance at a stable position during a same-document

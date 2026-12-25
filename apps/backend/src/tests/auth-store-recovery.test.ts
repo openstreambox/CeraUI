@@ -40,6 +40,7 @@ function socket(): { context: RPCContext; authed: () => boolean } {
 	let authenticated = false;
 	// Transport double; no listener is opened.
 	const context = {
+		ws: { data: {} },
 		authenticate: () => {
 			authenticated = true;
 		},

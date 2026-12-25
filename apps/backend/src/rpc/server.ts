@@ -25,6 +25,7 @@ import { createServerWebSocketHandler, initSocketData } from "./adapter.ts";
 import { permitsE2eWorkerProxyRequest } from "./e2e-worker-admission.ts";
 import { startLegacyOsRecoverySocket } from "./legacy-os-recovery-socket.ts";
 import { startLocalIngress } from "./local-ingress.ts";
+import { visitorAddress } from "./peer-address.ts";
 import { issueKioskSessionToken } from "./procedures/auth.procedure.ts";
 import { permitsScenarioDriver } from "./scenario-driver-admission.ts";
 import { serveStatic } from "./static-spa.ts";
@@ -95,7 +96,7 @@ async function handleRequest(
 	if (req.method === "GET" && url.searchParams.has(KIOSK_TOKEN_PARAM)) {
 		const exchange = await handleKioskTokenExchange(
 			req,
-			server.requestIP(req)?.address,
+			visitorAddress(req.headers, server.requestIP(req)?.address),
 			issueKioskSessionToken,
 		);
 		if (exchange) {
@@ -175,6 +176,8 @@ export function upgradeTcpRequest(
 	}
 
 	const data = initSocketData(requestUrl);
+	const peer = visitorAddress(req.headers, server.requestIP(req)?.address);
+	if (peer !== undefined) data.peer = peer;
 	if (
 		process.env.NODE_ENV !== "production" &&
 		runtimeAllowsDevelopment() &&

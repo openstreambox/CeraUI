@@ -18,6 +18,7 @@ import { randomBase64 } from "../../helpers/crypto.ts";
 import { logger } from "../../helpers/logger.ts";
 import { isDevelopment } from "../../mocks/mock-config.ts";
 import { resetDongleAdminSessions } from "../../modules/ui/dongle-admin-session.ts";
+import { isLoopbackIp } from "../../modules/ui/kiosk-token.ts";
 import { resetPreviewTokens } from "../../modules/ui/preview-token.ts";
 import {
 	closeSocketSession,
@@ -25,6 +26,7 @@ import {
 	getClients,
 } from "../context.ts";
 import { getPasswordHash, setPasswordHash } from "../state/password.ts";
+import { passwordChecks } from "../state/password-checks.ts";
 import { PersistentTokenStore } from "../state/persistent-token-store.ts";
 import type { AppWebSocket, RPCContext } from "../types.ts";
 
@@ -185,6 +187,15 @@ export function issueKioskSessionToken(): string {
 	return genAuthToken(false);
 }
 
+/**
+ * The address a password check counts for. Loopback is no address: tunnels and
+ * an older front door put every visitor there, so each socket counts alone.
+ */
+function passwordPeer(ws: AppWebSocket): string | undefined {
+	const peer = ws.data.ingressPath?.peer ?? ws.data.peer;
+	return isLoopbackIp(peer) ? undefined : peer;
+}
+
 // Base procedure with context
 const baseProcedure = os.$context<RPCContext>();
 
@@ -207,22 +218,22 @@ export const loginProcedure = baseProcedure
 
 		// Password authentication
 		if (input.password) {
-			try {
-				const match = await Bun.password.verify(
-					input.password,
-					passwordHash,
-					"bcrypt",
-				);
-				// The check takes a moment: the password may have changed meanwhile.
-				if (match && getPasswordHash() === passwordHash) {
-					const token = genAuthToken(input.persistent_token);
-					context.authenticate(token);
-					logger.info("Auth: password login successful");
-					return { success: true, auth_token: token };
-				}
-			} catch (_e) {
-				// Password verification failed
+			const { ws } = context;
+			const { password } = input;
+			const result = await passwordChecks.run(ws, passwordPeer(ws), () =>
+				Bun.password.verify(password, passwordHash, "bcrypt"),
+			);
+			// Not a verdict on the password, so never answered as a wrong one.
+			if (result === "busy")
+				throw new Error("Too many password checks waiting on this connection");
+			// The check takes a moment: the password may have changed meanwhile.
+			if (result === "match" && getPasswordHash() === passwordHash) {
+				const token = genAuthToken(input.persistent_token);
+				context.authenticate(token);
+				logger.info("Auth: password login successful");
+				return { success: true, auth_token: token };
 			}
+			if (result === "dropped") return { success: false };
 			logger.warn("Auth: invalid password");
 			return { success: false };
 		}

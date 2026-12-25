@@ -66,6 +66,7 @@ import {
 import { appRouter } from "./router.ts";
 import { instrumentRpcCall } from "./rpc-logging.ts";
 import { getPasswordHash } from "./state/password.ts";
+import { passwordChecks } from "./state/password-checks.ts";
 import type {
 	AppWebSocket,
 	RPCContext,
@@ -373,6 +374,7 @@ export function createWebSocketHandler(): WebSocketHandler<SocketData> {
 
 		async close(ws: AppWebSocket, code: number, reason: string) {
 			closeSocketSession(ws);
+			passwordChecks.drop(ws);
 			logger.debug(`WebSocket client disconnected: ${code} ${reason}`);
 			removeClient(ws);
 			await stopFollow(ws);

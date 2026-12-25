@@ -24,6 +24,8 @@ export interface SocketData {
 	 * may call `dev.scenario.*` (rpc/scenario-driver-admission.ts).
 	 */
 	scenarioDriver?: boolean;
+	/** The visitor's address (`visitorAddress`); absent where nobody named one. */
+	peer?: string;
 	/**
 	 * Set only on sockets accepted by the private local ingress listener
 	 * (rpc/local-ingress.ts): the browser's on-link address as seen by the
