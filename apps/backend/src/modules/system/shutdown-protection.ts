@@ -9,12 +9,14 @@ let protection: ReturnType<typeof createShutdownInhibitor> | undefined;
 let exitHookInstalled = false;
 let encoder = false;
 let carrying = false;
+let reconnecting = false;
 export function setShutdownProtection(
 	owner: InhibitorOwner,
 	active: boolean,
 ): boolean {
 	if (owner === "encoder") encoder = active;
-	else carrying = active;
+	else if (owner === "carrying") carrying = active;
+	else reconnecting = active;
 	const ok = protection?.set(owner, active) ?? true;
 	// Letting an owner go asks for nothing new, so it has no failure to report.
 	if (!ok && active) {
@@ -54,7 +56,7 @@ function reportUnlessGranted(log: () => void): void {
 	void pending.then(() => {
 		if (awaitingAnswer === pending) awaitingAnswer = undefined;
 		if (protection !== installed || installed?.confirmed()) return;
-		if (encoder || carrying) warn();
+		if (encoder || carrying || reconnecting) warn();
 	});
 }
 
@@ -93,11 +95,12 @@ export function initShutdownProtection(
 		exitHookInstalled = true;
 		process.once("exit", () => protection?.dispose());
 	}
-	// Seed both owners even when logind is not ready. Later publication retries.
+	// Seed every owner even when logind is not ready. Later publication retries.
 	const installed = protection;
 	const encoderReady = installed.set("encoder", encoder);
 	const carryingReady = installed.set("carrying", carrying);
-	if (encoderReady && carryingReady) return;
+	const reconnectingReady = installed.set("reconnecting", reconnecting);
+	if (encoderReady && carryingReady && reconnectingReady) return;
 	reportUnlessGranted(() =>
 		logger.warn(
 			"Shutdown protection unavailable at startup; retaining owners for retry",
@@ -105,7 +108,7 @@ export function initShutdownProtection(
 	);
 }
 
-/** Test seam: drop the installed inhibitor and both owners. */
+/** Test seam: drop the installed inhibitor and every owner. */
 export function resetShutdownProtectionForTest(): void {
 	protection?.dispose();
 	protection = undefined;
@@ -113,4 +116,5 @@ export function resetShutdownProtectionForTest(): void {
 	reportedRefusal = 0;
 	encoder = false;
 	carrying = false;
+	reconnecting = false;
 }

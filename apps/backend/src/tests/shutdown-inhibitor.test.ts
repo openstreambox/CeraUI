@@ -7,7 +7,7 @@ import {
 import { createShutdownInhibitor } from "../modules/system/shutdown-inhibitor.ts";
 
 describe("shutdown inhibitor ownership", () => {
-	for (const owner of ["encoder", "carrying"] as const) {
+	for (const owner of ["encoder", "carrying", "reconnecting"] as const) {
 		test(`${owner} takes and releases a single block lease`, () => {
 			let taken = 0,
 				released = 0;

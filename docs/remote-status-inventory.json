@@ -29427,7 +29427,7 @@
     "apps/backend/src/modules/streaming/capabilities.ts": "097f56eb340d8693f64998538296ebfac7ac290b6ca8b53a04807741f37cd4e3",
     "apps/backend/src/modules/streaming/cerastream-backend.ts": "4fd768697b6dd40afca33431708dc5c75fbb45de571024c086759f46cb8f3fd5",
     "apps/backend/src/modules/streaming/config-change-bridge.ts": "05c62da87680465bea13d55da45c9b663f8cb114ba76df1030c6cb707a91435d",
-    "apps/backend/src/modules/streaming/connection-restarting.ts": "61efbdeb6bfa9a171a1225473cd0b0eaa43679033ffee7496fe8c47f4ca82c25",
+    "apps/backend/src/modules/streaming/connection-restarting.ts": "67bcae64277b8f288ea8bf792a3b268617bcd540bc845cab0b8be7087e0ad2c4",
     "apps/backend/src/modules/streaming/devices.ts": "d9c6e33a925af38315ca439c808146c05ce20fc0a6953ce609694f3fe834f722",
     "apps/backend/src/modules/streaming/engine-reconnect.ts": "1e86b5a3fe89267f06ebd4448a1f0836aa159be0f97ff48ef9ad38c793f7a1cb",
     "apps/backend/src/modules/streaming/link-telemetry-rows.ts": "813d80b408309301208c13c246e9cfbbaf594f5a72453e34580c243c3f9dd9a3",

@@ -1,6 +1,7 @@
-export type InhibitorOwner = "encoder" | "carrying";
+/** `reconnecting` keeps the box up between a stream's end and its next Start. */
+export type InhibitorOwner = "encoder" | "carrying" | "reconnecting";
 
-/** One kernel-owned descriptor, shared by both traffic owners. */
+/** One kernel-owned descriptor, shared by all owners. */
 export function createShutdownInhibitor(
 	acquire: () => (() => void) | Promise<() => void>,
 ) {

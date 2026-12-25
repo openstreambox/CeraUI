@@ -9,8 +9,14 @@
 
   A tap and an automatic restart can overlap (they join the same Stop), so the
   flag stays up until the last one has finished.
+
+  The box is idle between that Stop and the next Start, so the stream's own
+  hold on a restart is gone. The system may be waiting for exactly that, to
+  try an unconfirmed update again, and nothing starts the stream after it. So
+  the hold stays until the last restart has finished.
 */
 
+import { setShutdownProtection } from "../system/shutdown-protection.ts";
 import { broadcastMsg } from "../ui/websocket-server.ts";
 
 let running = 0;
@@ -25,17 +31,23 @@ export function beginConnectionRestart(
 		broadcastMsg("status", { connection_restarting: restarting }),
 ): () => void {
 	running++;
-	if (running === 1) publish(true);
+	if (running === 1) {
+		setShutdownProtection("reconnecting", true);
+		publish(true);
+	}
 	let ended = false;
 	return () => {
 		if (ended) return;
 		ended = true;
 		running--;
-		if (running === 0) publish(false);
+		if (running > 0) return;
+		setShutdownProtection("reconnecting", false);
+		publish(false);
 	};
 }
 
 /** Tests only. */
 export function resetConnectionRestartingForTest(): void {
 	running = 0;
+	setShutdownProtection("reconnecting", false);
 }

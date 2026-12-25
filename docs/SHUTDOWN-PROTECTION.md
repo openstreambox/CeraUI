@@ -2,12 +2,17 @@
 
 A planned reboot must wait while the box streams or carries a client's traffic.
 CeraUI uses logind's `Inhibit("shutdown", ..., "block")` method. A block inhibitor
-lasts until the stream and carrying owners both release it; a delay inhibitor
+lasts until every owner releases it; a delay inhibitor
 would expire and allow a long session to be cut off.
+
+The owners are the stream, carrying, and a stream on its way back. The last one
+holds while `connection_restarting` is up, so through the whole reconnect window:
+between two attempts the engine is idle and the stream's own hold is gone, and the
+image's retry of an unconfirmed update restarts an idle box.
 
 The shared OTA marker owners also own the shutdown descriptor. Unknown startup,
 reconciliation and failed cleanup retain protection. Boot starts native
-lock acquisition without delaying control readiness. A slow logind does not abort boot: both
+lock acquisition without delaying control readiness. A slow logind does not abort boot: the
 owners remain set, and carrying publication or the next stream start retries. Own-media launch awaits acquisition
 asynchronously before launching media, and refuses if protection is unavailable.
 Carrying follows the evidence and hold rules in the carrying-liveness feature;
