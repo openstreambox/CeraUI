@@ -11,5 +11,8 @@
 	"settings.dialogs.rebootConfirm": "Das Gerät wird beim Neustart etwa eine Minute lang getrennt.",
 	"settings.pairing.scanToPair": "Oder scannen Sie diesen QR-Code, um sofort zu koppeln.",
 	"wifiSelector.dialog.availableNetworks": "Verfügbare Netzwerke",
-	"wifiSelector.error.connectionFailedDescription": "Verbindung zum WLAN-Netzwerk nicht möglich. Versuchen Sie es erneut oder wählen Sie ein anderes Netzwerk."
+	"wifiSelector.error.connectionFailedDescription": "Verbindung zum WLAN-Netzwerk nicht möglich. Versuchen Sie es erneut oder wählen Sie ein anderes Netzwerk.",
+	"auth.help.createPasswordDescription": "Dieses Passwort schützt das Gerät. Sie brauchen es bei jeder Anmeldung, also schreiben Sie es auf.",
+	"auth.usePassword": "Geben Sie das Passwort ein, das Sie für das Gerät festgelegt haben",
+	"connection.sessionExpired": "Sie wurden abgemeldet. Bitte melden Sie sich erneut an."
 }

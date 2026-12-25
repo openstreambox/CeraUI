@@ -7,5 +7,8 @@
 	"settings.deviceHealth.cores.headlineEncoding": "Codificador ocupado",
 	"settings.dialogs.rebootConfirm": "El dispositivo se desconectará durante aproximadamente un minuto mientras se reinicia.",
 	"settings.pairing.scanToPair": "O escanea este código QR para vincular al instante.",
-	"wifiSelector.error.connectionFailedDescription": "No se pudo conectar a la red Wi-Fi. Inténtalo de nuevo o elige otra red."
+	"wifiSelector.error.connectionFailedDescription": "No se pudo conectar a la red Wi-Fi. Inténtalo de nuevo o elige otra red.",
+	"auth.help.createPasswordDescription": "Esta contraseña protege el dispositivo. La necesitas cada vez que inicies sesión, así que anótala.",
+	"auth.usePassword": "Ingresa la contraseña que definiste para el dispositivo",
+	"connection.sessionExpired": "Se cerró tu sesión. Inicia sesión de nuevo."
 }

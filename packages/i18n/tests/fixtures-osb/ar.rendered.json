@@ -10,5 +10,8 @@
 	"settings.dialogs.rebootConfirm": "سينقطع اتصال الجهاز لمدة دقيقة تقريباً أثناء إعادة التشغيل.",
 	"settings.pairing.scanToPair": "أو امسح رمز QR هذا للإقران فورًا.",
 	"wifiSelector.dialog.availableNetworks": "الشبكات المتاحة",
-	"wifiSelector.error.connectionFailedDescription": "تعذّر الاتصال بشبكة Wi-Fi. حاول مرة أخرى أو اختر شبكة أخرى."
+	"wifiSelector.error.connectionFailedDescription": "تعذّر الاتصال بشبكة Wi-Fi. حاول مرة أخرى أو اختر شبكة أخرى.",
+	"auth.help.createPasswordDescription": "تحمي كلمة المرور هذه الجهاز. ستحتاج إليها في كل مرة تسجّل فيها الدخول، لذا دوّنها.",
+	"auth.usePassword": "أدخل كلمة المرور التي عيّنتها للجهاز",
+	"connection.sessionExpired": "تم تسجيل خروجك. يرجى تسجيل الدخول مرة أخرى."
 }

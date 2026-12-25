@@ -1366,5 +1366,131 @@
 			"upstream": "上网卡会重写自己的局域网设置，本设备随之切换到新地址。如果在新地址上联系不到它，之前的设置会自动写回。该恢复流程已用录制的响应验证过，但尚未在真实硬件上验证。如果更改无法确认，在你于蜂窝网络中处理之前，无法更改此上网卡，也无法开始推流。",
 			"text": "上网卡会重写自己的局域网设置，本设备随之切换到新地址。如果在新地址上联系不到它，之前的设置会自动写回。该恢复流程已用录制的响应验证过，但尚未在真实硬件上验证。如果更改无法确认，在你于蜂窝网络中处理之前，无法更改此上网卡，推流也会在没有它的情况下开始。"
 		}
+	},
+	"auth.help.createPasswordDescription": {
+		"en": {
+			"upstream": "You'll need to create a secure password to protect your account. This password will be used for all future sign-ins.",
+			"text": "This password protects the device. You need it every time you sign in, so write it down."
+		},
+		"ar": {
+			"upstream": "ستحتاج إلى إنشاء كلمة مرور آمنة لحماية حسابك. ستُستخدم كلمة المرور هذه في جميع عمليات تسجيل الدخول المستقبلية.",
+			"text": "تحمي كلمة المرور هذه الجهاز. ستحتاج إليها في كل مرة تسجّل فيها الدخول، لذا دوّنها."
+		},
+		"de": {
+			"upstream": "Sie müssen ein sicheres Passwort erstellen, um Ihr Konto zu schützen. Dieses Passwort wird für alle zukünftigen Anmeldungen verwendet.",
+			"text": "Dieses Passwort schützt das Gerät. Sie brauchen es bei jeder Anmeldung, also schreiben Sie es auf."
+		},
+		"es": {
+			"upstream": "Necesitarás crear una contraseña segura para proteger tu cuenta. Esta contraseña se usará para todos los futuros inicios de sesión.",
+			"text": "Esta contraseña protege el dispositivo. La necesitas cada vez que inicies sesión, así que anótala."
+		},
+		"fr": {
+			"upstream": "Vous devez créer un mot de passe sécurisé pour protéger votre compte. Ce mot de passe sera utilisé pour toutes les connexions futures.",
+			"text": "Ce mot de passe protège l’appareil. Il vous sera demandé à chaque connexion : notez-le."
+		},
+		"hi": {
+			"upstream": "आपको अपने खाते की सुरक्षा के लिए एक सुरक्षित पासवर्ड बनाना होगा। यह पासवर्ड भविष्य की सभी साइन-इन के लिए उपयोग किया जाएगा।",
+			"text": "यह पासवर्ड डिवाइस की सुरक्षा करता है। हर बार साइन इन करने के लिए इसकी ज़रूरत होगी, इसलिए इसे लिख लें।"
+		},
+		"ja": {
+			"upstream": "アカウントを保護するため、安全なパスワードを作成する必要があります。このパスワードは今後のすべてのサインインで使用されます。",
+			"text": "このパスワードはデバイスを保護します。サインインのたびに必要なので、書き留めておいてください。"
+		},
+		"ko": {
+			"upstream": "계정을 보호하기 위해 안전한 비밀번호를 생성해야 합니다. 이 비밀번호는 향후 모든 로그인에 사용됩니다.",
+			"text": "이 비밀번호는 기기를 보호합니다. 로그인할 때마다 필요하니 적어 두세요."
+		},
+		"pt-BR": {
+			"upstream": "Você precisa criar uma senha segura para proteger sua conta. Esta senha será usada para todos os logins futuros.",
+			"text": "Esta senha protege o dispositivo. Você precisa dela sempre que entrar, então anote-a."
+		},
+		"zh": {
+			"upstream": "您需要创建一个安全密码来保护您的账户。此密码将用于所有未来的登录。",
+			"text": "此密码用于保护设备。每次登录都需要它，请记下来。"
+		}
+	},
+	"auth.usePassword": {
+		"en": {
+			"upstream": "Use the device password to access the functionalities",
+			"text": "Enter the password you set for the device"
+		},
+		"ar": {
+			"upstream": "استخدم كلمة مرور الجهاز للوصول إلى الوظائف",
+			"text": "أدخل كلمة المرور التي عيّنتها للجهاز"
+		},
+		"de": {
+			"upstream": "Verwenden Sie das Gerätepasswort, um auf die Funktionen zuzugreifen",
+			"text": "Geben Sie das Passwort ein, das Sie für das Gerät festgelegt haben"
+		},
+		"es": {
+			"upstream": "Usa la contraseña del dispositivo para acceder a las funcionalidades",
+			"text": "Ingresa la contraseña que definiste para el dispositivo"
+		},
+		"fr": {
+			"upstream": "Utilisez le mot de passe de l’appareil pour accéder aux fonctionnalités",
+			"text": "Saisissez le mot de passe que vous avez défini pour l’appareil"
+		},
+		"hi": {
+			"upstream": "सुविधाओं तक पहुंचने के लिए डिवाइस पासवर्ड का उपयोग करें",
+			"text": "वह पासवर्ड दर्ज करें जो आपने डिवाइस के लिए सेट किया था"
+		},
+		"ja": {
+			"upstream": "デバイスのパスワードを使用して機能にアクセスする",
+			"text": "デバイスに設定したパスワードを入力してください"
+		},
+		"ko": {
+			"upstream": "기기 비밀번호를 사용하여 기능에 접근",
+			"text": "기기에 설정한 비밀번호를 입력하세요"
+		},
+		"pt-BR": {
+			"upstream": "Use a senha do dispositivo para acessar as funcionalidades",
+			"text": "Digite a senha que você definiu para o dispositivo"
+		},
+		"zh": {
+			"upstream": "使用设备密码访问功能",
+			"text": "请输入您为设备设置的密码"
+		}
+	},
+	"connection.sessionExpired": {
+		"en": {
+			"upstream": "Session expired. Please authenticate again.",
+			"text": "You were signed out. Please sign in again."
+		},
+		"ar": {
+			"upstream": "انتهت الجلسة. يرجى المصادقة مرة أخرى.",
+			"text": "تم تسجيل خروجك. يرجى تسجيل الدخول مرة أخرى."
+		},
+		"de": {
+			"upstream": "Sitzung abgelaufen. Bitte authentifizieren Sie sich erneut.",
+			"text": "Sie wurden abgemeldet. Bitte melden Sie sich erneut an."
+		},
+		"es": {
+			"upstream": "La sesión expiró. Por favor, autentícate de nuevo.",
+			"text": "Se cerró tu sesión. Inicia sesión de nuevo."
+		},
+		"fr": {
+			"upstream": "Session expirée. Veuillez vous authentifier à nouveau.",
+			"text": "Vous avez été déconnecté. Veuillez saisir à nouveau le mot de passe."
+		},
+		"hi": {
+			"upstream": "सत्र समाप्त हो गया। कृपया पुनः प्रमाणित करें।",
+			"text": "आप साइन आउट हो गए हैं। कृपया फिर से साइन इन करें।"
+		},
+		"ja": {
+			"upstream": "セッションの有効期限が切れました。もう一度認証してください。",
+			"text": "サインアウトされました。もう一度サインインしてください。"
+		},
+		"ko": {
+			"upstream": "세션이 만료되었습니다. 다시 인증해 주세요.",
+			"text": "로그아웃되었습니다. 다시 로그인해 주세요."
+		},
+		"pt-BR": {
+			"upstream": "Sessão expirada. Por favor, autentique-se novamente.",
+			"text": "Sua sessão foi encerrada. Entre novamente."
+		},
+		"zh": {
+			"upstream": "会话已过期。请重新进行身份验证。",
+			"text": "您已退出登录。请重新登录。"
+		}
 	}
 }

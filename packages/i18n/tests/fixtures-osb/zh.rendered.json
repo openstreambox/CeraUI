@@ -9,5 +9,8 @@
 	"settings.dialogs.rebootConfirm": "重启时设备将断开连接约 1 分钟。",
 	"settings.pairing.scanToPair": "或扫描此二维码以立即配对。",
 	"wifiSelector.dialog.availableNetworks": "可用网络",
-	"wifiSelector.error.connectionFailedDescription": "无法连接到Wi-Fi网络。请重试或选择其他网络。"
+	"wifiSelector.error.connectionFailedDescription": "无法连接到Wi-Fi网络。请重试或选择其他网络。",
+	"auth.help.createPasswordDescription": "此密码用于保护设备。每次登录都需要它，请记下来。",
+	"auth.usePassword": "请输入您为设备设置的密码",
+	"connection.sessionExpired": "您已退出登录。请重新登录。"
 }

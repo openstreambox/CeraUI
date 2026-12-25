@@ -8,5 +8,8 @@
 	"settings.deviceHealth.cores.headlineEncoding": "Encoder busy",
 	"settings.dialogs.rebootConfirm": "The device will disconnect for about a minute while it restarts.",
 	"settings.pairing.scanToPair": "Or scan this QR code to pair instantly.",
-	"wifiSelector.error.connectionFailedDescription": "Unable to connect to the Wi-Fi network. Try again, or choose another network."
+	"wifiSelector.error.connectionFailedDescription": "Unable to connect to the Wi-Fi network. Try again, or choose another network.",
+	"auth.help.createPasswordDescription": "This password protects the device. You need it every time you sign in, so write it down.",
+	"auth.usePassword": "Enter the password you set for the device",
+	"connection.sessionExpired": "You were signed out. Please sign in again."
 }

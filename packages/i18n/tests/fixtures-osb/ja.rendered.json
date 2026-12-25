@@ -11,5 +11,8 @@
 	"settings.dialogs.rebootConfirm": "再起動中、デバイスは約1分間切断されます。",
 	"settings.pairing.scanToPair": "または、このQRコードをスキャンしてすぐにペアリングします。",
 	"wifiSelector.dialog.availableNetworks": "利用可能なネットワーク",
-	"wifiSelector.error.connectionFailedDescription": "Wi-Fiネットワークに接続できません。もう一度試すか、別のネットワークを選んでください。"
+	"wifiSelector.error.connectionFailedDescription": "Wi-Fiネットワークに接続できません。もう一度試すか、別のネットワークを選んでください。",
+	"auth.help.createPasswordDescription": "このパスワードはデバイスを保護します。サインインのたびに必要なので、書き留めておいてください。",
+	"auth.usePassword": "デバイスに設定したパスワードを入力してください",
+	"connection.sessionExpired": "サインアウトされました。もう一度サインインしてください。"
 }

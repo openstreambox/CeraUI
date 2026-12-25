@@ -8,5 +8,8 @@
 	"settings.deviceHealth.cores.headlineEncoding": "Encodeur occupé",
 	"settings.dialogs.rebootConfirm": "L'appareil se déconnectera pendant environ une minute pendant son redémarrage.",
 	"settings.pairing.scanToPair": "Ou scannez ce QR code pour appairer instantanément.",
-	"wifiSelector.error.connectionFailedDescription": "Impossible de se connecter au réseau Wi-Fi. Réessayez ou choisissez un autre réseau."
+	"wifiSelector.error.connectionFailedDescription": "Impossible de se connecter au réseau Wi-Fi. Réessayez ou choisissez un autre réseau.",
+	"auth.help.createPasswordDescription": "Ce mot de passe protège l’appareil. Il vous sera demandé à chaque connexion : notez-le.",
+	"auth.usePassword": "Saisissez le mot de passe que vous avez défini pour l’appareil",
+	"connection.sessionExpired": "Vous avez été déconnecté. Veuillez saisir à nouveau le mot de passe."
 }

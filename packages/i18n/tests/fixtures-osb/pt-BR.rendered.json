@@ -22,5 +22,8 @@
 	"settings.updates.update_preflight_failed.statfs_failed": "O dispositivo não conseguiu medir o espaço livre para atualizações. Veja Configurações → Logs do sistema.",
 	"settings.updates.update_preflight_failed.value_out_of_range": "O cálculo de armazenamento da atualização retornou um tamanho inválido. Veja Configurações → Logs do sistema.",
 	"wifiSelector.dialog.availableNetworks": "Redes disponíveis",
-	"wifiSelector.error.connectionFailedDescription": "Não foi possível conectar à rede Wi-Fi. Tente novamente ou escolha outra rede."
+	"wifiSelector.error.connectionFailedDescription": "Não foi possível conectar à rede Wi-Fi. Tente novamente ou escolha outra rede.",
+	"auth.help.createPasswordDescription": "Esta senha protege o dispositivo. Você precisa dela sempre que entrar, então anote-a.",
+	"auth.usePassword": "Digite a senha que você definiu para o dispositivo",
+	"connection.sessionExpired": "Sua sessão foi encerrada. Entre novamente."
 }
