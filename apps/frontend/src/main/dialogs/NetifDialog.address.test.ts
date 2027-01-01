@@ -91,6 +91,12 @@ describe("NetifDialog — the address is reported, never edited", () => {
 		).toContain(m["settings.dialogs.addressNone"]());
 	});
 
+	it("does not credit DHCP when the only address is an IPv6 one", () => {
+		open("eth0", wired({ ip: undefined, ipv6Eligible: true }));
+
+		expect(source()).toBe("");
+	});
+
 	// Todo 43's classifier verdict is the capability signal, read off the SAME
 	// netif field the row badge reads — never a second classification.
 	it("names the dongle's own DHCP server on a router-cellular row", () => {

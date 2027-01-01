@@ -94,6 +94,20 @@ function bondedSignalTier(
 }
 
 /**
+ * The link has an address the bond could send from. The device sends
+ * `ipv6Eligible` for every IPv6 address something can use, as `false` while the
+ * link is switched off.
+ */
+export function hasBondAddress(entry: NetifEntry | undefined): boolean {
+	return Boolean(entry?.ip) || entry?.ipv6Eligible !== undefined;
+}
+
+/** The link's switch, whichever address family the bond uses it with. */
+export function isBondSwitchedOn(entry: NetifEntry | undefined): boolean {
+	return Boolean(entry?.enabled || entry?.ipv6Eligible);
+}
+
+/**
  * Is this link present-but-not-carrying — kept out of the bond by a DEVICE
  * condition rather than by the operator?
  *

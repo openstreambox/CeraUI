@@ -24,6 +24,7 @@ import * as AlertDialog from '$lib/components/ui/alert-dialog';
 import { Button } from '$lib/components/ui/button';
 import { isLinkLocalIpv4 } from '$lib/helpers/ip-classification';
 import { interfaceLabel } from '$lib/helpers/link-names';
+import { hasBondAddress, isBondSwitchedOn } from '$lib/stores/hud/link-status';
 
 import { deriveSharedLanRow, type EthernetClientZoneState } from './ethernet-role-view';
 import NetworkRow from './NetworkRow.svelte';
@@ -187,7 +188,8 @@ const ZONE_ICON = {
 			</p>
 		{:else}
 			{#each wiredEntries as [name, iface] (name)}
-				{const showStale = $derived(iface.enabled && (staleInterfaces.has(name) || isFullyStale))}
+				{const inBond = $derived(isBondSwitchedOn(iface))}
+				{const showStale = $derived(inBond && (staleInterfaces.has(name) || isFullyStale))}
 				{const linkLocal = $derived(isLinkLocalIpv4(iface.ip))}
 				<!-- `null` is the backend RETRACTING the claim; the ingestion merge prunes
 				     the row on that frame, so it is normalised away rather than rendered. -->
@@ -204,10 +206,13 @@ const ZONE_ICON = {
 				{const sharedLanReason = $derived(sharedLan
 					? resolveMessageKey(sharedLan.bondExclusionReasonKey)
 					: undefined)}
+				{const addressReason = $derived(hasBondAddress(iface)
+					? undefined
+					: m["network.cellular.bond.noAddress"]())}
 				<NetworkRow
 					data-testid="netif-row"
 					data-ifname={name}
-					dotClass={iface.enabled ? 'bg-primary' : 'bg-muted-foreground/40'}
+					dotClass={inBond ? 'bg-primary' : 'bg-muted-foreground/40'}
 				>
 					{#snippet heading()}{linkName(name)}{/snippet}
 					<!-- A `shared-lan` port's ONE pill — what the port IS · what its zone is
@@ -317,9 +322,9 @@ const ZONE_ICON = {
 					{#snippet bond()}
 						<BondToggle
 							name={name}
-							enabled={iface.enabled}
+							enabled={inBond}
 							ip={iface.ip}
-							disabledReason={dongleBlocked ?? sharedLanReason}
+							disabledReason={dongleBlocked ?? sharedLanReason ?? addressReason}
 							onBeforeDisable={() => confirmDisable(name)}
 						/>
 					{/snippet}

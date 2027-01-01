@@ -98,6 +98,7 @@ import * as AlertDialog from '$lib/components/ui/alert-dialog';
 import { Button } from '$lib/components/ui/button';
 import { isolatedDongleLabel } from '$lib/helpers/link-names';
 import { DiagnosticsBlock, deriveSim } from '$lib/modem/sections';
+import { hasBondAddress, isBondSwitchedOn } from '$lib/stores/hud/link-status';
 import { takeMutationBlockReveal } from '$lib/stores/mutation-block-reveal';
 import { cn } from '$lib/utils';
 import {
@@ -614,7 +615,7 @@ async function openAdminUi(rowId: string): Promise<void> {
 				{const signal = $derived(instrument.kind === 'device-stack' ? instrument.tier : undefined)}
 				{const reasonKey = $derived(rowAvailabilityKey(modem, band))}
 				{const entry = $derived(modemRowEntry(modem.ifname, netif))}
-				{const bondBlockedKey = $derived(bondDisabledReasonKey(modem, band, state, Boolean(entry?.ip)))}
+				{const bondBlockedKey = $derived(bondDisabledReasonKey(modem, band, state, hasBondAddress(entry)))}
 				{const configBlockedKey = $derived(configureDisabledReasonKey(band, modem))}
 				{const rowAction = $derived(resolveRowAction(modem, band))}
 				{const roaming = $derived(isRoamingActive(modem))}
@@ -799,7 +800,7 @@ async function openAdminUi(rowId: string): Promise<void> {
 					{#snippet bond()}
 						<BondToggle
 							name={modem.ifname}
-							enabled={bondBlockedKey ? false : (entry?.enabled ?? false)}
+							enabled={!bondBlockedKey && isBondSwitchedOn(entry)}
 							ip={entry?.ip}
 							disabledReason={bondBlockedKey ? t(bondBlockedKey) : undefined}
 						/>

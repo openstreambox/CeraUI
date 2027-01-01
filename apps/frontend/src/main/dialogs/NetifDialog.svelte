@@ -12,7 +12,7 @@
   NetworkManager profile still read `ipv4.method: auto` with an empty
   `ipv4.addresses`, and the journal recorded not one line. The backend has no
   apply path at all: `handleNetif` reads `msg.ip` ONLY as an echo guard
-  (`if (int.ip !== msg.ip) return;`) and mutates `enabled` and nothing else. So
+  (`if ((int.ip ?? "") !== msg.ip) return;`) and mutates `enabled` and nothing else. So
   the field could not work on ANY interface, dongle or real NIC.
 
   Worse, that guard made the dead field destructive: a save that ALSO flipped the
@@ -66,6 +66,7 @@ import {
 	osCommand,
 } from '$lib/rpc/async-operation.svelte';
 import { getIsStreaming, supportsEthernetRoleOp } from '$lib/rpc/subscriptions.svelte';
+import { isBondSwitchedOn } from '$lib/stores/hud/link-status';
 import EthernetRoleSelector from '$main/network/EthernetRoleSelector.svelte';
 import {
 	deriveEthernetRoleView,
@@ -113,7 +114,7 @@ const SAVE_ERROR_KEY: Record<NetifConfigError | 'unknown', string> = {
 $effect(() => {
 	// Open edge → reset the form from the current interface, clear the dirty flag.
 	if (open && !wasOpen) {
-		enabled = iface?.enabled ?? false;
+		enabled = isBondSwitchedOn(iface);
 		dirtyEnabled = false;
 		saveError = undefined;
 		stagedRole = undefined;
@@ -124,8 +125,7 @@ $effect(() => {
 $effect(() => {
 	// Live sync while open — but only while the operator hasn't touched it.
 	if (!open) return;
-	const serverEnabled = iface?.enabled;
-	if (!dirtyEnabled && serverEnabled !== undefined) enabled = serverEnabled;
+	if (!dirtyEnabled && iface) enabled = isBondSwitchedOn(iface);
 });
 
 // WHERE the address came from, which is the question the retired input begged.
@@ -228,7 +228,7 @@ async function save() {
 			return;
 		}
 	}
-	// Echo the OBSERVED address so the backend's `int.ip !== msg.ip` guard reads
+	// Echo the OBSERVED address so the backend's `(int.ip ?? "") !== msg.ip` guard reads
 	// as the concurrency check it is, and can never silently discard the bond
 	// change. An address-less interface must OMIT the field (`""` fails the
 	// backend regex), which the guard treats as its own no-address case.
@@ -327,9 +327,12 @@ async function save() {
 					>
 				{/if}
 			</p>
-			<p class="text-muted-foreground text-xs" data-testid="netif-address-source">
-				{addressSource}
-			</p>
+			<!-- No sentence for a link with only an IPv6 address: DHCP gave it none. -->
+			{#if observedIp || iface?.ipv6Eligible === undefined}
+				<p class="text-muted-foreground text-xs" data-testid="netif-address-source">
+					{addressSource}
+				</p>
+			{/if}
 		</div>
 
 		{#if isLinkLocal}

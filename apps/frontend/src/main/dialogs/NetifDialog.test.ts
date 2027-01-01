@@ -95,6 +95,25 @@ afterEach(() => {
 	destroyAsyncOperations();
 });
 
+it.each([
+	[true, "true"],
+	[false, "false"],
+])(
+	"shows the switch of an IPv6-only link as it is (in use: %s)",
+	(ipv6Eligible, checked) => {
+		render(NetifDialog, {
+			props: {
+				open: true,
+				name: "wwan0",
+				iface: { tp: 0, enabled: false, ipv6Eligible },
+			},
+		});
+		expect(screen.getByRole("switch").getAttribute("aria-checked")).toBe(
+			checked,
+		);
+	},
+);
+
 describe("NetifDialog — definitive save feedback (Task 20)", () => {
 	it("on success: toasts saved and closes the dialog (DHCP omits ip)", async () => {
 		configure.mockResolvedValueOnce({
@@ -139,7 +158,7 @@ describe("NetifDialog — definitive save feedback (Task 20)", () => {
 
 		await waitFor(() => expect(configure).toHaveBeenCalledTimes(1));
 		// The address is ECHOED, never authored: the operator did not choose it,
-		// and it is what makes the backend's `int.ip !== msg.ip` guard pass so the
+		// and it is what makes the backend's `(int.ip ?? "") !== msg.ip` guard pass so the
 		// bond change is applied instead of silently discarded.
 		expect(configure).toHaveBeenCalledWith({
 			name: "eth0",

@@ -51,6 +51,7 @@ import { ChevronRight, Lock } from '@lucide/svelte';
 
 import { Button } from '$lib/components/ui/button';
 import * as Card from '$lib/components/ui/card';
+import { hasBondAddress, isBondSwitchedOn } from '$lib/stores/hud/link-status';
 import type { StartAssessment } from '$lib/streaming/assess-start';
 import {
 	type GateStatus,
@@ -164,10 +165,10 @@ const networkReason = $derived(
 const alternativeSource = $derived(gates.source.state === 'blocked' && gates.source.fix === 'chooseAnotherSource');
 
 // Network row summary — the enabled-link count from netif (an enabled interface
-// that has an IP, mirroring the network gate's own predicate).
+// that has an address, mirroring the network gate's own predicate).
 const enabledLinkCount = $derived(
 	Object.values(netif ?? {}).filter(
-		(entry) => Boolean(entry?.enabled) && Boolean(entry?.ip),
+		(entry) => isBondSwitchedOn(entry) && hasBondAddress(entry),
 	).length,
 );
 const networkSummary = $derived(
