@@ -51,6 +51,7 @@ import { ChevronRight, Lock } from '@lucide/svelte';
 
 import { Button } from '$lib/components/ui/button';
 import * as Card from '$lib/components/ui/card';
+import { linkAddress } from '$lib/stores/hud/link-status';
 import type { StartAssessment, StartNote } from '$lib/streaming/assess-start';
 import {
 	type GateStatus,
@@ -179,7 +180,7 @@ const alternativeSource = $derived(gates.source.state === 'blocked' && gates.sou
 // that has an IP, mirroring the network gate's own predicate).
 const enabledLinkCount = $derived(
 	Object.values(netif ?? {}).filter(
-		(entry) => Boolean(entry?.enabled) && Boolean(entry?.ip),
+		(entry) => Boolean(entry?.enabled) && Boolean(linkAddress(entry)),
 	).length,
 );
 const networkSummary = $derived(
