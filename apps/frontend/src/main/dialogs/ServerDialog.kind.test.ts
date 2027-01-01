@@ -265,6 +265,8 @@ describe("ServerDialog — latency-only save + field-lock coverage", () => {
 		"relay.example.com:5000",
 		"relay.example.com/live",
 		"relay example.com",
+		"[2001:db8::1]",
+		"[2001:db8::1]:5000",
 	])("custom: %j is no address, Save waits for one", async (value) => {
 		render(ServerDialog, { props: { open: true } });
 

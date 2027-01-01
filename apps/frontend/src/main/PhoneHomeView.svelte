@@ -4,6 +4,7 @@
 	import { onMount } from 'svelte';
 	import { LazyDialog, lazyDialog } from '$lib/components/dialogs';
 	import { navElements } from '$lib/config';
+	import { hostPort } from '$lib/helpers/host-port';
 	import { getOperationPhase } from '$lib/rpc/async-operation.svelte';
 	import { rpc } from '$lib/rpc/client';
 	import { hotspotIsActive } from '$lib/rpc/os-toggle-predicates';
@@ -32,6 +33,11 @@
 
 	import PhoneHome from './PhoneHome.svelte';
 
+	// An IPv6 address needs its brackets here as well.
+	const receiver = $derived.by(() => {
+		const { srtla_addr: addr, srtla_port: port } = getConfig() ?? {};
+		return addr && port ? `srtla://${hostPort(addr, port)}` : undefined;
+	});
 	let settings = $state<PhoneBoxSettings>();
 	let moblink = $state<MoblinkStatus>();
 	async function refreshMoblink() {
@@ -99,9 +105,7 @@ let now = $state(Date.now());
 
 <PhoneHome
 	reachable={getIsConnected()}
-	receiver={getConfig()?.srtla_addr && getConfig()?.srtla_port
-		? `srtla://${getConfig()?.srtla_addr}:${getConfig()?.srtla_port}`
-		: undefined}
+	{receiver}
 	wifi={hotspot
 		? {
 				name: hotspot.name,

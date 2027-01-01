@@ -824,6 +824,17 @@ describe("buildServerSummary — destination/kind-aware Live server summary (T11
 		).toBe("custom.example:5000 · SRTLA · Custom");
 	});
 
+	it("custom IPv6 endpoint → [addr]:port · kind badge", () => {
+		expect(
+			buildServerSummary(
+				{ srtla_addr: "2001:db8:99::10", srtla_port: 5000 },
+				"srtla_custom",
+				0,
+				summaryLabels(),
+			),
+		).toBe("[2001:db8:99::10]:5000 · SRTLA · Custom");
+	});
+
 	it("custom RIST endpoint → addr:port · kind badge", () => {
 		expect(
 			buildServerSummary(
