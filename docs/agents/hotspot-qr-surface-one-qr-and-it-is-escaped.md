@@ -35,6 +35,15 @@ Coverage: `NetworkHelper.test.ts` asserts the EXACT payload string handed to the
 encoder — including a plain-alphanumeric regression guard proving today's board
 credentials are byte-unchanged.
 
+**A WPA3 hotspot's code is `WIFI:T:WPA;R:1;…`, never `T:SAE`.** The WPA3
+specification keeps `T:WPA` for every network with a password; `R:1` marks it as
+WPA3 only, which matches the box's SAE-only mode. `T:SAE` is not in the
+specification, and a phone that does not know it refuses the whole code
+([KDE bug 514026](https://bugs.kde.org/show_bug.cgi?id=514026)). Parsers must
+ignore fields they don't know, so an older phone reads plain `T:WPA` and still
+needs WPA3 support of its own to join. WPA2 and an unset mode keep their
+payload byte for byte. `hotspotQrSecurity` is the one place that decides this.
+
 **The QR is hidden until asked for (D16 S step).** Both Wi-Fi join surfaces, the
 hotspot dialog and the phone Home's join step, render it through
 `$main/network/WifiCode.svelte`: an empty same-size frame plus **Show code**
