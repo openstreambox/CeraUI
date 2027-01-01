@@ -39,6 +39,8 @@
  * the procedure does that resolution and hands the IP down here.
  */
 
+import { isIP } from "node:net";
+
 import { logger } from "../../../helpers/logger.ts";
 
 /** Hard upper bound on how long a single probe may run. */
@@ -46,6 +48,14 @@ export const PROBE_TIMEOUT_MS = 3000;
 
 /** A benign 4-byte payload — enough to elicit an ICMP refusal on a dead port. */
 const PROBE_PAYLOAD = new Uint8Array([0x00, 0x00, 0x00, 0x00]);
+
+/** What the kernel answers when this device has no way to the address, or to its family. */
+const SOCKET_UNREACHABLE: ReadonlySet<string> = new Set([
+	"ENETUNREACH",
+	"EHOSTUNREACH",
+	"EAFNOSUPPORT",
+	"EADDRNOTAVAIL",
+]);
 
 /** Outcome of a reachability probe. */
 export type ProbeResult =
@@ -81,6 +91,8 @@ export async function probeReachability(
 		};
 
 		Bun.udpSocket({
+			// The default is an IPv4 socket, which cannot connect to an IPv6 peer.
+			hostname: isIP(ip) === 6 ? "::" : "0.0.0.0",
 			connect: { hostname: ip, port },
 			socket: {
 				// Any inbound datagram from the connected peer proves reachability.
@@ -126,7 +138,7 @@ export async function probeReachability(
 		if (
 			err instanceof Error &&
 			"code" in err &&
-			(err.code === "ENETUNREACH" || err.code === "EHOSTUNREACH")
+			SOCKET_UNREACHABLE.has(String(err.code))
 		) {
 			logger.debug("probeReachability: socket setup failed", { err });
 			return { reachable: false, reason: "refused" };

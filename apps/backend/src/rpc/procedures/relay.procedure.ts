@@ -13,11 +13,13 @@
  *
  * The endpoint stage reuses the Task 7 transport adapter so validation stays in
  * lock-step with the live resolver. The two-phase design is: stages 1-4 vet the
- * config/DNS statically, then the `probe` stage does a single timeout-bounded,
- * post-connection UDP reachability check against the resolved `addr:port` (see
- * `transport/validate.ts`) — never a full SRT/SRTLA session.
+ * config/DNS statically, then the `probe` stage does a timeout-bounded,
+ * post-connection UDP reachability check against `addr:port` for each resolved
+ * address until one answers (see `transport/validate.ts`) — never a full
+ * SRT/SRTLA session.
  */
 
+import type { LookupAddress } from "node:dns";
 import { lookup } from "node:dns/promises";
 
 import {
@@ -34,12 +36,35 @@ import {
 	NotImplementedError,
 	UnknownProtocolError,
 } from "../../modules/streaming/transport/types.ts";
-import { probeReachability } from "../../modules/streaming/transport/validate.ts";
+import {
+	PROBE_TIMEOUT_MS,
+	probeReachability,
+} from "../../modules/streaming/transport/validate.ts";
 import { authMiddleware } from "../middleware/auth.middleware.ts";
 import type { RPCContext } from "../types.ts";
 
 const baseProcedure = os.$context<RPCContext>();
 const authedProcedure = baseProcedure.use(authMiddleware);
+
+/** For DNS and all addresses together. The page waits longer than this. */
+const NETWORK_STAGES_MS = 9000;
+
+/**
+ * IPv4 first, because the sender prefers it. Alternating keeps one dead address
+ * family from using up the time of the other.
+ */
+function alternateFamilies(
+	addresses: readonly LookupAddress[],
+): LookupAddress[] {
+	const v4 = addresses.filter(({ family }) => family === 4);
+	const v6 = addresses.filter(({ family }) => family === 6);
+	return Array.from({ length: Math.max(v4.length, v6.length) }, (_, i) => [
+		v4[i],
+		v6[i],
+	])
+		.flat()
+		.filter((address) => address !== undefined);
+}
 
 function fail(
 	stage: RelayValidateOutput["stage"],
@@ -87,16 +112,44 @@ export const relayValidateProcedure = authedProcedure
 		// (shouldUseMocks() === false) takes the real network path, untouched.
 		if (shouldUseMocks()) return resolveMockRelayValidate();
 
-		let resolvedIp: string;
+		const deadline = performance.now() + NETWORK_STAGES_MS;
+		let dnsTimer: ReturnType<typeof setTimeout> | undefined;
+		let addresses: LookupAddress[];
 		try {
-			resolvedIp = (await lookup(addr)).address;
+			// A lookup cannot be cancelled, but a late answer starts no probe.
+			addresses = await Promise.race([
+				lookup(addr, { all: true }),
+				new Promise<never>((_, reject) => {
+					dnsTimer = setTimeout(
+						() => reject(new Error("DNS deadline")),
+						NETWORK_STAGES_MS,
+					);
+				}),
+			]);
 		} catch {
 			return fail("dns", `Cannot resolve host '${addr}'`);
+		} finally {
+			clearTimeout(dnsTimer);
 		}
 
 		// Post-connection reachability probe (rationale in transport/validate.ts).
-		const probe = await probeReachability(resolvedIp, input.port);
-		if (!probe.reachable) return fail("probe", probe.reason);
-
-		return { valid: true, stage: "probe" };
+		let reason = "timeout";
+		let unexpected: unknown;
+		for (const { address } of alternateFamilies(addresses)) {
+			const remaining = deadline - performance.now();
+			if (remaining <= 0) break;
+			try {
+				const probe = await probeReachability(
+					address,
+					input.port,
+					Math.min(PROBE_TIMEOUT_MS, remaining),
+				);
+				if (probe.reachable) return { valid: true, stage: "probe" };
+				reason = probe.reason;
+			} catch (error) {
+				unexpected ??= error;
+			}
+		}
+		if (unexpected !== undefined) throw unexpected;
+		return fail("probe", reason);
 	});

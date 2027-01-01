@@ -186,10 +186,13 @@ second decision after destination. Key concepts:
   mock seam (`shouldUseMocks()` gate) so integration tests can exercise the full
   validation pipeline without real DNS or UDP reachability. See
   `apps/backend/src/mocks/providers/relay.ts` for the mock provider.
-  With mocks disabled, synchronous `ENETUNREACH` or `EHOSTUNREACH` during UDP
-  socket setup returns `{ valid: false, stage: "probe", reason: "refused" }`,
-  using the existing refusal result. Other synchronous setup errors still
-  reject, including malformed or empty addresses.
+  With mocks disabled, every resolved address is probed until one answers, IPv4
+  first and the families alternating; DNS and all probes together get nine
+  seconds. Synchronous `ENETUNREACH`, `EHOSTUNREACH`, `EAFNOSUPPORT` or
+  `EADDRNOTAVAIL` during UDP socket setup counts as a refusal of that address,
+  and if nothing answers the result is `{ valid: false, stage: "probe", reason }`
+  with the last reason. Other synchronous setup errors still reject once no
+  address answered, including malformed or empty addresses.
 
 **New `server/` sub-components [EXISTS]:**
 
