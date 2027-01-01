@@ -182,11 +182,13 @@ type NetifLike = Record<
 >;
 
 const LAN_PREFERRED_RE = /^(?:eth|en)/;
-// Cellular/WWAN (usb-tethered + wwan/wwx) + virtual/loopback links are NEVER a
-// valid publish target: the ingress firewall drops WAN/modem paths, so
-// advertising one would be a lie. WiFi is handled separately (AP-mode included,
-// station excluded) so `wl` is deliberately absent here.
-const LAN_EXCLUDE_RE = /^(?:usb|ww|lo$|docker|veth|l4tbr|tun|tap|tailscale)/;
+// Cellular/WWAN (usb-tethered + wwan/wwx, and the clat link that translates IPv4
+// for a modem) + virtual/loopback links are NEVER a valid publish target: the
+// ingress firewall drops WAN/modem paths, so advertising one would be a lie. WiFi
+// is handled separately (AP-mode included, station excluded) so `wl` is
+// deliberately absent here.
+const LAN_EXCLUDE_RE =
+	/^(?:usb|ww|clat\d|lo$|docker|veth|l4tbr|tun|tap|tailscale)/;
 // The image's ingest firewall drops publishers that arrive on these names.
 const INGEST_FIREWALL_EXCLUDE_RE = /^(?:usb|enx|ww|ppp)/;
 

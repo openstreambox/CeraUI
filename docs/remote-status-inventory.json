@@ -29409,7 +29409,7 @@
     "apps/backend/src/modules/modems/modems-state.ts": "95553c56e05429476761b7d080f5243a113dc42eda7fd226fe38ca3775785214",
     "apps/backend/src/modules/network/ethernet-role-outcome.ts": "e6f3bcb3746f67c700a5618c9ee5a07cbeadce140f83bafd85f1c9429e440a70",
     "apps/backend/src/modules/network/link-discovery.ts": "9c376579be9d555fb63c7c2724ffcfdc22f618e6f8e43c05f6eb85f847f87070",
-    "apps/backend/src/modules/network/network-ingest.ts": "d56d7a3771d1984d3958f1c52bbec2ee3e2a305181406602949a6cf8af24c91b",
+    "apps/backend/src/modules/network/network-ingest.ts": "76768d9a7dc7f0a71f1d2d79ea42d6f675acc3327579f0aa445d672befb7a165",
     "apps/backend/src/modules/network/network-interfaces.ts": "1ae0d0a834cf292e24dcae5119f379c78678ea234f91d97f1916413a378293e7",
     "apps/backend/src/modules/network/sharing-diag/status.ts": "5c9a70f6835a348e4316a66a51f8af3dfa9c97ffca6cdea3235fd5872a493ef1",
     "apps/backend/src/modules/network/uplink-health/model.ts": "836e0a7dff14d5b44a0cb9ac303e5587a8d46070ef92f8b7df9c2b68939a8726",
