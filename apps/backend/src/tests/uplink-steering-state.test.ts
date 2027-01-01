@@ -2,6 +2,10 @@ import { describe, expect, test } from "bun:test";
 import type { SharingPolicy } from "@ceraui/rpc/schemas";
 import { resolveModemPhysicalIdentity } from "../modules/modems/physical-identity-source.ts";
 import {
+	resetClatTranslationStateForTest,
+	setClatTranslationsForTest,
+} from "../modules/network/clat-translation.ts";
+import {
 	isBondCandidate,
 	NETIF_ERR_DUPIPV4,
 	NETIF_ERR_HOTSPOT,
@@ -634,6 +638,50 @@ describe("sharing selector on the live state builder", () => {
 		expect(down.clientZones).toEqual(initial.clientZones);
 		policy = { ...policy, administrativelyDown: [] };
 		expect(await readReadySteeringState(h)).toEqual(preferred);
+	});
+});
+
+describe("a modem that gets its IPv4 from the image's translator", () => {
+	async function uplinks(policy: Partial<SharingPolicy> = {}) {
+		setClatTranslationsForTest(
+			new Map([
+				["clat7", { parent: "wwan7", tun: "clat7", ipv4: "10.254.0.7" }],
+			]),
+		);
+		const { ip: _ip, netmask: _netmask, ...link } = netif("192.0.2.1");
+		try {
+			const state = await readReadySteeringState(
+				harness({
+					policy: () => ({ ...DEFAULT_SHARING_POLICY, ...policy }),
+					interfaces: () => ({
+						"clap-wlan0": netif(
+							"10.42.0.1",
+							"255.255.255.0",
+							NETIF_ERR_HOTSPOT,
+						),
+						wwan7: { ...link, ipv6: "2001:db8:7::2" },
+						clat7: netif("10.254.0.7", "255.255.255.255"),
+					}),
+					health: () => [health("clat7", "up", 100)],
+				}),
+			);
+			return state.uplinks.map(({ ifname }) => ifname);
+		} finally {
+			resetClatTranslationStateForTest();
+		}
+	}
+
+	test("takes hotspot clients through the translator", async () => {
+		expect(await uplinks()).toEqual(["clat7"]);
+	});
+
+	test("counts as cellular", async () => {
+		expect(await uplinks({ mode: "cellular-only" })).toEqual(["clat7"]);
+		expect(await uplinks({ mode: "wired-only" })).toEqual([]);
+	});
+
+	test("takes none when the modem is switched off for clients", async () => {
+		expect(await uplinks({ administrativelyDown: ["wwan7"] })).toEqual([]);
 	});
 });
 
