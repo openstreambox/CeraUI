@@ -32,20 +32,30 @@ afterEach(() => {
 });
 const inventory = `2: wwan0: <UP,LOWER_UP> mtu 1500
     inet6 fe80::1/64 scope link
-    inet6 fd51::9/64 scope global tentative
-    inet6 fd51::8/64 scope global deprecated
-    inet6 fd51::7/64 scope global temporary
-    inet6 fd51::1/64 scope global
+    inet6 2001:db8:51::9/64 scope global tentative
+    inet6 2001:db8:51::8/64 scope global deprecated
+    inet6 2001:db8:51::7/64 scope global temporary
+    inet6 2001:db8:51::1/64 scope global
 `;
 test("IPv6 inventory selects a stable usable source and publishes a v6-only bond", () => {
 	const selected = parseIpAddrShow(inventory);
-	expect(selected.get("wwan0")?.ipv6).toBe("fd51::1");
+	expect(selected.get("wwan0")?.ipv6).toBe("2001:db8:51::1");
 	processIfconfigOutput(
 		"wwan0: flags=4163<UP,BROADCAST,RUNNING,MULTICAST>  mtu 1500\n        TX packets 1  bytes 100\n",
 		selected,
 	);
 	expect(getNetworkInterfaces().wwan0?.ip).toBeUndefined();
-	expect(genSrtlaIpList()).toContain("fd51::1");
+	expect(genSrtlaIpList()).toContain("2001:db8:51::1");
+});
+test("a private IPv6 address is no stream source and does not displace a public one", () => {
+	const both = parseIpAddrShow(`2: wlan0: <UP,LOWER_UP> mtu 1500
+    inet6 2001:db8:51::7/64 scope global temporary
+    inet6 fd00:1:2::5/64 scope global
+3: eth0: <UP,LOWER_UP> mtu 1500
+    inet6 fd00:1:2::6/64 scope global
+`);
+	expect(both.get("wlan0")?.ipv6).toBe("2001:db8:51::7");
+	expect(both.has("eth0")).toBe(false);
 });
 test("withdraws IPv6 sources when all addresses become unusable", async () => {
 	await resolveSrtla("192.0.2.2");
@@ -53,7 +63,7 @@ test("withdraws IPv6 sources when all addresses become unusable", async () => {
 		"wwan0: flags=4163<UP,BROADCAST,RUNNING,MULTICAST>  mtu 1500\n",
 		parseIpAddrShow(inventory),
 	);
-	expect(genSrtlaIpList()).toContain("fd51::1");
+	expect(genSrtlaIpList()).toContain("2001:db8:51::1");
 	processIfconfigOutput(
 		"wwan0: flags=4163<UP,BROADCAST,RUNNING,MULTICAST>  mtu 1500\n",
 		parseIpAddrShow(
@@ -62,13 +72,15 @@ test("withdraws IPv6 sources when all addresses become unusable", async () => {
 				.replace("scope global temporary", "scope global tentative"),
 		),
 	);
-	expect(genSrtlaIpList()).not.toContain("fd51::1");
+	expect(genSrtlaIpList()).not.toContain("2001:db8:51::1");
 });
 test("IPv6 literals bypass DNS", async () => {
 	setDnsResolverFactoryForTest(() => {
 		throw new Error("unexpected DNS");
 	});
-	expect((await dnsCacheResolve("fd51::2")).addrs).toEqual(["fd51::2"]);
+	expect((await dnsCacheResolve("2001:db8:51::2")).addrs).toEqual([
+		"2001:db8:51::2",
+	]);
 });
 test("IPv6-only source accepts an AAAA-only receiver answer", async () => {
 	processIfconfigOutput(
@@ -86,7 +98,7 @@ test("IPv6-only source accepts an AAAA-only receiver answer", async () => {
 		},
 		resolve6(name, cb) {
 			queries.push(`AAAA ${name}`);
-			queueMicrotask(() => cb(null, ["fd51::2"]));
+			queueMicrotask(() => cb(null, ["2001:db8:51::2"]));
 		},
 	}));
 	await expect(resolveSrtla("receiver.test.invalid")).resolves.toBe(
@@ -105,8 +117,11 @@ test("dual stack keeps IPv4 compatibility and exposes IPv6 in the wire snapshot"
 		selected,
 	);
 	expect(genSrtlaIpList()).toEqual(["192.0.2.1"]);
-	expect(netIfBuildMsg().wwan0?.ipv6).toBe("fd51::1");
-	expect(netIfBuildMsg().wwan0?.addresses).toEqual(["192.0.2.1", "fd51::1"]);
+	expect(netIfBuildMsg().wwan0?.ipv6).toBe("2001:db8:51::1");
+	expect(netIfBuildMsg().wwan0?.addresses).toEqual([
+		"192.0.2.1",
+		"2001:db8:51::1",
+	]);
 	expect(
 		eligibleProbeCandidates(getNetworkInterfaces()).some(
 			(row) => row.name === "wwan0",
@@ -118,8 +133,8 @@ test("IPv6-only inventory changes reconcile even when IPv4 and counters are unch
 	const base = { up: true, tp: 0, txb: 0, error: 0 };
 	expect(
 		reconcileNetif(
-			{ wwan0: { ...base, ipv6: "fd51::2" } },
-			{ wwan0: { ...base, ipv6: "fd51::1" } },
+			{ wwan0: { ...base, ipv6: "2001:db8:51::2" } },
+			{ wwan0: { ...base, ipv6: "2001:db8:51::1" } },
 		).changed,
 	).toHaveLength(1);
 });
@@ -129,16 +144,16 @@ test("an AAAA-only receiver selects the native source on a dual-stack link", asy
 		"wwan0: flags=4163<UP,BROADCAST,RUNNING,MULTICAST>  mtu 1500\n",
 		parseIpAddrShow(inventory + "    inet 192.0.2.1/24 scope global\n"),
 	);
-	await resolveSrtla("fd51::2");
-	expect(genSrtlaIpList()).toEqual(["fd51::1"]);
+	await resolveSrtla("2001:db8:51::2");
+	expect(genSrtlaIpList()).toEqual(["2001:db8:51::1"]);
 });
 
 test("expired IPv6 preferred lifetime is not published", () => {
 	expect(
 		parseIpAddrShow(
-			"2: wwan0: <UP>\n    inet6 fd51::1/64 scope global\n       valid_lft 30sec preferred_lft 0sec\n    inet6 fd51::2/64 scope global\n       valid_lft 30sec preferred_lft 30sec\n",
+			"2: wwan0: <UP>\n    inet6 2001:db8:51::1/64 scope global\n       valid_lft 30sec preferred_lft 0sec\n    inet6 2001:db8:51::2/64 scope global\n       valid_lft 30sec preferred_lft 30sec\n",
 		).get("wwan0")?.ipv6,
-	).toBe("fd51::2");
+	).toBe("2001:db8:51::2");
 });
 
 test("cached receiver fallback matches an IPv6-only source instead of a cached A record", async () => {
@@ -157,7 +172,7 @@ test("cached receiver fallback matches an IPv6-only source instead of a cached A
 	};
 	setDnsCacheEntryForTest("cached-receiver.test.invalid", [
 		"192.0.2.2",
-		"fd51::2",
+		"2001:db8:51::2",
 	]);
 	setDnsResolverFactoryForTest(() => ({
 		cancel() {},
@@ -170,7 +185,7 @@ test("cached receiver fallback matches an IPv6-only source instead of a cached A
 	}));
 	try {
 		await expect(resolveSrtla("cached-receiver.test.invalid")).resolves.toBe(
-			"fd51::2",
+			"2001:db8:51::2",
 		);
 	} finally {
 		setDnsCacheEntryForTest("cached-receiver.test.invalid", null);
@@ -181,11 +196,11 @@ test("health probes resolve a target matching each source family", async () => {
 	const resolve = createConnectivityTargetResolver({
 		now: () => 0,
 		resolve: async () => ({
-			addrs: ["192.0.2.2", "fd51::2"],
+			addrs: ["192.0.2.2", "2001:db8:51::2"],
 			fromCache: false,
 		}),
 	});
-	expect(await resolve(6)).toBe("fd51::2");
+	expect(await resolve(6)).toBe("2001:db8:51::2");
 	expect(await resolve(4)).toBe("192.0.2.2");
 });
 
@@ -208,7 +223,11 @@ for (const dualStack of [false, true]) {
 		);
 		const name = "random-receiver.test.invalid";
 		if (!dualStack) delete getNetworkInterfaces().wwan0?.ipv6;
-		setDnsCacheEntryForTest(name, ["fd51::2", "192.0.2.10", "192.0.2.11"]);
+		setDnsCacheEntryForTest(name, [
+			"2001:db8:51::2",
+			"192.0.2.10",
+			"192.0.2.11",
+		]);
 		offlineDns();
 		try {
 			Math.random = () => 0.99;
@@ -271,7 +290,7 @@ test("IPv6 churn on a dual-stack link publishes addresses without a topology eve
 				`2: wwan0: <UP>\n    inet 192.0.2.1/24 scope global\n    inet6 ${address}/64 scope global\n`,
 			),
 		);
-	show("fd51::1");
+	show("2001:db8:51::1");
 	let changes = 0;
 	let topologyChanges = 0;
 	setQueueUpdateGwHook(() => {
@@ -281,10 +300,10 @@ test("IPv6 churn on a dual-stack link publishes addresses without a topology eve
 		changes++;
 	});
 	try {
-		show("fd51::2");
+		show("2001:db8:51::2");
 		expect(changes).toBe(0);
 		expect(topologyChanges).toBe(0);
-		expect(netIfBuildMsg().wwan0?.ipv6).toBe("fd51::2");
+		expect(netIfBuildMsg().wwan0?.ipv6).toBe("2001:db8:51::2");
 		expect(genSrtlaIpList()).toEqual(["192.0.2.1"]);
 	} finally {
 		unsubscribe();
@@ -311,7 +330,7 @@ for (const emptyA of [true, false]) {
 			},
 			resolve6(name, cb) {
 				queries.push(`AAAA ${name}`);
-				queueMicrotask(() => cb(null, ["fd51::2"]));
+				queueMicrotask(() => cb(null, ["2001:db8:51::2"]));
 			},
 		}));
 		const name = `aaaa-only-${emptyA}.test.invalid`;
@@ -319,7 +338,7 @@ for (const emptyA of [true, false]) {
 		expect(await resolveSrtla(name)).toBe(name);
 		expect(queries).toContain(`A ${name}`);
 		expect(queries).toContain(`AAAA ${name}`);
-		expect(genSrtlaIpList()).toEqual(["fd51::1"]);
+		expect(genSrtlaIpList()).toEqual(["2001:db8:51::1"]);
 		setDnsCacheEntryForTest(name, null);
 	});
 }
@@ -330,7 +349,7 @@ test("warm IPv6 receiver cache still queries live AAAA and refreshes the cache",
 		"wwan0: flags=4163<UP,BROADCAST,RUNNING,MULTICAST>  mtu 1500\n",
 		parseIpAddrShow(inventory + "    inet 192.0.2.1/24 scope global\n"),
 	);
-	setDnsCacheEntryForTest(name, ["fd51::2"]);
+	setDnsCacheEntryForTest(name, ["2001:db8:51::2"]);
 	const queries: string[] = [];
 	setDnsResolverFactoryForTest(() => ({
 		cancel() {},
@@ -344,7 +363,7 @@ test("warm IPv6 receiver cache still queries live AAAA and refreshes the cache",
 		},
 		resolve6(host, cb) {
 			queries.push(`AAAA ${host}`);
-			queueMicrotask(() => cb(null, ["fd51::3"]));
+			queueMicrotask(() => cb(null, ["2001:db8:51::3"]));
 		},
 	}));
 	try {
@@ -352,7 +371,9 @@ test("warm IPv6 receiver cache still queries live AAAA and refreshes the cache",
 		expect(queries).toContain(`A ${name}`);
 		expect(queries).toContain(`AAAA ${name}`);
 		offlineDns();
-		expect((await dnsCacheResolve(name, "aaaa")).addrs).toEqual(["fd51::3"]);
+		expect((await dnsCacheResolve(name, "aaaa")).addrs).toEqual([
+			"2001:db8:51::3",
+		]);
 	} finally {
 		setDnsCacheEntryForTest(name, null);
 	}
@@ -366,8 +387,8 @@ test("IPv6 receiver source renumbering on a dual-stack link notifies the running
 				`2: wwan0: <UP>\n    inet 192.0.2.1/24 scope global\n    inet6 ${ip}/64 scope global ${flags}\n`,
 			),
 		);
-	show("fd51::1");
-	await resolveSrtla("fd51::2");
+	show("2001:db8:51::1");
+	await resolveSrtla("2001:db8:51::2");
 	let changes = 0;
 	let sources: string[] = [];
 	const unsubscribe = onNetworkInterfaceSourcesChange(() => {
@@ -375,16 +396,16 @@ test("IPv6 receiver source renumbering on a dual-stack link notifies the running
 		sources = genSrtlaIpList();
 	});
 	try {
-		show("fd51::5");
+		show("2001:db8:51::5");
 		expect(changes).toBe(1);
-		expect(sources).toEqual(["fd51::5"]);
-		show("fd51::5", "tentative");
+		expect(sources).toEqual(["2001:db8:51::5"]);
+		show("2001:db8:51::5", "tentative");
 		expect(changes).toBe(2);
 		expect(sources).toEqual(["192.0.2.1"]);
-		show("fd51::5");
+		show("2001:db8:51::5");
 		expect(changes).toBe(3);
-		expect(sources).toEqual(["fd51::5"]);
-		show("fd51::5");
+		expect(sources).toEqual(["2001:db8:51::5"]);
+		show("2001:db8:51::5");
 		expect(changes).toBe(3);
 	} finally {
 		unsubscribe();
@@ -399,7 +420,7 @@ for (const dualStack of [false, true]) {
 			parseIpAddrShow(inventory + "    inet 192.0.2.1/24 scope global\n"),
 		);
 		if (!dualStack) delete getNetworkInterfaces().wwan0?.ipv6;
-		const cached = ["192.0.2.10", "fd51::2"];
+		const cached = ["192.0.2.10", "2001:db8:51::2"];
 		setDnsCacheEntryForTest(name, cached);
 		let aaaa = 0;
 		setDnsResolverFactoryForTest(() => ({
@@ -413,7 +434,7 @@ for (const dualStack of [false, true]) {
 			},
 			resolve6(_host, cb) {
 				aaaa++;
-				queueMicrotask(() => cb(null, ["fd51::9"]));
+				queueMicrotask(() => cb(null, ["2001:db8:51::9"]));
 			},
 		}));
 		try {
@@ -470,7 +491,7 @@ test("an IPv4-only source never tries AAAA after a cold A failure", async () => 
 		},
 		resolve6(_host, cb) {
 			aaaa++;
-			queueMicrotask(() => cb(null, ["fd51::2"]));
+			queueMicrotask(() => cb(null, ["2001:db8:51::2"]));
 		},
 	}));
 	try {
@@ -509,7 +530,7 @@ for (const code of ["ENODATA", "ENOTFOUND", "empty"]) {
 			);
 			setDnsCacheEntryForTest(
 				name,
-				mixed ? ["192.0.2.10", "fd51::2"] : ["192.0.2.10"],
+				mixed ? ["192.0.2.10", "2001:db8:51::2"] : ["192.0.2.10"],
 			);
 			const now = Date.now();
 			const clock = spyOn(Date, "now").mockReturnValue(now + 60_001);
@@ -537,22 +558,22 @@ for (const code of ["ENODATA", "ENOTFOUND", "empty"]) {
 				},
 				resolve6(_host, cb) {
 					aaaa++;
-					queueMicrotask(() => cb(null, ["fd51::3"]));
+					queueMicrotask(() => cb(null, ["2001:db8:51::3"]));
 				},
 			}));
 			try {
 				for (let attempt = 0; attempt < 3; attempt++) {
 					expect(await resolveSrtla(name)).toBe(name);
-					expect(genSrtlaIpList()).toEqual(["fd51::1"]);
+					expect(genSrtlaIpList()).toEqual(["2001:db8:51::1"]);
 				}
 				expect(aaaa).toBe(3);
 				expect(writes).toHaveLength(1);
 				expect(JSON.parse(writes[0] ?? "{}")[name].results).toEqual([
-					"fd51::3",
+					"2001:db8:51::3",
 				]);
 				offlineDns();
-				expect((await dnsCacheResolve(name)).addrs).toEqual(["fd51::3"]);
-				expect(await resolveSrtla(name)).toBe("fd51::3");
+				expect((await dnsCacheResolve(name)).addrs).toEqual(["2001:db8:51::3"]);
+				expect(await resolveSrtla(name)).toBe("2001:db8:51::3");
 			} finally {
 				writer.mockRestore();
 				clock.mockRestore();
@@ -572,7 +593,7 @@ for (const code of ["empty"]) {
 			);
 			setDnsCacheEntryForTest(
 				name,
-				mixed ? ["192.0.2.10", "fd51::2"] : ["192.0.2.10"],
+				mixed ? ["192.0.2.10", "2001:db8:51::2"] : ["192.0.2.10"],
 			);
 			const now = Date.now();
 			const clock = spyOn(Date, "now").mockReturnValue(now + 60_001);
@@ -612,7 +633,7 @@ for (const code of ["empty"]) {
 				expect(writes).toHaveLength(0);
 				offlineDns();
 				expect((await dnsCacheResolve(name)).addrs).toEqual(
-					mixed ? ["192.0.2.10", "fd51::2"] : ["192.0.2.10"],
+					mixed ? ["192.0.2.10", "2001:db8:51::2"] : ["192.0.2.10"],
 				);
 				expect(await resolveSrtla(name)).toBe("192.0.2.10");
 			} finally {
@@ -630,7 +651,7 @@ test("an IPv4-only source with only cached IPv6 never queries AAAA", async () =>
 		"wwan0: flags=4163<UP,BROADCAST,RUNNING,MULTICAST>  mtu 1500\n",
 		parseIpAddrShow("2: wwan0: <UP>\n    inet 192.0.2.1/24 scope global\n"),
 	);
-	setDnsCacheEntryForTest(name, ["fd51::2"]);
+	setDnsCacheEntryForTest(name, ["2001:db8:51::2"]);
 	let aaaa = 0;
 	setDnsResolverFactoryForTest(() => ({
 		cancel() {},
@@ -639,7 +660,7 @@ test("an IPv4-only source with only cached IPv6 never queries AAAA", async () =>
 		},
 		resolve6(_host, cb) {
 			aaaa++;
-			queueMicrotask(() => cb(null, ["fd51::3"]));
+			queueMicrotask(() => cb(null, ["2001:db8:51::3"]));
 		},
 	}));
 	try {
@@ -680,7 +701,7 @@ for (const failure of ["ESERVFAIL", "ETIMEOUT", "ENODATA-unvalidated"]) {
 			},
 			resolve6(_host, cb) {
 				aaaa++;
-				queueMicrotask(() => cb(null, ["fd51::3"]));
+				queueMicrotask(() => cb(null, ["2001:db8:51::3"]));
 			},
 		}));
 		try {

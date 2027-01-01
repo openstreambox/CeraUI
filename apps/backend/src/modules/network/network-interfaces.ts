@@ -1692,8 +1692,10 @@ export function parseIpAddrShow(
 			);
 		}
 		if (/^\s*inet/.test(line)) lastV6 = undefined;
+		// The kernel calls private addresses (fc00::/7) global too. They reach no
+		// receiver on the Internet, so only public ones (2000::/3) count.
 		const addr6 = line.match(
-			/^\s*inet6\s+([0-9a-f:]+)\/\d+\s+.*\bscope global\b/i,
+			/^\s*inet6\s+([23][0-9a-f]{3}:[0-9a-f:]+)\/\d+\s+.*\bscope global\b/i,
 		);
 		if (addr6?.[1] && !/\b(tentative|dadfailed|deprecated)\b/.test(line)) {
 			const list = v6.get(current) ?? [];
