@@ -321,6 +321,34 @@ test("an IPv6-only carrier's profile asks for dual stack with source-only IPv6",
 	});
 });
 
+test("a report without the attach type does not take IPv6 away from a stored profile", async () => {
+	const f = fixture();
+	const report = (attach: { attachIpType?: string }) => {
+		const sim = selectSubscription({
+			homePlmn: "310410",
+			gid1: "20FF",
+			...attach,
+		});
+		if (sim.state !== "recognized") throw new Error("Invalid policy fixture");
+		return reconcileAutomaticCarrierProfile(
+			"key",
+			identity,
+			sim.policy,
+			f.current,
+			f.deps,
+			"apn-and-family",
+			"wwan0",
+		);
+	};
+	// The network attached this modem with IPv6 alone.
+	expect(await report({ attachIpType: "ipv6" })).toBe("updated");
+	const stored = f.fields();
+	expect(stored["ipv6.method"]).toBe("auto");
+
+	expect(await report({})).toBe("unchanged");
+	expect(f.fields()).toEqual(stored);
+});
+
 test("an IPv6-only carrier's profile keeps the modem's own IPv6 route", async () => {
 	const tmo = selectSubscription({ homePlmn: "310260", gid1: "6910" });
 	if (tmo.state !== "recognized") throw new Error("Invalid policy fixture");

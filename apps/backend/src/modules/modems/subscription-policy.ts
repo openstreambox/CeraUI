@@ -57,6 +57,8 @@ export interface CarrierRow {
  */
 export interface CarrierPolicy extends CarrierRow {
 	readonly requestFamily: RequestedFamily;
+	/** Only a guess: it may fill a new profile, never rewrite a stored one. */
+	readonly familyIsDefault?: boolean;
 }
 
 export const CARRIER_POLICIES = loadCarrierPolicies();
@@ -105,9 +107,11 @@ export function selectSubscription(
 			(row.spn === undefined || spn === row.spn),
 	);
 	if (row === undefined) return { state: "unknown" };
+	const { family, source } = subscriptionBearerFamily(evidence);
 	const policy: CarrierPolicy = {
 		...row,
-		requestFamily: subscriptionBearerFamily(evidence).family,
+		requestFamily: family,
+		familyIsDefault: source === "default",
 	};
 	return {
 		state: row.qualified ? "recognized" : "not-qualified",

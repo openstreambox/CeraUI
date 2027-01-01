@@ -229,7 +229,7 @@ export async function reconcileAutomaticCarrierProfile(
 	const wanted = {
 		"gsm.apn": policy.apn,
 		"gsm.auto-config": "no",
-		...(scope === "apn-and-family"
+		...(scope === "apn-and-family" && !policy.familyIsDefault
 			? bearerIpFamilyFields(policy.requestFamily, ifname)
 			: {}),
 	} as Record<string, string>;
