@@ -129,7 +129,8 @@ binding's, because the binding drops statuses it cannot parse without a trace.
 A query that cannot reach the engine proves nothing either way, unless the
 engine's systemd unit has no process at all (`cerastream.service` loaded,
 `MainPID=0`, and inactive, failed or waiting to restart after a crash): a
-stream runs inside that process, so this counts like a silent answer. An
+stream runs inside that process, so this counts like a silent answer. On a
+phone-only box (`engine: none`) a unit that is missing or masked counts too. An
 engine that stays down therefore does not hold the line, the marker and every
 update until reboot. While the engine stays unreachable, each failed recheck
 of the engine reconnect loop (about every 30 s) reconciles again as long as a
@@ -234,6 +235,12 @@ relayed session and remote command. Each confirmed restart is logged. The
 persistent notice on such a box says that a restart needs a confirmation, not
 that it waits.
 
+Such a box has no engine, so one that never answers is normal there: no event, no
+warning in the log and no `cerastream` row under Device Versions. If the backend
+restarts while the box carries, a missing or masked `cerastream.service` settles
+its own stream state at once. Without that it would stay unconfirmed, and refuse
+even a confirmed restart, until the power is cut.
+
 Al iniciar, la caja comprueba la actividad durante dos minutos sin afirmar que
 transporta una transmisión. El tráfico de fondo de más de 250 kbit/s no prolonga
 esa ventana. Una muestra breve de baja velocidad durante la comprobación no
@@ -251,6 +258,13 @@ apagado y el restablecimiento de fábrica siguen rechazando la acción, igual qu
 toda sesión retransmitida u orden remota. Cada reinicio confirmado queda en el
 registro. El aviso persistente de una caja así dice que reiniciar requiere una
 confirmación, no que el reinicio espere.
+
+Una caja así no tiene motor, por lo que es normal que nunca responda: no genera
+ningún evento, ninguna advertencia en el registro ni una fila `cerastream` en las
+versiones del dispositivo. Si el backend se reinicia mientras la caja transporta
+tráfico, un `cerastream.service` ausente o enmascarado resuelve enseguida el
+estado de su propia transmisión. Sin eso, ese estado quedaría sin confirmar y la
+caja rechazaría incluso un reinicio confirmado hasta que se corte la corriente.
 
 ## Backend restart and sender ownership
 

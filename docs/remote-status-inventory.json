@@ -20370,7 +20370,7 @@
 	],
 	"dependencies": {
 		"apps/backend/src/helpers/config-schemas.ts": "755dceef1034e6b75a5101240d07ef5e744cf3494b748617ca9c427ffde60212",
-		"apps/backend/src/main.ts": "fbe24fbfa0f09682c5be09388f8ef56066aa742d472449704972e35f0495857c",
+		"apps/backend/src/main.ts": "753b6809fefb7bfd88a2d628e61e373154e0affa4e37f5cb32f765039ac0ce54",
 		"apps/backend/src/mocks/mock-service.ts": "6ae24e1466c4a9807583b680224b70b1151fee6e2109665fa3588a19b3f97ffd",
 		"apps/backend/src/mocks/providers/streaming.ts": "75b66fd2f9522b848218dba5f0338473434c0837c5878bab5d3747c12177c925",
 		"apps/backend/src/mocks/scenario-control.ts": "3eb585b206dc2ed1a2db94313deb3deb0dda251addfc332e9327bcd147c31893",
@@ -20404,7 +20404,7 @@
 		"apps/backend/src/modules/streaming/config-change-bridge.ts": "00a2e3edfe2a5972969d1a8e29263489fb4dfea7aaf0257f9e70a43e6164dd34",
 		"apps/backend/src/modules/streaming/connection-restarting.ts": "61efbdeb6bfa9a171a1225473cd0b0eaa43679033ffee7496fe8c47f4ca82c25",
 		"apps/backend/src/modules/streaming/devices.ts": "451e0a5c23063f83f2e7024267dd4156910f735a4203e8e889de07b80cf4aec3",
-		"apps/backend/src/modules/streaming/engine-reconnect.ts": "ff043af67727f074d235dcbc520c23c6136e2778bc2a3d0a726b8700ae5a2163",
+		"apps/backend/src/modules/streaming/engine-reconnect.ts": "dcb27b46fb797cc475f7ab0ad5103e47b7ae3e2930f3f9685532b4423a5607c5",
 		"apps/backend/src/modules/streaming/link-telemetry-rows.ts": "882cad80cb4e0f9eeec7fb4ef5cddbe502b1eeee97deb38b8761ecbcfd2ee968",
 		"apps/backend/src/modules/streaming/link-telemetry.ts": "a1a93963ff612e94557022a994c53bb061e9f349764a5d0e4718a4572386819f",
 		"apps/backend/src/modules/streaming/pipeline-sources.ts": "505bc662c4f18ee63770d0e6e327f69018590056bb06ebdcd19fae838535b1e2",

@@ -74,9 +74,11 @@
 import { logger as defaultLogger } from "../../helpers/logger.ts";
 import { bindEngineRecoveryShutdown } from "../../helpers/shutdown.ts";
 import { emitEvent } from "../events/emit.ts";
+import { setup } from "../setup.ts";
 import { getHardwareKind } from "../system/hardware-kind.ts";
 import { broadcastMsg } from "../ui/websocket-server.ts";
 import {
+	type CapabilitiesLogger,
 	type CapabilitiesServiceDeps,
 	getLastCapabilities,
 	invalidateCapabilities,
@@ -275,13 +277,27 @@ function buildDefaultBroadcastEngineState(
 	};
 }
 
+/**
+ * A phone-only box has no engine, so one that never answers is its normal
+ * state. The loop still runs there, because its rechecks settle a waiting
+ * carrying line, but it reports no loss and its lines stay at debug.
+ */
+const phoneOnlyLogger: CapabilitiesLogger = {
+	debug: (message, meta) => defaultLogger.debug(message, meta),
+	info: (message, meta) => defaultLogger.debug(message, meta),
+	warn: (message, meta) => defaultLogger.debug(message, meta),
+	error: (message, meta) => defaultLogger.error(message, meta),
+};
+
 function defaultDeps(
 	fetchers: EngineConnectionOverrides = {},
 ): EngineReconnectDeps {
-	const capsOverride = fetchers.capabilities ?? {};
+	const phoneOnly = setup.engine === "none";
+	const logger = phoneOnly ? phoneOnlyLogger : defaultLogger;
+	const capsOverride = { logger, ...fetchers.capabilities };
 	return {
 		onUnavailable: () => {
-			if (!getIsStreaming()) {
+			if (!phoneOnly && !getIsStreaming()) {
 				try {
 					emitEvent("engine_lost", { streaming: false });
 				} catch {
@@ -290,7 +306,7 @@ function defaultDeps(
 			}
 		},
 		onRecovered: (streaming) => {
-			if (!streaming) reportEngineRecovery(streaming);
+			if (!phoneOnly && !streaming) reportEngineRecovery(streaming);
 		},
 		refreshCapabilities: (current) => initPipelines(capsOverride, current),
 		isEngineReachable: () => getLastCapabilities()?.engineUnavailable === false,
@@ -304,7 +320,7 @@ function defaultDeps(
 			reportEngineState({ isStreaming: streaming, reachable }),
 		awaitsIdleWitness: otaMarkerAwaitsIdleWitness,
 		reconcileSession: reconcileStreamSession,
-		logger: defaultLogger,
+		logger,
 		random: Math.random,
 		setTimer: (fn, ms) => setTimeout(fn, ms),
 		clearTimer: (timer) => clearTimeout(timer),
