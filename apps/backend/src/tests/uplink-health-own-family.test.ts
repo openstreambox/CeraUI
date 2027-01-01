@@ -42,6 +42,7 @@ import {
 import { setForwardActive } from "../modules/streaming/forward-activity.ts";
 import { resetLifecycleInterlock } from "../modules/streaming/lifecycle-admission.ts";
 import { resetRecoveryBarrier } from "../modules/streaming/recovery-barrier.ts";
+import { buildInitialStatus } from "../rpc/procedures/status.procedure.ts";
 
 const EPOCH = 1_798_000_000_000;
 const MODEM_POLL_MS = 30_000;
@@ -171,6 +172,28 @@ test("a translated modem is one ready link, not two", async () => {
 	silent.add("clat7");
 	await pass(60_000);
 	expect(getPhoneLinkCounts().ready).toBe(1);
+});
+
+test("the page lists a translated modem once, under its own name", async () => {
+	getNetworkInterfaces().eth0 = address({ ip: "192.0.2.20" });
+	getNetworkInterfaces().wwan0 = address({ ipv6: "2001:db8:5::2" });
+	translate();
+	await pass(60_000);
+	const listed = () =>
+		buildInitialStatus().uplinks.map(({ iface, kind, state }) => [
+			iface,
+			kind,
+			state,
+		]);
+	expect(listed()).toEqual([
+		["eth0", "ethernet", "up"],
+		["wwan0", "cellular", "up"],
+	]);
+	// The stream runs over the translation, so its checks are the modem's state.
+	silent.add("clat7");
+	await pass(60_000);
+	expect(listed()).toContainEqual(["wwan0", "cellular", "down"]);
+	expect(stateOf("wwan0")).toBe("up");
 });
 
 test("a translated modem's own interface stays out of client routing", async () => {

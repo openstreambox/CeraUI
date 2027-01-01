@@ -19,6 +19,33 @@ export function getUplinksMessage(): readonly UplinkHealthRecord[] {
 	return engine.list();
 }
 
+/**
+ * The list as the pages and the event log show it: a translated modem is one
+ * entry, under its own name, with the state of the translation its stream uses.
+ */
+export function publishedUplinks(
+	records: readonly UplinkHealthRecord[] = engine.list(),
+): readonly UplinkHealthRecord[] {
+	const byName = new Map(records.map((record) => [record.iface, record]));
+	return records.flatMap((record) => {
+		const parent = clatTranslationForTun(record.iface)?.parent;
+		if (parent !== undefined && byName.has(parent)) return [];
+		const tun = clatTunForParent(record.iface);
+		const translated = tun === undefined ? undefined : byName.get(tun);
+		if (!translated) return [record];
+		const { displayName: _, ...health } = translated;
+		const { iface, kind, displayName } = record;
+		return [
+			{
+				...health,
+				iface,
+				kind,
+				...(displayName === undefined ? {} : { displayName }),
+			},
+		];
+	});
+}
+
 type Addresses = { readonly ip?: string; readonly ipv6?: string };
 let interfaces: () => Record<string, Addresses | undefined> = () => ({});
 

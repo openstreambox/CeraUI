@@ -1,4 +1,8 @@
 import { expect, onTestFinished, test } from "bun:test";
+import {
+	resetClatTranslationStateForTest,
+	setClatTranslationsForTest,
+} from "../modules/network/clat-translation.ts";
 import type { NetworkInterface } from "../modules/network/network-interfaces.ts";
 import {
 	onNetifChange,
@@ -116,6 +120,27 @@ test("health state changes are tracked independently per interface", async () =>
 		{
 			code: "link_down",
 			params: { iface: "wlan0", kind: "wifi", reason: "probe_failed" },
+		},
+	]);
+});
+
+test("an outage of a translated modem is one event, under the modem's name", async () => {
+	const h = healthFixture();
+	onTestFinished(resetClatTranslationStateForTest);
+	const link = { enabled: true, error: 0, tp: 0, txb: 0, rxb: 0 };
+	delete h.interfaces.eth0;
+	h.interfaces.wwan0 = { ...link, ipv6: "2001:db8:5::2" };
+	h.interfaces.clat7 = { ...link, ip: "10.254.0.7" };
+	setClatTranslationsForTest(
+		new Map([["clat7", { parent: "wwan0", tun: "clat7", ipv4: "10.254.0.7" }]]),
+	);
+	await h.tick();
+	for (let n = 0; n < 3; n++) await h.tick("failure");
+	h.advance();
+	expect(h.events()).toEqual([
+		{
+			code: "link_down",
+			params: { iface: "wwan0", kind: "cellular", reason: "probe_failed" },
 		},
 	]);
 });

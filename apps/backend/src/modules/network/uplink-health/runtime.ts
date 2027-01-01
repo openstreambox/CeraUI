@@ -35,6 +35,7 @@ import {
 	getPhoneLinkCounts,
 	getUplinkHealthEngine,
 	notifyUplinkHealthChange,
+	publishedUplinks,
 	setUplinkInterfaceSource,
 } from "./state.ts";
 
@@ -110,7 +111,7 @@ const defaultDeps: UplinkHealthRuntimeDeps = {
 		}
 	},
 	publish: (records) => {
-		broadcastMsg(UPLINKS_EVENT, records);
+		broadcastMsg(UPLINKS_EVENT, publishedUplinks(records));
 		broadcastMsg("status", { phone_links: getPhoneLinkCounts() });
 	},
 };
@@ -146,7 +147,8 @@ export class UplinkHealthRuntime extends UplinkHealthRuntimeCore {
 				},
 				// The core notifies only when the published records changed.
 				notify: (records) => {
-					for (const record of records) {
+					const published = publishedUplinks(records);
+					for (const record of published) {
 						const previous = publishedStates.get(record.iface);
 						if (previous === undefined || previous === record.state) continue;
 						const code = {
@@ -158,7 +160,7 @@ export class UplinkHealthRuntime extends UplinkHealthRuntimeCore {
 						emitEvent(code[record.state], { iface, kind, displayName, reason });
 					}
 					publishedStates = new Map(
-						records.map(({ iface, state }) => [iface, state]),
+						published.map(({ iface, state }) => [iface, state]),
 					);
 					notifyUplinkHealthChange(records);
 				},
