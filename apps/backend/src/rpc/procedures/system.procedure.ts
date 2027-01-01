@@ -19,6 +19,7 @@ import {
 	logOutputSchema,
 	powerResponseSchema,
 	previewTokenOutputSchema,
+	rebootInputSchema,
 	remoteConfigInputSchema,
 	revisionsSchema,
 	sensorsStatusSchema,
@@ -259,8 +260,9 @@ export const poweroffProcedure = authedProcedure
 	});
 
 export const rebootProcedure = authedProcedure
+	.input(rebootInputSchema)
 	.output(powerResponseSchema)
-	.handler(async () => {
+	.handler(async ({ input, context }) => {
 		if (isDevelopment()) {
 			logger.info("dev: skipping spawn", {
 				module: "system.power",
@@ -270,8 +272,15 @@ export const rebootProcedure = authedProcedure
 			simulateDevReboot(); // close authed sockets → frontend reconnect banner
 			return { success: true };
 		}
+		// Only someone at the box's own UI can accept what a restart cuts for a
+		// connected device. Relayed and remote-control sessions keep the hold.
+		const localOperator =
+			context.getSenderId() === undefined &&
+			context.ws.remoteAddress !== "control-channel";
 		const powerEvidence = await readDisruptivePowerEvidence();
-		return submitPowerCommand("reboot", powerCommandRunner, powerEvidence);
+		return submitPowerCommand("reboot", powerCommandRunner, powerEvidence, {
+			acceptCarryingCost: localOperator && input?.acceptCarryingCost === true,
+		});
 	});
 
 /**

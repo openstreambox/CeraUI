@@ -20,6 +20,7 @@ import {
 	phoneBoxSettingsSchema,
 	phoneWaySchema,
 	powerResponseSchema,
+	rebootInputSchema,
 	remoteConfigInputSchema,
 	revisionsSchema,
 	sensorsStatusSchema,
@@ -69,7 +70,7 @@ export const systemContract = oc.router({
 	/**
 	 * Reboot the device
 	 */
-	reboot: oc.output(powerResponseSchema),
+	reboot: oc.input(rebootInputSchema).output(powerResponseSchema),
 
 	/**
 	 * Start software update

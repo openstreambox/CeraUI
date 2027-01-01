@@ -64,6 +64,11 @@ every heartbeat: waiting for the update, still waiting after 15 minutes, shuttin
 down, no answer, or refused. The phone-only power-off exception waives only
 the carrying restart hold; encoder uncertainty, an unexplained marker and client
 traffic that is still qualifying keep refusing.
+A restart confirmed on a phone-only box waives client traffic instead, never
+encoder uncertainty or that restart hold. Both exceptions decide admission only.
+The broker lets the admitted action pass this process's own lock. Without the
+broker logind refuses it while that lock is held, and the dialog shows the
+shutdown-protection reason with the emergency override.
 The dialog shows the emergency override only after a shutdown-lock refusal.
 A local refused submission uses a typed, translated reason for shutdown
 protection, other logged-in users, command unavailability or an uncertain result. No forced retry is introduced. The companion image provides

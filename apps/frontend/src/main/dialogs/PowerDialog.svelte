@@ -12,15 +12,23 @@
   update is running — this mirrors the backend guard and surfaces the reason
   inline so the operator knows why the buttons are disabled.
 
+  A phone-only box never leaves restart as a dead end. While a device sends
+  through it, or it still can't tell after its startup check, Reboot becomes a
+  hold-to-restart button plus a plain "Restart without holding" button. Both
+  open a confirmation that names what stops for the saved setup. Its "Restart
+  anyway" is the only path that sends the acceptance to the device.
+
   This composes the shared AppDialog chrome; the confirmation is a second,
   nested AppDialog with `destructive` set so its primary button is red.
 -->
 <script lang="ts">
 import { m } from '@ceraui/i18n/svelte';
+import type { PhoneWay } from '@ceraui/rpc/schemas';
 import { AlertTriangle, Power, PowerOff, RotateCcw } from '@lucide/svelte';
 
 import { onDestroy } from 'svelte';
 
+import HoldButton from '$lib/components/custom/HoldButton.svelte';
 import { AppDialog } from '$lib/components/dialogs';
 import { Button } from '$lib/components/ui/button';
 import { getOperationPhase, osCommand } from '$lib/rpc/async-operation.svelte';
@@ -29,14 +37,19 @@ import { getIsConnected, getIsStreaming, getStatus, getUpdating } from '$lib/rpc
 import { clearRebooting, getIsRebooting, markRebooting } from '$lib/stores/connection-ux.svelte';
 import { legacyInstallRunning } from '$lib/updates/legacy-install';
 import { cn } from '$lib/utils';
+import { restartCost } from '../phone-home';
 
 interface Props {
 	open?: boolean;
 	/** Seconds the reboot reconnect window runs before offering recovery. */
 	countdownSeconds?: number;
+	/** The setup last saved on a phone-only box, to name what a restart stops. */
+	way?: PhoneWay | null;
 }
 
-let { open = $bindable(false), countdownSeconds }: Props = $props();
+let { open = $bindable(false), countdownSeconds, way = null }: Props = $props();
+const uid = $props.id();
+const costId = `restart-cost-${uid}`;
 
 // Explicit prop wins (unit tests); else an optional window override lets e2e
 // shrink the reconnect window without waiting a real hardware reboot; else the
@@ -59,13 +72,25 @@ const updating = $derived(getUpdating());
 const isUpdating = $derived(legacyInstallRunning(updating));
 const phoneProtected = $derived(getStatus()?.phone_box && getStatus()?.carrying?.state !== 'idle');
 const powerBlocked = $derived(streaming || isUpdating || (phoneProtected && getStatus()?.carrying?.startup !== true));
-const blocked = $derived(streaming || isUpdating || phoneProtected);
+// Restart stays possible here, after a hold and a confirmation. The startup
+// check, the box's own stream and updates still hold it; the device checks
+// all of these again.
+const carryingRestart = $derived(
+	!!phoneProtected && getStatus()?.carrying?.startup !== true && !streaming && !isUpdating,
+);
+const blocked = $derived(streaming || isUpdating || (phoneProtected && !carryingRestart));
 const blockedReason = $derived(
-	phoneProtected ? (getStatus()?.carrying?.state === 'streaming' ? m['live.phone.restartHold']() : (getStatus()?.carrying?.startup === true ? m['live.phone.restartChecking']() : m['live.phone.powerChecking']())) : streaming
-		? m["settings.dialogs.blockedStreamingPower"]()
-		: isUpdating
-			? m["settings.dialogs.blockedUpdating"]()
-			: '',
+	carryingRestart
+		? getStatus()?.carrying?.state === 'streaming'
+			? m['live.phone.powerOffHold']()
+			: m['live.phone.powerOffChecking']()
+		: streaming
+			? m["settings.dialogs.blockedStreamingPower"]()
+			: isUpdating
+				? m["settings.dialogs.blockedUpdating"]()
+				: phoneProtected
+					? m['live.phone.restartChecking']()
+					: '',
 );
 
 // --- Nested confirmation step ----------------------------------------------
@@ -74,6 +99,9 @@ type PendingAction = 'reboot' | 'poweroff';
 let confirmOpen = $state(false);
 let shutdownInhibited = $state(false);
 let pending = $state<PendingAction | null>(null);
+// Whether the open confirmation names what a restart stops. Set when it opens,
+// never followed live: one that didn't name it must not send the acceptance.
+let costShown = $state(false);
 // Re-entry protection + in-flight state: reboot/poweroff each run through the
 // keyed async-operation machine (osCommand), so `busy` is derived from whichever
 // op is `pending` rather than a hand-rolled boolean. osCommand's own re-entry
@@ -82,20 +110,34 @@ const busy = $derived(
 	getOperationPhase('reboot') === 'pending' || getOperationPhase('poweroff') === 'pending',
 );
 
+const confirmTitle = $derived(
+	costShown ? m['live.phone.restartAnywayTitle']() : m["dialogs.areYouSure"](),
+);
 const confirmLabel = $derived(
-	pending === 'poweroff' ? m["advanced.powerOff"]() : m["advanced.reboot"](),
+	pending === 'poweroff'
+		? m["advanced.powerOff"]()
+		: costShown
+			? m['live.phone.restartAnyway']()
+			: m["advanced.reboot"](),
 );
 const confirmBody = $derived(
 	pending === 'poweroff'
 		? (getStatus()?.phone_box ? m["live.phone.powerOffCost"]() : m["settings.dialogs.powerOffConfirm"]())
-		: getStatus()?.phone_box ? m['live.phone.restartCost']() : m["settings.dialogs.rebootConfirm"](),
+		: getStatus()?.phone_box ? restartCost(way) : m["settings.dialogs.rebootConfirm"](),
 );
 
 function request(action: PendingAction) {
 	if (action === 'poweroff' ? powerBlocked : blocked) return;
 	pending = action;
+	costShown = action === 'reboot' && carryingRestart;
 	confirmOpen = true;
 }
+
+// A device started sending while the ordinary restart confirmation was open.
+// Close it: the dialog behind it now asks for the hold and names the cost.
+$effect(() => {
+	if (confirmOpen && pending === 'reboot' && carryingRestart && !costShown) confirmOpen = false;
+});
 
 // Power/reboot deliberately stay OUT of the field-sync (config-write) machine:
 // the device going down IS the success signal (the DisconnectedBanner owns that
@@ -109,10 +151,16 @@ function request(action: PendingAction) {
 async function confirmAction() {
 	const action = pending;
 	if (!action || (action === 'poweroff' ? powerBlocked : blocked)) return;
+	const acceptCost = costShown;
 	const result = await osCommand({
 		key: action,
 		target: action,
-		rpc: () => (action === 'reboot' ? rpc.system.reboot() : rpc.system.poweroff()),
+		rpc: () => {
+			if (action === 'poweroff') return rpc.system.poweroff();
+			return acceptCost
+				? rpc.system.reboot({ acceptCarryingCost: true })
+				: rpc.system.reboot();
+		},
 		confirmOnResolve: true,
 		failMessage: (result) => {
 			switch (result?.failureReason) {
@@ -214,7 +262,13 @@ onDestroy(stopCountdown);
 function retryReboot() {
 	if (blocked) return;
 	resetReboot();
+	// A device may have started sending since the first attempt: ask again.
+	if (carryingRestart) {
+		request('reboot');
+		return;
+	}
 	pending = 'reboot';
+	costShown = false;
 	void confirmAction();
 }
 
@@ -279,8 +333,8 @@ function dismissRecovery() {
 				<p class="text-xs text-muted-foreground">{m["settings.dialogs.powerOverride"]()}</p>
 			{/if}
 
-		{#if blocked}
-			<!-- Why the actions are unavailable right now. -->
+		{#if blocked || carryingRestart}
+			<!-- Why an action is unavailable right now. -->
 			<div
 				class="border-destructive/30 bg-destructive/10 text-destructive flex items-start gap-3 rounded-lg border px-4 py-3"
 				role="alert"
@@ -300,15 +354,36 @@ function dismissRecovery() {
 					<h3 class="text-sm font-semibold">{m["advanced.reboot"]()}</h3>
 					<p class="text-muted-foreground text-xs">{m["advanced.rebootDescription"]()}</p>
 				</div>
-				<Button
-					class="w-full gap-2"
-					disabled={blocked}
-					onclick={() => request('reboot')}
-					variant="outline"
-				>
-					<RotateCcw class="size-4" />
-					{m["advanced.reboot"]()}
-				</Button>
+				{#if carryingRestart}
+					<p class="text-sm" id={costId}>
+						{getStatus()?.carrying?.state === 'streaming'
+							? m['live.phone.restartAnywayCarrying']()
+							: m['live.phone.restartAnywayUnknown']()}
+						{restartCost(way)}
+					</p>
+					<div data-restart-hold>
+						<HoldButton
+							describedby={costId}
+							hint={m['live.phone.restartHoldHint']()}
+							holdingLabel={m['live.phone.restartHolding']()}
+							label={m['live.phone.restartHoldLabel']()}
+							onhold={() => request('reboot')}
+						/>
+					</div>
+					<Button class="min-h-11 w-full" onclick={() => request('reboot')} variant="ghost">
+						{m['live.phone.restartNoHold']()}
+					</Button>
+				{:else}
+					<Button
+						class="w-full gap-2"
+						disabled={blocked}
+						onclick={() => request('reboot')}
+						variant="outline"
+					>
+						<RotateCcw class="size-4" />
+						{m["advanced.reboot"]()}
+					</Button>
+				{/if}
 			</div>
 		</div>
 
@@ -349,7 +424,7 @@ function dismissRecovery() {
 	onPrimary={confirmAction}
 	primaryDisabled={busy || (pending === 'poweroff' ? powerBlocked : blocked)}
 	primaryLabel={confirmLabel}
-	title={m["dialogs.areYouSure"]()}
+	title={confirmTitle}
 >
 	<p class="text-muted-foreground text-sm leading-relaxed">{confirmBody}</p>
 </AppDialog>

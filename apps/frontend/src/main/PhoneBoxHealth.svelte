@@ -7,6 +7,7 @@
 		health = [],
 		links = [],
 		carrying,
+		startup = false,
 		way,
 		settingsSummary = false,
 		onrestart,
@@ -17,10 +18,21 @@
 		way?: 'moblin' | 'srt' | 'internet' | null;
 		settingsSummary?: boolean;
 		carrying?: 'streaming' | 'idle' | 'unknown';
+		/** The check after the box's software restarted is still running. */
+		startup?: boolean;
 		onrestart?: () => void;
 	} = $props();
 	const urgent = $derived(health.filter(p => p.part !== 'update-orchestrator-maintenance'));
-	const state = $derived(carrying === 'idle' ? 'ready' : 'protected');
+	// While a device sends through the box, or the box can't tell, restart opens
+	// the power dialog, which asks for a hold and names what stops. Only the
+	// startup check and a missing status hold it here.
+	const state = $derived(
+		carrying === 'idle'
+			? 'ready'
+			: carrying === undefined || (carrying === 'unknown' && startup)
+				? 'checking'
+				: 'ask',
+	);
 </script>
 
 <section>
@@ -46,9 +58,9 @@
 		{#if !health.length}<p>{m['live.phone.healthOk']()}</p>{/if}
 	{/if}
 	<p>{m['live.phone.restartCost']()}</p>
-	<button type="button" disabled={!reachable || state !== 'ready'} onclick={onrestart}
+	<button type="button" disabled={!reachable || state === 'checking'} onclick={onrestart}
 		>{m['live.phone.restart']()}</button
-	>{#if state !== 'ready'}<p>{carrying === 'streaming' ? m['live.phone.restartHold']() : m['live.phone.restartChecking']()}</p>{/if}
+	>{#if state === 'checking'}<p>{m['live.phone.restartChecking']()}</p>{:else if state === 'ask'}<p>{m['live.phone.restartAsk']()}</p>{/if}
 </section>
 
 <style>

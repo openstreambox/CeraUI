@@ -500,7 +500,7 @@ let now = $state(Date.now());
 </div>
 {:else}
 <div class="flex-col md:flex">
-{#if getStatus()?.phone_box}<PhoneBoxHealth settingsSummary reachable={getIsConnected()} health={getStatus()?.box_health} carrying={getStatus()?.carrying?.state} links={(getUplinks()??[]).filter(l=>l.staleAt>now).map(l=>({label:l.displayName??l.iface,internet:l.state==='up'?'yes':'unknown'}))} onrestart={()=>powerOpen=true}/>{/if}
+{#if getStatus()?.phone_box}<PhoneBoxHealth settingsSummary reachable={getIsConnected()} health={getStatus()?.box_health} carrying={getStatus()?.carrying?.state} startup={getStatus()?.carrying?.startup === true} links={(getUplinks()??[]).filter(l=>l.staleAt>now).map(l=>({label:l.displayName??l.iface,internet:l.state==='up'?'yes':'unknown'}))} onrestart={()=>powerOpen=true}/>{/if}
 	<div class="container mx-auto max-w-3xl flex-1 space-y-8 p-4 pt-6 sm:p-8">
 		<!-- Header -->
 		<header class="space-y-2">

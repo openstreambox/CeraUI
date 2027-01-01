@@ -113,6 +113,7 @@ let now = $state(Date.now());
 	{wifiRenew}
 	{wifiOwner}
 	carrying={getIsConnected() ? getStatus()?.carrying?.state : undefined}
+	startup={getStatus()?.carrying?.startup === true}
 	{settings}
 	{moblink}
 	oncredential={credential}
@@ -139,6 +140,6 @@ let now = $state(Date.now());
 />
 {#if error}<p role="alert">{error}</p>{/if}
 
-<LazyDialog dialog={PowerDialog} bind:open={powerOpen} />
+<LazyDialog dialog={PowerDialog} bind:open={powerOpen} way={settings?.way ?? null} />
 
 <LazyDialog dialog={ServerDialog} bind:open={serverOpen} />

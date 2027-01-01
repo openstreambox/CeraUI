@@ -37,8 +37,14 @@ is kept. The way is recorded only if chosen in this open page before carrying be
 choice for the next carrying session; it does not reroute an active stream.
 
 Box health names the links whose internet probes are current. Details describe
-failed parts. Restart is unavailable while carrying or checking; confirmation
-names the interruption cost. During the 120-second startup check, power-off is allowed after a confirmation that all traffic through the box stops until it is switched on again. Restart remains held. An encoder image keeps its existing Live screen.
+failed parts. Restart stays possible while the box carries client traffic, and
+when it still can't tell after its startup check: **Restart the box** opens the
+power dialog with **Hold to restart** and, for keyboard, screen-reader and switch
+users, **Restart without holding**. Both open a confirmation that says what stops
+for the remembered way, and only its **Restart anyway** restarts the box. Only a
+page opened from the box itself can confirm it; relayed and remote-control
+sessions can't. The startup check, the box's own stream and a running update
+still hold restart. During the 120-second startup check, power-off is allowed after a confirmation that all traffic through the box stops until it is switched on again. An encoder image keeps its existing Live screen.
 Per-link sending figures are deliberately withheld without client-session
 telemetry; current internet probes remain visible instead.
 
@@ -96,8 +102,15 @@ navegador y al gestor de contraseñas que no lo rellenen ni guarden; sus propias
 políticas siguen aplicándose.
 
 Solo se recuerda la opción elegida; no se guarda la identidad del dispositivo.
-El reinicio permanece desactivado mientras la caja transporta tráfico o lo
-comprueba. Durante la comprobación inicial de 120 segundos, se permite apagar tras confirmar que todo el tráfico a través de la caja se detiene hasta que se vuelva a encender; reiniciar sigue bloqueado. Las cajas con codificador conservan su vista Live.
+Se puede reiniciar aunque la caja transporte tráfico de clientes, o aunque siga
+sin saberlo después de la comprobación inicial: **Reiniciar la caja** abre el
+diálogo de energía con **Mantén pulsado para reiniciar** y, para quien usa
+teclado, lector de pantalla o conmutador, **Reiniciar sin mantener pulsado**.
+Ambos abren una confirmación que dice qué se corta con la opción recordada, y
+solo su botón **Reiniciar de todos modos** reinicia la caja. Solo puede
+confirmarlo una página abierta desde la propia caja, no una sesión retransmitida
+ni de control remoto. La comprobación inicial, la transmisión propia de la caja y
+una actualización en curso siguen bloqueando el reinicio. Durante la comprobación inicial de 120 segundos, se permite apagar tras confirmar que todo el tráfico a través de la caja se detiene hasta que se vuelva a encender. Las cajas con codificador conservan su vista Live.
 
 ### El código Wi-Fi de la caja
 
@@ -154,13 +167,13 @@ Home sigue los cambios de tráfico de la suscripción de estado compartida,
 incluidos el reenvío y el estado desconocido. Las instrucciones SRT usan la
 contraseña generada y persistida del receptor, o la configurada explícitamente.
 
-Power off is available during Checking only while the box reports its initial 120-second startup check. Later unknown traffic holds both restart and power off, including an already-open confirmation. Missing startup evidence also holds power off.
+Power off is available during Checking only while the box reports its initial 120-second startup check. Later unknown traffic holds power off, including an already-open confirmation, and restart then asks for the hold and the confirmation described above. Missing startup evidence also holds power off.
 
-Mientras la caja comprueba el tráfico, solo se puede apagar durante la comprobación inicial de 120 segundos que confirma el equipo. Si después se desconoce el tráfico, se bloquean tanto reiniciar como apagar, incluso en una confirmación abierta. Si falta esa confirmación inicial, apagar también queda bloqueado.
+Mientras la caja comprueba el tráfico, solo se puede apagar durante la comprobación inicial de 120 segundos que confirma el equipo. Si después se desconoce el tráfico, se bloquea apagar, incluso en una confirmación abierta, y reiniciar pide mantener pulsado y confirmar, como se describe arriba. Si falta esa confirmación inicial, apagar también queda bloqueado.
 
-Initial connections and reconnect status pulls include the backend startup permission, so opening Home midway through the window preserves confirmed power-off. After expiry, the blocked reason names both restart and power off.
+Initial connections and reconnect status pulls include the backend startup permission, so opening Home midway through the window preserves confirmed power-off. After expiry, the blocked reason names power off, and restart asks for the hold and the confirmation.
 
-La conexión inicial y las consultas de estado al reconectar incluyen el permiso inicial del equipo. Abrir Inicio durante ese periodo conserva el apagado con confirmación. Al terminar, el motivo del bloqueo menciona reiniciar y apagar.
+La conexión inicial y las consultas de estado al reconectar incluyen el permiso inicial del equipo. Abrir Inicio durante ese periodo conserva el apagado con confirmación. Al terminar, el motivo del bloqueo menciona apagar, y reiniciar pide mantener pulsado y confirmar.
 
 The Moblin choice reflects relay availability. Clear remains available for storage recovery even when no relay or valid password exists; success states that no password is saved, without claiming a stream stopped.
 
