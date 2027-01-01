@@ -30,7 +30,11 @@ export const test = base.extend<
 					configFile: false,
 					root,
 					publicDir: false,
-					define: { "process.env.NODE_ENV": JSON.stringify("production") },
+					define: {
+						"process.env.NODE_ENV": JSON.stringify("production"),
+						// The app's own Vite config sets this; this build doesn't load it.
+						__APP_VERSION__: JSON.stringify("phone-home-fixture"),
+					},
 					plugins: [
 						{
 							name: "phone-home-runtime-strategy",

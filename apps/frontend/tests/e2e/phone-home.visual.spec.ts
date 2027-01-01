@@ -131,7 +131,9 @@ test('phone harness @visual loads after boot with inline styles and no locale co
  });
  await expect(page.getByTestId('phone-home-fixture')).toBeVisible();
  expect((await page.context().cookies()).some(cookie => cookie.name === 'PARAGLIDE_LOCALE')).toBe(false);
- expect(await page.getByTestId('phone-home-fixture').locator('section').first().evaluate(el => getComputedStyle(el).paddingTop)).toBe('20px');
+ // The card's own padding, which is smaller below 768 px.
+ const padding = (page.viewportSize()?.width ?? 0) < 768 ? '16px' : '20px';
+ expect(await page.getByTestId('phone-home-fixture').locator('section').first().evaluate(el => getComputedStyle(el).paddingTop)).toBe(padding);
  await page.reload();
  await ensureAuthenticated(page);
  expect(await page.evaluate(() => typeof window.PhoneHomeFixture)).toBe('undefined');
