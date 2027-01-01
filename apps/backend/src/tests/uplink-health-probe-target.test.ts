@@ -41,6 +41,9 @@ import {
 	UplinkHealthRuntime,
 } from "../modules/network/uplink-health/index.ts";
 
+/** The same name's AAAA record. */
+const RESOLVED_TARGET_V6 = "2001:db8::204";
+
 /** The address the retired code hardcoded. Kept ONLY to reproduce its answer. */
 const RETIRED_HARDCODED_TARGET = "1.1.1.1";
 
@@ -288,6 +291,120 @@ describe("uplink-health runtime — the round reaches the resolved address", () 
 		expect(h.engine.get(IFACE)).toBeUndefined();
 	});
 
+	test("a link with only an IPv6 address is checked over IPv6, its neighbour over IPv4", async () => {
+		const engine = new UplinkHealthEngine();
+		setUplinkHealthEngineForTest(engine);
+		const wire = wireFixture({ [`[${RESOLVED_TARGET_V6}]`]: CLEAN_204 });
+		const probed: string[][] = [];
+		const runtime = new UplinkHealthRuntime({
+			now: () => 1_000,
+			interfaces: () => ({
+				eth0: netif(),
+				[IFACE]: netif({ ip: undefined, ipv6: "2001:db8:5::2" }),
+			}),
+			streaming: () => false,
+			telemetry: () => null,
+			resolveTarget: async (family) =>
+				family === 6 ? RESOLVED_TARGET_V6 : RESOLVED_TARGET,
+			probe: async (iface, remoteAddr) => {
+				probed.push([iface, remoteAddr]);
+				const verdict = await probeConnectivityViaDevice(
+					remoteAddr,
+					iface,
+					wire,
+				);
+				return verdict === "reachable" ? "success" : "failure";
+			},
+			publish: () => undefined,
+		});
+
+		await runtime.tick();
+
+		expect(probed).toEqual([
+			["eth0", RESOLVED_TARGET],
+			[IFACE, RESOLVED_TARGET_V6],
+		]);
+		expect(engine.get(IFACE)).toMatchObject({ state: "up" });
+		expect(engine.get("eth0")).toMatchObject({ state: "up" });
+	});
+
+	test("without an IPv6 address to check, nothing is claimed about such a link", async () => {
+		const engine = new UplinkHealthEngine();
+		setUplinkHealthEngineForTest(engine);
+		const probed: string[] = [];
+		const runtime = new UplinkHealthRuntime({
+			now: () => 1_000,
+			interfaces: () => ({
+				eth0: netif(),
+				[IFACE]: netif({ ip: undefined, ipv6: "2001:db8:5::2" }),
+			}),
+			streaming: () => false,
+			telemetry: () => null,
+			resolveTarget: async (family) =>
+				family === 6 ? undefined : RESOLVED_TARGET,
+			probe: async (iface) => {
+				probed.push(iface);
+				return "success";
+			},
+			publish: () => undefined,
+		});
+
+		await runtime.tick();
+
+		expect(probed).toEqual(["eth0"]);
+		expect(engine.get(IFACE)).toBeUndefined();
+	});
+
+	test("the check host's IPv6 address says nothing about a link with IPv4 only", async () => {
+		const engine = new UplinkHealthEngine();
+		setUplinkHealthEngineForTest(engine);
+		const probed: string[][] = [];
+		const runtime = new UplinkHealthRuntime({
+			now: () => 1_000,
+			interfaces: () => ({
+				eth0: netif(),
+				[IFACE]: netif({ ipv6: "2001:db8:5::2" }),
+			}),
+			streaming: () => false,
+			telemetry: () => null,
+			// The A answer got lost.
+			resolveTarget: async (family) =>
+				family === 4 ? undefined : RESOLVED_TARGET_V6,
+			probe: async (iface, remoteAddr) => {
+				probed.push([iface, remoteAddr]);
+				return "success";
+			},
+			publish: () => undefined,
+		});
+
+		await runtime.tick();
+
+		expect(probed).toEqual([[IFACE, RESOLVED_TARGET_V6]]);
+		expect(engine.get("eth0")).toBeUndefined();
+	});
+
+	test("a link that loses IPv4 does not stay up on its old checks", async () => {
+		const engine = new UplinkHealthEngine();
+		setUplinkHealthEngineForTest(engine);
+		const link = netif({ ipv6: "2001:db8:5::2" });
+		const runtime = new UplinkHealthRuntime({
+			now: () => 1_000,
+			interfaces: () => ({ [IFACE]: link }),
+			streaming: () => false,
+			telemetry: () => null,
+			resolveTarget: async (family) =>
+				family === 6 ? undefined : RESOLVED_TARGET,
+			probe: async () => "success",
+			publish: () => undefined,
+		});
+		await runtime.tick();
+		expect(engine.get(IFACE)).toMatchObject({ state: "up" });
+
+		link.ip = undefined;
+		await runtime.tick();
+		expect(engine.get(IFACE)).toBeUndefined();
+	});
+
 	test("an interface that lost its address is still reported down while DNS is out", async () => {
 		// Given an unresolvable target and an address-less interface
 		const engine = new UplinkHealthEngine();
@@ -346,6 +463,36 @@ describe("connectivity-target resolver", () => {
 
 		// Then it asks again
 		expect(resolve).toHaveBeenCalledTimes(2);
+	});
+
+	test("one lookup answers for both address families", async () => {
+		let lookups = 0;
+		const resolver = createConnectivityTargetResolver({
+			now: () => 0,
+			resolve: async () => {
+				lookups++;
+				return {
+					addrs: [RESOLVED_TARGET, RESOLVED_TARGET_V6],
+					fromCache: false,
+				};
+			},
+		});
+
+		expect(await Promise.all([resolver(), resolver(6)])).toEqual([
+			RESOLVED_TARGET,
+			RESOLVED_TARGET_V6,
+		]);
+		expect(lookups).toBe(1);
+	});
+
+	test("a family without an address has no target", async () => {
+		const resolver = createConnectivityTargetResolver({
+			now: () => 0,
+			resolve: async () => ({ addrs: [RESOLVED_TARGET], fromCache: false }),
+		});
+
+		expect(await resolver(6)).toBeUndefined();
+		expect(await resolver()).toBe(RESOLVED_TARGET);
 	});
 
 	test("concurrent callers join ONE in-flight resolution", async () => {

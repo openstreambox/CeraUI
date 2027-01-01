@@ -132,6 +132,29 @@ describe("uplink health interface invalidation between ticks", () => {
 		});
 	}
 
+	it("discards in-flight evidence when a link's only address, an IPv6 one, changes", async () => {
+		const started = Promise.withResolvers<void>();
+		const result = Promise.withResolvers<UplinkHealthOutcome>();
+		const h = fixture({
+			probe: () => {
+				started.resolve();
+				return result.promise;
+			},
+		});
+		const entry = h.interfaces.eth0;
+		if (!entry) throw new Error("missing test interface");
+		entry.ip = undefined;
+		entry.ipv6 = "2001:db8:5::2";
+		const pending = h.runtime.tick();
+		await started.promise;
+		entry.ipv6 = "2001:db8:6::2";
+		h.change();
+		result.resolve("captive_portal");
+		await pending;
+
+		expect(h.runtime.records()).toEqual([]);
+	});
+
 	it("keeps evidence after counters, bond selection, and equivalent entries change", async () => {
 		const started = Promise.withResolvers<void>();
 		const result = Promise.withResolvers<UplinkHealthOutcome>();

@@ -173,6 +173,78 @@ describe("host repository policy reaches route application", () => {
 		},
 	);
 
+	test("an uplink with only an IPv6 address can carry the host", async () => {
+		const h = fixture();
+		const result = await updateGw({
+			...h.deps,
+			resolve: async () => ({
+				addrs: ["203.0.113.10", "2001:db8::10"],
+				fromCache: true,
+			}),
+			checkConnectivity: async () => false,
+			interfaces: () => ({
+				"uplink-a": {
+					ip: undefined,
+					ipv6: "2001:db8:5::2",
+					tp: 0,
+					txb: 0,
+					rxb: 0,
+					enabled: false,
+					error: 0,
+				},
+			}),
+			defaultInterface: async () => undefined,
+			probes: {
+				probeRepository: async () => deriveVerdict([]),
+				probeViaSourceIp: async () => false,
+				probeViaDevice: async (addr) => addr.includes(":"),
+			},
+		});
+		expect(result).toBe(true);
+		expect(h.installed).toEqual([["uplink-a", 6]]);
+	});
+
+	test.each(["ok", "no_route"] as const)(
+		"an uplink without IPv4 does not displace a working IPv4 one (repository: %s)",
+		async (repository) => {
+			const h = fixture();
+			const link = { tp: 0, txb: 0, rxb: 0, enabled: true, error: 0 };
+			await updateGw({
+				...h.deps,
+				resolve: async () => ({
+					addrs: ["203.0.113.10", "2001:db8::10"],
+					fromCache: true,
+				}),
+				checkConnectivity: async () => false,
+				// "uplink-a" holds the IPv4 default and is dead.
+				interfaces: () => ({
+					"uplink-a": { ...link, ip: "192.0.2.2" },
+					wwan0: { ...link, ipv6: "2001:db8:5::2" },
+					"uplink-b": { ...link, ip: "198.51.100.2" },
+				}),
+				probes: {
+					probeRepository: async (ifname) =>
+						deriveVerdict([
+							{
+								origin: {
+									url: "https://packages.example.test",
+									host: "packages.example.test",
+									scheme: "https",
+									probeUrl: "https://packages.example.test/",
+								},
+								ipv4: "no_route",
+								ipv6: ifname === "wwan0" ? repository : "no_route",
+							},
+						]),
+					probeViaSourceIp: async () => false,
+					probeViaDevice: async (addr, ifname) =>
+						ifname === (addr.includes(":") ? "wwan0" : "uplink-b"),
+				},
+			});
+			expect(h.installed).toEqual([["uplink-b", 4]]);
+		},
+	);
+
 	test("unbound HTTP success cannot short-circuit repository-aware election", async () => {
 		// Given: ordinary host HTTP works through the wrong NIC.
 		const h = fixture();

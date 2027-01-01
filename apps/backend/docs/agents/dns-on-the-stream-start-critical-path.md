@@ -36,7 +36,8 @@ deadline-cancelled retry. They now fly concurrently and the call costs
 - **Every default-record consumer was audited with that contract.** `gateways.ts`
   iterates the complete list (the family race is a separate change);
   `uplink-health/connectivity-target.ts` deliberately takes the A-first first
-  element; and the legacy remote relay keeps selecting any cached family but
+  element, and the first AAAA answer for a link that only has an IPv6 address;
+  and the legacy remote relay keeps selecting any cached family but
   passes the literal through `formatUrlHost` before constructing its WebSocket
   URL. The relay is not documented as IPv4-only, so forcing an A lookup there
   would discard a valid IPv6-only endpoint.

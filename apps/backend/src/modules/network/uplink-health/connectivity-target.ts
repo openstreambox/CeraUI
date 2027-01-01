@@ -50,6 +50,8 @@
   made this signal untrustworthy in the first place.
 */
 
+import { isIP } from "node:net";
+
 import { logger } from "../../../helpers/logger.ts";
 import { dnsCacheResolve } from "../dns.ts";
 import { CONNECTIVITY_CHECK_DOMAIN } from "../internet.ts";
@@ -76,52 +78,59 @@ export const defaultConnectivityTargetDeps: ConnectivityTargetDeps = {
 	now: Date.now,
 };
 
-/** Resolves the connectivity-check address, or `undefined` when it cannot. */
-export type ConnectivityTargetResolver = () => Promise<string | undefined>;
+/**
+ * Resolves the connectivity-check address, or `undefined` when it cannot. With
+ * a family it answers only from that family, out of the same lookup.
+ */
+export type ConnectivityTargetResolver = (
+	family?: 4 | 6,
+) => Promise<string | undefined>;
 
 export function createConnectivityTargetResolver(
 	deps: ConnectivityTargetDeps = defaultConnectivityTargetDeps,
 	domain: string = CONNECTIVITY_CHECK_DOMAIN,
 ): ConnectivityTargetResolver {
-	let cachedAddr: string | undefined;
+	let cachedAddrs: readonly string[] = [];
 	let cachedAt = 0;
-	let inflight: Promise<string | undefined> | undefined;
+	let inflight: Promise<readonly string[]> | undefined;
 
-	const refresh = async (): Promise<string | undefined> => {
+	const refresh = async (): Promise<readonly string[]> => {
 		try {
 			const { addrs } = await deps.resolve(domain);
-			// Default DNS answers are A-first, so dual-stack hosts prefer the IPv4
-			// target while an IPv6-only host still reaches this fallback slot.
-			const addr = addrs[0];
-			if (addr === undefined) throw new Error(`no address for ${domain}`);
-			cachedAddr = addr;
+			if (addrs.length === 0) throw new Error(`no address for ${domain}`);
+			cachedAddrs = addrs;
 			cachedAt = deps.now();
-			return addr;
+			return addrs;
 		} catch (err) {
 			// A failed lookup is a statement about DNS, never about an uplink. Keep
 			// serving the last real address if we have one; otherwise say so, so the
 			// caller skips its round instead of recording a fabricated failure.
 			logger.debug(
 				`uplink-health: could not resolve ${domain}: ${String(err)}${
-					cachedAddr === undefined
+					cachedAddrs.length === 0
 						? ""
-						: ` — reusing the last resolved address ${cachedAddr}`
+						: ` — reusing the last resolved address ${cachedAddrs[0]}`
 				}`,
 			);
-			return cachedAddr;
+			return cachedAddrs;
 		} finally {
 			inflight = undefined;
 		}
 	};
 
-	return () => {
+	return async (family) => {
+		let addrs = cachedAddrs;
 		if (
-			cachedAddr !== undefined &&
-			deps.now() - cachedAt < CONNECTIVITY_TARGET_TTL_MS
+			addrs.length === 0 ||
+			deps.now() - cachedAt >= CONNECTIVITY_TARGET_TTL_MS
 		) {
-			return Promise.resolve(cachedAddr);
+			inflight ??= refresh();
+			addrs = await inflight;
 		}
-		inflight ??= refresh();
-		return inflight;
+		// Default DNS answers are A-first, so dual-stack hosts prefer the IPv4
+		// target while an IPv6-only host still reaches this fallback slot.
+		return family === undefined
+			? addrs[0]
+			: addrs.find((addr) => isIP(addr) === family);
 	};
 }

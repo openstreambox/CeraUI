@@ -50,9 +50,17 @@ export type ProbeBinding =
 /** An interface the connectivity check may legitimately probe, and how. */
 export type ProbeCandidate = {
 	name: string;
+	/** From {@link probeAddress}, so IPv6 on a link without IPv4. */
 	ip: string;
 	binding: ProbeBinding;
 };
+
+/** The address a link is checked with: IPv4, or IPv6 on a link without it. */
+export function probeAddress(
+	entry: NetworkInterface | undefined,
+): string | undefined {
+	return entry?.ip ?? entry?.ipv6;
+}
 
 /**
  * Why this interface must NOT be used as a connectivity-probe source, or
@@ -86,7 +94,7 @@ export function probeExclusionReason(
 	const error = getNetifErrorMsg(entry);
 	if (error) return error;
 
-	if (!entry.ip) return "no address";
+	if (!probeAddress(entry)) return "no address";
 
 	return undefined;
 }
@@ -115,7 +123,7 @@ export function deviceBoundProbeExclusionReason(
 	});
 	if (error) return error;
 
-	if (!entry.ip) return "no address";
+	if (!probeAddress(entry)) return "no address";
 
 	return undefined;
 }
@@ -130,7 +138,6 @@ export function probeBindingFor(
 	entry: NetworkInterface | undefined,
 ): ProbeBinding | undefined {
 	if (deviceBoundProbeExclusionReason(entry) !== undefined) return undefined;
-	if (!entry?.ip) return undefined;
 
 	return { kind: "device", ifname: name };
 }
@@ -150,10 +157,10 @@ export function eligibleProbeCandidates(
 	for (const name in netif) {
 		const entry = netif[name];
 		const binding = probeBindingFor(name, entry);
-		if (!binding) continue;
-		// `probeBindingFor` already proved it, but narrow for the compiler.
-		if (!entry?.ip) continue;
-		candidates.push({ name, ip: entry.ip, binding });
+		const ip = probeAddress(entry);
+		// `probeBindingFor` already proved the address, but narrow for the compiler.
+		if (!binding || !ip) continue;
+		candidates.push({ name, ip, binding });
 	}
 	return candidates;
 }
