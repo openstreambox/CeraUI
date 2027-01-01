@@ -227,6 +227,15 @@ the SPA splits the catalog into lazy namespace chunks where the federation bundl
 so the SPA pays the ten-locale tax per namespace rather than all at once. It is recorded
 separately because the remedies and the exit measurements differ.
 
+**2027-01-01: Confirmed restart on a phone-only box (#101).**
+The production build with Bun 1.4.5 measured **1,689,374 B SPA gzip** and
+**1,890,215 B precache gzip**, exceeding the previous caps by **5,137 B** and
+**5,255 B**. Without it the same build measured **1,682,937 B** and
+**1,883,763 B**. About 4.1 KB of each is its messages in ten languages, the rest
+is the confirmation and its hold button. Raise each cap by **6 KiB**, which
+leaves about 0.9 KiB. The resulting caps are **1,690,381 B SPA gzip** and
+**1,891,104 B precache gzip**.
+
 **2026-12-17: Modem lending page (#453) and smaller changes (#433, #440 and #373).**
 The composed production build with Bun 1.4.5 measured **1,682,937 B SPA gzip**
 and **1,883,763 B precache gzip**, exceeding the previous caps by **26,348 B**
