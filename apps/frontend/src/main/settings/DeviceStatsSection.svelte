@@ -73,6 +73,13 @@ import {
 	partitionSignals,
 } from './device-stats-model';
 
+interface Props {
+	/** False on a phone-only box, which has no encoder to report on. */
+	encoder?: boolean;
+}
+
+let { encoder = true }: Props = $props();
+
 // The encoder's label already exists, translated, one namespace over. A second
 // key for the identical word is copy sprawl, not clarity.
 const encoderLabel = $derived(m["settings.deviceHealth.nowStrip.encoder"]());
@@ -378,18 +385,20 @@ const signals = $derived.by<DeviceStatSignal[]>(() => {
 		// above them keep filling clean rows rather than being split around a
 		// band that spans the whole grid.
 		cpuFreqSignal,
-		{
-			key: 'encoder',
-			icon: Activity,
-			label: encoderLabel,
-			// LAST in the primary order, and full width. No `value`: the encoding
-			// silicon is TWO cores whose readings are incomparable, so no single
-			// string tells the truth about it — it renders its own widget instead.
-			value: null,
-			body: encoderBody,
-			fullWidth: true,
-			tier: 'primary',
-		},
+		encoder
+			? {
+					key: 'encoder',
+					icon: Activity,
+					label: encoderLabel,
+					// LAST in the primary order, and full width. No `value`: the encoding
+					// silicon is TWO cores whose readings are incomparable, so no single
+					// string tells the truth about it — it renders its own widget instead.
+					value: null,
+					body: encoderBody,
+					fullWidth: true,
+					tier: 'primary',
+				}
+			: null,
 		swapSignal,
 		{
 			key: 'network',

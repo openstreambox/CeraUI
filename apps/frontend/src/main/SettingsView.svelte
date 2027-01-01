@@ -350,7 +350,9 @@ const groups = $derived<Group[]>([
 			{
 				key: 'deviceHealth',
 				title: m["settings.index.deviceHealth"](),
-				desc: m["settings.index.deviceHealthDesc"](),
+				desc: getStatus()?.phone_box
+					? `${m["settings.deviceHealth.nowStrip.temperature"]()} · ${m["settings.deviceHealth.nowStrip.load"]()}`
+					: m["settings.index.deviceHealthDesc"](),
 				icon: Gauge,
 			},
 			// Remote status drops the USB tree, as Network drops its Devices card.
@@ -631,7 +633,7 @@ let now = $state(Date.now());
 			{/each}
 
 			<!-- Live device telemetry: always visible, no dialog to open. -->
-			<DeviceStatsSection />
+			<DeviceStatsSection encoder={getStatus()?.phone_box !== true} />
 		</div>
 	</div>
 </div>
