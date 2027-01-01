@@ -44,7 +44,9 @@ users, **Restart without holding**. Both open a confirmation that says what stop
 for the remembered way, and only its **Restart anyway** restarts the box. Only a
 page opened from the box itself can confirm it; relayed and remote-control
 sessions can't. The startup check, the box's own stream and a running update
-still hold restart. During the 120-second startup check, power-off is allowed after a confirmation that all traffic through the box stops until it is switched on again. An encoder image keeps its existing Live screen.
+still hold restart. The line above the button already names what stops for the
+remembered way; Settings, and a box that remembers none, show a general line.
+During the 120-second startup check, power-off is allowed after a confirmation that all traffic through the box stops until it is switched on again. An encoder image keeps its existing Live screen.
 Per-link sending figures are deliberately withheld without client-session
 telemetry; current internet probes remain visible instead.
 
@@ -110,7 +112,9 @@ Ambos abren una confirmación que dice qué se corta con la opción recordada, y
 solo su botón **Reiniciar de todos modos** reinicia la caja. Solo puede
 confirmarlo una página abierta desde la propia caja, no una sesión retransmitida
 ni de control remoto. La comprobación inicial, la transmisión propia de la caja y
-una actualización en curso siguen bloqueando el reinicio. Durante la comprobación inicial de 120 segundos, se permite apagar tras confirmar que todo el tráfico a través de la caja se detiene hasta que se vuelva a encender. Las cajas con codificador conservan su vista Live.
+una actualización en curso siguen bloqueando el reinicio. La línea encima del
+botón ya dice qué se corta con la opción recordada; Configuración, y una caja que no
+recuerda ninguna, muestran una línea general. Durante la comprobación inicial de 120 segundos, se permite apagar tras confirmar que todo el tráfico a través de la caja se detiene hasta que se vuelva a encender. Las cajas con codificador conservan su vista Live.
 
 ### El código Wi-Fi de la caja
 

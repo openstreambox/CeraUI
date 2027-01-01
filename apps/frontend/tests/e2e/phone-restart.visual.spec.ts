@@ -47,6 +47,7 @@ for (const { width, height } of SIZES) {
 		const health = home
 			.locator('section')
 			.filter({ has: page.getByRole('heading', { name: 'Box health', exact: true }) });
+		await expect(health).toContainText('If IRL Pro or another SRT app is sending to the box');
 		await health.evaluate((el) => el.scrollIntoView({ block: 'center' }));
 		await health.screenshot({ path: evidencePath(`phone-restart-health-${width}.png`) });
 

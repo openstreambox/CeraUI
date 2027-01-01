@@ -1,3 +1,4 @@
+import type { PhoneBoxSettings } from "@ceraui/rpc/schemas";
 import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
 import { describe, expect, it, vi } from "vitest";
 import PhoneHome from "./PhoneHome.svelte";
@@ -44,6 +45,24 @@ describe("phone Home", () => {
 		await fireEvent.click(restart);
 		expect(onrestart).toHaveBeenCalledOnce();
 	});
+	it.each([
+		["moblin", "If Moblin is using the box's links, it loses them"],
+		["srt", "If IRL Pro or another SRT app is sending to the box"],
+		["internet", "Devices using the box's internet lose it"],
+		[null, "Anything going through the box is cut until it's back."],
+	] as const)(
+		"names what a restart stops for the saved setup %s",
+		(way, cost) => {
+			render(PhoneHome, {
+				carrying: "streaming",
+				settings: { way } as PhoneBoxSettings,
+			});
+			const health = screen
+				.getByRole("button", { name: "Restart the box" })
+				.closest("section");
+			expect(health?.textContent).toContain(cost);
+		},
+	);
 	it("offers restart when still unsure after the startup check", () => {
 		render(PhoneHome, { carrying: "unknown", startup: false });
 		expect(

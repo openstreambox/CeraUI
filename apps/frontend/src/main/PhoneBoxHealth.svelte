@@ -2,6 +2,8 @@
 	import { m } from '@ceraui/i18n/svelte';
 	import type { StatusResponse } from '@ceraui/rpc/schemas';
 
+	import { restartCost } from './phone-home';
+
 	let {
 		reachable = true,
 		health = [],
@@ -57,7 +59,7 @@
 		</details>{/if}
 		{#if !health.length}<p>{m['live.phone.healthOk']()}</p>{/if}
 	{/if}
-	<p>{m['live.phone.restartCost']()}</p>
+	<p>{restartCost(way)}</p>
 	<button type="button" disabled={!reachable || state === 'checking'} onclick={onrestart}
 		>{m['live.phone.restart']()}</button
 	>{#if state === 'checking'}<p>{m['live.phone.restartChecking']()}</p>{:else if state === 'ask'}<p>{m['live.phone.restartAsk']()}</p>{/if}
