@@ -3,7 +3,8 @@ set -euo pipefail
 [[ $(readlink /proc/self/ns/net) != "${CELLULAR_HOST_NETNS:?private network namespace required}" ]]
 [[ $(readlink /proc/self/ns/mnt) != "${CELLULAR_HOST_MNTNS:?private mount namespace required}" ]]
 mount --make-rprivate /
-mount -t sysfs sysfs /sys
+# Read-only: NetworkManager then knows that no udev will announce the links.
+mount -t sysfs -o ro sysfs /sys
 [[ $(ls /sys/class/net | wc -l) -eq 1 && -e /sys/class/net/lo ]]
 mount -t tmpfs tmpfs /run
 mount -t tmpfs tmpfs /var/lib/NetworkManager
@@ -34,7 +35,7 @@ rc-manager=unmanaged
 hostname-mode=none
 [keyfile]
 path=$fixture_root/profiles
-unmanaged-devices=*
+unmanaged-devices=${CELLULAR_UNMANAGED:-*}
 [connectivity]
 enabled=false
 [logging]

@@ -15,7 +15,7 @@ import {
 	sameCarrierIntent,
 	writeCarrierIntent,
 } from "./automatic-carrier-intent.ts";
-import { bearerIpFamilyFields } from "./bearer-ip-family.ts";
+import { bearerIpFamilyFields, storedBearerValue } from "./bearer-ip-family.ts";
 import {
 	type CarrierProfileScope,
 	selectCarrierProfile,
@@ -24,6 +24,7 @@ import { resetGsmConnections } from "./gsm-connections.ts";
 import { oweModemDialAfterChange } from "./modem-ready-activation.ts";
 import {
 	isModemPairAtStableKey,
+	modemNetIfname,
 	type ReadyModemSim,
 	readReadyModemSim,
 	recordDatabaseApn,
@@ -55,9 +56,18 @@ const FIELDS = [
 	"ipv4.method",
 	"ipv6.method",
 	"ipv6.never-default",
+	"ipv6.route-table",
+	"ipv6.routing-rules",
 	"ipv6.ip6-privacy",
 	"ipv6.ignore-auto-dns",
 ] as const;
+/** Free text; every other field is one lower-case word. */
+const TEXT_FIELDS: readonly string[] = ["gsm.apn", "ipv6.routing-rules"];
+/** An undo record without these fields is from a profile that had none set. */
+const ADDED_FIELDS: Readonly<Record<string, string>> = {
+	"ipv6.route-table": "0",
+	"ipv6.routing-rules": "",
+};
 export interface CarrierProfileDeps {
 	readonly readFields: (
 		uuid: string,
@@ -108,10 +118,10 @@ async function readProfile(
 		const raw = values[index + 2];
 		if (raw === undefined || raw.length > 256 || /[\r\n\0]/.test(raw))
 			return undefined;
-		const value = name === "gsm.apn" ? raw : raw.trim().split(/\s+/)[0];
+		const value = name === "gsm.apn" ? raw : storedBearerValue(name, raw);
 		if (
 			value === undefined ||
-			(name !== "gsm.apn" && !/^[a-z0-9-]+$/.test(value))
+			(!TEXT_FIELDS.includes(name) && !/^[a-z0-9-]+$/.test(value))
 		)
 			return undefined;
 		fields[name] = value;
@@ -145,12 +155,13 @@ function inverseFrom(state: Readonly<Record<string, unknown>>):
 	};
 	const fields: Record<string, string> = {};
 	for (const name of FIELDS) {
-		const value = (state.fields as Record<string, unknown>)[name];
+		const value =
+			(state.fields as Record<string, unknown>)[name] ?? ADDED_FIELDS[name];
 		if (
 			typeof value !== "string" ||
 			value.length > 256 ||
 			/[\r\n\0]/.test(value) ||
-			(name !== "gsm.apn" && !/^[a-z0-9-]+$/.test(value))
+			(!TEXT_FIELDS.includes(name) && !/^[a-z0-9-]+$/.test(value))
 		)
 			return undefined;
 		fields[name] = value;
@@ -196,6 +207,7 @@ export async function reconcileAutomaticCarrierProfile(
 	current: () => Promise<boolean>,
 	deps: CarrierProfileDeps = defaultCarrierProfileDeps,
 	scope: CarrierProfileScope = "apn-and-family",
+	ifname?: string,
 ): Promise<"unchanged" | "updated" | "preserved" | "refused" | "failed"> {
 	if (
 		!key ||
@@ -218,7 +230,7 @@ export async function reconcileAutomaticCarrierProfile(
 		"gsm.apn": policy.apn,
 		"gsm.auto-config": "no",
 		...(scope === "apn-and-family"
-			? bearerIpFamilyFields(policy.requestFamily)
+			? bearerIpFamilyFields(policy.requestFamily, ifname)
 			: {}),
 	} as Record<string, string>;
 	const applied = newCarrierIntent(identity, "automatic", policy.apn);
@@ -430,6 +442,7 @@ export async function runAutomaticCarrierProfiles(
 				current,
 				defaultCarrierProfileDeps,
 				scope,
+				modemNetIfname(sim.modemInfo),
 			);
 			if (result === "updated") {
 				const modem = getModem(id);

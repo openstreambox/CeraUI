@@ -9,6 +9,7 @@ import {
 	reconcileAutomaticCarrierProfile,
 	restoreAutomaticCarrierProfile,
 } from "./automatic-carrier-profile.ts";
+import { bearerIpFamilyFields } from "./bearer-ip-family.ts";
 import { selectCarrierProfile } from "./carrier-profile-scope.ts";
 import type { ReadyModemSim } from "./modem-registration.ts";
 import {
@@ -31,6 +32,8 @@ function fixture() {
 		"ipv4.method": "auto",
 		"ipv6.method": "ignore",
 		"ipv6.never-default": "no",
+		"ipv6.route-table": "0",
+		"ipv6.routing-rules": "",
 		"ipv6.ip6-privacy": "-1",
 		"ipv6.ignore-auto-dns": "no",
 	};
@@ -316,6 +319,41 @@ test("an IPv6-only carrier's profile asks for dual stack with source-only IPv6",
 		"ipv6.never-default": "yes",
 		"ipv6.ip6-privacy": "0",
 	});
+});
+
+test("an IPv6-only carrier's profile keeps the modem's own IPv6 route", async () => {
+	const tmo = selectSubscription({ homePlmn: "310260", gid1: "6910" });
+	if (tmo.state !== "recognized") throw new Error("Invalid policy fixture");
+	const f = fixture();
+	const run = () =>
+		reconcileAutomaticCarrierProfile(
+			"key",
+			identity,
+			tmo.policy,
+			f.current,
+			f.deps,
+			"apn-and-family",
+			"wwu1u4i4",
+		);
+	expect(await run()).toBe("updated");
+	// What registration stores for the same modem, so the two never take turns.
+	expect(f.fields()).toMatchObject(bearerIpFamilyFields("ipv4v6", "wwu1u4i4"));
+	expect(f.fields()["ipv6.routing-rules"]).toContain(" oif wwu1u4i4 ");
+	expect(await run()).toBe("unchanged");
+	// An undo record from before the two route fields existed: none were set.
+	const {
+		"ipv6.route-table": _table,
+		"ipv6.routing-rules": _rules,
+		...older
+	} = f.original;
+	expect(
+		await restoreAutomaticCarrierProfile(
+			"key",
+			{ ...f.inverse(), fields: older },
+			f.deps,
+		),
+	).toBe("restored");
+	expect(f.fields()).toEqual(f.original);
 });
 
 const verizon = (() => {

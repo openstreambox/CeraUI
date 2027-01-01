@@ -17,11 +17,17 @@ produce a usable bearer: the modem registers, shows signal, and retries forever.
   the SERVING network's code is a listed IPv6-only carrier (a SIM may publish no
   operator code at all), or when the network granted the attach bearer as IPv6
   alone. A dual-stack attach bearer is not evidence: IPv4 carriers report it too.
-- **No IPv6 default route.** Dual-stack profiles set `ipv6.never-default yes`.
-  A cellular link that became the system's only IPv6 default would pull
-  management traffic off a wired or Wi-Fi uplink. Per-uplink IPv6 routing belongs
-  to whoever pins stream sources. Temporary addresses are disabled so a bound
-  source does not rotate.
+- **An IPv6 route only for what is bound to the modem.** A cellular link that
+  became the system's only IPv6 default would pull management traffic off a
+  wired or Wi-Fi uplink. But a socket bound to the modem cannot send without a
+  default route of its own, and name lookups, health checks and stream links are
+  all bound. So the modem's IPv6 routes go to a table of its own, and one rule
+  with the modem's interface name leads there. The rule stands before the main
+  table and no two modems share a table. A modem whose interface name changed
+  (another USB port) gets a new rule when it registers, in effect from its next
+  activation. Without a known interface the profile keeps
+  `ipv6.never-default yes`. Temporary addresses are disabled so a bound source
+  does not rotate.
 - **`may-fail` is never written.** The single-family fallback must survive.
 - **Existing profiles converge in place.** Registration reads the stored
   methods and issues one `nmcli connection modify` when they differ, for the
@@ -41,6 +47,8 @@ the published source list until the sender can take a destination per uplink.
 There is no per-modem operator setting for the family yet.
 
 Tests: `tests/bearer-ip-family.test.ts` (fake NetworkManager),
+`tests/modem-ipv6-route-real-nm.test.ts` (real NetworkManager and kernel, two
+modems and a wired link),
 `tests/nat64.test.ts`, `tests/ipv6-source.test.ts`, and
 `tests/ipv6-only-uplink-kernel.test.ts`, which runs two network namespaces: an
 uplink with no IPv4 address discovers the prefix over that uplink and exchanges
