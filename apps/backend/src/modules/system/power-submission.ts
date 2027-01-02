@@ -20,9 +20,16 @@ export function submitPowerCommand(
 	command: "reboot" | "poweroff",
 	runner: (command: "reboot" | "poweroff") => PowerRunnerOutcome | undefined,
 	powerEvidence: DisruptivePowerEvidence | null = null,
+	options: { readonly acceptCarryingCost?: boolean } = {},
 ): { success: boolean; error?: string; failureReason?: PowerFailureReason } {
+	const acceptCarryingCost =
+		command === "reboot" && options.acceptCarryingCost === true;
 	const admission = reservePowerAction(
-		getDisruptiveActionDecision({ powerAction: command, powerEvidence }),
+		getDisruptiveActionDecision({
+			powerAction: command,
+			powerEvidence,
+			acceptCarryingCost,
+		}),
 		command,
 	);
 	if (!admission.allowed) {
@@ -30,6 +37,10 @@ export function submitPowerCommand(
 		notifyDisruptiveActionRefused(admission.reason);
 		return { success: false, error: admission.reason };
 	}
+	if (acceptCarryingCost)
+		logger.info(
+			"System: restart confirmed although a device may be sending through the box",
+		);
 	let effectInvoked = false;
 	try {
 		notePlannedShutdown(command);

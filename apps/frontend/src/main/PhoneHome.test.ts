@@ -1,3 +1,4 @@
+import type { PhoneBoxSettings } from "@ceraui/rpc/schemas";
 import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
 import { describe, expect, it, vi } from "vitest";
 import PhoneHome from "./PhoneHome.svelte";
@@ -31,8 +32,49 @@ describe("phone Home", () => {
 		expect(screen.getByRole("button", { name: "Change app" })).toBeTruthy();
 		expect(screen.getByText(/choose SRT, not SRTLA/)).toBeTruthy();
 	});
-	it("disables restart while carrying", () => {
-		render(PhoneHome, { carrying: "streaming" });
+	it("offers restart while carrying and says it asks first", async () => {
+		const onrestart = vi.fn();
+		render(PhoneHome, { carrying: "streaming", onrestart });
+		const restart = screen.getByRole("button", { name: "Restart the box" });
+		expect(restart).toHaveProperty("disabled", false);
+		expect(
+			screen.getByText(
+				"You can still restart. The box asks first and says what stops.",
+			),
+		).toBeTruthy();
+		await fireEvent.click(restart);
+		expect(onrestart).toHaveBeenCalledOnce();
+	});
+	it.each([
+		["moblin", "If Moblin is using the box's links, it loses them"],
+		["srt", "If IRL Pro or another SRT app is sending to the box"],
+		["internet", "Devices using the box's internet lose it"],
+		[null, "Anything going through the box is cut until it's back."],
+	] as const)(
+		"names what a restart stops for the saved setup %s",
+		(way, cost) => {
+			render(PhoneHome, {
+				carrying: "streaming",
+				settings: { way } as PhoneBoxSettings,
+			});
+			const health = screen
+				.getByRole("button", { name: "Restart the box" })
+				.closest("section");
+			expect(health?.textContent).toContain(cost);
+		},
+	);
+	it("offers restart when still unsure after the startup check", () => {
+		render(PhoneHome, { carrying: "unknown", startup: false });
+		expect(
+			screen.getByRole("button", { name: "Restart the box" }),
+		).toHaveProperty("disabled", false);
+	});
+	it.each([
+		["during the startup check", { carrying: "unknown", startup: true }],
+		["without a status", { carrying: undefined }],
+		["while the box is unreachable", { carrying: "idle", reachable: false }],
+	] as const)("holds restart %s", (_when, props) => {
+		render(PhoneHome, props);
 		expect(
 			screen.getByRole("button", { name: "Restart the box" }),
 		).toHaveProperty("disabled", true);
@@ -124,7 +166,7 @@ it("does not claim to be checking internet while carrying", () => {
 	expect(screen.getByText("Not set up")).toBeTruthy();
 });
 it("explains the startup restart hold", () => {
-	render(PhoneHome, { carrying: "unknown" });
+	render(PhoneHome, { carrying: "unknown", startup: true });
 	expect(
 		screen.getByText(
 			"You can restart once the box knows whether a device is sending through it.",

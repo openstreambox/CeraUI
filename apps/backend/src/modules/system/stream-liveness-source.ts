@@ -27,15 +27,27 @@ export function deriveStreamLiveness(
 
 let testSource: (() => StreamLiveness) | undefined;
 
-export function getStreamLiveness(
-	options: { readonly waiveCarryingStartupHold?: boolean } = {},
-): StreamLiveness {
+/** Client evidence one request may leave out. The box's own stream is always
+ * read in full. */
+export type CarryingWaiver = {
+	/** Only the restart window's blanket hold. */
+	readonly waiveCarryingStartupHold?: boolean;
+	/** All client traffic: a local operator accepted what a restart cuts. */
+	readonly waiveCarrying?: boolean;
+};
+
+function carryingEvidence(waiver: CarryingWaiver): StreamLiveness {
+	if (waiver.waiveCarrying) return "idle";
+	return waiver.waiveCarryingStartupHold
+		? carryingTracker.read(performance.now(), true)
+		: getCarryingLiveness();
+}
+
+export function getStreamLiveness(waiver: CarryingWaiver = {}): StreamLiveness {
 	if (testSource) return testSource();
 	const leaf = streamLiveness();
 	return deriveStreamLiveness({
-		carrying: options.waiveCarryingStartupHold
-			? carryingTracker.read(performance.now(), true)
-			: getCarryingLiveness(),
+		carrying: carryingEvidence(waiver),
 		reconciled: isStreamReconciliationCompleted(),
 		live: getIsStreaming() || leaf === "streaming",
 		lifecycle: getStreamLifecycleState(),

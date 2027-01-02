@@ -17,7 +17,8 @@ engine version — and one contract that is easy to break from either side.
   `ENGINE_UNREACHABLE_REVISION` instead of retaining the last-known value. A
   cached-forever version would keep naming a build that may no longer be
   installed — the same latched-stale family as `policy_route_missing` and
-  `active_encode`.
+  `active_encode`. A phone-only box (`engine: none`) has no engine to miss, so
+  it publishes no value and the row is left out, unless an engine answers.
 - **The read costs no new IPC.** `engine_version` has always ridden the `hello`
   handshake; it was simply never surfaced. The default probe is the SAME
   short-lived connect → `hello` → close that `checkEngineCompatibilityOnStartup`

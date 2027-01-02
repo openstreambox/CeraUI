@@ -105,6 +105,7 @@ import type {
 	PortalWindowStatus,
 	PowerResponse,
 	PreviewTokenOutput,
+	RebootInput,
 	RelayValidateInput,
 	RelayValidateOutput,
 	ReloadAudioDelayInput,
@@ -1225,7 +1226,7 @@ export interface TypedRPC {
 		getLog: (input?: LogInput) => Promise<unknown>;
 		getSyslog: (input?: SyslogInput) => Promise<unknown>;
 		poweroff: () => Promise<PowerResponse>;
-		reboot: () => Promise<PowerResponse>;
+		reboot: (input?: RebootInput) => Promise<PowerResponse>;
 		startUpdate: () => Promise<SuccessResponse>;
 		updateOutcome: (input: UpdateOutcomeInput) => Promise<UpdateOutcome>;
 		checkForUpdates: () => Promise<SuccessResponse>;

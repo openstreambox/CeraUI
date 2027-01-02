@@ -79,16 +79,18 @@ describe("NetworkHelper", () => {
 	/*
 	  The auth token has to describe the AP the credentials belong to.
 
-	  A WPA3-SAE access point advertised as `T:WPA` yields a QR that SCANS
-	  PERFECTLY and then fails to join — the phone offers a PSK handshake the AP
-	  will not accept — so the operator sees a working code and a device that
-	  will not connect, with nothing on screen linking the two. These assert the
-	  EXACT payload per mode rather than "the token changed", because the token
-	  is the whole of the fix.
+	  A WPA3-SAE access point advertised as plain `T:WPA` yields a QR that SCANS
+	  PERFECTLY but the phone may offer a PSK handshake that the access point
+	  rejects. The operator then sees a working code and a device that
+	  will not connect, with nothing on screen linking the two. `T:SAE` is no way
+	  out: the WPA3 specification has no such value, and a phone that does not
+	  know it refuses the code. Its answer is `T:WPA` with `R:1`, WPA3 only. These
+	  assert the EXACT payload per mode rather than "the token changed", because
+	  the token is the whole of the fix.
 	*/
 	describe("hotspot security → QR auth token", () => {
-		it("maps a WPA3-SAE hotspot to T:SAE", () => {
-			expect(hotspotQrSecurity("wpa3-sae")).toBe("SAE");
+		it("maps a WPA3-SAE hotspot to T:WPA with R:1", () => {
+			expect(hotspotQrSecurity("wpa3-sae")).toBe("WPA;R:1");
 		});
 
 		it("maps a WPA2 hotspot to T:WPA", () => {
@@ -101,14 +103,14 @@ describe("NetworkHelper", () => {
 			expect(hotspotQrSecurity(undefined)).toBe("WPA");
 		});
 
-		it("emits the exact SAE payload for an SAE hotspot", async () => {
+		it("emits the exact WPA3-only payload for an SAE hotspot", async () => {
 			await generateWifiQr(
 				"CERALIVE03f6",
 				"ceralive123",
 				hotspotQrSecurity("wpa3-sae"),
 			);
 			expect(lastEncodedPayload()).toBe(
-				"WIFI:T:SAE;S:CERALIVE03f6;P:ceralive123;;",
+				"WIFI:T:WPA;R:1;S:CERALIVE03f6;P:ceralive123;;",
 			);
 		});
 
@@ -126,9 +128,11 @@ describe("NetworkHelper", () => {
 		// The escaping invariant is orthogonal to the token and must survive it:
 		// a SAE hotspot whose SSID carries reserved characters still gets exactly
 		// one backslash per reserved character.
-		it("escapes reserved characters identically under T:SAE", async () => {
+		it("escapes reserved characters identically with R:1", async () => {
 			await generateWifiQr("a\\;b", "c\\:d", hotspotQrSecurity("wpa3-sae"));
-			expect(lastEncodedPayload()).toBe("WIFI:T:SAE;S:a\\\\\\;b;P:c\\\\\\:d;;");
+			expect(lastEncodedPayload()).toBe(
+				"WIFI:T:WPA;R:1;S:a\\\\\\;b;P:c\\\\\\:d;;",
+			);
 		});
 	});
 });

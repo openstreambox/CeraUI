@@ -20,6 +20,7 @@ import { MediaQuery } from 'svelte/reactivity';
 
 import AppDialog from '$lib/components/dialogs/AppDialog.svelte';
 import { HEALTH_COMPACT_QUERY } from '$lib/layout';
+import { getStatus } from '$lib/rpc/subscriptions.svelte';
 
 import DeviceHealthPanel from './device-health/DeviceHealthPanel.svelte';
 
@@ -29,6 +30,12 @@ interface Props {
 
 let { open = $bindable(false) }: Props = $props();
 
+// Without an encoder the panel shows these two readings and their trace.
+const description = $derived(
+	getStatus()?.phone_box
+		? `${m["settings.deviceHealth.nowStrip.temperature"]()} · ${m["settings.deviceHealth.nowStrip.load"]()}`
+		: m["settings.deviceHealth.description"](),
+);
 
 // The footer holds nothing but a second Close button, and on the 1024x600 kiosk
 // panel its 77px is most of the 99px that made the instrument scroll — which it
@@ -40,7 +47,7 @@ const isCompact = new MediaQuery(HEALTH_COMPACT_QUERY);
 <AppDialog
 	bind:open
 	contentClass="sm:max-w-2xl has-[[data-testid=media-load-hint]]:lg:max-w-4xl"
-	description={m["settings.deviceHealth.description"]()}
+	{description}
 	hideFooter={isCompact.current}
 	icon={Gauge}
 	title={m["settings.deviceHealth.title"]()}

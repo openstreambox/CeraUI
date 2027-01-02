@@ -29,6 +29,7 @@ import { logger } from "../../helpers/logger.ts";
 import { spawnWithTimeout } from "../../helpers/spawn-policy.ts";
 import { broadcast } from "../../rpc/events.ts";
 
+import { setup } from "../setup.ts";
 import { srtlaSendExec } from "../streaming/streamloop/exec-paths.ts";
 import { hasCapability } from "./board-capabilities.ts";
 
@@ -87,15 +88,18 @@ export function setEngineVersionProbe(probe: EngineVersionProbe | null): void {
  * Re-read the engine version and publish it on the revisions record. Called at
  * boot and again whenever the Versions surface is pulled, so the row tracks a
  * mid-session engine restart instead of latching the first value it ever saw.
+ * A phone-only box has no engine to miss, so it gets no row unless one answers.
  */
-export async function refreshEngineRevision(): Promise<string> {
+export async function refreshEngineRevision(): Promise<string | undefined> {
 	let version: string | undefined;
 	try {
 		version = await engineVersionProbe();
 	} catch (err) {
 		logger.debug("revisions: cerastream version probe failed", { err });
 	}
-	revisions.cerastream = version ?? ENGINE_UNREACHABLE_REVISION;
+	revisions.cerastream =
+		version ??
+		(setup.engine === "none" ? undefined : ENGINE_UNREACHABLE_REVISION);
 	return revisions.cerastream;
 }
 

@@ -179,23 +179,27 @@ function escapeWifiQrField(value: string): string {
  * scanner handed `WPA1 WPA2 802.1X` here reads an unknown auth type and refuses
  * the join. Narrowing the parameter is what makes an unhandled security mode a
  * compile error rather than an unjoinable QR.
+ *
+ * `WPA;R:1` is the `T:WPA` token plus the `R:` field that follows it.
  */
-export type WifiQrSecurity = "WPA" | "SAE" | "WEP" | "nopass";
+export type WifiQrSecurity = "WPA" | "WPA;R:1" | "WEP" | "nopass";
 
 /**
  * The QR token for a hotspot's configured security mode.
  *
- * A WPA3-SAE access point advertised as `T:WPA` produces a QR that SCANS
- * PERFECTLY and then fails to join — the phone offers a PSK handshake the AP
- * will not accept — so the operator sees a working code and a device that will
- * not connect, with nothing on screen linking the two. An unset mode is WPA2
- * (`DEFAULT_HOTSPOT_SECURITY`), which is the token every hotspot emitted before
- * the mode became selectable.
+ * WPA3 has no `T:` value of its own. The WPA3 specification keeps `T:WPA` for
+ * every network with a password and marks a WPA3-only one with `R:1`, which
+ * tells the phone to use SAE and never PSK. `T:SAE` is not in it, and a phone
+ * that does not know it refuses the whole code. Our WPA3 mode is SAE only, so
+ * `R:1` is exact. Plain `T:WPA` would be wrong for it: the code SCANS PERFECTLY,
+ * then a phone may offer a PSK handshake the AP will not accept, with nothing on
+ * screen linking the two. An unset mode is WPA2 (`DEFAULT_HOTSPOT_SECURITY`),
+ * whose payload is the one every hotspot had before the mode was selectable.
  */
 export function hotspotQrSecurity(
 	security: HotspotSecurityId | undefined,
 ): WifiQrSecurity {
-	return security === "wpa3-sae" ? "SAE" : "WPA";
+	return security === "wpa3-sae" ? "WPA;R:1" : "WPA";
 }
 
 export async function generateWifiQr(

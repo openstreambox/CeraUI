@@ -16,6 +16,7 @@
  * line instead of holding the marker (and with it every update) until reboot.
  */
 import { run } from "../../helpers/run.ts";
+import { setup } from "../setup.ts";
 
 export const ENGINE_UNIT = "cerastream.service";
 
@@ -138,12 +139,19 @@ export async function restartWedgedEngine(
  * `systemctl show` output proves a stopped engine only when the unit is
  * known, has no main process, and is inactive, failed, or waiting to restart
  * after a crash. Anything else (running, starting, stopping, not installed
- * under this name, unparseable) proves nothing.
+ * under this name, unparseable) proves nothing. A phone-only box has no engine
+ * to run elsewhere, so there a unit that is missing or masked counts as well.
  */
-export function parseEngineUnitStopped(stdout: string): boolean {
+export function parseEngineUnitStopped(
+	stdout: string,
+	phoneOnly = false,
+): boolean {
 	const rows = engineUnitProperties(stdout);
-	if (rows.get("LoadState") !== "loaded" || rows.get("MainPID") !== "0")
-		return false;
+	const load = rows.get("LoadState");
+	const known =
+		load === "loaded" ||
+		(phoneOnly && (load === "not-found" || load === "masked"));
+	if (!known || rows.get("MainPID") !== "0") return false;
 	const active = rows.get("ActiveState");
 	return (
 		active === "inactive" ||
@@ -165,7 +173,7 @@ export async function engineUnitStopped(
 		),
 ): Promise<boolean> {
 	try {
-		return parseEngineUnitStopped(await show());
+		return parseEngineUnitStopped(await show(), setup.engine === "none");
 	} catch {
 		return false;
 	}

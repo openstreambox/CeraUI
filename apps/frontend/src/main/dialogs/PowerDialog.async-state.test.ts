@@ -233,18 +233,27 @@ it("keeps the emergency override hidden on an idle box", () => {
 
 describe("phone-only power admission", () => {
 	it.each(["streaming", "unknown"] as const)(
-		"blocks restart while client state is %s",
+		"moves restart to hold-and-confirm while client state is %s",
 		(stateValue) => {
 			state.status = { phone_box: true, carrying: { state: stateValue } };
 			render(PowerDialog, { props: { open: true } });
 			expect(
-				screen.getByRole("button", { name: REBOOT_LABEL, exact: true }),
+				screen.queryByRole("button", { name: REBOOT_LABEL, exact: true }),
+			).toBeNull();
+			expect(
+				screen.getByRole("button", { name: "Hold to restart" }),
+			).toHaveProperty("disabled", false);
+			expect(
+				screen.getByRole("button", { name: "Restart without holding" }),
+			).toHaveProperty("disabled", false);
+			expect(
+				screen.getByRole("button", { name: POWEROFF_LABEL, exact: true }),
 			).toHaveProperty("disabled", true);
 			expect(
 				screen.getByText(
 					stateValue === "unknown"
-						? "You can restart or power off once the box knows whether a device is sending through it."
-						: "Restart is paused while the box protects recent client activity.",
+						? "You can power off once the box knows whether a device is sending through it."
+						: "Power off is paused while the box protects recent client activity.",
 				),
 			).toBeTruthy();
 			expect(rebootRpc).not.toHaveBeenCalled();

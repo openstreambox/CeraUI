@@ -66,22 +66,27 @@ function publishCarrying(): void {
 		notificationRemove("client-carrying");
 		return;
 	}
-	const key =
-		state === "streaming"
+	// A phone-only box can power off during the startup check and restart after
+	// it, both after a confirmation, so its notice doesn't say that they wait.
+	const phoneOnly = setup.engine === "none";
+	const key = phoneOnly
+		? startup
+			? "live.phone.carryingChecking"
+			: "live.phone.carryingNotice"
+		: state === "streaming"
 			? "notifications.clientCarrying"
-			: setup.engine === "none" && startup
-				? "live.phone.carryingChecking"
-				: restartHold
-					? CARRYING_RESTART_HOLD.key
-					: "notifications.clientCarryingUnknown";
-	const message =
-		state === "streaming"
+			: restartHold
+				? CARRYING_RESTART_HOLD.key
+				: "notifications.clientCarryingUnknown";
+	const message = phoneOnly
+		? startup
+			? "The box is checking whether a device is sending through it. Updates and restarts wait; you can power off after confirming the interruption."
+			: "A device may be sending through the box. Updates, power-off and idle link changes wait; you can restart after confirming the interruption."
+		: state === "streaming"
 			? "Client traffic through the box is active. Updates, restarts, power-off and idle link changes will wait."
-			: setup.engine === "none" && startup
-				? "The box is checking whether a device is sending through it. Updates and restarts wait; you can power off after confirming the interruption."
-				: restartHold
-					? CARRYING_RESTART_HOLD.msg
-					: "The box is checking client activity. Updates, restarts, power-off and idle link changes will wait.";
+			: restartHold
+				? CARRYING_RESTART_HOLD.msg
+				: "The box is checking client activity. Updates, restarts, power-off and idle link changes will wait.";
 	// `notificationSend` says whether anything went out; a persistent notice
 	// changed within a second of its last send is stored but not sent.
 	const delivered = notificationSend(

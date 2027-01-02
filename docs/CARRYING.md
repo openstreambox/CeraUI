@@ -129,7 +129,8 @@ binding's, because the binding drops statuses it cannot parse without a trace.
 A query that cannot reach the engine proves nothing either way, unless the
 engine's systemd unit has no process at all (`cerastream.service` loaded,
 `MainPID=0`, and inactive, failed or waiting to restart after a crash): a
-stream runs inside that process, so this counts like a silent answer. An
+stream runs inside that process, so this counts like a silent answer. On a
+phone-only box (`engine: none`) a unit that is missing or masked counts too. An
 engine that stays down therefore does not hold the line, the marker and every
 update until reboot. While the engine stays unreachable, each failed recheck
 of the engine reconnect loop (about every 30 s) reconciles again as long as a
@@ -225,6 +226,21 @@ again when stream traffic is idle and no update is in progress. A refusal never
 asserts that any stream has ended. Transport and execution failures still have
 frontend feedback.
 
+On a phone-only box (`engine: none`) client traffic alone never makes restart a
+dead end. `system.reboot` takes `acceptCarryingCost: true`, which the interface
+sends only from a confirmation that says what stops. It waives client traffic,
+carried or unknown, and nothing else: the startup hold, the box's own stream
+evidence, updates, power-off and factory reset keep refusing, and so does every
+relayed session and remote command. Each confirmed restart is logged. The
+persistent notice on such a box says that a restart needs a confirmation, not
+that it waits.
+
+Such a box has no engine, so one that never answers is normal there: no event, no
+warning in the log and no `cerastream` row under Device Versions. If the backend
+restarts while the box carries, a missing or masked `cerastream.service` settles
+its own stream state at once. Without that it would stay unconfirmed, and refuse
+even a confirmed restart, until the power is cut.
+
 Al iniciar, la caja comprueba la actividad durante dos minutos sin afirmar que
 transporta una transmisión. El tráfico de fondo de más de 250 kbit/s no prolonga
 esa ventana. Una muestra breve de baja velocidad durante la comprobación no
@@ -232,6 +248,23 @@ permite acciones por inactividad mientras haya evidencia reciente de tráfico.
 Una acción manual rechazada no queda en cola: se muestra un solo aviso y debes
 intentarlo de nuevo cuando el tráfico esté inactivo y no haya una actualización
 en curso. El rechazo no afirma que una transmisión haya terminado.
+
+En una caja sin codificador (`engine: none`), el tráfico de clientes por sí solo
+nunca impide reiniciar. `system.reboot` acepta `acceptCarryingCost: true`, que la
+interfaz envía solo desde una confirmación que dice qué se corta. Exime del
+tráfico de clientes, transportado o desconocido, y de nada más: la protección
+inicial, la evidencia de transmisión propia de la caja, las actualizaciones, el
+apagado y el restablecimiento de fábrica siguen rechazando la acción, igual que
+toda sesión retransmitida u orden remota. Cada reinicio confirmado queda en el
+registro. El aviso persistente de una caja así dice que reiniciar requiere una
+confirmación, no que el reinicio espere.
+
+Una caja así no tiene motor, por lo que es normal que nunca responda: no genera
+ningún evento, ninguna advertencia en el registro ni una fila `cerastream` en las
+versiones del dispositivo. Si el backend se reinicia mientras la caja transporta
+tráfico, un `cerastream.service` ausente o enmascarado resuelve enseguida el
+estado de su propia transmisión. Sin eso, ese estado quedaría sin confirmar y la
+caja rechazaría incluso un reinicio confirmado hasta que se corte la corriente.
 
 ## Backend restart and sender ownership
 

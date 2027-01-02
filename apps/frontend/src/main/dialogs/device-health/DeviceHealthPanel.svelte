@@ -201,6 +201,9 @@ const ddrDetail = $derived(
 	ddr === undefined ? null : `${formatHz(ddr.curFreqHz)} / ${formatHz(ddr.maxFreqHz)}`,
 );
 
+// A phone-only box has no encoder, so the panel leaves it out instead of
+// reporting an engine that is not there as unreachable.
+const hasEncoder = $derived(getStatus()?.phone_box !== true);
 const caps = $derived(getCapabilities());
 const activeEncode = $derived(getStatus()?.active_encode);
 const rollup = $derived(getStreamHealthRollup());
@@ -305,8 +308,7 @@ const announcement = $derived(
 	[
 		tempStatus.value === null ? null : formatTemp(tempStatus.value),
 		loadStatus.value === null ? null : formatLoad(loadStatus.value),
-		encoderCondition,
-		encoderCoresAnnouncement,
+		...(hasEncoder ? [encoderCondition, encoderCoresAnnouncement] : []),
 	]
 		.filter((part): part is string => part !== null)
 		.join(' \u00b7 '),
@@ -438,7 +440,7 @@ $effect(() => {
 	<!-- Three columns follow the panel, not the window: from a 32rem panel each
 	     column holds its icon and the widest caption word (Lastdurchschnitt). -->
 	<div class="@container">
-	<div class="grid grid-cols-2 gap-4 @lg:grid-cols-3" data-testid="device-health-now">
+	<div class={cn('grid grid-cols-2 gap-4', hasEncoder && '@lg:grid-cols-3')} data-testid="device-health-now">
 		{@render fact(
 			m["settings.deviceHealth.nowStrip.temperature"](),
 			Thermometer,
@@ -455,21 +457,23 @@ $effect(() => {
 			loadStats === null ? null : m["settings.deviceHealth.peak"]({ value: formatLoad(loadStats.max) }),
 			'health-fact-load',
 		)}
-		<div class="col-span-2 min-w-0 space-y-1 @lg:col-span-1" data-testid="health-fact-encoder">
-			<span class="text-muted-foreground flex items-center gap-1.5 text-xs">
-				<Activity aria-hidden={true} class="size-3.5 shrink-0" />
-				<span class="truncate">{m["settings.deviceHealth.nowStrip.encoder"]()}</span>
-			</span>
-			<span class="text-foreground block text-sm" data-testid="health-fact-encoder-value">
-				{encoderCondition}
-				{#if isCompact.current && !framesVerdictAddsNothing}
-					<span class="text-muted-foreground/80 text-xs">· {framesVerdict}</span>
+		{#if hasEncoder}
+			<div class="col-span-2 min-w-0 space-y-1 @lg:col-span-1" data-testid="health-fact-encoder">
+				<span class="text-muted-foreground flex items-center gap-1.5 text-xs">
+					<Activity aria-hidden={true} class="size-3.5 shrink-0" />
+					<span class="truncate">{m["settings.deviceHealth.nowStrip.encoder"]()}</span>
+				</span>
+				<span class="text-foreground block text-sm" data-testid="health-fact-encoder-value">
+					{encoderCondition}
+					{#if isCompact.current && !framesVerdictAddsNothing}
+						<span class="text-muted-foreground/80 text-xs">· {framesVerdict}</span>
+					{/if}
+				</span>
+				{#if !isCompact.current}
+					<span class="text-muted-foreground/80 block text-xs break-words">{framesVerdict}</span>
 				{/if}
-			</span>
-			{#if !isCompact.current}
-				<span class="text-muted-foreground/80 block text-xs break-words">{framesVerdict}</span>
-			{/if}
-		</div>
+			</div>
+		{/if}
 	</div>
 	</div>
 
@@ -488,15 +492,17 @@ $effect(() => {
 
 	<!-- Band 3 — the unified encoder widget. Its own header replaces this band's
 	     former <h3>, so the word "Encoder" is printed once rather than twice. -->
-	<section data-testid="device-health-encoder">
-		<EncoderStatus
-			compact={isCompact.current}
-			density="panel"
-			headerAside={engineRevisionChip}
-			reading={encoderLoad}
-			showDecoders={true}
-		/>
-	</section>
+	{#if hasEncoder}
+		<section data-testid="device-health-encoder">
+			<EncoderStatus
+				compact={isCompact.current}
+				density="panel"
+				headerAside={engineRevisionChip}
+				reading={encoderLoad}
+				showDecoders={true}
+			/>
+		</section>
+	{/if}
 
 	<!-- Band 4 — GPU and DDR load. Readouts, never lanes: both are vendor-kernel
 	     signals that are simply ABSENT on mainline, and the whole row disappears

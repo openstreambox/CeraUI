@@ -30,9 +30,8 @@
   • When the hotspot is active, ONE QR encoding the live credentials can be shown
     so phones can join by scan. It sits behind Show code in `WifiCode` (hidden by
     default, hides itself again) together with the join line and New Wi-Fi
-    password. Its `T:` token follows the LIVE security mode
-    (`hotspotQrSecurity`): a WPA3-SAE AP advertised as `T:WPA` yields a code that
-    scans perfectly and then refuses to join.
+    password. It follows the LIVE security mode (`hotspotQrSecurity`): without
+    `R:1` a WPA3-SAE AP's code can scan perfectly and then fail to join.
 -->
 <script lang="ts">
 import { m, resolveMessageKey } from '@ceraui/i18n/svelte';

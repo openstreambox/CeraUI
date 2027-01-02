@@ -1,5 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import fs from "node:fs";
+import english from "../../../../../packages/i18n/messages-osb/en.json";
+import { setup } from "../../modules/setup.ts";
 import {
 	otaStreamingMarkerPath,
 	setCarryingOtaProtection,
@@ -13,6 +15,7 @@ import {
 	initCarrying,
 	tickCarrying,
 } from "../../modules/system/carrying-runtime.ts";
+import type { StreamLiveness } from "../../modules/system/disruptive-action-gate.ts";
 import * as notifications from "../../modules/ui/notifications.ts";
 import * as websocket from "../../modules/ui/websocket-server.ts";
 
@@ -87,5 +90,45 @@ test("a backend restart stays protected and repeated reports do not rewrite the 
 		broadcast.mockRestore();
 		setCarryingOtaProtection(false);
 		unbindLiveness();
+	}
+});
+
+test("the notice of a phone-only box names what can go ahead after a confirmation", () => {
+	const engine = setup.engine;
+	let state: StreamLiveness = "unknown";
+	let startup = true;
+	const read = spyOn(carryingTracker, "read").mockImplementation(() => state);
+	const checking = spyOn(carryingTracker, "startupChecking").mockImplementation(
+		() => startup,
+	);
+	const send = spyOn(notifications, "notificationSend").mockReturnValue(true);
+	const notices = () =>
+		send.mock.calls
+			.filter(([, name]) => name === "client-carrying")
+			.map(([, , , message, , , , , key]) => ({ key, message }));
+	const publish = () =>
+		carryingTracker.session("synthetic-client", false, performance.now());
+	const notice = (
+		key: "live.phone.carryingChecking" | "live.phone.carryingNotice",
+	) => ({ key, message: english[key] });
+	try {
+		setup.engine = "none";
+		initCarrying(true);
+		expect(notices()).toEqual([notice("live.phone.carryingChecking")]);
+		// After the startup check a restart can be confirmed, sending or unknown.
+		startup = false;
+		publish();
+		state = "streaming";
+		publish();
+		expect(notices().slice(1)).toEqual([
+			notice("live.phone.carryingNotice"),
+			notice("live.phone.carryingNotice"),
+		]);
+	} finally {
+		setup.engine = engine;
+		read.mockRestore();
+		checking.mockRestore();
+		send.mockRestore();
+		setCarryingOtaProtection(false);
 	}
 });

@@ -112,6 +112,19 @@ describe("WifiCode — hidden by default", () => {
 		expect(showButton()).toBeTruthy();
 	});
 
+	it("marks a WPA3 hotspot's code as WPA3 only", async () => {
+		render(WifiCode, {
+			name: "Box",
+			password: "correcthorse",
+			security: "wpa3-sae",
+		});
+		await fireEvent.click(showButton());
+		await flush();
+		expect(toDataURL.mock.calls[0]?.[0]).toBe(
+			"WIFI:T:WPA;R:1;S:Box;P:correcthorse;;",
+		);
+	});
+
 	it("hides itself after two minutes", async () => {
 		vi.useFakeTimers();
 		render(WifiCode, { name: "Box", password: "correcthorse" });
