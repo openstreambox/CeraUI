@@ -1,5 +1,5 @@
 <!--
-  HoldButton.svelte — a button that acts only after it is held.
+  HoldButton acts only after it is held.
 
   Pointer: press and hold for `holdMs`. Keyboard: hold Enter or Space for the
   same time. Letting go early, moving off the button or a gesture the browser

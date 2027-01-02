@@ -80,8 +80,8 @@ describe("NetworkHelper", () => {
 	  The auth token has to describe the AP the credentials belong to.
 
 	  A WPA3-SAE access point advertised as plain `T:WPA` yields a QR that SCANS
-	  PERFECTLY and may then fail to join — the phone offers a PSK handshake the
-	  AP will not accept — so the operator sees a working code and a device that
+	  PERFECTLY but the phone may offer a PSK handshake that the access point
+	  rejects. The operator then sees a working code and a device that
 	  will not connect, with nothing on screen linking the two. `T:SAE` is no way
 	  out: the WPA3 specification has no such value, and a phone that does not
 	  know it refuses the code. Its answer is `T:WPA` with `R:1`, WPA3 only. These

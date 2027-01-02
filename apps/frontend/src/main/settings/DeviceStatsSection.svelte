@@ -392,7 +392,7 @@ const signals = $derived.by<DeviceStatSignal[]>(() => {
 					label: encoderLabel,
 					// LAST in the primary order, and full width. No `value`: the encoding
 					// silicon is TWO cores whose readings are incomparable, so no single
-					// string tells the truth about it — it renders its own widget instead.
+					// string can describe both. Render a separate widget instead.
 					value: null,
 					body: encoderBody,
 					fullWidth: true,

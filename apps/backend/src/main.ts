@@ -965,8 +965,8 @@ void checkAutoStartStream(bootAutostartIntent);
 // Engine protocol-compatibility probe (T-skew): fire-and-forget. A protocol-major
 // mismatch (e.g. a newer engine .deb against older baked-in bindings) raises a
 // persistent notification rather than failing silently at first stream. Never
-// gates boot — failures are handled inside the call. A phone-only box has no
-// engine to check.
+// gates boot — failures are handled inside the call.
+// A phone-only box has no engine to check.
 if (setup.engine !== "none") void checkEngineCompatibilityOnStartup();
 
 // Post-boot add-on reconciler (T29): fire-and-forget. Add-ons NEVER gate boot or
