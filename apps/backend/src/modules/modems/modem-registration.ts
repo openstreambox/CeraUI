@@ -524,7 +524,10 @@ async function addConnectionForModem(
 		ifname: "", // Can be empty for GSM connections - matches by device-id and sim-id
 		autoconnect: "yes",
 		"connection.autoconnect-retries": 2,
-		...bearerIpFamilyFields(decideBearerIpFamily(modemInfo, simInfo).family),
+		...bearerIpFamilyFields(
+			decideBearerIpFamily(modemInfo, simInfo).family,
+			modemNetIfname(modemInfo),
+		),
 		"gsm.device-id": modemId,
 		"gsm.sim-id": simId,
 		...(written
@@ -724,12 +727,13 @@ async function resolveModemProfile(
 		const ipFields =
 			ipFamily.source === "default"
 				? {}
-				: bearerIpFamilyFields(ipFamily.family);
+				: bearerIpFamilyFields(ipFamily.family, modemNetIfname(modemInfo));
 		if (ipFamily.source !== "default" && isCurrent()) {
 			const outcome = await convergeBearerIpFamily(
 				config.conn,
 				ipFamily.family,
 				{ getFields: nmConnGetFields, setFields: nmConnSetFields },
+				modemNetIfname(modemInfo),
 			);
 			if (outcome === "updated") {
 				logger.info(

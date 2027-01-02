@@ -72,6 +72,8 @@ export type NetworkManagerConnection = {
 	"ipv4.method": string;
 	"ipv6.method": string;
 	"ipv6.never-default"?: string;
+	"ipv6.route-table"?: string;
+	"ipv6.routing-rules"?: string;
 	"ipv6.ip6-privacy"?: string;
 	"gsm.device-id": string;
 	"gsm.sim-id": string;

@@ -22,7 +22,11 @@ import type {
 	WifiStatus,
 } from "@ceraui/rpc/schemas";
 import { isLoopbackIpv4 } from "$lib/helpers/ip-classification";
-import { isBondExcluded, isBondMember } from "$lib/stores/hud/link-status";
+import {
+	isBondExcluded,
+	isBondMember,
+	linkAddress,
+} from "$lib/stores/hud/link-status";
 import {
 	carriesNoData,
 	isSimlessModem,
@@ -115,7 +119,10 @@ export function createLinkNotes() {
 			} else if (switchedOff(entry)) drop(link);
 			else if (lock === "sim-pin" || lock === "sim-puk")
 				note("live.check.modemSimLocked");
-			else if (!entry?.ip && modem.availability_reason !== RESTARTING_REASON)
+			else if (
+				!linkAddress(entry) &&
+				modem.availability_reason !== RESTARTING_REASON
+			)
 				note("live.check.modemNotConnected");
 		}
 
@@ -162,7 +169,10 @@ export function createLinkNotes() {
 			if (listed.some((modem) => sameLink(modem, link))) continue;
 			// Still there, if only in conflict, unless another modem has its place.
 			const entry = netif[link.ifname];
-			if (!modemIfnames.has(link.ifname) && (entry?.ip || isBondMember(entry)))
+			if (
+				!modemIfnames.has(link.ifname) &&
+				(linkAddress(entry) || isBondMember(entry))
+			)
 				continue;
 			notes.push({
 				id: link.id,

@@ -38,6 +38,7 @@ import type {
 } from "@ceraui/rpc/schemas";
 
 import { capabilityTier } from "$lib/components/streaming/capability-tier";
+import { linkAddress } from "$lib/stores/hud/link-status";
 
 import type { PipelineAvailability } from "./pipelineAvailability";
 import type { ManagedIngestAccount } from "./receiver-experience";
@@ -249,7 +250,7 @@ function deriveSourceGate(
 }
 
 /**
- * An observed network needs an enabled interface with an IP. Missing or
+ * An observed network needs an enabled interface with an address. Missing or
  * disconnected evidence cannot prove that the device has no links.
  */
 function deriveNetworkGate(
@@ -259,7 +260,7 @@ function deriveNetworkGate(
 	if (!isConnected || !netif) return UNKNOWN;
 
 	const hasNetwork = Object.values(netif).some(
-		(entry) => Boolean(entry?.enabled) && Boolean(entry?.ip),
+		(entry) => Boolean(entry?.enabled) && Boolean(linkAddress(entry)),
 	);
 	return hasNetwork ? OK : blocked(READINESS_NETWORK_REASON, "goNetwork");
 }

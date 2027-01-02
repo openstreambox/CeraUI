@@ -128,6 +128,15 @@ describe("WifiSection — T20 single-line rows + touch targets", () => {
 		expect(queryByTestId("open-wifi-mode")).toBeNull();
 	});
 
+	it("offers the bond toggle for a network with only an IPv6 address", () => {
+		const { container } = renderSection({
+			netif: { wlan0: { tp: 0, enabled: true, ipv6: "2001:db8:6::2" } },
+		});
+		expect(
+			container.querySelector('[data-testid="bond-toggle-wlan0"]'),
+		).not.toBeNull();
+	});
+
 	it("KEEPS the disabledReason bond toggle for a hotspot radio (cannot bond)", () => {
 		const hotspot = {
 			name: "AP",

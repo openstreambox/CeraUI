@@ -92,9 +92,45 @@ export function resolveBearerIpFamily(
 export type BearerIpFamilyFields = {
 	"ipv4.method": "auto" | "disabled";
 	"ipv6.method": "auto" | "ignore";
-	"ipv6.never-default"?: "yes";
+	"ipv6.never-default"?: "yes" | "no";
+	"ipv6.route-table"?: string;
+	"ipv6.routing-rules"?: string;
 	"ipv6.ip6-privacy"?: "0";
 };
+
+/**
+ * A table for the modem's own IPv6 routes, and the rule that leads there.
+ *
+ * Name lookups, health checks and stream links are bound to the modem. Without
+ * a default route of its own such a socket cannot send at all: for IPv4 the
+ * kernel then takes the receiver for a neighbour, for IPv6 it says
+ * "Network is unreachable".
+ *
+ * - The rule stands before the main table (32766). Behind it, a name lookup
+ *   bound to the modem leaves through a wired link that has IPv6.
+ * - Every modem has its own table. In a shared one, a socket that also sets its
+ *   source address takes the route of whichever modem comes first.
+ * - The number stays below the tables of the client steering (30000 and up).
+ * - The rule is spelled the way NetworkManager prints it, so a stored profile
+ *   compares equal.
+ */
+function ownIpv6Route(ifname: string): Partial<BearerIpFamilyFields> {
+	const table = 20_000 + (Bun.hash.crc32(ifname) % 10_000);
+	return {
+		"ipv6.never-default": "no",
+		"ipv6.route-table": String(table),
+		"ipv6.routing-rules": `priority 32700 from ::/0 oif ${ifname} table ${table}`,
+	};
+}
+
+/** nmcli may decorate a single value ("0 (disabled)"); a rule list counts whole. */
+export function storedBearerValue(
+	name: string,
+	raw: string | undefined,
+): string | undefined {
+	const value = raw?.trim();
+	return name === "ipv6.routing-rules" ? value : value?.split(/\s+/)[0];
+}
 
 /**
  * The NetworkManager settings that produce a request for `family`.
@@ -102,12 +138,14 @@ export type BearerIpFamilyFields = {
  * `ipv4` is the historical profile, unchanged. The other two add an IPv6
  * address WITHOUT an IPv6 default route in the main table: a cellular link that
  * suddenly became the system's only IPv6 default would attract management
- * traffic away from a wired or Wi-Fi uplink. Per-uplink IPv6 routing belongs to
- * whoever pins the stream sources, not to this profile. Temporary addresses
- * are off so the address a stream is bound to does not rotate underneath it.
+ * traffic away from a wired or Wi-Fi uplink. Only what is bound to the modem's
+ * interface gets a route, so that needs the interface's name; without one the
+ * profile has no IPv6 default route. Temporary addresses are off so the address
+ * a stream is bound to does not rotate underneath it.
  */
 export function bearerIpFamilyFields(
 	family: BearerIpFamily,
+	ifname?: string,
 ): BearerIpFamilyFields {
 	if (family === "ipv4") {
 		return { "ipv4.method": "auto", "ipv6.method": "ignore" };
@@ -115,7 +153,7 @@ export function bearerIpFamilyFields(
 	return {
 		"ipv4.method": family === "ipv6" ? "disabled" : "auto",
 		"ipv6.method": "auto",
-		"ipv6.never-default": "yes",
+		...(ifname ? ownIpv6Route(ifname) : { "ipv6.never-default": "yes" }),
 		"ipv6.ip6-privacy": "0",
 	};
 }
@@ -143,7 +181,8 @@ export type BearerIpFamilyConvergeDeps = {
  * Only the stored profile is written. Nothing is deactivated or reactivated:
  * NetworkManager reads these settings at its next activation, so a connected
  * bearer (and a stream riding it) is left alone, and a modem that is failing
- * to connect picks the new request up on its next attempt.
+ * to connect picks the new request up on its next attempt. The same goes for the
+ * route of a modem that comes back under another interface name.
  *
  * A read that fails proves nothing about the profile, so it writes nothing.
  */
@@ -151,17 +190,16 @@ export async function convergeBearerIpFamily(
 	uuid: ConnectionUUID,
 	family: BearerIpFamily,
 	deps: BearerIpFamilyConvergeDeps,
+	ifname?: string,
 ): Promise<BearerIpFamilyConvergence> {
-	const wanted = bearerIpFamilyFields(family) as Record<string, string>;
+	const wanted = bearerIpFamilyFields(family, ifname) as Record<string, string>;
 	const names = Object.keys(wanted);
 	const current = await deps.getFields(uuid, names);
 	if (current === undefined || current.length < names.length) {
 		return "unreadable";
 	}
-	// nmcli may decorate a numeric value ("0 (disabled)"); the first token is
-	// the setting itself.
 	const matches = names.every(
-		(name, index) => current[index]?.trim().split(/\s+/)[0] === wanted[name],
+		(name, index) => storedBearerValue(name, current[index]) === wanted[name],
 	);
 	if (matches) return "unchanged";
 	return (await deps.setFields(uuid, wanted)) ? "updated" : "failed";

@@ -19,7 +19,7 @@ import { getSharingDiag } from "../../modules/network/sharing-diag/status.ts";
 import { getUnclaimedAdapters } from "../../modules/network/unclaimed-adapters.ts";
 import {
 	getPhoneLinkCounts,
-	getUplinksMessage,
+	publishedUplinks,
 } from "../../modules/network/uplink-health/state.ts";
 import { getUplinkShaperStatus } from "../../modules/network/uplink-shaper/status.ts";
 import { getUplinkSteeringStatus } from "../../modules/network/uplink-steering/status.ts";
@@ -214,7 +214,7 @@ export function buildInitialStatus() {
 			unclaimed_adapters: getUnclaimedAdapters(),
 		},
 		netif: netIfBuildMsg(),
-		uplinks: getUplinksMessage(),
+		uplinks: publishedUplinks(),
 		uplinkSteering: getUplinkSteeringStatus(),
 		uplinkShaper: getUplinkShaperStatus(),
 		// Read-only coexistence verdict. It broadcasts on CHANGE and its slowest

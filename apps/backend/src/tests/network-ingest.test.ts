@@ -208,6 +208,20 @@ describe("network-ingest — LAN/hotspot-ONLY address (never a modem/WWAN IP)", 
 		).toBeUndefined();
 	});
 
+	test("the address of a modem's translator is not offered to cameras", () => {
+		const netif = {
+			wwan0: { enabled: true },
+			clat7: { ip: "10.254.0.7", enabled: true },
+		};
+		expect(resolvePrimaryLanIp(netif)).toBeUndefined();
+		expect(
+			resolvePrimaryLanIp({
+				...netif,
+				br0: { ip: "192.168.9.1", enabled: true },
+			}),
+		).toBe("192.168.9.1");
+	});
+
 	test("modem-only connectivity → gateway active, url null, NEVER a modem IP", async () => {
 		const MODEM_IPS = ["10.64.0.5", "192.168.42.2", "10.128.0.9"];
 		const info = await refreshNetworkIngestInfo(

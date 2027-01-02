@@ -1,4 +1,5 @@
 import { type SharingPolicy, sharingPolicySchema } from "@ceraui/rpc/schemas";
+import { clatTranslationForTun, isClatTunName } from "../clat-translation.ts";
 import type { SteeringUplink } from "./contracts.ts";
 
 export const DEFAULT_SHARING_POLICY: SharingPolicy = {
@@ -11,7 +12,7 @@ export function sharingUplinkKind(
 	ifname: string,
 ): "wired" | "cellular" | "wifi" {
 	if (ifname.startsWith("wl")) return "wifi";
-	if (/^(ww|ppp|usb)/.test(ifname)) return "cellular";
+	if (isClatTunName(ifname) || /^(ww|ppp|usb)/.test(ifname)) return "cellular";
 	return "wired";
 }
 
@@ -20,7 +21,10 @@ export function applySharingPolicy<
 	T extends { readonly uplink: SteeringUplink },
 >(candidates: readonly T[], policy: SharingPolicy): T[] {
 	const eligible = candidates.filter(({ uplink }) => {
-		if (policy.administrativelyDown.includes(uplink.ifname)) return false;
+		// A translated modem is listed under its own name, not the translator's.
+		const listed =
+			clatTranslationForTun(uplink.ifname)?.parent ?? uplink.ifname;
+		if (policy.administrativelyDown.includes(listed)) return false;
 		const kind = sharingUplinkKind(uplink.ifname);
 		return policy.mode === "automatic" || policy.mode === `${kind}-only`;
 	});

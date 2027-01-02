@@ -101,6 +101,7 @@ import { isolatedDongleLabel } from '$lib/helpers/link-names';
 import { ModemRestartFlow, restartTargetFor } from '$lib/modem/modem-restart.svelte';
 import { DiagnosticsBlock, deriveSim } from '$lib/modem/sections';
 import { rpc } from '$lib/rpc/client';
+import { linkAddress } from '$lib/stores/hud/link-status';
 import { takeMutationBlockReveal } from '$lib/stores/mutation-block-reveal';
 import { cn } from '$lib/utils';
 import {
@@ -658,7 +659,7 @@ async function openAdminUi(rowId: string): Promise<void> {
 				{const signal = $derived(instrument.kind === 'device-stack' ? instrument.tier : undefined)}
 				{const reasonKey = $derived(rowAvailabilityKey(modem, band))}
 				{const entry = $derived(modemRowEntry(modem.ifname, netif))}
-				{const bondBlockedKey = $derived(bondDisabledReasonKey(modem, band, state, Boolean(entry?.ip)))}
+				{const bondBlockedKey = $derived(bondDisabledReasonKey(modem, band, state, Boolean(linkAddress(entry))))}
 				{const configBlockedKey = $derived(configureDisabledReasonKey(band, modem))}
 				{const rowAction = $derived(resolveRowAction(modem, band))}
 				{const roaming = $derived(isRoamingActive(modem))}

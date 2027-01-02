@@ -1,6 +1,7 @@
 import type { RelayProtocol, RelayValidateInput } from "@ceraui/rpc/schemas";
 import { manualSaveEnabled } from "$lib/components/streaming/relay-validation";
 import { isPortValid } from "$lib/components/streaming/ValidationAdapter";
+import { hostPort } from "$lib/helpers/host-port";
 import type { ReceiverDestinationChoice } from "$lib/streaming/receiver-experience";
 
 export type ServerDraft = {
@@ -31,7 +32,7 @@ export function filterProviderEntries<T extends ProviderTagged>(
 export function relayEndpoint(
 	info: { readonly addr?: string; readonly port?: number } | undefined,
 ) {
-	return info?.addr && info.port ? `${info.addr}:${info.port}` : undefined;
+	return info?.addr && info.port ? hostPort(info.addr, info.port) : undefined;
 }
 
 export function buildRelayValidationInput(
@@ -68,10 +69,13 @@ export function canSaveServer(input: ServerSaveGate): boolean {
 	return input.hasManagedSlots ? input.hasActiveSlot : input.relayServer !== "";
 }
 
-/** A host name or IP address alone: the port has its own field, a URL never resolves. */
+/**
+ * A host name or IP address alone: the port has its own field, and a URL or an
+ * IPv6 address in brackets never resolves.
+ */
 function isHostOnly(addr: string): boolean {
 	const host = addr.trim();
-	return !/[\s/?#@]/.test(host) && !/^[^:]*:\d*$/.test(host);
+	return !/[\s/?#@[\]]/.test(host) && !/^[^:]*:\d*$/.test(host);
 }
 
 export function serverEndpointErrors(input: {

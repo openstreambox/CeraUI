@@ -860,6 +860,12 @@ describe("isBondExcluded — the device-condition half of bond membership", () =
 			isBondExcluded({ tp: 0, enabled: true, ip: "10.0.0.2", error: "" }),
 		).toBe(false);
 	});
+
+	it("a link with only an IPv6 address is NOT excluded", () => {
+		const entry = { tp: 0, enabled: true, ipv6: "2001:db8:5::2" };
+		expect(isBondExcluded(entry)).toBe(false);
+		expect(isBondMember(entry)).toBe(true);
+	});
 });
 
 describe("isBondMember — the frontend mirror of genSrtlaIpList", () => {

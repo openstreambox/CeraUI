@@ -20,6 +20,7 @@ import {
 	reconcileDuplicateGsmProfiles,
 } from "../modules/modems/gsm-duplicate-reconcile.ts";
 import { parseModemInfo } from "../modules/modems/mmcli.ts";
+import { isManagedUplinkTable } from "../modules/network/uplink-steering/mark-layout.ts";
 
 const UUID = "091ca73b-9f75-42bd-a737-2c447ca44533";
 
@@ -44,8 +45,11 @@ const LEGACY_PROFILE = {
 	"ipv4.method": "auto",
 	"ipv6.method": "ignore",
 	"ipv6.never-default": "no",
+	"ipv6.route-table": "0",
+	"ipv6.routing-rules": "",
 	"ipv6.ip6-privacy": "-1",
 };
+const MODEM = "wwu1u4i4";
 
 describe("the request changes only on evidence", () => {
 	test("an unknown carrier keeps the IPv4-only request", () => {
@@ -132,6 +136,38 @@ describe("the NetworkManager settings behind each request", () => {
 		});
 	});
 
+	test("a modem with a known interface routes what is bound to it, and nothing else", () => {
+		const fields = bearerIpFamilyFields("ipv4v6", MODEM);
+		const table = Number(fields["ipv6.route-table"]);
+		expect(fields).toEqual({
+			"ipv4.method": "auto",
+			"ipv6.method": "auto",
+			"ipv6.never-default": "no",
+			"ipv6.route-table": String(table),
+			"ipv6.routing-rules": `priority 32700 from ::/0 oif ${MODEM} table ${table}`,
+			"ipv6.ip6-privacy": "0",
+		});
+		expect(isManagedUplinkTable(String(table))).toBe(false);
+	});
+
+	test("each modem has its own table", () => {
+		const names = ["wwu1u3i4", "wwu1u4i4", "enx0c5b8f279a64", "wwan0", "wwan1"];
+		const tables = names.map(
+			(name) => bearerIpFamilyFields("ipv4v6", name)["ipv6.route-table"],
+		);
+		expect(new Set(tables).size).toBe(names.length);
+		for (const table of tables) {
+			expect(Number(table)).toBeGreaterThan(255);
+			expect(Number(table)).toBeLessThan(30_000);
+		}
+	});
+
+	test("an IPv4 request never touches IPv6 routes", () => {
+		expect(bearerIpFamilyFields("ipv4", MODEM)).toEqual(
+			bearerIpFamilyFields("ipv4"),
+		);
+	});
+
 	test("IPv6-only disables IPv4 instead of leaving it to time out", () => {
 		expect(bearerIpFamilyFields("ipv6")).toMatchObject({
 			"ipv4.method": "disabled",
@@ -176,6 +212,30 @@ describe("an existing profile is rewritten in place", () => {
 			"unchanged",
 		);
 		expect(nm.commands).toEqual([`show ${UUID}`]);
+	});
+
+	test("a profile from before the modem had its own route gets one", async () => {
+		const nm = fakeNetworkManager({
+			...LEGACY_PROFILE,
+			...bearerIpFamilyFields("ipv4v6"),
+		});
+		expect(await convergeBearerIpFamily(UUID, "ipv4v6", nm.deps, MODEM)).toBe(
+			"updated",
+		);
+		expect(nm.stored).toMatchObject(bearerIpFamilyFields("ipv4v6", MODEM));
+		expect(await convergeBearerIpFamily(UUID, "ipv4v6", nm.deps, MODEM)).toBe(
+			"unchanged",
+		);
+	});
+
+	test("the rule follows a modem that comes back under another name", async () => {
+		const nm = fakeNetworkManager({ ...LEGACY_PROFILE });
+		await convergeBearerIpFamily(UUID, "ipv4v6", nm.deps, MODEM);
+		expect(
+			await convergeBearerIpFamily(UUID, "ipv4v6", nm.deps, "wwu1u3i4"),
+		).toBe("updated");
+		expect(nm.stored["ipv6.routing-rules"]).toContain("oif wwu1u3i4 ");
+		expect(nm.stored["ipv6.routing-rules"]).not.toContain(MODEM);
 	});
 
 	test("a decorated numeric value still compares equal", async () => {

@@ -11,6 +11,7 @@ import {
 } from "../../wifi/wifi-interface-creation.ts";
 import { wifiZonesReady } from "../../wifi/wifi-interfaces.ts";
 import { wifiRadioIdentity } from "../../wifi/wifi-radio-identity.ts";
+import { isClatTunName } from "../clat-translation.ts";
 import { isSharedLanPort } from "../ethernet-role.ts";
 import { captureInterface, type InterfaceCheck } from "../interface-effect.ts";
 import {
@@ -410,5 +411,9 @@ function wifiIdentity(ifname: string): string | null | undefined {
 function isSupportedUplink(ifname: string): boolean {
 	if (isConcurrentApIfname(ifname) || isToolCreatedWifiIfname(ifname))
 		return false;
-	return isSupportedWifiIfname(ifname) || /^(?:ww|ppp|usb|eth|en)/.test(ifname);
+	return (
+		isSupportedWifiIfname(ifname) ||
+		isClatTunName(ifname) ||
+		/^(?:ww|ppp|usb|eth|en)/.test(ifname)
+	);
 }

@@ -361,7 +361,9 @@ between them. The UI writes the groups as priorities 0, 10 and 20; the RPC
 accepts 0 to 100, and only order and equality matter. Wi-Fi remains available
 in automatic mode. Kernel names beginning `wl` are Wi-Fi, `ww`/`ppp`/`usb` are
 cellular, and `eth`/`en` are wired, matching steering's existing supported
-interface classes. USB Ethernet named `en*` is wired.
+interface classes. USB Ethernet named `en*` is wired. A `clat<number>` link is
+the image's IPv4 translator for a modem on an IPv6-only network. It carries the
+clients of that modem, counts as cellular and follows the modem's switch below.
 
 A modem whose mobile network answers three checks with its own web page
 (a used-up or blocked SIM) takes no new client connections while another

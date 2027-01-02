@@ -58,7 +58,9 @@ arrastre o las flechas mueven un tipo entre ellos. La interfaz escribe los grupo
 como prioridades 0, 10 y 20; la API acepta de 0 a 100 y solo importan el orden y
 la igualdad. Wi-Fi participa en automático. `wl*` identifica Wi-Fi,
 `ww*`/`ppp*`/`usb*` celular y `eth*`/`en*` cable, según las clases de interfaces
-ya admitidas.
+ya admitidas. Un enlace `clat<número>` es el traductor IPv4 de la imagen para un
+módem en una red solo IPv6: lleva a los clientes de ese módem, cuenta como
+celular y sigue el interruptor del módem, descrito más abajo.
 
 Un módem cuya red móvil responde a tres comprobaciones con su propia
 página web (una SIM sin saldo o bloqueada) no recibe conexiones nuevas de

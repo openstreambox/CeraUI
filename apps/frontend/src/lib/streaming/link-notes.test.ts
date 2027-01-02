@@ -248,6 +248,19 @@ describe("networks before going live", () => {
 		]);
 	});
 
+	it("treats a modem with only an IPv6 address like any other link", () => {
+		const { see } = harness();
+		const wwan0 = { tp: 0, enabled: true, ipv6: "2001:db8:5::2" };
+		expect(see({ ...UP, wwan0 })).toEqual([]);
+		// Something else is wrong with it, but it is connected and not gone.
+		expect(see({ ...UP, wwan0: { ...wwan0, error: "other" } })).toEqual([]);
+		expect(see({ ...UP, wwan0: { ...wwan0, enabled: false } })).toEqual([]);
+		expect(see({ ...UP, wwan0 })).toEqual([]);
+		expect(see(without("wwan0"), {})).toEqual([
+			["linkLost", "Modem A", "goWithout"],
+		]);
+	});
+
 	it("counts a link that has only an IPv6 address", () => {
 		const { see } = harness();
 		const v6 = { ...UP, eth0: { tp: 0, enabled: false, ipv6Eligible: true } };

@@ -37,6 +37,7 @@ import {
 	serverSupportedProtocols,
 } from "@ceraui/rpc/schemas";
 import { parsePort } from "$lib/components/streaming/ValidationAdapter";
+import { hostPort } from "$lib/helpers/host-port";
 
 /**
  * Where the receiver lives: a MANAGED relay server (the catalog endpoint) or a
@@ -741,7 +742,7 @@ function buildConfiguredSummary(
 
 	const addr = config?.srtla_addr ?? "";
 	const target =
-		addr && config?.srtla_port ? `${addr}:${config.srtla_port}` : addr;
+		addr && config?.srtla_port ? hostPort(addr, config.srtla_port) : addr;
 	return target
 		? `${target}${SUMMARY_SEPARATOR}${labels.kindLabel(kind)}`
 		: labels.kindLabel(kind);

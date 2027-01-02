@@ -36,6 +36,7 @@ import {
 	getWifiAdapterModeEntry,
 	refreshWifiAdapterModes,
 } from '$lib/rpc/wifi-adapter-modes.svelte';
+import { linkAddress } from '$lib/stores/hud/link-status';
 import { cn } from '$lib/utils';
 
 import CaptivePortal from './CaptivePortal.svelte';
@@ -240,7 +241,7 @@ $effect(() => {
 				{const connected = $derived(!isHotspot && Boolean(iface.conn && net))}
 				{const ifaceStale = $derived(staleInterfaces.has(iface.ifname) || isFullyStale)}
 				{const showStale = $derived(ifaceStale && !isHotspot && connected)}
-				{const hasIp = $derived(Boolean(entry?.ip))}
+				{const hasIp = $derived(Boolean(linkAddress(entry)))}
 				<!-- `undefined` here is the device saying it never computed a capability
 				     report (no `iw`, an unresolvable wiphy, a failed parse, or a backend
 				     that predates the field). The strip then contributes NOTHING and the

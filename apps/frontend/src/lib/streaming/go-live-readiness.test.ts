@@ -284,6 +284,14 @@ describe("network gate", () => {
 		expect(gates.network.state).toBe("blocked");
 	});
 
+	it("ok — an enabled interface with only an IPv6 address counts", () => {
+		const { gates } = deriveGoLiveReadiness({
+			...greenInput(),
+			netif: { wwan0: { tp: 0, enabled: true, ipv6: "2001:db8:5::2" } },
+		});
+		expect(gates.network.state).toBe("ok");
+	});
+
 	it("blocked — an interface with an IP but disabled does not count", () => {
 		const { gates } = deriveGoLiveReadiness({
 			...greenInput(),

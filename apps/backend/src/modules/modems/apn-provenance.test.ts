@@ -102,6 +102,8 @@ test("a carrier row overrides a database APN, and its rollback gives it back", a
 		"ipv4.method": "auto",
 		"ipv6.method": "ignore",
 		"ipv6.never-default": "yes",
+		"ipv6.route-table": "0",
+		"ipv6.routing-rules": "",
 		"ipv6.ip6-privacy": "0",
 		"ipv6.ignore-auto-dns": "no",
 	};
