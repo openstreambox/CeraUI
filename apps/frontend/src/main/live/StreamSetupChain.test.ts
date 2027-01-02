@@ -729,6 +729,11 @@ it.each([
 		{ ...LIVE_NETIF, wlan0: { enabled: true, ip: "192.168.1.5", tp: 0 } },
 		"2 رابطان جاهزان",
 	],
+	[
+		"en",
+		{ wwan0: { enabled: false, ipv6Eligible: true, tp: 0 } },
+		"1 link ready",
+	],
 ] as const)(
 	"agrees the %s Connections summary with the ready link count",
 	(locale, netif, expected) => {

@@ -1825,7 +1825,12 @@ function wouldRemoveLastBondCandidate(target: string): boolean {
 		...projection,
 		optedOut: (name: string) => optedOut(name, keys(name), "after"),
 	};
-	for (const [name, int] of Object.entries(netif)) {
+	for (const [name, link] of Object.entries(netif)) {
+		// The bond uses an IPv6 address too, so such a link counts like any other.
+		const int =
+			!link.ip && link.ipv6 && ipv6LinkUsers.size > 0
+				? { ...link, ip: link.ipv6 }
+				: link;
 		const readyAt = bondIdentityPending(name, int, () => false)
 			? (getIdentityDeadlineAt(name) ?? Infinity)
 			: -Infinity;
@@ -1906,7 +1911,8 @@ export function handleNetif(
 		});
 	}
 
-	if (int.ip !== msg.ip) {
+	// A link with only an IPv6 address has no IPv4 one here and "" in the message.
+	if ((int.ip ?? "") !== msg.ip) {
 		return finishBondMutation(msg, {
 			ok: false,
 			reason: "stale_address",
@@ -1919,7 +1925,7 @@ export function handleNetif(
 		// (and its warning band) is deliberately left standing: the link is still
 		// unusable for a generic source-IP operation, which is a different claim.
 		if (isDupIpOnly(int)) {
-			if (msg.enabled && !isBondLinkMappable(msg.name, int.ip)) {
+			if (msg.enabled && !isBondLinkMappable(msg.name, msg.ip)) {
 				return finishBondMutation(msg, {
 					ok: false,
 					reason: "bond_unmappable",

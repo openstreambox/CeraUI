@@ -25,7 +25,7 @@
   INJECTED for exactly that reason.
 */
 
-import { isIP } from "node:net";
+import { isIP, isIPv6 } from "node:net";
 import { logger } from "../../helpers/logger.ts";
 
 import {
@@ -205,8 +205,13 @@ export async function electConnectivityCandidate(
 		if (family !== undefined) {
 			return { candidate, reachable: true, repository, family };
 		}
+		// A link without IPv4 would only hold up its IPv6 answer with an IPv4 timeout.
 		const localAddress =
-			candidate.binding.kind === "source-ip" ? candidate.binding.ip : undefined;
+			candidate.binding.kind === "source-ip"
+				? candidate.binding.ip
+				: isIPv6(candidate.ip)
+					? candidate.ip
+					: undefined;
 		let reachableFamily: 4 | 6 | undefined;
 		let observationFailed = false;
 		const reachable = await raceConnectivityAddresses(
@@ -282,7 +287,9 @@ export async function electConnectivityCandidate(
 		results.push({ candidate, reachable, repository });
 		if (
 			family !== undefined &&
-			(repository.ipv4 === "ok" || repository.ipv6 === "ok")
+			(repository.ipv4 === "ok" || repository.ipv6 === "ok") &&
+			// Only an IPv4 route takes the device's IPv4 traffic off a dead default.
+			(fallback === undefined || !isIPv6(candidate.ip))
 		) {
 			return { elected: candidate, results, family };
 		}

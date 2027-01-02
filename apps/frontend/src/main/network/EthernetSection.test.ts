@@ -11,6 +11,7 @@
  * the BondToggle's `onBeforeDisable` guard must fire and the configure RPC must
  * NOT be reached until the operator confirms.
  */
+import { m } from "@ceraui/i18n/svelte";
 import type { NetifEntry } from "@ceraui/rpc/schemas";
 import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -52,6 +53,30 @@ function renderSection(
 afterEach(() => {
 	document.documentElement.removeAttribute("data-layout-mode");
 	vi.clearAllMocks();
+});
+
+it("shows a port that the bond uses over IPv6 only as in the bond", () => {
+	const { container, getByTestId } = renderSection({
+		entry: { enabled: false, ip: undefined, ipv6Eligible: true },
+		stale: new Set(["eth0"]),
+	});
+	const toggle = getByTestId("bond-toggle-eth0");
+	expect(toggle.getAttribute("aria-checked")).toBe("true");
+	expect(toggle.hasAttribute("disabled")).toBe(false);
+	const row = getByTestId("netif-row");
+	expect(row.querySelector(".bg-primary")).not.toBeNull();
+	expect(container.querySelector('[data-stale-interface="eth0"]')).toBeTruthy();
+});
+
+it("says why a port without any address cannot join the bond", () => {
+	const { getByTestId } = renderSection({
+		entry: { enabled: false, ip: undefined },
+	});
+	const toggle = getByTestId("bond-toggle-eth0");
+	expect(toggle.hasAttribute("disabled")).toBe(true);
+	expect(toggle.getAttribute("aria-label")).toContain(
+		m["network.cellular.bond.noAddress"](),
+	);
 });
 
 describe("EthernetSection — T20 single-line rows + touch targets", () => {

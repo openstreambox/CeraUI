@@ -135,7 +135,9 @@ The policy is now a **two-tier ranking**, not an eligibility filter:
   its winning HTTP address family is retained for route application. Repository
   failure is logged, not relabelled as working TLS.
 - The current IPv4 default is tried first; otherwise existing interface record
-  order breaks ties. There is no LAN-over-cellular heuristic, weight, fixed
+  order breaks ties. A NIC without IPv4 comes last and wins only when no NIC with
+  IPv4 reaches the Internet: its IPv6 route would leave the host's IPv4 traffic
+  on a dead default. There is no LAN-over-cellular heuristic, weight, fixed
   metric, adapter identity, or NetworkManager route-metric controller.
 - Existing eligibility exclusions remain. Repository failure does not mark a
   NIC down in the shared health model. HTTP success cannot bypass TLS ranking,
@@ -571,8 +573,9 @@ Not covered or claimed:
 - The existing reader covers deb822 `.sources` and legacy `.list` files, but not
   custom apt proxy transports, or per-source trust configuration. DNS uses the system
   resolver; `--interface` binds transfer sockets, not resolver traffic.
-- No new candidate inventory: addressless NICs remain excluded, including an
-  IPv6-only NIC absent from the existing netif IPv4 inventory.
+- No new candidate inventory: NICs without any address remain excluded. A NIC
+  with only a public IPv6 address is a candidate, is checked over IPv6, and can
+  win the election with an IPv6 route if no NIC with IPv4 works.
 - No continuous TLS monitor, full-transaction route lease, cross-process route
   lock, or crash-atomic netlink transaction. NetworkManager/topology can change
   after admission; an OS/rollback refusal remains a reported failure, not a promise

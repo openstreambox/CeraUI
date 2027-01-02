@@ -1,3 +1,5 @@
+import { isIPv4, isIPv6 } from "node:net";
+
 import { logger } from "../../../helpers/logger.ts";
 import { emitEvent } from "../../events/emit.ts";
 import { buildLinkTelemetry } from "../../streaming/link-telemetry.ts";
@@ -7,6 +9,7 @@ import {
 	deviceBoundProbeExclusionReason,
 	eligibleProbeCandidates,
 	type ProbeCandidate,
+	probeAddress,
 } from "../connectivity-candidates.ts";
 import { probeConnectivityViaDevice } from "../device-bound-probe.ts";
 import {
@@ -68,9 +71,9 @@ export interface UplinkHealthRuntimeDeps {
   yet. One shared instance, so the TTL cache is shared by every default runtime.
 */
 let sharedTarget: ConnectivityTargetResolver | undefined;
-const resolveTargetShared: ConnectivityTargetResolver = () => {
+const resolveTargetShared: ConnectivityTargetResolver = (family) => {
 	sharedTarget ??= createConnectivityTargetResolver();
-	return sharedTarget();
+	return sharedTarget(family);
 };
 
 const defaultDeps: UplinkHealthRuntimeDeps = {
@@ -146,7 +149,7 @@ export class UplinkHealthRuntime {
 
 		for (const iface of present) {
 			const entry = interfaces[iface];
-			if (!entry?.ip) {
+			if (!probeAddress(entry)) {
 				this.#observe(
 					{
 						iface,
@@ -188,7 +191,7 @@ export class UplinkHealthRuntime {
 				this.#samples.get(candidate.name)?.lifetime ===
 					netdevLifetime(candidate.name) &&
 				netdevs.get(candidate.name)?.() === true &&
-				entry?.ip === candidate.ip &&
+				probeAddress(entry) === candidate.ip &&
 				deviceBoundProbeExclusionReason(entry) === undefined
 			);
 		};
@@ -196,13 +199,24 @@ export class UplinkHealthRuntime {
 		// uplink, so the ACTIVE round is skipped whole rather than recording a
 		// failure nothing measured. The passive telemetry and address-loss
 		// observations above are independent evidence and still stand.
-		const target =
-			active.length > 0 ? await this.#deps.resolveTarget() : undefined;
+		const [target, targetV6] =
+			active.length > 0
+				? await Promise.all([
+						this.#deps.resolveTarget(4),
+						active.some(({ name }) => interfaces[name]?.ipv6)
+							? this.#deps.resolveTarget(6)
+							: undefined,
+					])
+				: [];
+		// A link reaches the check only over a family it has an address of.
+		const aimFor = ({ name, ip }: ProbeCandidate) =>
+			(isIPv6(ip) ? undefined : target) ??
+			(interfaces[name]?.ipv6 ? targetV6 : undefined);
 		const observed: Array<{
 			candidate: ProbeCandidate;
 			outcome: UplinkHealthOutcome;
 		}> = [];
-		if (target !== undefined) {
+		if (target !== undefined || targetV6 !== undefined) {
 			for (
 				let offset = 0;
 				offset < active.length;
@@ -213,10 +227,12 @@ export class UplinkHealthRuntime {
 					.filter(isCurrent);
 				const outcomes = await Promise.all(
 					batch.map(async (candidate) => {
+						const aim = aimFor(candidate);
+						if (aim === undefined) return undefined;
 						try {
 							return await interfaceEffect(
 								() => isCurrent(candidate),
-								() => this.#deps.probe(candidate.name, target),
+								() => this.#deps.probe(candidate.name, aim),
 							);
 						} catch (error) {
 							if (error instanceof InterfaceReplacedError) return undefined;
@@ -278,7 +294,7 @@ export class UplinkHealthRuntime {
 		])) {
 			const entry = interfaces[iface];
 			const present = entry !== undefined;
-			const ip = entry?.ip;
+			const ip = probeAddress(entry);
 			const eligible = deviceBoundProbeExclusionReason(entry) === undefined;
 			const lifetime = netdevLifetime(iface);
 			const previous = this.#samples.get(iface);
@@ -299,6 +315,10 @@ export class UplinkHealthRuntime {
 					generation: ++this.#generation,
 					round: this.#round,
 				});
+				// What its IPv4 checks said is no evidence for the IPv6 address left.
+				if (previous?.ip && ip && isIPv4(previous.ip) && isIPv6(ip)) {
+					this.#engine.forget(iface);
+				}
 				// A tick's initial roster is a sample, not an identity-change event.
 				if (changedAt !== undefined) {
 					this.#engine.restartRecovery(iface, changedAt);

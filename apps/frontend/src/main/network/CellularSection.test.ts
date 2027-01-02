@@ -576,6 +576,26 @@ describe("CellularSection — todo 26 state table (every class renders a row)", 
 		).toBeNull();
 	});
 
+	it.each([true, false])(
+		"a modem with only an IPv6 address has a working toggle (in use: %s)",
+		(ipv6Eligible) => {
+			const { container } = renderRows(
+				[["mm-healthy", fixture("mm-healthy")]],
+				{
+					ww0: { tp: 0, enabled: false, ipv6Eligible },
+				},
+			);
+			const toggle = container.querySelector('[data-testid="bond-toggle-ww0"]');
+			expect(toggle?.getAttribute("aria-checked")).toBe(String(ipv6Eligible));
+			expect(toggle?.hasAttribute("disabled")).toBe(false);
+			expect(
+				container.querySelector(
+					'[data-note-key="network.cellular.bond.noAddress"]',
+				),
+			).toBeNull();
+		},
+	);
+
 	it("an address-less modem keeps its toggle, disabled with a visible reason", () => {
 		const { container } = renderRows([["mm-healthy", fixture("mm-healthy")]], {
 			ww0: { tp: 0, enabled: false },

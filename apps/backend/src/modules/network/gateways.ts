@@ -15,6 +15,8 @@
     along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
+import { isIP } from "node:net";
+
 import { logger } from "../../helpers/logger.ts";
 import { run } from "../../helpers/run.ts";
 import { getms } from "../../helpers/time.ts";
@@ -28,6 +30,7 @@ import {
 	decideConnectivityClaim,
 	deviceBoundProbeExclusionReason,
 	eligibleProbeCandidates,
+	probeAddress,
 	probeExclusionReason,
 } from "./connectivity-candidates.ts";
 import {
@@ -178,7 +181,7 @@ export async function updateGw(
 	const isCurrent = (candidate: (typeof candidates)[number]) => {
 		const live = deps.interfaces()[candidate.name];
 		const current =
-			live?.ip === candidate.ip &&
+			probeAddress(live) === candidate.ip &&
 			deviceBoundProbeExclusionReason(live) === undefined &&
 			deps.eligible(candidate.name) &&
 			netdevs.get(candidate.name)?.() === true;
@@ -207,8 +210,11 @@ export async function updateGw(
 		return recovery;
 	}
 	// Keep the current default ahead of equal-ranked peers to avoid route churn.
+	// Links without IPv4 come last: their route does not move IPv4 traffic.
 	candidates.sort(
-		(a, b) => Number(b.name === defaultIf) - Number(a.name === defaultIf),
+		(a, b) =>
+			Number(b.name === defaultIf) - Number(a.name === defaultIf) ||
+			isIP(a.ip) - isIP(b.ip),
 	);
 	const claim = decideConnectivityClaim({
 		candidateCount: candidates.length,

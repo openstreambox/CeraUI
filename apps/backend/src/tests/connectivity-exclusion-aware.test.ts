@@ -68,6 +68,12 @@ describe("probeExclusionReason", () => {
 		expect(probeExclusionReason(undefined)).toBe("interface not present");
 	});
 
+	test("an interface with only an IPv6 address is eligible", () => {
+		const entry = iface({ ip: undefined, ipv6: "2001:db8:5::2" });
+		expect(probeExclusionReason(entry)).toBeUndefined();
+		expect(deviceBoundProbeExclusionReason(entry)).toBeUndefined();
+	});
+
 	test("a healthy addressed interface is eligible", () => {
 		expect(probeExclusionReason(iface())).toBeUndefined();
 	});
@@ -150,6 +156,18 @@ describe("eligibleProbeCandidates", () => {
 
 	// The twins are now probeable, and they are STILL refused as a generic
 	// source IP — the split, asserted from both sides on the same roster.
+	test("a link with only an IPv6 address is a candidate with that address", () => {
+		expect(
+			eligibleProbeCandidates({
+				eth0: iface(),
+				wwan0: iface({ ip: undefined, ipv6: "2001:db8:5::2" }),
+			}).map(({ name, ip, binding }) => [name, ip, binding.kind]),
+		).toEqual([
+			["eth0", "192.168.1.10", "device"],
+			["wwan0", "2001:db8:5::2", "device"],
+		]);
+	});
+
 	test("the twins stay refused as a source address", () => {
 		for (const name of ["enx0c5b8f279a64", "eth1"]) {
 			expect(probeExclusionReason(BOARD_NETIF[name])).toBe(

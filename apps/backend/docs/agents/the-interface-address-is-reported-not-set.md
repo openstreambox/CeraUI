@@ -3,7 +3,7 @@
 ## THE INTERFACE ADDRESS IS REPORTED, NOT SET [EXISTS]
 
 `handleNetif` (`network-interfaces.ts`) reads `msg.ip` for exactly ONE purpose — the
-echo guard `if (int.ip !== msg.ip) return;` — and then mutates `enabled` and nothing
+echo guard `if ((int.ip ?? "") !== msg.ip) return;` — and then mutates `enabled` and nothing
 else. **There is no apply path for an address anywhere in this backend**: no `ip
 addr`, no `nmcli ipv4.addresses`, no persisted static config, for any interface kind.
 

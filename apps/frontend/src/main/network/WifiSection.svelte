@@ -29,6 +29,7 @@ import {
 	getWifiAdapterModeEntry,
 	refreshWifiAdapterModes,
 } from '$lib/rpc/wifi-adapter-modes.svelte';
+import { hasBondAddress, isBondSwitchedOn } from '$lib/stores/hud/link-status';
 import { cn } from '$lib/utils';
 
 import NetworkRow from './NetworkRow.svelte';
@@ -153,7 +154,7 @@ $effect(() => {
 				{const connected = $derived(!isHotspot && Boolean(iface.conn && net))}
 				{const ifaceStale = $derived(staleInterfaces.has(iface.ifname) || isFullyStale)}
 				{const showStale = $derived(ifaceStale && !isHotspot && connected)}
-				{const hasIp = $derived(Boolean(entry?.ip))}
+				{const hasIp = $derived(hasBondAddress(entry))}
 				<!-- `undefined` here is the device saying it never computed a capability
 				     report (no `iw`, an unresolvable wiphy, a failed parse, or a backend
 				     that predates the field). The strip then contributes NOTHING and the
@@ -222,7 +223,7 @@ $effect(() => {
 							{:else if hasIp}
 									<BondToggle
 										name={iface.ifname}
-										enabled={Boolean(entry?.enabled)}
+										enabled={isBondSwitchedOn(entry)}
 										ip={entry?.ip}
 										disabledReason={stationLock.locked ? stationLockReason : undefined}
 									/>
