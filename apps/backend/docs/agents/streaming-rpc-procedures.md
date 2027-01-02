@@ -464,7 +464,8 @@ takes precedence over the manual marker. Legacy unclassified profiles can
 still migrate on an exact server and enabled account match. Subscription
 preload leaves an existing manual endpoint intact.
 
-`relay.validate` sends one REG2 with a fresh random 256-byte group ID. Only
+`relay.validate` sends one REG2 to each address it tries, with a fresh random
+256-byte group ID. Only
 REG_NGP or REG_ERR, bare or zero-padded, confirms a receiver. Other replies
 give `unexpected_reply`, a closed port gives `refused` and silence gives
 `timeout`. Neither stream ID nor the legacy passphrase is tested or sent.

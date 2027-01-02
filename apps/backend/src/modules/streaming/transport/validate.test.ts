@@ -15,7 +15,7 @@ afterEach(() => {
 });
 
 describe("probeReachability", () => {
-	it.each(["ENETUNREACH", "EHOSTUNREACH"])(
+	it.each(["ENETUNREACH", "EHOSTUNREACH", "EAFNOSUPPORT", "EADDRNOTAVAIL"])(
 		"reports refused when socket setup throws %s synchronously",
 		async (code) => {
 			const socketSpy = spyOn(Bun, "udpSocket").mockImplementation(() => {
@@ -95,6 +95,21 @@ describe("probeReachability", () => {
 			);
 		});
 	}
+
+	it("reaches a peer over IPv6", async () => {
+		const server = await Bun.udpSocket({
+			hostname: "::1",
+			socket: {
+				data(socket, _buf, port, addr) {
+					socket.send(new Uint8Array([0x92, 0x11]), port, addr);
+				},
+			},
+		});
+		open.push(server);
+
+		const result = await probeReachability("::1", server.port, 1000);
+		expect(result).toEqual({ reachable: true });
+	});
 
 	it("reports refused when no listener is bound to the port", async () => {
 		// Bind then immediately release a port so it is almost certainly closed;
